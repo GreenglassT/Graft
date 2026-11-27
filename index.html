@@ -57,7 +57,7 @@
         </div>
         </div>
         <figure class="shot">
-          <img src="screenshot.png" width="1800" height="1224" fetchpriority="high" alt="Graft for Mac showing five example apps in the sidebar and one app's tweaks, delivery state and Build &amp; Install button.">
+          <img src="screenshot.png" width="1100" height="706" fetchpriority="high" alt="Graft for Mac with an iPhone 15 Pro and an iPad mini connected and five example apps in the sidebar. The Photos app's pane shows its two tweaks and an update ready to install: App Store 4.2.0 and one tweak, with Update &amp; Install.">
         </figure>
       </section>
 
@@ -85,17 +85,18 @@
 
         <div class="build-grid">
           <ol class="steps" aria-live="polite">
-            <li><h3>Add the app</h3><p>Press + at the top of the sidebar. Add App opens on Search: type an app's name, pick it, choose how it reaches your device, and press Add. You can also paste its App Store link, or fill in a name and bundle id by hand. Search shows each app's icon, developer and price, and needs no Apple ID.</p></li>
-            <li><h3>Get the IPA</h3><p data-step="source">Drop an IPA you already have on the app's pane. Graft checks that its bundle id matches the app, and that every binary in it is decrypted. One that's still encrypted is decrypted on the way in, once decryption is set up.</p></li>
-            <li><h3>Attach tweaks</h3><p>Find tweaks under Canister, or in a free APT repo under Repos, download them into Tweaks, and press Attach… on the app's pane. A download from canister.me is checked against its published SHA-256, when Canister has one. Your own <code>.deb</code> and <code>.dylib</code> files work too.</p></li>
-            <li><h3>Build</h3><p data-step="build">Press Build &amp; Install. cyan injects the tweaks. The IPA stays unsigned and keeps its original bundle id, because LiveContainer signs it when you import it. This works with a free Apple ID.</p></li>
-            <li><h3>Deliver</h3><p data-step="deliver">Graft pushes it into LiveContainer's Documents over USB or Wi-Fi. Import it in LiveContainer and the tweaks load.</p></li>
+            <li><h3>Add the app</h3><p>Press + at the top of the sidebar. Add App opens on Search: type an app's name, pick it, choose how it reaches your device, and press Add. You can also paste its App Store link, or fill in a name and bundle id by hand. Search shows each app's icon, developer and price, and needs no Apple ID.</p><figure class="narrow"><img src="img/home-1-search.png" width="480" height="410" loading="lazy" decoding="async" alt="Add App searching the App Store for &quot;example&quot;, with five example apps, their developer and price."></figure></li>
+            <li><h3>Get the IPA</h3><p data-step="source">Drop an IPA you already have on the app's pane. Graft checks that its bundle id matches the app, and that every binary in it is decrypted. One that's still encrypted is decrypted on the way in, once decryption is set up.</p><figure data-shot="ipa"><img src="img/home-2-no-ipa.png" width="940" height="410" loading="lazy" decoding="async" alt="An app's pane before it has an IPA: a place to drop one, Choose IPA…, and Get latest from App Store."></figure></li>
+            <li><h3>Attach tweaks</h3><p>Find tweaks under Canister, or in a free APT repo under Repos, download them into Tweaks, and press Attach… on the app's pane. A download from canister.me is checked against its published SHA-256, when Canister has one. Your own <code>.deb</code> and <code>.dylib</code> files work too.</p><figure class="narrow crop"><img src="img/home-3-tweaks.png" width="480" height="410" loading="lazy" decoding="async" alt="Attach Tweaks, with two of the three tweaks in the library ticked."></figure></li>
+            <li><h3>Build</h3><p data-step="build">Press Build &amp; Install. cyan injects the tweaks. The IPA stays unsigned and keeps its original bundle id, because LiveContainer signs it when you import it. This works with a free Apple ID.</p><figure data-shot="livecontainer"><img src="img/home-4-building.png" width="940" height="410" loading="lazy" decoding="async" alt="Photos building for iPhone 15 Pro through LiveContainer, with Stop next to the build's progress."></figure></li>
+            <li><h3>Deliver</h3><p data-step="deliver">Graft pushes it into LiveContainer's Documents over USB or Wi-Fi. Import it in LiveContainer and the tweaks load.</p><figure data-shot="livecontainer"><img src="img/home-5-delivered.png" width="940" height="410" loading="lazy" decoding="async" alt="The finished build: Sent to LiveContainer on iPhone 15 Pro. Open LiveContainer and import Photos to finish."></figure></li>
           </ol>
         </div>
       </section>
 
       <section class="more" aria-labelledby="more-title">
         <h2 id="more-title">Beyond the build</h2>
+        <div class="strip"><figure><img src="img/home-beyond-confirm.png" width="520" height="260" loading="lazy" decoding="async" alt="Update Apps: Photos to iPhone 15 Pro and iPad mini via LiveContainer, App Store 4.1.0 to 4.2.0, and example-tweak 1.0.0 to 1.1.0 from repo.example.com, with Cancel and Update."><figcaption>Update &amp; Install says what will change, and on which devices, before it starts.</figcaption></figure><figure><img src="img/home-beyond-change.png" width="520" height="260" loading="lazy" decoding="async" alt="The Change menu on an app's bar, listing iPhone 15 Pro (the default) and iPad mini."><figcaption>Change sends one build to another connected iPhone or iPad.</figcaption></figure><figure><img src="img/home-beyond-held.png" width="520" height="260" loading="lazy" decoding="async" alt="Older versions of an app, newest first, with 1.2.0 build 1 of 2 marked held: builds use this one."><figcaption>Get an older version… lists what the App Store still has, and holds the app at the one you get.</figcaption></figure></div>
         <dl>
           <div><dt>Finds LiveContainer</dt><dd>Uses LiveContainer however it got onto your device: SideStore, AltStore, iloader or Impactor. With a paid account and an App Store Connect API key, Graft can also install, update and sign it for you, so guest apps keep their logins. Up to three can sit side by side.</dd></div>
           <div><dt>Keeps tweaks current</dt><dd>Checks canister.me and your APT repos for newer versions, and updates every app that uses a tweak in one step.</dd></div>
@@ -154,6 +155,8 @@ it on my iPhone through LiveContainer.</code></pre>
             <p>The same build as above, typed instead of clicked:</p>
 <pre><code><span class="ln"><span class="p">$</span> graft --add-app https://apps.apple.com/us/app/example/id123456789 \
     --delivery livecontainer</span><span class="ln"><span class="p">$</span> graft --provide-ipa ~/Downloads/Example.ipa --app example</span><span class="ln"><span class="p">$</span> graft --fetch com.example.sometweak  <span class="c"># from canister.me</span></span><span class="ln"><span class="p">$</span> graft --attach-tweak some-tweak.deb --app example</span><span class="ln"><span class="p">$</span> graft example  <span class="c"># build and deliver</span></span></code></pre>
+            <p>Later, see what an update would change, then run it:</p>
+<pre><code><span class="ln"><span class="p">$</span> graft --update --all --plan  <span class="c"># changes nothing</span></span><span class="ln"><span class="p">$</span> graft --update example</span></code></pre>
             <p>To use graft without the app, or from source, install it with pipx instead. Open a new terminal after <code>pipx ensurepath</code>, then let it set itself up.</p>
 <pre><code><span class="ln"><span class="p">$</span> pipx install git+https://github.com/GreenglassT/Graft</span><span class="ln"><span class="p">$</span> pipx ensurepath</span><span class="ln"><span class="p">$</span> graft --init</span><span class="ln"><span class="p">$</span> graft --check</span></code></pre>
             <p class="small">A pipx install needs Python 3.11 or later and doesn't include the tools: <code>--check</code> lists each one that's missing, with the command that installs it. The app never uses a pipx install. It always runs its own copy.</p>

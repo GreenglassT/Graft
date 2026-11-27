@@ -213,3 +213,21 @@ footer p { margin: 0.3rem 0; }
 pre.prompt { white-space: pre-wrap; font-size: 1rem; }
 .agents .req { columns: auto; max-width: none; }
 .lede-sub { margin: 0.75rem 0 0; font-size: clamp(1.05rem, 1.25vw, 1.3rem); line-height: 1.45; color: var(--ink-soft); max-width: 38rem; }
+
+/* Screenshots in the steps and under Beyond the build. All the step shots are 410pt
+   tall at full width; the narrow ones take the share of the width that matches. */
+.steps figure { grid-column: 2; margin: 0.9rem 0 0.35rem; }
+.steps figure[hidden] { display: none; }
+.steps figure img, .strip img {
+  display: block; width: 100%;
+  border-radius: 10px; background: var(--term);
+  box-shadow: 0 0 0 1px var(--rule), 0 24px 48px -30px rgba(5, 12, 40, 0.6);
+}
+.steps figure.narrow { width: max(51%, min(100%, 20rem)); }
+.steps figure.crop img { aspect-ratio: 960 / 520; object-fit: cover; object-position: top; }
+.strip { display: grid; gap: 1.75rem; margin: 1.75rem 0 0.75rem; }
+.strip > * { min-width: 0; }
+@media (min-width: 52rem) { .strip { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.5rem; } }
+.strip figure { margin: 0; }
+.strip figcaption { margin-top: 0.7rem; font-size: 0.97rem; color: var(--ink-soft); }
+@media (max-width: 40rem) { .steps figure { grid-column: 1 / -1; } }

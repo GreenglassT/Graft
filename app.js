@@ -1,4 +1,4 @@
-// "How a build goes": the two choices rewrite steps 2, 4 and 5.
+// "How a build goes": the two choices rewrite steps 2, 4 and 5, and show the shots that match.
 (function () {
   var form = document.querySelector(".build");
   if (!form) return;
@@ -30,6 +30,14 @@
     stepSource.textContent = source[value("source")];
     stepBuild.textContent = d.build;
     stepDeliver.textContent = d.deliver;
+    // The step shots show an app with no IPA yet, and a LiveContainer build.
+    toggle('[data-shot="ipa"]', value("source") === "device");
+    toggle('[data-shot="livecontainer"]', value("delivery") !== "livecontainer");
+  }
+
+  function toggle(selector, hide) {
+    var shots = form.querySelectorAll(selector);
+    for (var i = 0; i < shots.length; i++) shots[i].hidden = hide;
   }
 
   form.addEventListener("change", function (e) {
