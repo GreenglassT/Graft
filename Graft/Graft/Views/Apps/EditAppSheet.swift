@@ -429,7 +429,7 @@ struct EditAppSheet: View {
     }
 
     /// Above the CLI's warnings after a save that worked.
-    static let savedWithWarnings = "Saved. graft said:"
+    static let savedWithWarnings = "Saved. Graft said:"
     static let doneLabel = "Done"
 
     /// Whether the delivery picker is disabled: on a free Apple ID, for an app

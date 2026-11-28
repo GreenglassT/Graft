@@ -35,6 +35,30 @@ def test_parses_the_name_build_one_actually_writes(tmp_path: Path) -> None:
     )
 
 
+def test_two_builds_in_one_second_get_two_names_and_both_parse(tmp_path: Path, monkeypatch) -> None:
+    """2.3.2 F9: named to the second, two `--update` runs building one
+    version at once wrote one archive name, and the later replaced the
+    earlier's archive under its history row. A random part keeps them apart;
+    retention reads both, and the names from before it."""
+    import time
+
+    from graft_ipa import cli as cli_mod
+    from graft_ipa.config import Config
+
+    cfg = Config(path=tmp_path / "config.yaml", signing=None, cache_dir=tmp_path / "cache",
+                 built_dir=tmp_path / "built", tweaks_dir=tmp_path / "tweaks",
+                 state_dir=tmp_path / "state", apps={})
+    monkeypatch.setattr(time, "strftime", lambda _f, *_a: "20261127T101500")
+
+    first, second = (cli_mod._archive_path(cfg, "my_app", "2.0") for _ in range(2))
+
+    assert first != second
+    for path in (first, second):
+        parsed = parse_archive(_archive(cfg.built_dir, path.name))
+        assert parsed is not None
+        assert (parsed.app, parsed.version, parsed.stamp) == ("my_app", "2.0", "20261127T101500")
+
+
 def test_app_names_containing_underscores_group_under_the_whole_name(
     tmp_path: Path,
 ) -> None:
@@ -56,6 +80,8 @@ def test_app_names_containing_underscores_group_under_the_whole_name(
         "bravo_2026.18.0.ipa",
         "bravo_2026.18.0_20260602T014429.zip",
         "bravo_2026.18.0_2026-06-02T01-44-29.ipa",
+        "bravo_2026.18.0_20260602T014429-XYZ.ipa",
+        "bravo_2026.18.0_20260602T014429-1a2b3c4d5e.ipa",
     ],
 )
 def test_files_that_arent_ours_never_parse(tmp_path: Path, name: str) -> None:

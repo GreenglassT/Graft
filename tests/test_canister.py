@@ -489,3 +489,34 @@ def test_a_bare_fetch_that_one_repository_lists_goes_ahead(tmp_path: Path) -> No
         canister.fetch_deb("com.example.sometweak", tmp_path,
                            on_pick=lambda pkg, repo: picked.append(repo.repo_id))
     assert picked == ["good"]
+
+
+def test_builds_of_one_architecture_are_in_the_same_order_whatever_canister_s_order() -> None:
+    """2.3.2 S3: two builds of one version and architecture kept canister's
+    response order, which isn't stable, so the `confirm_key` over them
+    changed between two checks of the same update ("changed since you
+    confirmed it"). Best architecture first, then by URL and hash."""
+    from graft_ipa import updates
+
+    rows = [
+        dict(_sometweak("1.7.24", "iphoneos-arm64"), sha256_hash="b" * 64,
+             package_filename="./debs/b/com.example.sometweak_1.7.24_iphoneos-arm64.deb"),
+        dict(_sometweak("1.7.24", "iphoneos-arm64"), sha256_hash="a" * 64,
+             package_filename="./debs/a/com.example.sometweak_1.7.24_iphoneos-arm64.deb"),
+        dict(_sometweak("1.7.24", "iphoneos-arm"), sha256_hash="c" * 64),
+    ]
+
+    def check(listed: list[dict]) -> tuple[list[str], str]:
+        def answer(path, *_a, **_k):
+            return {"data": listed} if "/jailbreak/package/" in path else {"data": SAMPLE_REPO}
+
+        with patch.object(canister, "_get", side_effect=answer):
+            offer, = updates.canister_offers("com.example.sometweak")
+        available = updates.resolve(None, None, [], [offer]).available
+        assert available is not None
+        folders = [d.url.split("/debs/")[1].split("/")[0] for d in available.downloads]
+        return folders, updates.confirm_key("com.example.sometweak_1.7.20.deb", available)
+
+    as_listed, reversed_ = check(rows), check(rows[::-1])
+    assert as_listed[0] == ["a", "b", "example"]
+    assert as_listed == reversed_

@@ -780,10 +780,10 @@ final class AppDetailLayoutTests: XCTestCase {
 
     // MARK: - The delivery-state cell
 
-    /// The meta strip's first cell, carrying its longest *value*.
+    /// The meta strip's first cell, carrying a delivery-state value.
     ///
-    /// "not delivered" is the longest of `DeliveryKind`'s four labels. What
-    /// this case measures is the pane with that value rendered — the
+    /// Every app starts at the never state's "not yet". What this case
+    /// measures is the pane with that value rendered — the
     /// `expectingDeliveryCell` assertion is the load-bearing half, since it is
     /// what proves the fixture reached the cell at all.
     ///
@@ -797,11 +797,11 @@ final class AppDetailLayoutTests: XCTestCase {
     /// `test_the_longest_meta_label_does_not_wrap_at_the_narrowest_cell`.
     func test_fits_with_a_delivery_state_in_the_meta_strip() async {
         let events = Self.appLine("example")
-            + Self.deliveryLine(summary: "Never delivered to a device.",
+            + Self.deliveryLine(summary: "Not sent to a device yet.",
                                 reasons: [], kind: "never")
         await assertFits(
-            store(events: events), "the longest delivery-state label",
-            expectingDeliveryCell: "not delivered",
+            store(events: events), "a delivery-state value",
+            expectingDeliveryCell: "not yet",
             width: Metrics.windowMinWidth, height: Metrics.windowMinHeight
         )
     }
@@ -824,7 +824,8 @@ final class AppDetailLayoutTests: XCTestCase {
     /// Measured, at 900pt of window with the sidebar at 360: "DELIVERY STATE"
     /// wants 91pt, a cell wraps below 110pt and does not at 110pt or above, and
     /// the cell is 117pt. So it does **not** wrap — with about 7pt, call it one
-    /// character, in hand. That margin is the reason this test exists rather
+    /// character, in hand. 2.3.2 renamed that cell "ON DEVICE", which left
+    /// "LAST BUILD" the longest label; it is the one measured now. That margin is the reason this test exists rather
     /// than a comment saying it is fine: a fifth cell, a longer label, or a
     /// tracking change would eat it, and nothing else would notice.
     ///
@@ -842,8 +843,8 @@ final class AppDetailLayoutTests: XCTestCase {
         // non-wrapping cell has — no literal to drift.
         let unwrapped = Self.fittingHeight(label: "Tweaks", width: width)
         XCTAssertEqual(
-            Self.fittingHeight(label: "Delivery state", width: width), unwrapped,
-            "DELIVERY STATE wrapped to a second line in a \(Int(width))pt cell, which is "
+            Self.fittingHeight(label: Self.longestMetaLabel, width: width), unwrapped,
+            "\(Self.longestMetaLabel.uppercased()) wrapped to a second line in a \(Int(width))pt cell, which is "
             + "what the strip gets with the sidebar dragged to its maximum. The strip is "
             + "inside the ScrollView, so the extra line is absorbed and no other test in "
             + "this file can see it — the row just quietly grows taller than its siblings"
@@ -852,11 +853,16 @@ final class AppDetailLayoutTests: XCTestCase {
         // apart at all. Without it, a `fittingHeight` that had stopped
         // responding to its argument would make the case unfalsifiable.
         XCTAssertGreaterThan(
-            Self.fittingHeight(label: "Delivery state", width: 100), unwrapped,
+            Self.fittingHeight(label: Self.longestMetaLabel, width: 60), unwrapped,
             "premise: at a width narrow enough to force the wrap, this measurement does "
             + "report it — otherwise the assertion above proves nothing"
         )
     }
+
+    /// The meta strip's longest label: "Last build", since 2.3.2 named the
+    /// first cell "On device".
+    private static let longestMetaLabel = ["On device", "Tweaks", "Profile", "Last build"]
+        .max { $0.count < $1.count } ?? "Last build"
 
     /// The width one of the meta strip's four cells gets in the tightest pane
     /// the app can actually be put into: minimum window width, sidebar dragged
@@ -885,7 +891,7 @@ final class AppDetailLayoutTests: XCTestCase {
                 } detail: {
                     VStack(spacing: 0) {
                         HStack(spacing: Metrics.controlGap) {
-                            MetaCell(label: "Delivery state", value: "not delivered")
+                            MetaCell(label: AppDetailView.deliveryStateLabel, value: "not yet")
                                 .background(GeometryReader { (geo: GeometryProxy) -> Color in
                                     record(geo.size.width)
                                     return Color.clear
@@ -918,7 +924,7 @@ final class AppDetailLayoutTests: XCTestCase {
     /// when its label has wrapped to a second line.
     private static func fittingHeight(label: String, width: CGFloat) -> CGFloat {
         let host = NSHostingView(
-            rootView: MetaCell(label: label, value: "not delivered").frame(width: width)
+            rootView: MetaCell(label: label, value: "not yet").frame(width: width)
         )
         host.layoutSubtreeIfNeeded()
         return host.fittingSize.height

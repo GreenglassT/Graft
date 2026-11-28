@@ -426,14 +426,15 @@ def test_a_logs_folder_that_is_a_link_is_not_listed(security: FakeSecurity, tmp_
 def test_only_grafts_own_stale_temporary_folders(security: FakeSecurity) -> None:
     tmp = remove_data.temp_root()
     ours = []
+    # `lcdoc-`: `--lc-push-cert`'s copy of the .p12, cut off (2.3.2 F9).
     for name in ("graft-example-ab12cd_3", "graft-zsign-0a1b2c3d", "lcsign-zz99zz99",
-                 "lcinstall-a1b2c3d4"):
+                 "lcinstall-a1b2c3d4", "lcdoc-k2j4xq_a"):
         (tmp / name).mkdir()
         ours.append(_old(tmp / name))
     _old(_write(tmp / "graft-enroll-cancel.0123456789abcdef", 0))
     ours.append(tmp / "graft-enroll-cancel.0123456789abcdef")
     for name in ("graft-swift-test.lock", "graft-contract-1B2C3D4E-AAAA-BBBB-CCCC-0123456789AB",
-                 "graftless-ab12cd34", "other-ab12cd34"):
+                 "graftless-ab12cd34", "other-ab12cd34", "lcdocs-ab12cd34"):
         (tmp / name).mkdir()
         _old(tmp / name)
     (tmp / "graft-example-fresh000").mkdir()  # a run still going

@@ -9,9 +9,9 @@ import SwiftUI
 /// whichever one happened to be pushed to last.
 ///
 /// **So a row here can honestly disagree with the sidebar, and that is not a
-/// bug.** An app built and pushed to phone A and never to phone B reads "Never
-/// delivered to a device." on B's pane while B's owner can see a green,
-/// delivered app in the sidebar two columns to the left. Both statements are
+/// bug.** An app built and pushed to phone A and never to phone B reads "Not
+/// sent to a device yet." on B's pane while B's owner can see a delivered app
+/// in the sidebar two columns to the left. Both statements are
 /// true of different questions. The temptation to reconcile them — to fall back
 /// on the unscoped state when the scoped one says `never`, or to hide the row —
 /// puts back exactly the thing this section was built to surface. See
@@ -19,7 +19,7 @@ import SwiftUI
 /// unscoped one keeps its meaning for the surfaces that want it.
 ///
 /// The one wording seam, recorded because it is the thing a reader notices
-/// first: the CLI's `never` sentence is "Never delivered to a device", not "to
+/// first: the CLI's `never` sentence is "Not sent to a device yet", not "to
 /// this device". That string serves both the scoped and unscoped call and is
 /// not ours to re-author per caller — every word about a delivery on this pane
 /// comes from the CLI, the same rule `AppDetailView` follows. What scopes it is
@@ -112,9 +112,9 @@ struct DeviceAppsSection: View {
             .foregroundStyle(Palette.textDim)
             .lineLimit(1)
             .help(
-                "An app delivered to another device and never to this one reads as "
-                + "never delivered here. The app list's own badge means \"delivered "
-                + "anywhere\", which is why the two can disagree."
+                "An app sent to another device and never to this one reads as "
+                + "not sent here yet. The app list's own mark means \"sent to any "
+                + "device\", which is why the two can disagree."
             )
     }
 
@@ -236,6 +236,9 @@ private struct DeviceAppDeliveryRow: View {
                 Circle()
                     .fill(Palette.warn)
                     .frame(width: 6, height: 6)
+                    // A shape with no words: what it means, for VoiceOver.
+                    .accessibilityElement()
+                    .accessibilityLabel(state.kind.markLabel)
                     .help(state.detail)
             }
         }

@@ -44,9 +44,9 @@ final class AppStoreSettingsTests: XCTestCase {
         let rows = AppStoreSettingsSection.rows(for: status())
 
         XCTAssertEqual(rows, [
-            .init(name: "ipatool", ok: true, detail: "2.8.0 · signed in", warning: nil),
-            .init(name: "UnfairPlay", ok: true, detail: "dev-d75 · enrolled", warning: nil),
-        ])
+            .init(name: "App Store sign-in", ok: true, detail: "2.8.0 · signed in", warning: nil),
+            .init(name: "Decryption", ok: true, detail: "dev-d75 · enrolled", warning: nil),
+        ], "each row says what it's for, not the tool's name (2.3.2)")
     }
 
     func test_signed_out_is_not_ok() {
@@ -439,7 +439,7 @@ final class AppStoreSettingsTests: XCTestCase {
     /// show nothing of the last answer, so a stale "signed in" can't show.
     func test_while_status_is_read_again_the_rows_say_checking_and_nothing_of_the_last_answer() {
         let rows = AppStoreSettingsSection.rows(for: status(email: "someone@example.invalid"), checking: true)
-        XCTAssertEqual(rows.map(\.name), ["ipatool", "UnfairPlay"])
+        XCTAssertEqual(rows.map(\.name), ["App Store sign-in", "Decryption"])
         for row in rows {
             XCTAssertEqual(row.detail, AppStoreSettingsSection.checkingDetail)
             XCTAssertTrue(row.checking)

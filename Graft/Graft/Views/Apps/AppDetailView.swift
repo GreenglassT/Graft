@@ -205,6 +205,7 @@ struct AppDetailView: View {
                     metaStrip
                     encryptedBinariesCard
                     lastBuildFailureCard
+                    nextStepCard
                     exportedCard
                     liveContainerSentCard
                     deliverySection
@@ -368,9 +369,9 @@ struct AppDetailView: View {
         // seconds later, mid-`set_file_contents`. That leaves LiveContainer
         // holding a truncated .ipa, skips `_build_one`'s `finally:
         // shutil.rmtree(tmp_root)` so a multi-hundred-MB temp dir leaks, and
-        // writes no delivery row — so the app then badges "Never delivered"
-        // over a corrupt file sitting on the phone. A navigation gesture is
-        // the least deliberate input in the app and that was the most
+        // writes no delivery row — so the app then says "Not sent to a
+        // device yet" over a corrupt file sitting on the phone. A navigation
+        // gesture is the least deliberate input in the app and that was the most
         // destructive thing it can do, with no confirmation and no undo.
         //
         // The Task it canceled is safe to outlive us. Every write it makes to
@@ -407,8 +408,8 @@ struct AppDetailView: View {
                 // One line, like the bundle id below it. The control cluster to
                 // the right holds priority, so this column is where a narrow
                 // header's shortfall lands — and the widest that cluster ever
-                // gets is mid-build, when the button reads "Building — lc-push"
-                // and a Stop button appears beside it. Unlimited, "Example+"
+                // gets is mid-build, when the button reads "Sending to
+                // LiveContainer…" and a Stop button appears beside it. Unlimited, "Example+"
                 // wrapped to "YouT / ube+" for the whole build and the header
                 // grew a line while it ran.
                 Text(app.shownName)
@@ -883,9 +884,9 @@ struct AppDetailView: View {
             Toggle("Skip install", isOn: $buildOptions.skipInstall)
                 .help("Build the IPA only — don't send it to the device")
             Toggle("Skip decryption check", isOn: $buildOptions.skipDecryptCheck)
-                .help("Skip the cryptid-0 verification. Only if the check is "
-                      + "wrong about a known-decrypted IPA — injecting into an "
-                      + "encrypted binary builds an app that fails on-device.")
+                .help("Skip checking that the IPA is decrypted. Only if the check is "
+                      + "wrong about an IPA you know is decrypted: adding tweaks to an "
+                      + "encrypted app builds one that won't open on the device.")
 
             Divider().background(Palette.line)
 
@@ -1381,7 +1382,7 @@ struct AppDetailView: View {
     private var metaStrip: some View {
         HStack(spacing: Metrics.controlGap) {
             MetaCell(
-                label: "Delivery state",
+                label: Self.deliveryStateLabel,
                 value: Self.deliveryStateValue(store.deliveryStates[app.name])
             )
             MetaCell(label: "Tweaks", value: "\(app.tweaks.count)")
@@ -1432,14 +1433,25 @@ struct AppDetailView: View {
         state?.kind.stateLabel ?? "—"
     }
 
+    /// The delivery-state cell's label: whether the device has this app's
+    /// latest build, in words a new user reads without knowing what a
+    /// "delivery" is (2.3.2).
+    static let deliveryStateLabel = "On device"
+
     /// The Last build cell's value. Static for `deliveryStateValue`'s reason:
     /// a test pins what the tile says without hosting the pane.
     static func lastBuildSummary(_ lastBuild: BuildRecord?, now: Date = .now) -> String {
         guard let lb = lastBuild else { return "—" }
+        // Stopped at the person's step (D1): what it needs, not "failed",
+        // beside the card that says it.
+        if !lb.success, BuildNextStep(kind: lb.nextStep, said: lb.error) != nil { return Self.needsDeveloperMode }
         let date = lb.date ?? .distantPast
         let rel = DateHelpers.relativeToNow(date, now: now)
         return lb.success ? rel : "failed \(rel)"
     }
+
+    /// The Last build cell for a build that stopped for Developer Mode.
+    static let needsDeveloperMode = "needs Developer Mode"
 
     /// The build succeeded and produced an app that will not launch.
     ///
@@ -1532,16 +1544,38 @@ struct AppDetailView: View {
         }
     }
 
-    private var failureCard: FailureCard {
-        if let recorded = store.buildFailures[app.name] { return .thisBuild(reason: recorded) }
-        guard let lb = lastBuild, !lb.success else { return .none }
+    /// Which failure card the pane shows. Static and pure, for
+    /// `deliveryStateValue`'s reason: a test pins it without hosting the pane.
+    ///
+    /// A build that stopped at the person's step (D1) is no failure, whether
+    /// this session saw it or the history row says so: `nextStepCard` says
+    /// what to do, and while the next run goes (`running`) nothing does. Not
+    /// read off `nextStep`, which is nil while running, so the row's red
+    /// card came back for the very rebuild the neutral card asked for. And
+    /// while the app builds or updates, the history row is the build before
+    /// it: a new build supersedes that failure (`ConfigStore.beginBuild`).
+    static func failureCard(
+        sessionFailure: String?, sessionStep: BuildNextStep?, lastBuild: BuildRecord?,
+        lastStop: Date?, running: Bool = false
+    ) -> FailureCard {
+        if let recorded = sessionFailure { return .thisBuild(reason: recorded) }
+        if sessionStep != nil || lastBuild?.stoppedAtNextStep == true { return .none }
+        guard !running, let lb = lastBuild, !lb.success else { return .none }
         let reason = lb.error ?? "no error message recorded"
         // Only compare when a stop was actually recorded — `lastStop` is a
         // dictionary read, where parsing the timestamp costs ~26 µs and is
         // discarded in every session where nothing was stopped.
-        guard let stopped = store.lastStop(of: app.name) else { return .thisBuild(reason: reason) }
+        guard let stopped = lastStop else { return .thisBuild(reason: reason) }
         guard let built = lb.date else { return .earlierBuild(reason: reason) }
         return built < stopped ? .earlierBuild(reason: reason) : .thisBuild(reason: reason)
+    }
+
+    private var failureCard: FailureCard {
+        Self.failureCard(
+            sessionFailure: store.buildFailures[app.name], sessionStep: store.buildNextSteps[app.name],
+            lastBuild: lastBuild, lastStop: store.lastStop(of: app.name),
+            running: store.buildingApp == app.name || store.isUpdating(app.name)
+        )
     }
 
     /// Deliberately *not* an `ErrorBanner`. Every red banner in the app reports
@@ -1572,6 +1606,61 @@ struct AppDetailView: View {
                     Pasteboard.copy(message)
                 }
                 .controlSize(.small)
+            }
+            .padding(Metrics.cardPadding)
+            .cardStyle()
+        }
+    }
+
+    /// The step the last build stopped at, for the person to take (D1), or
+    /// nil: this session's (`ConfigStore.buildNextSteps`), else the history
+    /// row's, when no failure of this session's stands over it. None while a
+    /// build or an update of the app runs: that run is the "again" the card
+    /// asks for, and the history row isn't read until it ends. Static and
+    /// pure, for `deliveryStateValue`'s reason: a test pins which card shows
+    /// without hosting the pane.
+    static func nextStep(
+        session: BuildNextStep?, sessionFailure: String?, lastBuild: BuildRecord?, running: Bool = false
+    ) -> BuildNextStep? {
+        guard !running else { return nil }
+        if let session { return session }
+        guard sessionFailure == nil, let lastBuild, !lastBuild.success else { return nil }
+        return BuildNextStep(kind: lastBuild.nextStep, said: lastBuild.error)
+    }
+
+    private var nextStep: BuildNextStep? {
+        Self.nextStep(session: store.buildNextSteps[app.name], sessionFailure: store.buildFailures[app.name],
+                      lastBuild: lastBuild,
+                      running: store.buildingApp == app.name || store.isUpdating(app.name))
+    }
+
+    /// What the last build left for the person to do (D1): Developer Mode is
+    /// off on the device, and the build has made its switch appear. A step,
+    /// not a failure: no red dot, no amber text, no "failed" and no Copy
+    /// error, which the failure card above has. The CLI's own words, then
+    /// what to press after. It goes when the next build or update of the app
+    /// starts (`nextStep`'s `running`, and `ConfigStore.beginUpdate`).
+    @ViewBuilder
+    private var nextStepCard: some View {
+        if let step = nextStep {
+            HStack(alignment: .top, spacing: 10) {
+                Symbols.advisory.image(size: 14)
+                    .foregroundStyle(Palette.accent)
+                    .padding(.top, 1)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(step.title)
+                        .font(AppFont.bodyMedium)
+                        .foregroundStyle(Palette.text)
+                    ForEach(step.lines, id: \.self) { line in
+                        Text(line)
+                            .font(AppFont.body)
+                            .foregroundStyle(Palette.textMuted)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Spacer(minLength: 0)
             }
             .padding(Metrics.cardPadding)
             .cardStyle()
@@ -2466,6 +2555,14 @@ struct AppDetailView: View {
             if store.wasCancelled(owner) || BuildProgress.stopReported(in: result.events) {
                 noteCancelled(result: result, owner: owner)
                 return nil
+            } else if let step = BuildProgress.nextStepReported(in: result.events) {
+                // A step for the person (D1), which the CLI exits 1 for: not
+                // the unexplained failure below, whose stderr would put a ✗
+                // in the log and a red Retry over it. Said again here for a
+                // `build-end` still queued behind the exit.
+                store.noteNextStep(appName: owner, step)
+                setBuildState(.idle, owner: owner)
+                return nil
             } else if result.exitCode != 0 {
                 report(unexplained: result, owner: owner)
                 return nil
@@ -2577,8 +2674,8 @@ struct AppDetailView: View {
             switch self {
             case .noArchive:
                 return [LogLine(kind: .warn, text:
-                    "The build finished, but graft recorded no Mac archive to "
-                    + "hand over — check the Builds pane.")]
+                    "The build finished, but Graft recorded no Mac archive to "
+                    + "hand over. Check the Builds pane.")]
             case let .ended(install, app):
                 return install.endingLines(app: app, retry: .buildsRow)
             case let .refused(filename, complaint):
@@ -2696,10 +2793,11 @@ struct AppDetailView: View {
     ) -> [LogLine] {
         // Names the stage it actually died at, which the confirmation could
         // not: that sheet was written when it was presented, and the build
-        // went on advancing while the user read it. A cancel that says "Stopped
-        // during lc-push" is the only version of this the user can act on,
-        // because it is the only one taken after the fact.
-        var lines = [LogLine(kind: .warn, text: stage.map { "Stopped during \($0)." } ?? "Stopped.")]
+        // went on advancing while the user read it. A cancel that says
+        // "Stopped while sending to LiveContainer" is the only version of
+        // this the user can act on, because it is the only one taken after
+        // the fact.
+        var lines = [LogLine(kind: .warn, text: StageName.stoppedLine(stage))]
         // From the same folded value the confirmation used, so the two cannot
         // disagree. Reading `buildStage` here was the bug: it is nil in exactly
         // the window the warning had just described, so the sentence the user
@@ -2884,6 +2982,10 @@ struct AppDetailView: View {
             buildState = .running(stage: name)
         case .finished(let ok, let error, _):
             buildState = ok ? .ok : .failed(message: error ?? "failed")
+        case .nextStep:
+            // A step for the person, not a failure (D1): the button offers
+            // Build & Install again, for after it, and no red Retry.
+            buildState = .idle
         case .stopped:
             // `noteCancelled` writes the transcript line, naming the stage.
             buildState = .cancelled

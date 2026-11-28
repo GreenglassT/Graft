@@ -41,7 +41,6 @@ import os
 import shlex
 import shutil
 import signal
-import stat
 import tempfile
 import threading
 import time
@@ -53,7 +52,16 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from . import appstore_account, host, install_hints, ipatool, itunes, keychain, unfairplay
+from . import (
+    appstore_account,
+    data_dirs,
+    host,
+    install_hints,
+    ipatool,
+    itunes,
+    keychain,
+    unfairplay,
+)
 from .config import AppConfig, AppStoreToolsConfig, Config, swap_preferred_version
 from .errors import AppStoreError, IPAInspectionError, ITunesError
 from .ipa_cache import CachedIPA, find_in_cache, staged_name
@@ -1361,6 +1369,22 @@ _VERSIONS_CACHE_FORMAT = 1
 _VERSIONS_CACHE_MAX = 4 << 20
 
 
+def _cache_rows(rows: Any) -> dict[str, dict[str, str | None]]:
+    """The rows of one app in `VERSIONS_CACHE` that are the shape Graft
+    writes, `{version id: {"version": …, "release_date": … or None}}`, and
+    nothing else."""
+    if not isinstance(rows, dict):
+        return {}
+    kept: dict[str, dict[str, str | None]] = {}
+    for external_id, row in rows.items():
+        if not isinstance(row, dict):
+            continue
+        shown, released = row.get("version"), row.get("release_date")
+        if isinstance(shown, str) and shown and (released is None or isinstance(released, str)):
+            kept[external_id] = {"version": shown, "release_date": released}
+    return kept
+
+
 class _VersionCache:
     """`VERSIONS_CACHE`, read once and written after each version read, so a
     listing stopped halfway keeps what it had read. Anything that won't
@@ -1378,7 +1402,7 @@ class _VersionCache:
     link there is replaced, never written through."""
 
     def __init__(
-        self, path: Path, apps: dict[str, dict[str, dict[str, Any]]], stalled: dict[str, str] | None = None
+        self, path: Path, apps: dict[str, dict[str, dict[str, str | None]]], stalled: dict[str, str] | None = None
     ) -> None:
         self.path = path
         self.apps = apps
@@ -1386,60 +1410,27 @@ class _VersionCache:
 
     @classmethod
     def load(cls, cache_dir: Path) -> _VersionCache:
+        """Read the hardened way (`data_dirs.read_small_json`): a file that
+        won't read, JSON nested too deep included, is no cache. Of one that
+        does, only what Graft writes is kept (`_cache_rows`), so the next
+        write never carries anything else back out: nesting deep enough to
+        load, but not to write, raised RecursionError from that write."""
         path = cache_dir / VERSIONS_CACHE
-        raw = cls._read(path)
-        try:
-            data = json.loads(raw) if raw is not None else None
-        except (ValueError, RecursionError):
-            data = None
+        data = data_dirs.read_small_json(path, limit=_VERSIONS_CACHE_MAX)
         if not isinstance(data, dict) or data.get("format") != _VERSIONS_CACHE_FORMAT:
             data = {}
         apps, stalled = data.get("apps"), data.get("stalled")
         return cls(
             path,
-            apps if isinstance(apps, dict) else {},
+            {bundle: kept for bundle, rows in apps.items() if (kept := _cache_rows(rows))}
+            if isinstance(apps, dict) else {},
             {bundle: ident for bundle, ident in stalled.items() if isinstance(ident, str)}
             if isinstance(stalled, dict) else {},
         )
 
-    @staticmethod
-    def _read(path: Path) -> bytes | None:
-        """`path`'s bytes when it is a regular file, not a link, of at most
-        `_VERSIONS_CACHE_MAX` bytes; else None."""
-        try:
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        except OSError:
-            return None
-        try:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_size > _VERSIONS_CACHE_MAX:
-                return None
-            chunks: list[bytes] = []
-            size = 0
-            while size <= _VERSIONS_CACHE_MAX:
-                chunk = os.read(fd, _VERSIONS_CACHE_MAX + 1 - size)
-                if not chunk:
-                    break
-                chunks.append(chunk)
-                size += len(chunk)
-        except OSError:
-            return None
-        finally:
-            os.close(fd)
-        return b"".join(chunks) if size <= _VERSIONS_CACHE_MAX else None
-
     def known(self, bundle_id: str) -> dict[str, ipatool.VersionMetadata]:
-        rows = self.apps.get(bundle_id)
-        if not isinstance(rows, dict):
-            return {}
-        found: dict[str, ipatool.VersionMetadata] = {}
-        for external_id, row in rows.items():
-            if not isinstance(row, dict):
-                continue
-            shown, released = row.get("version"), row.get("release_date")
-            if isinstance(shown, str) and shown and (released is None or isinstance(released, str)):
-                found[external_id] = ipatool.VersionMetadata(version=shown, release_date=released)
-        return found
+        return {external_id: ipatool.VersionMetadata(version=row["version"], release_date=row["release_date"])
+                for external_id, row in _cache_rows(self.apps.get(bundle_id)).items()}
 
     def remember(self, bundle_id: str, external_id: str, meta: ipatool.VersionMetadata) -> None:
         """What `external_id` was read to be. The read answered, so it

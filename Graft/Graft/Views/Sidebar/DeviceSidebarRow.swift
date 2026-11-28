@@ -94,9 +94,15 @@ struct DeviceSidebarRow: View {
         Circle()
             .fill(Palette.success)
             .frame(width: 6, height: 6)
-            .help(device.connectionType == .usb
-                  ? "Connected over USB"
-                  : "Connected over the network")
+            // A shape with no words: what it means, for VoiceOver too.
+            .accessibilityElement()
+            .accessibilityLabel(Self.connectedLabel(for: device))
+            .help(Self.connectedLabel(for: device))
+    }
+
+    /// What the green dot means: the device is connected, and how.
+    static func connectedLabel(for device: DeviceRecord) -> String {
+        device.connectionType == .usb ? "Connected over USB" : "Connected over the network"
     }
 }
 

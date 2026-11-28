@@ -175,9 +175,9 @@ private struct UpdateConfirmPane: View {
 }
 
 /// One app of the confirmation: a line per device (spec §11.3), "Example+ →
-/// iPhone 15 Pro via LiveContainer" then "→ iPad mini via LiveContainer",
-/// each with its import note, its waiting sentence and Stop updating, or
-/// its block; then what changes.
+/// iPhone 15 Pro via LiveContainer" then "Example+ → iPad mini via
+/// LiveContainer", each with its import note, its waiting sentence and Stop
+/// updating, or its block; then what changes.
 private struct UpdateConfirmRow: View {
     @ObservedObject var store: AppUpdatesStore
     let row: AppUpdateText.ConfirmRow
@@ -195,7 +195,10 @@ private struct UpdateConfirmRow: View {
                         Text(importNote).font(AppFont.monoSmall).foregroundStyle(Palette.textMuted)
                     }
                 case let .waiting(sentence, stopTitle):
-                    Text(sentence).font(AppFont.monoSmall).foregroundStyle(Palette.warn)
+                    // Dim, not warn-orange: nothing's wrong, it waits for the
+                    // device (`Status.isTrouble`).
+                    Text(sentence).font(AppFont.monoSmall)
+                        .foregroundStyle(target.status.isTrouble ? Palette.warn : Palette.textMuted)
                         .fixedSize(horizontal: false, vertical: true)
                     Button(stopTitle) {
                         Task { await store.dropTarget(app: row.app, udid: target.udid) }

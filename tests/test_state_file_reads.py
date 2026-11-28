@@ -144,3 +144,47 @@ def test_each_memory_still_round_trips(tmp_path: Path) -> None:
     assert update_refusals.refused_version(tmp_path, APP) == "2.0"
     assert update_drops.dropped(tmp_path, "example") == {PHONE: 3}
     assert playcover_handoff.remembered(tmp_path, "com.example.app") == {"keymapping": True}
+
+
+# --- two writers at once (2.3.2 F9) -----------------------------------------------
+
+OTHER = AppConfig(name="bravo", bundle_id="com.example.bravo", preferred_version="latest",
+                  tweaks=[], cyan=CyanOptions())
+
+
+@pytest.mark.parametrize("which", ["refusals", "playcover"])
+def test_a_second_writer_waits_for_the_first_and_neither_change_is_lost(tmp_path: Path, which: str) -> None:
+    """A read, a change and a write each: unlocked, two at once each wrote what
+    it read, and the second dropped the first's change."""
+    import fcntl
+    import time
+
+    if which == "refusals":
+        name = update_refusals.FILENAME
+        first = lambda: update_refusals.remember(tmp_path, APP, "2.0")  # noqa: E731
+        second = lambda: update_refusals.remember(tmp_path, OTHER, "3.0")  # noqa: E731
+        both = lambda: (update_refusals.refused_version(tmp_path, APP),  # noqa: E731
+                        update_refusals.refused_version(tmp_path, OTHER))
+        expected = ("2.0", "3.0")
+    else:
+        name = playcover_handoff.MEMORY_FILE
+        first = lambda: playcover_handoff.remember(tmp_path, "com.example.app", {"keymapping": True})  # noqa: E731
+        second = lambda: playcover_handoff.remember(tmp_path, "com.example.bravo", {"playChain": False})  # noqa: E731
+        both = lambda: (playcover_handoff.remembered(tmp_path, "com.example.app"),  # noqa: E731
+                        playcover_handoff.remembered(tmp_path, "com.example.bravo"))
+        expected = ({"keymapping": True}, {"playChain": False})
+    first()
+    before = (tmp_path / name).read_bytes()
+    lock = os.open(tmp_path / f"{name}.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    try:
+        writer = threading.Thread(target=second)
+        writer.start()
+        time.sleep(0.3)
+        assert (tmp_path / name).read_bytes() == before, "it wrote while another writer held the lock"
+    finally:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        os.close(lock)
+    writer.join(5)
+
+    assert both() == expected

@@ -52,7 +52,7 @@ def test_a_target_that_isnt_connected_is_waiting_not_blocked(world) -> None:
 
     for probe in _probes(world):
         ready = _ready(world, "example", probe, OTHER_PHONE)
-        assert ready.waiting == "Example iPad isn't connected: it'll update when it is"
+        assert ready.waiting == "Example iPad isn't connected. Connect it to install this update."
         assert ready.blocked_reason is None
         assert (ready.target.udid, ready.target.device_name) == (OTHER_PHONE, "Example iPad")
 
@@ -85,11 +85,11 @@ def test_no_device_at_all_is_waiting_naming_the_one_to_connect(world) -> None:
     world.phones.clear()
 
     assert _ready(world, "example", FullProbe(world.cfg.state_dir)).waiting == (
-        f"{PHONE} isn't connected: it'll update when it is"), "its UDID until Graft knows its name"
+        f"{PHONE} isn't connected. Connect it to install this update."), "its UDID until Graft knows its name"
 
     devices_seen.remember(world.cfg.state_dir, PHONE, name="Example iPhone")
     assert _ready(world, "example", QuickProbe(world.cfg.state_dir)).waiting == (
-        "Example iPhone isn't connected: it'll update when it is")
+        "Example iPhone isn't connected. Connect it to install this update.")
 
 
 def test_the_sentence_names_the_device_as_the_not_connected_error_does(
@@ -112,7 +112,7 @@ def test_the_sentence_names_the_device_as_the_not_connected_error_does(
     ready = _ready(world, "example", FullProbe(world.cfg.state_dir), OTHER_PHONE)
 
     assert asked == [OTHER_PHONE], "asked about that device by name"
-    assert ready.waiting == "Spare iPad isn't connected: it'll update when it is"
+    assert ready.waiting == "Spare iPad isn't connected. Connect it to install this update."
     assert ready.target.udid == OTHER_PHONE
 
 

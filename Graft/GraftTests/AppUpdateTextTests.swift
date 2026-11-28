@@ -89,14 +89,16 @@ final class AppUpdateTextTests: XCTestCase {
 
     // MARK: One indicator per row
 
-    func test_the_badge_replaces_the_stale_dot_and_the_dot_stays_for_never() {
+    func test_the_badge_replaces_the_stale_dot_and_never_has_no_mark() {
         let stale = F.plan(F.app("example"))
         let never = F.plan(F.app("example", to: "2.0", install: false,
                                  installSkipped: CLIContract.Update.notInstalledYet))
         let nothing = F.plan(F.app("example", install: false, nothingToDo: true))
 
         XCTAssertEqual(AppUpdateText.indicator(plan: stale, delivery: delivery(.stale)), .update)
-        XCTAssertEqual(AppUpdateText.indicator(plan: never, delivery: delivery(.never)), .deliveryDot)
+        XCTAssertNil(AppUpdateText.indicator(plan: never, delivery: delivery(.never)),
+                     "not sent to a device yet is no warning (2.3.2)")
+        XCTAssertNil(AppUpdateText.indicator(plan: nil, delivery: delivery(.never)))
         XCTAssertNil(AppUpdateText.indicator(plan: nothing, delivery: delivery(.current)))
         XCTAssertEqual(AppUpdateText.indicator(plan: nil, delivery: delivery(.stale)), .deliveryDot,
                        "no plan read: today's dot")
@@ -253,7 +255,7 @@ final class AppUpdateTextTests: XCTestCase {
             headline: "Update available: App Store 2.0", notes: [], action: .button("Update & Install"),
             installsOn: "Installs on Example iPhone and Spare iPhone",
             waiting: [.init(udid: F.pad, deviceName: "Example iPad",
-                            sentence: "Example iPad isn't connected: it'll update when it is",
+                            sentence: "Example iPad isn't connected. Connect it to install this update.",
                             stopTitle: "Stop updating Example+ on Example iPad")]
         ))
     }
@@ -529,6 +531,32 @@ final class AppUpdateTextTests: XCTestCase {
         ])
     }
 
+    /// A source that lists no checksum (2.3.2 S2): confirmed or trusted, the
+    /// yes binds only the URL, so the tweak's line says so, once.
+    func test_a_tweak_whose_source_lists_no_checksum_says_so_even_once_confirmed() {
+        let trusted = F.tweak("a.deb", name: "A Tweak", verified: false,
+                              reason: "repo.example.com lists no checksum for 1.1", confirmed: true,
+                              checksum: false)
+        let asking = F.tweak("b.deb", name: "B Tweak", verified: false,
+                             reason: "repo.example.com lists no checksum for 1.1", checksum: false)
+        let inferred = F.tweak("c.deb", name: "C Tweak", verified: false,
+                               reason: "source not confirmed yet: https://repo.example.com", checksum: false)
+        let checked = F.tweak("d.deb", name: "D Tweak")
+        let rows = AppUpdateText.confirmRows(F.record([
+            F.app("example", tweaks: [trusted, asking, inferred, checked]),
+        ]), names: [:])
+
+        XCTAssertEqual(rows.first?.changes, [
+            "A Tweak 1.0 → 1.1 from repo.example.com (no checksum)",
+            "D Tweak 1.0 → 1.1 from repo.example.com",
+        ])
+        XCTAssertEqual(rows.first?.trust.map(\.line), [
+            "B Tweak 1.0 → 1.1 from repo.example.com",
+            "C Tweak 1.0 → 1.1 from repo.example.com (no checksum)",
+        ], "said once: B's reason names it already")
+        XCTAssertEqual(rows.first?.trust.first?.reason, "Not verified (repo.example.com lists no checksum for 1.1)")
+    }
+
     func test_a_source_with_no_address_is_named_as_the_cli_names_it() {
         let rows = AppUpdateText.confirmRows(F.record([
             F.app("example", tweaks: [F.tweak("a.deb", name: "A Tweak", source: "canister repository examplerepo")]),
@@ -547,7 +575,8 @@ final class AppUpdateTextTests: XCTestCase {
     }
 
     /// A row per app and device (spec §11.3): "Example+ → Example iPhone via
-    /// LiveContainer", then "→ Example iPad via LiveContainer", each with
+    /// LiveContainer", then "Example+ → Example iPad via LiveContainer":
+    /// every line names its app, so none reads as a bare device. Each has
     /// its import note, its waiting sentence and Stop updating, or its
     /// block. A device that's current and has nothing coming isn't listed.
     func test_each_card_has_a_line_per_device_with_its_own_state() {
@@ -564,11 +593,13 @@ final class AppUpdateTextTests: XCTestCase {
         XCTAssertEqual(row?.targets, [
             .init(udid: F.phone, line: "Example+ → Example iPhone via LiveContainer",
                   status: .installs(importNote: "You'll import it in LiveContainer on Example iPhone")),
-            .init(udid: F.pad, line: "→ Example iPad via LiveContainer",
+            .init(udid: F.pad, line: "Example+ → Example iPad via LiveContainer",
                   status: .waiting(F.notConnected("Example iPad"), stopTitle: "Stop updating Example+ on Example iPad")),
-            .init(udid: F.spare, line: "→ Spare iPhone", status: .installs(importNote: nil)),
-            .init(udid: old, line: "→ Old iPad via LiveContainer", status: .blocked("Developer Mode is off on Old iPad")),
+            .init(udid: F.spare, line: "Example+ → Spare iPhone", status: .installs(importNote: nil)),
+            .init(udid: old, line: "Example+ → Old iPad via LiveContainer", status: .blocked("Developer Mode is off on Old iPad")),
         ])
+        XCTAssertEqual(row?.targets.map(\.status.isTrouble), [false, false, false, true],
+                       "a device that isn't connected only waits: dim, not warn-orange (2.3.2)")
         XCTAssertEqual(row?.changes, ["App Store 1.0 → 2.0"])
 
         let installOnly = F.record([F.app("example", displayName: "Example+", targets: [
@@ -597,7 +628,7 @@ final class AppUpdateTextTests: XCTestCase {
         XCTAssertEqual(AppUpdateText.phaseText(.installing), "Installing")
         XCTAssertEqual(AppUpdateText.phaseText(.notStarted), "Not started")
         XCTAssertEqual(AppUpdateText.phaseText(.blocked("Example iPad isn't connected")),
-                       "Blocked: Example iPad isn't connected", "not Failed")
+                       "Can't install yet: Example iPad isn't connected", "not Failed")
         XCTAssertEqual(AppUpdateText.stoppingText(UpdateStoppingRecord(app: "example", step: "install")),
                        "Finishing the install, then stopping…")
         XCTAssertEqual(AppUpdateText.stoppingText(UpdateStoppingRecord(app: "example", step: "lc-push")),
@@ -636,7 +667,7 @@ final class AppUpdateTextTests: XCTestCase {
                                          error: "Example iPad isn't connected")
         XCTAssertEqual(AppUpdateText.resultLine(blocked, deviceName: nil, liveContainer: false,
                                                 blocked: "Example iPad isn't connected"),
-                       "Blocked: Example iPad isn't connected")
+                       "Can't install yet: Example iPad isn't connected")
         XCTAssertEqual(AppUpdateText.resultLine(notStarted, deviceName: nil, liveContainer: false),
                        "Left to do: the App Store download and the build and install.")
         XCTAssertEqual(AppUpdateText.phase(for: notStarted), .notStarted)

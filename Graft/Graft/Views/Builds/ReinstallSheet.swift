@@ -80,7 +80,7 @@ struct ReinstallSheet: View {
         case .running(let stage):
             HStack(spacing: 6) {
                 ProgressView().controlSize(.small)
-                Text(stage).font(AppFont.label).labelCaps()
+                Text(StageName.plain(stage)).font(AppFont.label).labelCaps()
             }
             .foregroundStyle(Palette.textMuted)
         case .ok:

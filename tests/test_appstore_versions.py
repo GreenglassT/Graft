@@ -1387,6 +1387,30 @@ def test_a_cache_nested_too_deep_to_parse_is_no_cache(cache_dir: Path) -> None:
     assert appstore._VersionCache.load(cache_dir).known("com.example.app") == {}
 
 
+def test_a_cache_nested_deep_enough_to_load_still_writes(cache_dir: Path) -> None:
+    """2.3.2 F3: nesting that `json.loads` takes, but the write after the
+    next version read can't (`json.dump` recurses further), raised
+    RecursionError out of `--appstore-versions`. Only Graft's own shape is
+    kept, so the write never sees it, and the good row stays."""
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    deep = "[" * 3000 + "]" * 3000
+    _cache(cache_dir).write_text(
+        '{"format": 1, "apps": {"com.example.app": {'
+        '"800400": {"version": "6.6.6", "release_date": null, "x": ' + deep + '},'
+        '"800300": ' + deep + '}, "com.example.other": ' + deep + '}}'
+    )
+    assert json.loads(_cache(cache_dir).read_text()), "it loads"
+    cache = appstore._VersionCache.load(cache_dir)
+
+    cache.remember("com.example.app", "800200", ipatool.VersionMetadata(version="1.3.0", release_date=None))
+
+    on_disk = json.loads(_cache(cache_dir).read_text())
+    assert on_disk["apps"] == {"com.example.app": {
+        "800400": {"version": "6.6.6", "release_date": None},
+        "800200": {"version": "1.3.0", "release_date": None},
+    }}
+
+
 def test_the_cache_is_replaced_whole_and_never_written_in_place(
     cache_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

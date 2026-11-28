@@ -1165,10 +1165,13 @@ struct ContentView: View {
             // already have. The error itself arrives separately, as the
             // sidebar's alert.
             placeholder(text: didLoadApps && store.apps.isEmpty
-                        ? "No apps yet. Use + in the sidebar to add one."
+                        ? Self.noAppsYet
                         : "Pick an app, a device, or a section.")
         }
     }
+
+    /// The detail pane with no apps at all: where to add the first.
+    static let noAppsYet = "No apps yet. Press + at the top of the sidebar to add one."
 
     private func placeholder(text: String) -> some View {
         Text(text)

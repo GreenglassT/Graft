@@ -79,15 +79,24 @@ def build_command(
     """Build the cyan argv from app config."""
     tweak_paths: list[str] = []
     missing: list[str] = []
+    odd: list[str] = []
     for t in app.tweaks:
         p = cfg.tweak_path(t)
         if not p.exists():
             missing.append(str(p))
+        elif not p.is_file():
+            # A FIFO, a socket or a folder: cyan would wait on a FIFO forever.
+            odd.append(str(p))
         tweak_paths.append(str(p))
     if missing:
         raise CyanError(
             "missing tweak files: " + ", ".join(missing),
             hint=f"download them and place under {cfg.tweaks_dir}",
+        )
+    if odd:
+        raise CyanError(
+            "attached tweaks that aren't files: " + ", ".join(odd),
+            hint=f"put the .deb or .dylib itself under {cfg.tweaks_dir} in their place",
         )
 
     # The resolved binary (`tools.resolve`); a bare "cyan" only when there is

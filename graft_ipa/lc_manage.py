@@ -1115,7 +1115,10 @@ def clean(
     files pushes from this Mac left and nothing is writing any more
     (`lc_runner.is_abandoned_partial`), recorded or not: the push that left
     one was cut off before it could be recorded. Said in a note, not in
-    `lc-cleaned`, whose `removed` are files the user knew were there.
+    `lc-cleaned`, whose `removed` are files the user knew were there. With
+    `cert_only`, only the certificate's, in the containers it looks in: a
+    `--lc-push-cert` cut off left one, a whole .p12, that its record never
+    covered.
     """
     certs = certs or {}
     installed = set(device_ops.installed_apps(udid))
@@ -1123,7 +1126,7 @@ def clean(
     if not cert_only:
         wanted |= {b for b, names in pushed.items() if names}
     visited = (wanted | set(look_for_cert)) & installed
-    swept_in = set() if cert_only else visited | set(lc_discovery.livecontainers(installed))
+    swept_in = visited if cert_only else visited | set(lc_discovery.livecontainers(installed))
     swept = False
     payloads = []
     for bundle_id in sorted(visited | swept_in):
@@ -1142,7 +1145,8 @@ def clean(
                 continue
         if bundle_id in swept_in:
             try:
-                left = _remove_partials(udid, bundle_id, docs, device_ops, events)
+                left = _remove_partials(udid, bundle_id, docs, device_ops, events,
+                                        only=f".{CERT_NAME}." if cert_only else None)
             except LiveContainerError as e:
                 if bundle_id in visited:
                     raise
@@ -1180,10 +1184,11 @@ def clean(
 
 def _remove_partials(
     udid: str, bundle_id: str, docs: list[str], device_ops: DeviceOps, events: LcEvents,
+    *, only: str | None = None,
 ) -> list[str]:
-    """Remove the abandoned push partials among `docs`, saying so; `docs`
-    without them."""
-    partials = [n for n in docs if is_abandoned_partial(n)]
+    """Remove the abandoned push partials among `docs` (`only` those whose
+    name begins so, when given), saying so; `docs` without them."""
+    partials = [n for n in docs if is_abandoned_partial(n) and (only is None or n.startswith(only))]
     for name in partials:
         device_ops.remove_document(udid, bundle_id, name)
     if partials:

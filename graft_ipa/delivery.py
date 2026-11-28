@@ -222,6 +222,12 @@ class DeliveredSnapshot:
     held_version_id: str | None = None
 
 
+#: The `never` summary: nothing was sent to a device yet. A plain next step,
+#: not a warning (the app shows it without a mark); both places that say it
+#: (`diff_delivery` and `cli._delivery_state_for`) use this one string.
+NEVER_SUMMARY = "Not sent to a device yet."
+
+
 @dataclass(frozen=True)
 class DeliveryState:
     kind: str  # never | stale | current | unknown
@@ -260,7 +266,7 @@ def diff_delivery(current: InputsDigest, delivered: DeliveredSnapshot | None) ->
     user learns to ignore.
     """
     if delivered is None:
-        return DeliveryState(kind="never", summary="Never delivered to a device.")
+        return DeliveryState(kind="never", summary=NEVER_SUMMARY)
 
     # A row written before this feature existed has no digest to compare, so
     # report `unknown` (which callers render as "no badge") rather than

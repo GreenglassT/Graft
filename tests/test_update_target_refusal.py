@@ -343,7 +343,7 @@ def test_the_build_end_of_a_device_unplugged_mid_push_says_it_waits(world, tmp_p
 
     code, evs = _run(world, tmp_path, device)
 
-    waiting = "Example iPhone isn't connected: it'll update when it is"
+    waiting = "Example iPhone isn't connected. Connect it to install this update."
     assert _targets(evs)[PHONE]["waiting"] is True, "premise: the update says it waits"
     (first, *_rest) = _of(evs, "build-end")
     assert (first["ok"], first["stopped"], first.get("waiting"), first["error"]) == (

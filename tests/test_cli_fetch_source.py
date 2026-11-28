@@ -190,3 +190,48 @@ def test_a_bare_fetch_several_repositories_list_exits_2_naming_them(temp_config_
     assert end["ok"] is False
     assert "https://good.example" in end["error"] and "https://evil.example" in end["error"]
     assert "--fetch-repository" in result.output
+
+
+class _Stop(Exception):
+    pass
+
+
+def test_a_stop_during_the_move_into_the_library_waits_for_it_and_its_record(
+        temp_config_env: Path, monkeypatch, tmp_path: Path):
+    """2.3.2 S1: `--fetch` ran its move with Stop's default, so a Stop mid-copy
+    (a volume without hard links) left an empty placeholder or a partial, and
+    one after the move left the tweak with no recorded source. Held, as an
+    update holds its own, and delivered once both are done."""
+    import os
+    import signal
+
+    _serving(monkeypatch, tmp_path, "com.example.atweak", "1.2", row=("good", "https://good.example.com/"))
+    fired: list[str] = []
+    real_place, real_record = tweak_sources.place, cli_mod.update_tweaks.record_source
+
+    def stop(_signum, _frame):
+        fired.append("stop")
+        raise _Stop
+
+    def place(*a, **k):
+        os.kill(os.getpid(), signal.SIGTERM)  # the app's Stop, mid-move
+        return real_place(*a, **k)
+
+    def record(*a, **k):
+        assert fired == [], "the Stop cut the move short"
+        real_record(*a, **k)
+        fired.append("recorded")
+
+    monkeypatch.setattr(tweak_sources, "place", place)
+    monkeypatch.setattr(cli_mod.update_tweaks, "record_source", record)
+    previous = signal.signal(signal.SIGTERM, stop)
+    try:
+        with pytest.raises(_Stop):
+            cli_mod._fetch_into_library(load_config(temp_config_env), "com.example.atweak", None)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+    assert fired == ["recorded", "stop"]
+    cfg = load_config(temp_config_env)
+    assert _recorded(cfg, "com.example.atweak_1.2.deb") == Source(
+        tweak_sources.CANISTER, "good", "https://good.example.com")

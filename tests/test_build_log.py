@@ -452,3 +452,28 @@ def test_an_archive_built_with_no_tweaks_has_an_empty_list_not_none(tmp_path):
     log.record(app="example", bundle_id="b", version="1", tweaks=[], ipa_path=archive,
                signing_team=None, udid=None, success=True)
     assert log.tweaks_of(archive) == []
+
+
+def test_a_second_opener_that_read_the_columns_first_still_opens_the_log(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """2.3.2 release review: the migration reads a table's columns, then adds
+    the ones SCHEMA declares and it lacks. Two processes opening a database
+    from before a column both read it missing, and the second's ALTER failed
+    with "duplicate column name": 199 of 240 opens, with six at once on a
+    2.3.1 database. The app's stores open the log together on the first
+    launch after an update, so `--builds` and a build both failed.
+
+    The first opener has added the column; the second read the columns
+    before it did."""
+    from graft_ipa import build_log
+
+    db = tmp_path / "log.sqlite"
+    BuildLog(db)
+    real = build_log._live_columns
+    monkeypatch.setattr(build_log, "_live_columns",
+                        lambda conn, table: real(conn, table) - {"next_step", "origin"})
+
+    log = BuildLog(db)
+
+    assert log.recent(limit=1) == []

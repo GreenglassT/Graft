@@ -1140,3 +1140,22 @@ def test_a_cert_only_clean_leaves_partials_alone(tmp_path, monkeypatch) -> None:
                     pushed={}, certs={PRIMARY: {"AppleDevelopment.p12"}})
 
     assert device.removed == [(PRIMARY, "AppleDevelopment.p12")]
+
+
+def test_a_cert_only_clean_removes_what_a_cut_off_certificate_push_left(tmp_path, monkeypatch) -> None:
+    """2.3.2 F9: `--lc-push-cert` cut off left its hidden partial, a whole
+    .p12, which no record covered, and `--cert-only` swept nothing. The
+    certificate's own partial goes, in the containers it looks in; an IPA's
+    stays (it says nothing about IPAs)."""
+    import os
+
+    from .test_lc_install import FakeDevice, Recorder
+
+    cut = f".AppleDevelopment.p12.{HERE}-{GONE_PID}.graft-partial"
+    live = f".AppleDevelopment.p12.{HERE}-{os.getpid()}.graft-partial"
+    device = FakeDevice({PRIMARY: {}}, docs={PRIMARY: [cut, live, *ABANDONED]})
+
+    lc_manage.clean(udid="u1", device_ops=device, events=Recorder().events, cert_only=True,
+                    pushed={}, look_for_cert=[PRIMARY])
+
+    assert device.removed == [(PRIMARY, cut)]

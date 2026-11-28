@@ -62,8 +62,10 @@ struct BuildLogView: View {
 
     private var statusBadge: some View {
         HStack(spacing: 6) {
-            Circle().fill(build.success ? Palette.success : Palette.danger).frame(width: 7, height: 7)
-            Text(build.success ? "Built" : "Failed").font(AppFont.label).labelCaps()
+            Circle().fill(build.success ? Palette.success : build.stoppedAtNextStep ? Palette.accent : Palette.danger)
+                .frame(width: 7, height: 7)
+            Text(build.success ? "Built" : build.stoppedAtNextStep ? BuildNextStep.historyStatus : "Failed")
+                .font(AppFont.label).labelCaps()
         }
         .foregroundStyle(Palette.textMuted)
     }
@@ -191,7 +193,7 @@ struct BuildLogView: View {
         // the update's words, dim, as its skipped install step is, never ✗.
         // `progress` still reads it as a build that didn't finish, which is
         // what every panel that tracks a build's state needs to know.
-        if case let .buildEnd(_, _, error, elapsed, _, true) = event {
+        if case let .buildEnd(_, _, error, elapsed, _, true, _) = event {
             let elapsedTxt = elapsed.map { String(format: "%.1fs", $0) } ?? "?"
             return [LogLine(kind: .dim, text: "  \(error ?? "waiting for the device") (\(elapsedTxt))")]
         }
@@ -205,10 +207,11 @@ struct BuildLogView: View {
                 text: "→ \(startVerb): \(appName) (\(startDetail ?? delivery.buildLogLabel))"
             )]
         case .stage(let name, let status):
+            // In plain words, not the CLI's stage name (`StageName`).
             switch status {
-            case "start": return [LogLine(kind: .arrow, text: "→ \(name)")]
+            case "start": return [LogLine(kind: .arrow, text: "→ \(StageName.plain(name))")]
             case "end":
-                return [LogLine(kind: .ok, text: "  ✓ \(name)")]
+                return [LogLine(kind: .ok, text: "  ✓ \(StageName.plain(name))")]
                     + (dryRunPushTarget(event).map { [LogLine(kind: .dim, text: $0)] } ?? [])
             default:      return []
             }
@@ -247,6 +250,12 @@ struct BuildLogView: View {
             } else {
                 return [LogLine(kind: .warn, text: "✗ \(error ?? "failed") (\(elapsedTxt))")]
             }
+        case let .nextStep(step, elapsed):
+            // A step for the person, not a failure (D1): no ✗, nothing amber.
+            // What to do, as the pane's card says it.
+            let elapsedTxt = elapsed.map { String(format: "%.1fs", $0) } ?? "?"
+            return [LogLine(kind: .arrow, text: "→ \(step.title) (\(elapsedTxt))")]
+                + step.logLines.map { LogLine(kind: .plain, text: "  \($0)") }
         case .stopped(let elapsed):
             // Amber and not `✗`: nothing failed. The live panel writes its
             // own "Stopped during <stage>." instead (`noteCancelled`), which

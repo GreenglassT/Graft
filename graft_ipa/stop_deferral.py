@@ -144,6 +144,20 @@ class StopGate:
         self.release()
 
 
+@contextlib.contextmanager
+def held() -> Iterator[None]:
+    """SIGTERM, SIGHUP and SIGINT held for a short block that must finish once
+    begun, outside an update's gate, then delivered as they would have been
+    (the process stops, or `Stopped` is raised, as the block ends): `--fetch`'s
+    and `--update-tweak`'s move into the library and its record, the step
+    `StopGate.deferring` holds in an update."""
+    held_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGHUP, signal.SIGINT})
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, held_mask)
+
+
 def finish_before_stopping(app: str | None, step: str) -> None:
     """Called by a build as a push or an install begins: with an update's gate
     installed, a first Stop from here on waits for the update to release it. A

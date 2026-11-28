@@ -366,6 +366,27 @@ class TestTheInstallAndTheSettings:
         events = self._hand_over(tmp_path)
         assert events[-1]["type"] == "playcover-install-unconfirmed"
 
+    def test_the_same_build_written_again_by_playcover_is_this_install(
+        self, tmp_path: Path, _playcover_here: Path
+    ) -> None:
+        """2.3.2 F9: the file there before the handoff is looked at before
+        `open`, so PlayCover's own copy of the same build, written as `open`
+        returns, is the install, whatever the wall clock says."""
+        import os
+        import time
+
+        _install(_playcover_here)
+        old = _playcover_here / "com.example.app.app" / "Info.plist"
+        os.utime(old, (time.time() - 60, time.time() - 60))
+
+        def rewrite() -> None:
+            time.sleep(0.01)  # a change time of its own
+            _install(_playcover_here)
+
+        events = self._hand_over(tmp_path, during=rewrite)
+
+        assert events[-1]["type"] == "playcover-installed"
+
     def test_the_first_handoff_turns_both_settings_off_and_says_so(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _playcover_here: Path
     ) -> None:
@@ -856,6 +877,17 @@ class TestReachingABuiltIPA:
         assert error.message == "PlayCover is not installed, or could not launch"
         assert list(_handoffs.iterdir()) == [], "nobody was handed the copy"
 
+    def test_an_open_that_never_ran_leaves_no_copy(self, tmp_path: Path, _handoffs: Path) -> None:
+        """`open` that can't be started (an OSError from the spawn) never
+        handed PlayCover anything: the copy is Graft's to remove, not left
+        for a later handoff's sweep."""
+
+        def unspawnable(argv, **_):
+            raise OSError(7, "Argument list too long")
+
+        self._fails(tmp_path, opened=unspawnable, expect=OSError)
+        assert list(_handoffs.iterdir()) == [], "nobody was handed the copy"
+
     def test_an_archive_it_cannot_read_leaves_no_copy(
         self, tmp_path: Path, _handoffs: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -918,6 +950,26 @@ class TestReachingABuiltIPA:
         run, _ = self._fails(tmp_path, expect=Stopped)
         run.assert_not_called()
         assert list(_handoffs.iterdir()) == []
+
+    def test_a_stop_as_open_returns_0_leaves_the_copy_for_playcover(
+        self, tmp_path: Path, _handoffs: Path
+    ) -> None:
+        """2.3.2 F8: a Stop between `open` returning 0 and the handoff being
+        marked as made removed the copy PlayCover was about to read. Once
+        `open` has run, the copy is PlayCover's."""
+        from graft_ipa.errors import Stopped
+
+        class Returned:
+            stdout = stderr = ""
+
+            @property
+            def returncode(self) -> int:
+                raise Stopped(15)  # the Stop lands as the exit status is read
+
+        self._fails(tmp_path, opened=lambda argv, **_: Returned(), expect=Stopped)
+
+        (left,) = _handoffs.iterdir()
+        assert [p.suffix for p in left.iterdir()] == [".ipa"], "the copy PlayCover was handed"
 
     def test_the_copy_handed_over_stays_for_playcover(self, tmp_path: Path, _handoffs: Path) -> None:
         """`open` returns before PlayCover reads it: only a later handoff's

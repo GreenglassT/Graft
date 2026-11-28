@@ -3,6 +3,88 @@
 What changed in each release of Graft, newest first. Each release's download
 is on [GitHub Releases](https://github.com/GreenglassT/Graft/releases).
 
+## 2.3.2 (2026-11-28)
+
+### Security
+
+- When a tweak fetch or update is stopped hard on a disk without hard links
+  (exFAT, a network share), Graft clears the empty file it left in the
+  tweaks library once it's 10 minutes old, so a later fetch of that version
+  goes through. A Stop during `--fetch` or `--update-tweak` waits until the
+  tweak is in place.
+- Graft orders a tweak version's builds on Canister by address and checksum,
+  so an update you confirmed isn't refused as changed when Canister lists
+  them in another order.
+- The update confirmation adds "(no checksum)" to a tweak whose source lists
+  no checksum, even once you trust it: Graft can't check that download, and
+  your yes covers only its address.
+
+### Changed
+
+- Update Apps names the app on every device line: "Photos → iPad mini via
+  LiveContainer".
+- A device that isn't connected during an update says "Connect it to install
+  this update.", in dim text.
+- An app not sent to a device yet shows "On device: not yet", with no
+  warning dot, and its pane says "Not sent to a device yet."
+- A Sideload build signed with a development profile that stops because
+  Developer Mode is off ends with a neutral "Turn on Developer Mode" card
+  that says where the switch is and to press Build & Install again. The card
+  goes once a build or an update of the app starts, and Builds lists that
+  build as "Needs Developer Mode", not "Failed".
+- Build progress, the build log and Re-install name each step in plain
+  words, such as "Adding tweaks…" and "Sending to LiveContainer".
+- Settings names the switch "Check for Graft updates automatically", and the
+  App Store rows "App Store sign-in" and "Decryption".
+- The update sheet says "Can't install yet:" for a device that isn't ready,
+  and the update log names each device it installs on.
+- More of Graft's messages call it Graft, not "graft" or "the CLI".
+- With no apps yet, the main pane says to press + at the top of the sidebar;
+  an app with no IPA shows "IPA: none yet"; and the build bar leaves out
+  "(no default device is set)" when Graft knows only one device.
+- VoiceOver says what the delivery and connected dots mean, reads the LC
+  chip as "LiveContainer", and says what the LiveContainer source's Copy
+  button copies.
+- For agents: `build-end` and `--builds` rows carry `next_step:
+  "developer-mode"` for a build refused because Developer Mode is off, and
+  the update plan's tweaks carry `checksum` and `lookup_failed`.
+
+### Fixes
+
+- With an app of Apple's own whose tweak only an out-of-date repo index
+  lists, an update check where canister.me answered counts as answered, not
+  as offline.
+- When GitHub stops sending partway through Graft's update check or a Graft
+  download, Graft says GitHub didn't answer in time, and once GitHub starts
+  answering an update check, Graft waits at most 30 seconds for the rest.
+- A damaged `.appstore-versions.json` doesn't stop Get an older version…:
+  Graft keeps only what it wrote there.
+- Graft refuses a FIFO in place of an attached tweak or a PlayCover settings
+  file, without waiting on it.
+- A full disk during a tweak update leaves the earlier rollback copy whole.
+- Graft says "Your Mac is out of disk space" only when this Mac's disk is
+  full, not when another program reports "No space left on device".
+- Stop during an update takes effect at once, even when the device
+  connection hangs while Graft asks whether a failed build's device is still
+  there.
+- A Stop just as PlayCover is handed an app leaves PlayCover the copy it's
+  about to install, and Graft knows PlayCover has installed it by the app's
+  changed Info.plist, whatever the Mac's clock does.
+- Graft clears what stopped runs leave behind: half-downloaded tweaks, once
+  they've sat an hour, at any update; temporary copies beside config.yaml;
+  and, with `--lc-clean --cert-only`, the hidden partial certificate a
+  cut-off `--lc-push-cert` left in LiveContainer. Remove Graft's Data lists
+  the folder a stopped `--lc-push-cert` leaves.
+- Two Graft runs at once keep each other's App Store refusals and PlayCover
+  settings.
+- An install on another device that landed reads as done even when Graft's
+  delivery log won't open.
+- A default device whose UDID is written in lowercase in config.yaml is
+  still the default.
+- A repo index dated in the future counts as out of date.
+- Each archived build's name ends with a short random part after its time,
+  so two builds of one version in the same second keep separate archives.
+
 ## 2.3.1 (2026-11-26)
 
 ### Security

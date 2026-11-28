@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from . import appstore_account, child_env, tools
-from .errors import OUT_OF_SPACE, AppStoreError, out_of_space
+from .errors import OUT_OF_SPACE, AppStoreError, tool_out_of_space
 
 GOOD_VERSION = "2.8.0"
 KNOWN_BAD_VERSIONS = frozenset({"2.8.1"})
@@ -848,7 +848,7 @@ def explain(
     error = without_url_queries(error)
     if (found := account_error(error, bundle_id=bundle_id, path=path)) is not None:
         return found
-    if out_of_space(AppStoreError(error)):
+    if tool_out_of_space(error):
         # Go's "no space left on device", writing the download: this Mac's
         # disk, not ipatool's own error (the 2.3.1 review's T2-B6).
         return AppStoreError(OUT_OF_SPACE)

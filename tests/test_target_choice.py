@@ -56,6 +56,28 @@ def test_the_default_when_it_is_connected(tmp_path: Path, bench, connected: list
     assert installer.resolve_target(_cfg(tmp_path, PHONE), None) == Target(PHONE, None, "usb")
 
 
+#: A UDID with letters in it, as usbmux spells it: uppercase.
+LETTERED = "00008030-00000000000000AB"
+
+
+@pytest.mark.parametrize("written", [LETTERED.lower(), LETTERED])
+def test_a_default_written_by_hand_in_lowercase_is_still_the_default(
+    tmp_path: Path, bench, written: str
+) -> None:
+    """2.3.2 F9: compared as written, a `default_device_udid` typed into
+    config.yaml in lowercase matched no device usbmux lists, and the build
+    asked which device, or went to the other one."""
+    bench(IPAD, LETTERED)
+
+    assert installer.resolve_target(_cfg(tmp_path, written), None) == Target(LETTERED, None, "usb")
+
+
+def test_a_device_picked_in_lowercase_is_that_device(tmp_path: Path, bench) -> None:
+    bench(IPAD, LETTERED)
+
+    assert installer.resolve_target(_cfg(tmp_path, None), None, LETTERED.lower()).udid == LETTERED
+
+
 def test_the_only_other_device_when_the_default_is_not_connected(tmp_path: Path, bench) -> None:
     cfg = _cfg(tmp_path, PHONE)
     devices_seen.remember(cfg.state_dir, PHONE, name="iPhone 15 Pro")

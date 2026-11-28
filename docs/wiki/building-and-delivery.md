@@ -68,8 +68,10 @@ On iOS 16 and later, an app signed with a development profile opens only with
 Developer Mode on. Graft checks before building one and stops if it's off. A
 real build first makes the switch appear in Settings › Privacy & Security ›
 Developer Mode, which iOS hides until a development app is installed: turn it
-on there, and confirm after the device restarts. The device's page shows
-whether it's on. Ad hoc and enterprise profiles don't need it, nor do the apps
+on there, and confirm after the device restarts. The app's pane then shows
+a "Turn on Developer Mode" card that says where the switch is and to press
+Build & Install again. The device's page shows whether it's on. Ad hoc and
+enterprise profiles don't need it, nor do the apps
 you import into LiveContainer. A LiveContainer Graft installs does: it's signed
 with a development profile. Set Up LiveContainer… shows whether Developer Mode
 is on.
@@ -194,7 +196,7 @@ produce now gives one of:
 
 | State | Means |
 |---|---|
-| `never` | Nothing has been delivered for this app. |
+| `never` | Nothing has been delivered for this app. Its pane says "Not sent to a device yet." with no mark: every app starts here. |
 | `stale` | Something changed since the last delivery; the reasons say what (for example `some-tweak.deb rebuilt since delivery` or `app version changed: 1.2.3 → 1.3.0`). |
 | `current` | Matches the last delivery. |
 | `unknown` | Graft can't tell (for example a tweak file it can't read, or no staged IPA), and says so instead of guessing. |
@@ -238,8 +240,8 @@ available: App Store 1.2.0 · 1 tweak".
   you've delivered it to, and only the ones that need it. It never adds a
   device, and the device picked for the next Build & Install doesn't apply.
 - A device that isn't connected, even one unplugged during the update,
-  waits: the app's pane says so ("iPad mini isn't connected: it'll update
-  when it is"), and the app's other devices still update. When you connect
+  waits: the app's pane says so ("iPad mini isn't connected. Connect it to
+  install this update."), and the app's other devices still update. When you connect
   it, Graft checks again within 10 minutes and offers its install. An update
   that only waits for a device doesn't mark the app in the sidebar or count
   in Update All.

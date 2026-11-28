@@ -47,7 +47,7 @@ final class BuildEventTests: XCTestCase {
     func test_decode_build_end_event_failure() throws {
         let json = #"{"type":"build-end","app":"example","ok":false,"error":"cyan failed"}"#
         let event = try BuildEvent.decode(line: json)
-        guard case let .buildEnd(app, ok, error, _, _, waiting) = event else {
+        guard case let .buildEnd(app, ok, error, _, _, waiting, _) = event else {
             return XCTFail("expected .buildEnd")
         }
         XCTAssertEqual(app, "example")
@@ -59,10 +59,10 @@ final class BuildEventTests: XCTestCase {
     /// T2-B7: an update's device unplugged mid-push. Its `build-end` says it
     /// waits, in the update's words, and the transcript says so without ✗.
     func test_a_waiting_build_end_reads_as_a_wait_not_a_failure() throws {
-        let said = "Example iPad isn't connected: it'll update when it is"
+        let said = "Example iPad isn't connected. Connect it to install this update."
         let json = #"{"type":"build-end","app":"example","ok":false,"stopped":false,"waiting":true,"error":"\#(said)","elapsed_seconds":4.2}"#
         let event = try BuildEvent.decode(line: json)
-        guard case let .buildEnd(_, ok, error, _, stopped, waiting) = event else {
+        guard case let .buildEnd(_, ok, error, _, stopped, waiting, _) = event else {
             return XCTFail("expected .buildEnd")
         }
         XCTAssertEqual([ok, stopped, waiting], [false, false, true])
@@ -947,7 +947,7 @@ final class BuildEventTests: XCTestCase {
 
     /// An app on two devices (contract G): the iPhone installs, the iPad
     /// waits for its device.
-    private static let planLine = #"{"type":"update-plan","quick":true,"apps":[{"app":"example","display_name":"Example+","store":{"from":"1.0","to":"2.0","skipped_reason":null},"tweaks":[{"filename":"a-tweak.deb","name":"A Tweak","from":"1.0","to":"1.1","unchecked":false,"also_affects":["bravo"],"source":"https://repo.example.com","verified":true,"unverified_reason":null,"confirmed":true,"confirm_key":"a-tweak.deb@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","trust_changed":false},{"filename":"b-tweak.deb","name":null,"from":"2.0","to":null,"unchecked":true,"also_affects":[],"source":null,"verified":false,"unverified_reason":null,"confirmed":false}],"needs_confirmation":false,"install":true,"install_skipped_reason":null,"manual_install":false,"blocked_reason":null,"readiness":"likely","readiness_note":null,"actionable":true,"targets":[{"udid":"00000000-0000000000000001","device_name":"Example iPhone","delivery":"livecontainer","lc_bundle_id":"com.example.livecontainer","install":true,"install_skipped_reason":null,"manual_install":false,"waiting":null,"blocked_reason":null,"readiness":"checked","readiness_note":null},{"udid":"00000000-0000000000000002","device_name":"Example iPad","delivery":"livecontainer","lc_bundle_id":null,"install":false,"install_skipped_reason":null,"manual_install":false,"waiting":"Example iPad isn't connected: it'll update when it is","blocked_reason":null,"readiness":"likely","readiness_note":null}],"nothing_to_do":false}]}"#
+    private static let planLine = #"{"type":"update-plan","quick":true,"apps":[{"app":"example","display_name":"Example+","store":{"from":"1.0","to":"2.0","skipped_reason":null},"tweaks":[{"filename":"a-tweak.deb","name":"A Tweak","from":"1.0","to":"1.1","unchecked":false,"also_affects":["bravo"],"source":"https://repo.example.com","verified":true,"unverified_reason":null,"confirmed":true,"confirm_key":"a-tweak.deb@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","trust_changed":false},{"filename":"b-tweak.deb","name":null,"from":"2.0","to":null,"unchecked":true,"also_affects":[],"source":null,"verified":false,"unverified_reason":null,"confirmed":false}],"needs_confirmation":false,"install":true,"install_skipped_reason":null,"manual_install":false,"blocked_reason":null,"readiness":"likely","readiness_note":null,"actionable":true,"targets":[{"udid":"00000000-0000000000000001","device_name":"Example iPhone","delivery":"livecontainer","lc_bundle_id":"com.example.livecontainer","install":true,"install_skipped_reason":null,"manual_install":false,"waiting":null,"blocked_reason":null,"readiness":"checked","readiness_note":null},{"udid":"00000000-0000000000000002","device_name":"Example iPad","delivery":"livecontainer","lc_bundle_id":null,"install":false,"install_skipped_reason":null,"manual_install":false,"waiting":"Example iPad isn't connected. Connect it to install this update.","blocked_reason":null,"readiness":"likely","readiness_note":null}],"nothing_to_do":false}]}"#
 
     func test_decode_update_plan() throws {
         guard case let .updatePlan(record) = try BuildEvent.decode(line: Self.planLine) else {
@@ -1030,7 +1030,7 @@ final class BuildEventTests: XCTestCase {
         XCTAssertTrue(targets[0].deliversToLiveContainer)
         XCTAssertEqual(targets[0].readiness, CLIContract.Update.readinessChecked)
         XCTAssertNil(targets[0].waiting)
-        XCTAssertEqual(targets[1].waiting, "Example iPad isn't connected: it'll update when it is")
+        XCTAssertEqual(targets[1].waiting, "Example iPad isn't connected. Connect it to install this update.")
         XCTAssertFalse(targets[1].isReady)
         XCTAssertNil(targets[1].lcBundleId)
         XCTAssertNil(targets[1].blockedReason)
@@ -1049,7 +1049,7 @@ final class BuildEventTests: XCTestCase {
         XCTAssertNil(step.deviceName)
 
         guard case let .updateStep(install) = try BuildEvent.decode(
-            line: #"{"type":"update-step","app":"example","step":"install","status":"skipped","detail":"Example iPad isn't connected: it'll update when it is","udid":"00000000-0000000000000002","device_name":"Example iPad"}"#
+            line: #"{"type":"update-step","app":"example","step":"install","status":"skipped","detail":"Example iPad isn't connected. Connect it to install this update.","udid":"00000000-0000000000000002","device_name":"Example iPad"}"#
         ) else { return XCTFail("expected .updateStep") }
         XCTAssertEqual(install.step, CLIContract.Update.stepInstall)
         XCTAssertEqual(install.udid, "00000000-0000000000000002")
@@ -1098,7 +1098,7 @@ final class BuildEventTests: XCTestCase {
     /// it reads as false, as an older CLI leaves it.
     func test_decode_waiting_on_an_install_step_and_a_devices_result() throws {
         guard case let .updateStep(step) = try BuildEvent.decode(
-            line: #"{"type":"update-step","app":"example","step":"install","status":"end","detail":"Example iPad isn't connected: it'll update when it is","udid":"00000000-0000000000000002","device_name":"Example iPad","waiting":true}"#
+            line: #"{"type":"update-step","app":"example","step":"install","status":"end","detail":"Example iPad isn't connected. Connect it to install this update.","udid":"00000000-0000000000000002","device_name":"Example iPad","waiting":true}"#
         ) else { return XCTFail("expected .updateStep") }
         XCTAssertTrue(step.waiting)
 
@@ -1108,7 +1108,7 @@ final class BuildEventTests: XCTestCase {
         XCTAssertFalse(plain.waiting)
 
         guard case let .updateAppEnd(end) = try BuildEvent.decode(
-            line: #"{"type":"update-app-end","app":"example","ok":true,"stopped":false,"done":["build"],"left":[],"error":null,"targets":[{"udid":"00000000-0000000000000001","device_name":"Example iPhone","ok":true,"error":null,"left":[]},{"udid":"00000000-0000000000000002","device_name":"Example iPad","ok":false,"error":"Example iPad isn't connected: it'll update when it is","left":["install"],"waiting":true}]}"#
+            line: #"{"type":"update-app-end","app":"example","ok":true,"stopped":false,"done":["build"],"left":[],"error":null,"targets":[{"udid":"00000000-0000000000000001","device_name":"Example iPhone","ok":true,"error":null,"left":[]},{"udid":"00000000-0000000000000002","device_name":"Example iPad","ok":false,"error":"Example iPad isn't connected. Connect it to install this update.","left":["install"],"waiting":true}]}"#
         ) else { return XCTFail("expected .updateAppEnd") }
         XCTAssertEqual(end.targets.map(\.waiting), [false, true])
     }
@@ -1148,7 +1148,7 @@ extension BuildEventTests {
     func test_a_stopped_build_end_is_a_stop_not_a_failure() throws {
         let line = #"{"type":"build-end","app":"example","ok":false,"stopped":true,"error":null,"elapsed_seconds":4.2}"#
         let event = try BuildEvent.decode(line: line)
-        guard case let .buildEnd(_, ok, _, _, stopped, _) = event else {
+        guard case let .buildEnd(_, ok, _, _, stopped, _, _) = event else {
             return XCTFail("expected .buildEnd")
         }
         XCTAssertFalse(ok)
@@ -1201,7 +1201,7 @@ extension BuildEventTests {
     func test_a_dry_runs_push_target_is_in_the_transcript() throws {
         let event = try BuildEvent.decode(line: #"{"type":"stage","name":"lc-push","status":"end","bundle_id":"com.kdt.livecontainer.ABCDE12345","size_bytes":117000000,"others":[],"dry_run":true,"documents_path":"Documents/example.ipa"}"#)
         let texts = BuildLogView.lines(for: event).map(\.text)
-        XCTAssertEqual(texts.first, "  ✓ lc-push")
+        XCTAssertEqual(texts.first, "  ✓ Sending to LiveContainer")
         XCTAssertEqual(texts.count, 2, "\(texts)")
         XCTAssertTrue(texts[1].hasPrefix("    would push "), texts[1])
         XCTAssertTrue(texts[1].hasSuffix(" to Documents/example.ipa in com.kdt.livecontainer.ABCDE12345"),
@@ -1215,7 +1215,96 @@ extension BuildEventTests {
             #"{"type":"stage","name":"lc-push","status":"end","bundle_id":"com.kdt.livecontainer.ABCDE12345","size_bytes":117000000,"others":[]}"#,
         ] {
             XCTAssertEqual(BuildLogView.lines(for: try BuildEvent.decode(line: line)).map(\.text),
-                           ["  ✓ lc-push"], line)
+                           ["  ✓ Sending to LiveContainer"], line)
         }
+    }
+}
+
+// MARK: - 2.3.2 D1: a build that stops at the person's step
+
+extension BuildEventTests {
+    /// What the CLI sends for Developer Mode off: the refusal's message, its
+    /// hint, and the marker.
+    private static let developerModeOff = #"{"type":"build-end","app":"example","ok":false,"stopped":false,"elapsed_seconds":3.0,"error":"Developer Mode is off on Example iPhone\n  hint: Turn on Developer Mode on your iPhone in Settings › Privacy & Security › Developer Mode; Graft has made the option visible. The device restarts; confirm after it does.","next_step":"developer-mode"}"#
+
+    func test_developer_mode_off_is_a_next_step_not_a_failure() throws {
+        let event = try BuildEvent.decode(line: Self.developerModeOff)
+
+        guard case let .nextStep(step, elapsed)? = event.progress else {
+            return XCTFail("read as \(String(describing: event.progress))")
+        }
+        XCTAssertEqual(elapsed, 3.0)
+        XCTAssertEqual(step.title, "Turn on Developer Mode")
+        XCTAssertEqual(step.lines, [
+            "Developer Mode is off on Example iPhone.",
+            "Turn on Developer Mode on your iPhone in Settings › Privacy & Security › Developer Mode; "
+                + "Graft has made the option visible. The device restarts; confirm after it does.",
+            "Then press Build & Install again.",
+        ], "the same instructions, then what to press")
+        XCTAssertEqual(CLIContract.NextStep.developerMode, "developer-mode")
+        XCTAssertEqual(BuildProgress.nextStepReported(in: [event]), step)
+    }
+
+    /// Only a marker this app knows is a next step; without one, or with
+    /// one it doesn't know, the failure stays red.
+    func test_any_other_failure_is_still_a_failure() throws {
+        for line in [
+            #"{"type":"build-end","app":"example","ok":false,"error":"Developer Mode is off on Example iPhone"}"#,
+            #"{"type":"build-end","app":"example","ok":false,"error":"cyan failed","next_step":"something-new"}"#,
+        ] {
+            let event = try BuildEvent.decode(line: line)
+            guard case .finished(false, _, _)? = event.progress else {
+                return XCTFail("\(line) read as \(String(describing: event.progress))")
+            }
+            XCTAssertNil(BuildProgress.nextStepReported(in: [event]))
+        }
+    }
+
+    /// The build log says it as the card does: no ✗, nothing amber.
+    func test_the_log_says_the_next_step_without_a_failure_mark() throws {
+        let lines = BuildLogView.lines(for: try BuildEvent.decode(line: Self.developerModeOff))
+
+        XCTAssertEqual(lines.first?.text, "→ Turn on Developer Mode (3.0s)")
+        XCTAssertFalse(lines.contains { $0.kind == .warn || $0.text.contains("✗") }, "\(lines.map(\.text))")
+        XCTAssertTrue(lines.contains { $0.text.contains("Settings › Privacy & Security › Developer Mode") })
+    }
+
+    /// The banner for a build the person walked away from says it too.
+    func test_the_banner_says_what_to_do_not_failed() throws {
+        let step = try XCTUnwrap(BuildNextStep(kind: CLIContract.NextStep.developerMode,
+                                               said: "Developer Mode is off on Example iPhone"))
+        let note = try XCTUnwrap(BuildNotifier.note(app: "Example+", outcome: .nextStep(step), delivery: .sideload))
+
+        XCTAssertEqual(note.title, "Example+: Turn on Developer Mode")
+        XCTAssertFalse(note.title.contains("failed"))
+        XCTAssertEqual(note.body, "Developer Mode is off on Example iPhone. Then press Build & Install again.")
+    }
+}
+
+// MARK: - 2.3.2 C7: build stages in plain words
+
+extension BuildEventTests {
+    func test_every_stage_has_a_plain_name() {
+        XCTAssertEqual(StageName.plain("acquire"), "Finding the IPA")
+        XCTAssertEqual(StageName.plain("verify"), "Checking decryption")
+        XCTAssertEqual(StageName.plain("cyan"), "Adding tweaks")
+        XCTAssertEqual(StageName.plain("sign"), "Signing")
+        XCTAssertEqual(StageName.plain("lc-push"), "Sending to LiveContainer")
+        XCTAssertEqual(StageName.plain("install"), "Installing")
+        XCTAssertEqual(StageName.plain("archive"), "Saving a copy")
+        XCTAssertEqual(StageName.plain("export"), "Exporting")
+        XCTAssertEqual(StageName.plain("starting"), "Starting")
+        XCTAssertEqual(StageName.plain("new-stage"), "New stage", "one this app doesn't know yet")
+        XCTAssertEqual(StageName.stoppedLine("cyan"), "Stopped while adding tweaks.")
+        XCTAssertEqual(StageName.stoppedLine(nil), "Stopped.")
+    }
+
+    /// The log's stage lines, which said the CLI's names ("→ cyan").
+    func test_the_log_names_stages_in_plain_words() throws {
+        let start = try BuildEvent.decode(line: #"{"type":"stage","name":"cyan","status":"start"}"#)
+        let end = try BuildEvent.decode(line: #"{"type":"stage","name":"acquire","status":"end"}"#)
+
+        XCTAssertEqual(BuildLogView.lines(for: start).map(\.text), ["→ Adding tweaks"])
+        XCTAssertEqual(BuildLogView.lines(for: end).map(\.text), ["  ✓ Finding the IPA"])
     }
 }

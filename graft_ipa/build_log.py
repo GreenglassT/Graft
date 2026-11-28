@@ -12,6 +12,8 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
+from . import data_dirs
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS builds (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -34,7 +36,11 @@ CREATE TABLE IF NOT EXISTS builds (
                                  -- from before the column; `--reinstall-build`
                                  -- reads the archive itself then.
     success INTEGER NOT NULL,
-    error TEXT
+    error TEXT,
+    next_step TEXT               -- a failure that is the person's step to
+                                 -- take (`GraftError.next_step`), as
+                                 -- `build-end` said it; NULL for any other
+                                 -- row, and one from before the column.
 );
 
 CREATE INDEX IF NOT EXISTS idx_builds_app ON builds(app);
@@ -114,6 +120,12 @@ CREATE TABLE IF NOT EXISTS cert_pushes (
 """
 
 
+def _live_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    """The columns `table` has in this database, as the migration reads them
+    before adding what SCHEMA declares and it lacks."""
+    return {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+
+
 def _declared_columns(table: str) -> list[tuple[str, str]]:
     """(name, type) for every column SCHEMA declares on `table`.
 
@@ -188,10 +200,19 @@ class BuildLog:
             # hand-written ALTERs (ipa_path, log_path, target) before it got
             # this general form too, with `delivery`.
             for table in ("builds", "deliveries"):
-                live = {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+                live = _live_columns(conn, table)
                 for name, decl in _declared_columns(table):
                     if name not in live:
-                        conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+                        try:
+                            conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+                        except sqlite3.OperationalError as e:
+                            # Another process opening the same database added
+                            # it between our read and this ALTER: the app's
+                            # stores open it at once on the first launch after
+                            # an update. The column is there, which is all
+                            # this wanted.
+                            if "duplicate column name" not in str(e):
+                                raise
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -217,10 +238,12 @@ class BuildLog:
         log_path: Path | None = None,
         target: str = "device",
         delivery: str | None = None,
+        next_step: str | None = None,
     ) -> int:
         """One build's row. `delivery` is the app's mode the build ran in,
         which decides what the archive is: zsign-signed for `sideload`,
-        unsigned for `livecontainer`."""
+        unsigned for `livecontainer`. `next_step`: a failed build's
+        `build-end` marker, for one that stopped at the person's step."""
         ipa_hash = sha256_of(ipa_path) if ipa_path and ipa_path.exists() else None
         with self._connect() as conn:
             cur = conn.execute(
@@ -228,8 +251,8 @@ class BuildLog:
                 INSERT INTO builds (
                     timestamp, app, bundle_id, version, tweaks,
                     ipa_sha256, ipa_path, log_path, signing_team, udid, target,
-                    delivery, success, error
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    delivery, success, error, next_step
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     datetime.now(UTC).isoformat(),
@@ -246,6 +269,7 @@ class BuildLog:
                     delivery,
                     1 if success else 0,
                     error,
+                    next_step,
                 ),
             )
             return int(cur.lastrowid or 0)
@@ -586,8 +610,11 @@ def delivered_udids(db_path: Path) -> set[str] | None:
 
 
 def sha256_of(path: Path) -> str:
+    """`path`'s SHA-256. A FIFO or a device there raises `OSError`, never
+    hangs or reads forever (`data_dirs.open_regular`): an attached tweak's
+    path is the person's to put anything at."""
     h = hashlib.sha256()
-    with path.open("rb") as f:
+    with data_dirs.open_regular(path) as f:
         for chunk in iter(lambda: f.read(1024 * 1024), b""):
             h.update(chunk)
     return h.hexdigest()

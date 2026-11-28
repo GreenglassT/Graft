@@ -24,6 +24,8 @@ enum BuildNotifier {
     enum Outcome: Equatable {
         case succeeded(elapsed: Double?)
         case failed(message: String?)
+        /// A step for the person, not a failure (`BuildNextStep`, D1).
+        case nextStep(BuildNextStep)
         case cancelled
     }
 
@@ -70,6 +72,11 @@ enum BuildNotifier {
                 title: "\(app) build failed",
                 body: trimmed(message) ?? "No error message was recorded."
             )
+
+        case let .nextStep(step):
+            // What to do, not "failed": the build stopped where the person
+            // takes over.
+            return Note(title: "\(app): \(step.title)", body: step.lines.joined(separator: " "))
         }
     }
 

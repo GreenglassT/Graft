@@ -17,7 +17,9 @@ what keeps every one of them valid without rewriting the user's file.
 
 from __future__ import annotations
 
+import contextlib
 import errno
+import fcntl
 import json
 import os
 import re
@@ -26,8 +28,9 @@ import shutil
 import stat
 import tempfile
 import time
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 APP_DIRNAME = "graft"
 
@@ -378,6 +381,59 @@ def private_write(data: bytes, dest: Path) -> None:
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+
+
+def open_regular(path: Path) -> BinaryIO:
+    """`path` open for reading, when it's a regular file; else `OSError`.
+    Opened without blocking, so a FIFO there is refused at once rather than
+    waited on (for a writer that never comes), and a device is never read.
+    A link is followed, as `open` follows one.
+    """
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, "not a regular file", str(path))
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+#: How long a writer of a small state file waits for another (`locked`):
+#: far longer than a write.
+LOCK_TIMEOUT = 10.0
+
+
+@contextlib.contextmanager
+def locked(path: Path, *, timeout: float = LOCK_TIMEOUT) -> Iterator[None]:
+    """An exclusive `flock` on `<path>.lock` for a read, change and write of
+    one of Graft's small state files: two writers at once would each write
+    what they read, and the second would drop the first's change. Proceeds
+    unlocked where the lock file can't be made or the filesystem can't lock;
+    raises `OSError` when another writer holds it past `timeout`. As
+    `tweak_sources` locks its own file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        fd = os.open(path.with_name(f"{path.name}.lock"),
+                     os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    except OSError:
+        yield
+        return
+    try:
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise OSError(errno.EAGAIN, f"another graft is writing {path.name}") from None
+                time.sleep(0.05)
+            except OSError:
+                break  # this filesystem can't lock: unlocked, as before
+        yield
+    finally:
+        os.close(fd)  # releases the lock
 
 
 #: The most a small state file (`read_small_json`) may be: far above any

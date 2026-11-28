@@ -295,6 +295,17 @@ class TweakChange:
         return self.status.available.unverified_reason if self.status.available else None
 
     @property
+    def checksum(self) -> bool | None:
+        """Whether its source publishes a SHA-256 for the download. Without
+        one, nothing checks the file, and a person's yes (`--trust-tweak`)
+        binds only its URL, so the confirmation says "no checksum" even once
+        it's confirmed. None when there's no update to download."""
+        available = self.status.available
+        if available is None or self.to_version is None:
+            return None
+        return any(d.sha256 for d in available.downloads)
+
+    @property
     def confirm_key(self) -> str | None:
         return self.status.confirm_key if self.to_version is not None else None
 
@@ -429,7 +440,13 @@ class AppPlan:
         working = [t for t in self.targets if t.work]
         if not working or any(t.ready for t in working):
             return None
-        return "; ".join(t.waiting or t.blocked_reason or "" for t in working)
+        reasons = [t.waiting or t.blocked_reason or "" for t in working]
+        if len(reasons) == 1:
+            return reasons[0]
+        # Each as a sentence: the waiting one is two already ("…isn't
+        # connected. Connect it to install this update."), and "; " after
+        # its period read "update.; iPhone…".
+        return " ".join(r if r.endswith(".") else r + "." for r in reasons if r)
 
     @property
     def readiness_note(self) -> str | None:
@@ -509,10 +526,14 @@ def _asked_online(status: updates.TweakStatus,
     fresh or not (a stale one leaves it unchecked, which is that index's age,
     not the network's). So it's the record that says whether the network was
     tried, not which source the answer came from: a file with no record can
-    be answered by a repo after canister answered too."""
+    be answered by a repo after canister answered too. And it's canister's
+    own answer that says whether it answered (`lookup_failed`), not whether
+    the file is unchecked: a file with no record matched only by a stale
+    repo index is unchecked though canister answered, and an app of Apple's
+    own using only that tweak read as offline on every check."""
     if not status.package_id or getattr(recorded, "kind", None) == tweak_sources.REPO:
         return None
-    return not status.unchecked
+    return not status.lookup_failed
 
 
 def _lookups(cfg: Config, app_name: str, answer: StoreAnswer | None, records: list[dict],
@@ -697,10 +718,17 @@ def _app_payload(p: AppPlan) -> dict[str, Any]:
         "tweaks": [
             {"filename": c.filename, "name": c.name, "from": c.from_version, "to": c.to_version,
              "unchecked": c.unchecked, "also_affects": list(c.also_affects),
+             # Unchecked because canister.me couldn't be asked, not because a
+             # repo's index is old. Said for agents (AGENTS.md); the app reads
+             # only `checks_failed` (the per-source merge waits for 2.3.3).
+             "lookup_failed": c.status.lookup_failed,
              # Where it comes from, and whether it runs without the person's
              # OK: `verified`, or `confirmed` by `--trust-tweak` (2.3.1 A1).
              "source": c.source, "verified": c.verified,
              "unverified_reason": c.unverified_reason, "confirmed": c.confirmed,
+             # False when its source lists no SHA-256 for it: a yes binds only
+             # its URL, and the app's confirmation says so.
+             "checksum": c.checksum,
              # What `--trust-tweak` takes to confirm exactly this update, and
              # whether a key given for it is for an update it no longer is.
              "confirm_key": c.confirm_key, "trust_changed": c.trust_changed}

@@ -261,7 +261,10 @@ EVENT_TYPES: frozenset[str] = frozenset(
         # failed. Under `graft --update`, one whose device went away during
         # the build or its install also has `waiting: true`, with the waiting
         # sentence as `error` (`update_run.Built.waits`): the device waits,
-        # as the update's own events say. An `--export-ipa`'s also carries
+        # as the update's own events say. A failure that is a step only the
+        # person can take also has `next_step` (`GraftError.next_step`):
+        # "developer-mode" for Developer Mode off on the device it installs
+        # on, whose `error` holds the steps. An `--export-ipa`'s also carries
         # `reason`: null, or why the
         # export failed, one of `cli.EXPORT_FAILURE_REASONS` ("exists",
         # "bad-destination", "unwritable", "no-space", "write-failed",
@@ -636,7 +639,10 @@ EVENT_TYPES: frozenset[str] = frozenset(
         # date and isn't, `update_plan.checks_failed`) and `apps`, one per
         # app the command covers: `app`,
         # `display_name`, `store` {from, to, skipped_reason}, `tweaks`
-        # [{filename, name, from, to, unchecked, also_affects}], `install`,
+        # [{filename, name, from, to, unchecked, lookup_failed (canister.me
+        # couldn't be asked for it; `store`'s "couldn't check the App Store"
+        # is a failed lookup or an app the App Store doesn't list), also_affects}],
+        # `install`,
         # `install_skipped_reason`, `manual_install` (the install is offered
         # for the person to press, not run on its own: spec §11.1),
         # `blocked_reason` (set only when no target with something to do can

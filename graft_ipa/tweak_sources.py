@@ -263,6 +263,55 @@ def place(downloaded: Path, tweaks_dir: Path, *, package_id: str | None = None,
     return dest
 
 
+#: How old an empty `<name>.deb` must be before `sweep_leftovers` removes it.
+#: `_copy_into_place`'s placeholder lives from its claim to the rename that
+#: fills it, a few microseconds; ten minutes is far past that on any clock,
+#: and short enough that a fetch refused by one is soon free again.
+STALE_PLACEHOLDER_SECONDS = 10 * 60
+
+#: `_copy_into_place`'s copy in progress: `.<name>.deb.<mkstemp random>.partial`.
+_PARTIAL_NAME = re.compile(r"\..+\.deb\.[a-z0-9_]{8}\.partial")
+#: A library name (`library_name`): never hidden.
+_LIBRARY_NAME = re.compile(r"[A-Za-z0-9+~_-][A-Za-z0-9.+~_-]*\.deb")
+
+
+def sweep_leftovers(tweaks_dir: Path) -> list[Path]:
+    """Remove what a `_copy_into_place` cut short by a SIGKILL, a crash or a
+    power cut left in the library, and return it: a copy in progress older
+    than a day (`data_dirs.STALE_PARTIAL_SECONDS`), and an empty placeholder
+    older than `STALE_PLACEHOLDER_SECONDS`, which otherwise refuses every
+    later fetch and update of that version ("a different … is already in
+    your tweaks library"). Only those names, only regular files, and never a
+    file with anything in it: a real .deb is never empty. Never raises.
+    """
+    now = time.time()
+    removed: list[Path] = []
+    try:
+        entries = list(os.scandir(tweaks_dir))
+    except OSError:
+        return removed
+    for entry in entries:
+        partial = _PARTIAL_NAME.fullmatch(entry.name) is not None
+        if not partial and _LIBRARY_NAME.fullmatch(entry.name) is None:
+            continue
+        try:
+            if not entry.is_file(follow_symlinks=False):
+                continue
+            st = entry.stat(follow_symlinks=False)
+            if partial:
+                stale = st.st_mtime < now - data_dirs.STALE_PARTIAL_SECONDS
+            else:
+                # A placeholder this old is no other run's: one is filled
+                # microseconds after its claim, so none is mid-rename now.
+                stale = st.st_size == 0 and st.st_mtime < now - STALE_PLACEHOLDER_SECONDS
+            if stale:
+                os.unlink(entry.path)
+                removed.append(Path(entry.path))
+        except OSError:
+            continue
+    return removed
+
+
 def _copy_into_place(downloaded: Path, dest: Path) -> None:
     """`downloaded`'s bytes at `dest`, never over a file this didn't make.
 
@@ -270,7 +319,8 @@ def _copy_into_place(downloaded: Path, dest: Path) -> None:
     half-written), then `dest`'s name is claimed with an exclusive-create
     placeholder, and the copy renamed over that placeholder, its own. A file
     already at `dest` with the same bytes is reused; with other bytes,
-    refused. Nothing is left behind either way.
+    refused. Nothing is left behind either way, short of a SIGKILL, which
+    leaves the copy or the empty placeholder for `sweep_leftovers`.
     """
     fd, name = tempfile.mkstemp(prefix=f".{dest.name}.", suffix=".partial", dir=dest.parent)
     copy = Path(name)

@@ -267,13 +267,17 @@ developer.apple.com. Graft never registers a device.
 
 - A build emits `build-start`, a `stage` event {name, status} at the start
   and end of each stage, then exactly one `build-end` {app, ok, stopped,
-  elapsed_seconds, error}.
+  elapsed_seconds, error}. A failed one that stopped at a step only the
+  person can take also has `next_step` (`developer-mode`, below).
 - LiveContainer delivery puts the IPA in LiveContainer's Documents on the
   device. The person then opens LiveContainer and imports it: tell them so.
   You can't do that step, and Graft can't see it.
 - A build signed with a development profile stops before building when the
   device (iOS 16 or later) has Developer Mode off: its `build-end` error says
-  so, with the hint. A real build first makes the switch appear in Settings;
+  so, with the hint, and it has `next_step: "developer-mode"` (a field
+  `build-end` has only then; every `--builds` row has `next_step`, null for
+  any other build). It isn't a failure to fix: tell the person the hint's
+  steps, then build again. A real build first makes the switch appear in Settings;
   a dry run doesn't. Only the person can turn it on (Settings › Privacy &
   Security › Developer Mode, then confirm after the device restarts).
   `graft --device-info --json` reports it as `developer_mode`: true, false,
@@ -299,7 +303,7 @@ developer.apple.com. Graft never registers a device.
 ```bash
 graft --delivery-state --app example --json   # delivery-state {kind, summary, reasons}
 graft --reconcile --app example --json        # looks on the device first, then reports
-graft --builds --builds-app example --json    # build-record {id, success, error, ...}
+graft --builds --builds-app example --json    # build-record {id, success, error, next_step, ...}
 graft --appstore-check --json                 # appstore-version: App Store version vs. the staged IPA
 graft --tweak-updates --json                  # tweak-update: newer published versions
 ```
@@ -325,15 +329,23 @@ graft --drop-update-target example --device <UDID> --json   # after a yes: stop 
 
 - `update-plan` has one entry per app: `store` {from, to, skipped_reason}
   (a get is planned when `to` is set and `skipped_reason` isn't), `tweaks`
-  (each with `from`, `to`, `unchecked`, `also_affects`, `source`,
-  `verified`, `unverified_reason`, `confirmed`, `confirm_key` and
-  `trust_changed`), `needs_confirmation`,
+  (each with `from`, `to`, `unchecked`, `lookup_failed`, `also_affects`,
+  `source`, `verified`, `unverified_reason`, `confirmed`, `confirm_key`,
+  `trust_changed` and `checksum`: true when its source lists a SHA-256 for
+  the download, false when it lists none, so a confirmation binds only its
+  URL, and null when there's nothing to download), `needs_confirmation`,
   `install`, `install_skipped_reason`, `manual_install`, `targets`,
   `blocked_reason`, `readiness_note`, `nothing_to_do` and `actionable`
   (there's something to do now, on a device that can take it). Ask with the
   plan in hand (rule 7). The plan's `checks_failed` is true when it asked the
   App Store and canister.me and neither answered, as when offline: every app
   then looks up to date, and isn't known to be. Say so, and ask again later.
+  When only one didn't answer, `checks_failed` is false. A tweak's
+  `lookup_failed` is true when canister.me couldn't be asked for it (a tweak
+  `unchecked` without it has a repo index that's out of date).
+  `store.skipped_reason` "couldn't check the App Store" means the lookup
+  failed or the App Store doesn't list the app. Neither part is known to be
+  up to date.
 - A tweak's newer build comes only from its own `source`. One that isn't
   `verified` is `confirmed` only when the plan was made with `--trust-tweak`
   and its `confirm_key`; until then it isn't part of the update, and the app
@@ -360,8 +372,8 @@ graft --drop-update-target example --device <UDID> --json   # after a yes: stop 
   `connected` are there for every device; `waiting` and the readiness fields
   only for one with something to do. An update never installs anywhere
   else. A device that isn't connected is `waiting` ("iPad mini isn't
-  connected: it'll update when it is") and the others still install; it
-  installs on a later run, once connected. An app is blocked only when none
+  connected. Connect it to install this update.") and the others still
+  install; it installs on a later run, once connected. An app is blocked only when none
   of its devices with something to do can take it.
 - A device that's gone (sold, retired, reset) waits forever. With the
   person's yes, `--drop-update-target APP --device UDID` stops updating that

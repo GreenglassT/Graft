@@ -204,7 +204,7 @@ final class DeviceDetailLayoutTests: XCTestCase {
     /// because it was delivered to a *different* phone.
     private static let statesJSON =
         deliveryJSON(
-            app: "example", kind: "never", summary: "Never delivered to a device."
+            app: "example", kind: "never", summary: "Not sent to a device yet."
         )
         + deliveryJSON(
             app: "bravo", kind: "stale",

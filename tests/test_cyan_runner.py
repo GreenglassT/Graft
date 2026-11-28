@@ -447,3 +447,18 @@ def test_a_cyan_from_path_keeps_the_users_openssl_configuration(tmp_path, monkey
     """Its ldid is the user's, with its own OpenSSL."""
     seen = _cyan_env(tmp_path, monkeypatch, bundled=False)
     assert seen.get("OPENSSL_CONF") == "/opt/homebrew/etc/openssl@3/openssl.cnf"
+
+
+def test_a_tweak_that_isnt_a_file_is_refused_before_cyan_runs(tmp_path: Path) -> None:
+    """2.3.2 release review: `exists()` is true for a FIFO, so a FIFO attached
+    as a tweak reached cyan, which waits on it forever; only the inputs
+    digest refused it. Refused here, by name."""
+    import os
+
+    cfg = make_cfg(tmp_path)
+    (cfg.tweaks_dir / "a.deb").unlink()
+    os.mkfifo(cfg.tweaks_dir / "a.deb")
+
+    with pytest.raises(CyanError) as e:
+        build_command(cfg, make_app(), tmp_path / "in.ipa", tmp_path / "out.ipa")
+    assert "aren't files" in e.value.message and "a.deb" in e.value.message

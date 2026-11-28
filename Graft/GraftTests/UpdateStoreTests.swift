@@ -1419,7 +1419,7 @@ final class UpdateStoreTests: XCTestCase {
             "Download the new version from its release page (Graft.zip, or Graft-Intel.zip for an Intel Mac)"
         ) == true)
 
-        XCTAssertEqual(UpdatesSection.toggleTitle, "Check for updates automatically")
+        XCTAssertEqual(UpdatesSection.toggleTitle, "Check for Graft updates automatically")
         XCTAssertEqual(UpdatesSection.installToggleTitle, "Download and install updates automatically")
     }
 

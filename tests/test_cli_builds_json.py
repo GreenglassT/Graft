@@ -61,3 +61,25 @@ def test_builds_json_filter_by_app(temp_config_env: Path, tmp_path: Path) -> Non
     records = [e for e in events if e["type"] == "build-record"]
     assert len(records) == 1
     assert records[0]["app"] == "a"
+
+
+def test_builds_json_says_a_failure_that_is_the_persons_step(temp_config_env: Path) -> None:
+    """`next_step`, as `build-end` said it (Developer Mode off), and null for
+    every other row."""
+    from io import StringIO
+
+    from graft_ipa import cli as cli_mod
+
+    cfg = load_config(temp_config_env)
+    log = BuildLog(cfg.state_dir / "log.sqlite")
+    log.record(app="a", bundle_id="b", version="1", tweaks=[], ipa_path=None, signing_team=None,
+               udid=None, success=False, error="Developer Mode is off on Example iPhone",
+               next_step="developer-mode")
+    log.record(app="a", bundle_id="b", version="1", tweaks=[], ipa_path=None, signing_team=None,
+               udid=None, success=False, error="cyan failed")
+
+    buf = StringIO()
+    cli_mod._do_builds(cfg, app="a", limit=10, emitter=JsonEmitter(stream=buf))
+
+    records = [json.loads(line) for line in buf.getvalue().splitlines() if line.strip()]
+    assert [r["next_step"] for r in records if r["type"] == "build-record"] == [None, "developer-mode"]

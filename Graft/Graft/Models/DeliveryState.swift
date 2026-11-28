@@ -158,9 +158,9 @@ enum DeviceExposure: Equatable {
         case let .inProgress(risk):
             return risk.warning
         case .delivered:
-            return "The build already finished sending to the device — stopping now "
-                + "kills graft before it records that, so the app will show as "
-                + "never delivered even though the file is there."
+            return "The build already finished sending to the device. Stopping now "
+                + "stops Graft before it records that, so the app will show as "
+                + "not sent to a device even though the file is there."
         }
     }
 
@@ -172,8 +172,8 @@ enum DeviceExposure: Equatable {
         case .neverWill, .notYet: return nil
         case let .inProgress(risk): return risk.aftermath
         case .delivered:
-            return "The file did reach the device, but graft was killed before "
-                + "recording it — the app will show it as never delivered."
+            return "The file did reach the device, but Graft was stopped before "
+                + "recording it, so the app will show it as not sent to a device."
         }
     }
 }
@@ -210,9 +210,12 @@ enum DeliveryKind: String, Decodable {
     /// "up to date" and "out of date" are deliberately the same phrase in two
     /// polarities: the pair is read at a glance, and two unrelated adjectives
     /// would have to be read.
+    ///
+    /// `never` says what comes next rather than what is missing (2.3.2): it
+    /// is where every new app starts, not something wrong with it.
     var stateLabel: String {
         switch self {
-        case .never: return "not delivered"
+        case .never: return "not yet"
         case .stale: return "out of date"
         case .current: return "up to date"
         case .unknown: return "unknown"
@@ -244,10 +247,26 @@ enum DeliveryKind: String, Decodable {
     /// while as a pre-written `needsAttention ? stateLabel : nil` for a badging
     /// surface that never arrived; a composition of two tested members, with no
     /// callers, is cheaper to write when it is wanted than to carry until then.
+    ///
+    /// `never` lost its mark in 2.3.2. Every app starts there, so an amber dot
+    /// on each new one read as a warning about nothing; its next step is
+    /// Build & Install, which the pane says in its own line. `stale` is the
+    /// one kind left that asks for a look.
     var needsAttention: Bool {
         switch self {
-        case .never, .stale: return true
-        case .current, .unknown: return false
+        case .stale: return true
+        case .never, .current, .unknown: return false
+        }
+    }
+
+    /// What a mark for this kind means, for VoiceOver: the dot is a shape
+    /// with no words of its own (`AppSidebarRow`, `DeviceAppsSection`).
+    var markLabel: String {
+        switch self {
+        case .never: return "Not sent to a device yet"
+        case .stale: return "Changed since it was sent to a device"
+        case .current: return "Up to date on the device"
+        case .unknown: return "Delivery state unknown"
         }
     }
 

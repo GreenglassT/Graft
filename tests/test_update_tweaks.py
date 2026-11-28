@@ -30,6 +30,11 @@ def _aged(path: Path, days: float) -> Path:
     return path
 
 
+def _write_bytes(path: Path) -> Path:
+    path.write_bytes(b"x")
+    return path
+
+
 def test_a_download_gets_a_folder_of_its_own_that_is_gone_afterward(tmp_path: Path) -> None:
     with update_tweaks.workdir(tmp_path) as work:
         assert work.parent == tmp_path / update_tweaks.TMP_DIRNAME
@@ -46,13 +51,13 @@ def test_the_folder_is_gone_after_a_failure_too(tmp_path: Path) -> None:
     assert not work.exists()
 
 
-def test_a_folder_a_killed_update_left_is_swept_a_day_later(tmp_path: Path) -> None:
+def test_a_folder_a_killed_update_left_is_swept_once_idle(tmp_path: Path) -> None:
     """A SIGKILL (the app's Force Stop) runs no `finally`: the next update
     clears what it left, as `appstore.private_workdir` does for a get."""
     root = tmp_path / update_tweaks.TMP_DIRNAME
     old = root / "tweak-old"
     old.mkdir(parents=True)
-    (old / "half.deb").write_bytes(b"x")
+    _aged(_write_bytes(old / "half.deb"), 2)
     _aged(old, 2)
     recent = root / "tweak-recent"
     recent.mkdir()
@@ -69,7 +74,7 @@ def test_a_folder_a_killed_update_left_is_swept_a_day_later(tmp_path: Path) -> N
     with update_tweaks.workdir(tmp_path):
         pass
 
-    assert not old.exists(), "a day-old folder of ours is swept"
+    assert not old.exists(), "an idle folder of ours is swept"
     assert recent.is_dir(), "one that may belong to a running update isn't"
     assert not_ours.is_dir(), "only the folders this module makes"
     assert (elsewhere / "keep.deb").is_file(), "a link is never followed"
@@ -298,3 +303,73 @@ def test_an_update_sweeps_what_a_killed_one_left(world) -> None:
     _update(world)
 
     assert not old.exists()
+
+
+def _full_disk_copy(copied: list[Path]):
+    """`shutil.copy2` on a disk that fills halfway: what it writes to is
+    truncated, then ENOSPC."""
+    import errno
+
+    def copy2(src, dst, *_a, **_k):
+        copied.append(Path(dst))
+        with open(dst, "wb") as out:
+            out.write(Path(src).read_bytes()[:3])
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    return copy2
+
+
+def test_a_full_disk_mid_rollback_copy_keeps_the_rollback_that_was_there(world, monkeypatch) -> None:
+    """2.3.2 F5: copied straight onto `tweak-rollback/<file>`, an ENOSPC
+    partway truncated the rollback already there."""
+    rollback = world.cfg.state_dir / "tweak-rollback" / "a-tweak.deb"
+    rollback.parent.mkdir(parents=True, exist_ok=True)
+    rollback.write_bytes(b"the earlier rollback, whole")
+    copied: list[Path] = []
+    monkeypatch.setattr(update_tweaks.shutil, "copy2", _full_disk_copy(copied))
+
+    with pytest.raises(OSError, match="No space left"):
+        _update(world)
+
+    assert copied and copied[0] != rollback
+    assert rollback.read_bytes() == b"the earlier rollback, whole"
+    assert sorted(p.name for p in rollback.parent.iterdir()) == ["a-tweak.deb"], "no temp file left"
+
+
+def test_a_download_still_writing_survives_the_sweep_however_old_its_folder(tmp_path: Path) -> None:
+    """2.3.2 F9: an hour with nothing in it changed, not the folder's own
+    age: a running download's partial changes as its bytes come."""
+    root = tmp_path / update_tweaks.TMP_DIRNAME
+    running = root / "tweak-running"
+    running.mkdir(parents=True)
+    partial = running / "com.example.atweak_1.1.deb.partial"
+    partial.write_bytes(b"still coming")
+    _aged(running, 1)
+    killed = root / "tweak-killed"
+    killed.mkdir()
+    (killed / "com.example.btweak_2.0.deb.partial").write_bytes(b"stopped")
+    _aged(killed / "com.example.btweak_2.0.deb.partial", 2 / 24)
+    _aged(killed, 2 / 24)
+
+    update_tweaks.sweep_stale(tmp_path)
+
+    assert partial.exists(), "it's being written"
+    assert not killed.exists(), "two hours with nothing written"
+
+
+def test_a_symlinked_update_tmp_is_not_followed(tmp_path: Path) -> None:
+    """2.3.2 release review: the sweep runs on every `--update`, and followed
+    a `.update-tmp` that's a symlink into whatever it points at. Graft makes
+    it a folder; a link is left alone, with what's behind it."""
+    elsewhere = tmp_path / "elsewhere"
+    old = elsewhere / "tweak-old"
+    old.mkdir(parents=True)
+    _aged(_write_bytes(old / "com.example.atweak_1.0.deb.partial"), 2 / 24)
+    _aged(old, 2 / 24)
+    library = tmp_path / "library"
+    library.mkdir()
+    (library / update_tweaks.TMP_DIRNAME).symlink_to(elsewhere)
+
+    update_tweaks.sweep_stale(library)
+
+    assert old.exists(), "behind a link Graft didn't make"

@@ -27,8 +27,9 @@ turning keymapping on in PlayCover is that switch, and Graft keeps it.
 **The install wait** (spec 5d item 5, `await_install`): after `open -b`,
 PlayCover installs on its own, and the app it installs lands in
 `Applications/<bundle id>.app` inside its container. Graft waits, up to two
-minutes, for that copy to carry the handed version and build, written after
-the handoff began.
+minutes (on the monotonic clock), for that copy to carry the handed version
+and build, in a file other than the one there before the handoff
+(`install_stamp`).
 """
 
 from __future__ import annotations
@@ -132,9 +133,11 @@ def _settings_path(settings_dir: Path, bundle_id: str) -> Path | None:
 
 def _read_plist(path: Path) -> tuple[dict[str, Any], int] | None:
     """The settings file and its format, or None when it's missing or
-    unreadable."""
+    unreadable, or isn't a regular file: a FIFO there is refused, never
+    waited on (`data_dirs.open_regular`)."""
     try:
-        data = path.read_bytes()
+        with data_dirs.open_regular(path) as f:
+            data = f.read()
         settings = plistlib.loads(data)
     except (OSError, ValueError, ExpatError, RecursionError):
         # ExpatError, which is no ValueError: XML cut off mid-write, as a
@@ -198,16 +201,17 @@ def remembered(state_dir: Path, bundle_id: str) -> Values | None:
 
 def remember(state_dir: Path, bundle_id: str, values: Values, *, pending: bool = False) -> None:
     """Remember `values` for `bundle_id`, clearing its first-handoff marker
-    unless `pending`. A write that fails is dropped."""
-    apps = _load_memory(state_dir)
-    entry: dict[str, bool] = {**_values_of(apps.get(bundle_id, {})), **values}
-    if pending:
-        entry[_PENDING] = True
-    apps[bundle_id] = entry
-    data = json.dumps({"format": _FORMAT, "apps": apps}, sort_keys=True, indent=1).encode("utf-8")
+    unless `pending`. Read and written under a lock (`data_dirs.locked`), so
+    two handoffs at once don't lose one's. A write that fails is dropped."""
     try:
-        state_dir.mkdir(parents=True, exist_ok=True)
-        data_dirs.private_write(data, state_dir / MEMORY_FILE)
+        with data_dirs.locked(state_dir / MEMORY_FILE):
+            apps = _load_memory(state_dir)
+            entry: dict[str, bool] = {**_values_of(apps.get(bundle_id, {})), **values}
+            if pending:
+                entry[_PENDING] = True
+            apps[bundle_id] = entry
+            data = json.dumps({"format": _FORMAT, "apps": apps}, sort_keys=True, indent=1).encode("utf-8")
+            data_dirs.private_write(data, state_dir / MEMORY_FILE)
     except OSError:
         pass
 
@@ -320,12 +324,42 @@ def archive_versions(ipa: Path) -> tuple[str | None, str | None]:
     return text("CFBundleShortVersionString"), text("CFBundleVersion")
 
 
-def _installed(info: Path, version: str | None, build: str | None, began: float) -> bool:
+@dataclass(frozen=True)
+class InstallStamp:
+    """An installed app's `Info.plist` in PlayCover's Applications, as it was
+    before a handoff: which file it was, and when it last changed."""
+
+    ino: int
+    size: int
+    mtime_ns: int
+    ctime_ns: int
+
+
+def _stamp(st: os.stat_result) -> InstallStamp:
+    return InstallStamp(st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def install_stamp(apps_dir: Path, bundle_id: str) -> InstallStamp | None:
+    """`await_install`'s `before`: the app's `Info.plist` as it is now, taken
+    before the handoff, or None when there's none (an app never installed in
+    PlayCover, or a bundle id no path may be built from)."""
+    if not safe_bundle_id(bundle_id) or _inside(apps_dir, f"{bundle_id}.app") is None:
+        return None
     try:
-        st = info.stat()
-        # ctime as well as mtime: an unzip that keeps the archive's dates
-        # leaves the mtime in the past, but the file was written now.
-        if max(st.st_mtime, st.st_ctime) < began:
+        return _stamp((apps_dir / f"{bundle_id}.app" / "Info.plist").stat())
+    except OSError:
+        return None
+
+
+def _installed(info: Path, version: str | None, build: str | None,
+               before: InstallStamp | None) -> bool:
+    try:
+        # Written since the handoff: not the file that was there (its inode,
+        # size and change times as `install_stamp` took them). Not against
+        # the wall clock, which can step either way meanwhile, nor the file's
+        # dates alone: an unzip that keeps the archive's leaves the mtime in
+        # the past, while the ctime and the inode are the write's own.
+        if before is not None and _stamp(info.stat()) == before:
             return False
         plist = plistlib.loads(info.read_bytes())
     except Exception:
@@ -343,15 +377,16 @@ def _installed(info: Path, version: str | None, build: str | None, began: float)
 
 
 def await_install(
-    apps_dir: Path, bundle_id: str, *, version: str | None, build: str | None, began: float,
-    timeout: float = INSTALL_WAIT_S,
+    apps_dir: Path, bundle_id: str, *, version: str | None, build: str | None,
+    before: InstallStamp | None, timeout: float = INSTALL_WAIT_S,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
 ) -> bool:
     """Wait for PlayCover to install the handed app: True once
     `<apps_dir>/<bundle id>.app/Info.plist` carries the handed archive's
-    version and build and was written at or after `began` (wall-clock time,
-    taken as the handoff began), False when `timeout` runs out first.
+    version and build and isn't the file that was there before the handoff
+    (`before`, `install_stamp`), False when `timeout` runs out first, on the
+    monotonic clock.
 
     Neither answer is a failure: PlayCover shows its own progress, and an
     install still running at the timeout may yet finish. A Stop ends the
@@ -364,7 +399,7 @@ def await_install(
         return False
     info = apps_dir / f"{bundle_id}.app" / "Info.plist"
     deadline = clock() + timeout
-    while not _installed(info, version, build, began):
+    while not _installed(info, version, build, before):
         if clock() >= deadline:
             return False
         sleep(_POLL_S)

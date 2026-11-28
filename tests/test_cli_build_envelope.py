@@ -700,3 +700,36 @@ def test_the_history_row_is_still_written_from_inside_the_envelope(tmp_path: Pat
     assert row["version"] == "1.2.3"
     assert row["tweaks"] == "x.deb"
     assert row["success"] == 1
+
+
+def test_a_hung_waiting_question_doesn_t_hold_a_stop(capsys: pytest.CaptureFixture[str]) -> None:
+    """2.3.2 F7: under `--update`, a failed build asks whether its device is
+    still connected (a usbmux query) before `build-end`. Asked inside the
+    signal mask, a usbmux that hung held the Stop as long as it hung. Asked
+    before it, the Stop ends the question at once, and `build-end` still
+    goes out, with the build's failure."""
+    import signal
+    import threading
+    import time
+
+    from graft_ipa import cli as cli_mod
+    from graft_ipa.errors import Stopped
+    from graft_ipa.lc_manage import exit_on_termination
+
+    main = threading.get_ident()
+
+    def hung_usbmux(_exc: BaseException | None) -> str | None:
+        threading.Timer(0.2, signal.pthread_kill, (main, signal.SIGTERM)).start()
+        time.sleep(5)
+        return "iPad mini isn't connected: it'll update when it is"
+
+    began = time.monotonic()
+    with exit_on_termination(), pytest.raises(Stopped):
+        with cli_mod._BuildReport(JsonEmitter(), app_name="example", bundle_id="com.example.app",
+                                  delivery="livecontainer", waits=hung_usbmux):
+            raise ConfigError("the install failed")
+    took = time.monotonic() - began
+
+    assert took < 2, f"the Stop waited {took:.1f} s for the question"
+    (end,) = [e for e in _events(capsys.readouterr().out) if e["type"] == "build-end"]
+    assert (end["ok"], end["error"], end.get("waiting")) == (False, "the install failed", None)

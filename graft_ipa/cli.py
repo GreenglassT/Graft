@@ -11,6 +11,7 @@ import json
 import os
 import plistlib
 import re
+import secrets
 import shutil
 import signal
 import sqlite3
@@ -100,6 +101,7 @@ from .data_dirs import (
     sweep_stale_partials,
 )
 from .delivery import (
+    NEVER_SUMMARY,
     DeliveredSnapshot,
     DeliveryState,
     InputsDigest,
@@ -542,6 +544,8 @@ def _do_builds(cfg: Config, app: str | None, limit: int, emitter: JsonEmitter | 
             "delivery": r.get("delivery"),
             "success": bool(r["success"]),
             "error": r["error"],
+            # As `build-end` said it, for a failure that is the person's step.
+            "next_step": r.get("next_step"),
         }
         for r in rows
     ]
@@ -600,7 +604,7 @@ def _record_build_row(
     log: BuildLog, *, app: str, bundle_id: str, version: str, tweaks: list[str],
     ipa_path: Path | None, log_path: Path | None, signing_team: str | None,
     udid: str | None, success: bool, error: str | None, for_playcover: bool,
-    delivery: str | None = None,
+    delivery: str | None = None, next_step: str | None = None,
 ) -> None:
     """Write the build row, translating the flag into the recorded target.
 
@@ -615,6 +619,7 @@ def _record_build_row(
         udid=udid, success=success, error=error,
         target="mac" if for_playcover else "device",
         delivery=delivery,
+        next_step=next_step,
     )
 
 
@@ -703,6 +708,9 @@ class _BuildReport:
         self._sweep: tuple[Config, Path | None] | None = None
         # `build-end`'s `reason` for an export that failed, set on the way out.
         self._reason: str | None = None
+        # `build-end`'s `next_step` for a failure that is the person's step
+        # (`GraftError.next_step`), set on the way out.
+        self._next_step: str | None = None
 
     @property
     def elapsed(self) -> float:
@@ -860,6 +868,9 @@ class _BuildReport:
                 # What the archive is: `--reinstall-build` refuses to ship it
                 # through the other mode's door (`_archived_delivery`).
                 delivery=self._delivery,
+                # The app keeps a refusal that is the person's step neutral
+                # after a relaunch, as `build-end` said it.
+                next_step=None if ok else self._next_step,
             )
         except Exception as exc:
             _warn(self._emitter, f"couldn't record this build in the history log: {exc}")
@@ -882,15 +893,29 @@ class _BuildReport:
         error = None if exc is None or stopped else (str(presented(exc)) or exc.__class__.__name__)
         # Why an export failed, for an agent: `EXPORT_FAILURE_REASONS`.
         self._reason = None if error is None else _export_reason(exc)
+        # A step for the person, not a failure (Developer Mode off).
+        self._next_step = None if error is None else getattr(exc, "next_step", None)
+        # Asked before the mask, not under it: the answer can be a usbmux
+        # query, and a usbmux that hung held a Stop for as long as it hung. A
+        # Stop during it ends the query (no `waiting`, then); the records
+        # below still go out, and the Stop is raised once they are.
+        waiting: str | None = None
+        stop_during: BaseException | None = None
+        if error is not None:
+            try:
+                waiting = self._waiting_after(exc)
+            except (Stopped, KeyboardInterrupt) as stop:
+                stop_during = stop
         # A second Stop while the terminal records go out would raise from in
         # here and lose `build-end`; held until they are out, it is raised the
         # moment the mask is restored.
         held = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGHUP})
         try:
-            waiting = self._waiting_after(exc) if error is not None else None
             self._finish(error, elapsed, stopped=stopped, waiting=waiting)
         finally:
             signal.pthread_sigmask(signal.SIG_SETMASK, held)
+        if stop_during is not None:
+            raise stop_during
         return False
 
     def _waiting_after(self, exc: BaseException | None) -> str | None:
@@ -948,10 +973,15 @@ class _BuildReport:
         `stopped` on every one, true only for a Stop, whose `error` is null:
         `{"type": "build-end", "ok": false, "stopped": true, "error": null}`.
 
+        `next_step` only on a failure that is the person's step to take
+        (`GraftError.next_step`): "developer-mode" for a build refused for
+        Developer Mode off (`developer_mode.NEXT_STEP`).
+
         `waiting` only under `graft --update`, for a device that went away
         during its build or install: `waiting: true`, and its sentence as
-        `error` ("iPad mini isn't connected: it'll update when it is"), as the
-        update's own events say it. The history row keeps what failed.
+        `error` ("iPad mini isn't connected. Connect it to install this
+        update."), as the update's own events say it. The history row keeps
+        what failed.
         """
         if not self._emitter:
             return
@@ -968,6 +998,11 @@ class _BuildReport:
             fields["waiting"] = True
         elif error is not None:
             fields["error"] = error
+            # Only when there is one: a failure that is a step only the
+            # person can take (`GraftError.next_step`), which the app shows
+            # as that step and not in red.
+            if self._next_step is not None:
+                fields["next_step"] = self._next_step
         # An export's, always: null unless it failed for one of
         # `EXPORT_FAILURE_REASONS`. A build's has none.
         if self._export_to is not None:
@@ -1260,6 +1295,9 @@ def _reship(
     # tells reconcile there is no LiveContainer to look inside.
     lc_bundle_id: str | None = None
     remote_name: str | None = None
+    # The device by the name Graft last saw it under, else its UDID: the log
+    # says where it went in words the person knows.
+    where = devices_seen.label(cfg.state_dir, udid) if udid else "the device"
 
     if app_cfg.delivery == "livecontainer":
         # Escaped: the version is the IPA's own CFBundleShortVersionString,
@@ -1285,7 +1323,7 @@ def _reship(
                          documents_path=lc_result.documents_path, dry_run=False)
         console.print(
             f"   [green]✓[/green] {lc_result.size_bytes/1_000_000:.1f} MB into "
-            f"{escape(lc_result.bundle_id)} on {escape(str(udid))}"
+            f"{escape(lc_result.bundle_id)} on {escape(where)}"
         )
         _report_lc_choice(emitter, app_name=app_name, result=lc_result,
                           pinned=bool(app_cfg.lc_bundle_id))
@@ -1303,7 +1341,7 @@ def _reship(
             emitter.emit("stage", name="install", status="end")
         _emit_log_lines(emitter, "install", ir.stdout)
         _emit_log_lines(emitter, "install", ir.stderr)
-        console.print(f"   [green]✓[/green] installed on {escape(str(udid))}")
+        console.print(f"   [green]✓[/green] installed on {escape(where)}")
 
     # After the push returned, which is the only point at which this
     # artifact is known to have reached the phone — the same placement rule
@@ -1311,8 +1349,16 @@ def _reship(
     if for_update:
         from .update_plan import ORIGIN_UPDATE
 
+        # Opened inside the guard, as `_record_reinstall_delivery` opens its
+        # own: the push has landed, and a log that won't open (locked, a full
+        # disk) costs the row, never the install, which read as failed.
+        try:
+            log = BuildLog(log_path)
+        except Exception as exc:
+            _warn(emitter, f"couldn't record delivery: {exc}")
+            return
         _record_delivery_if_pushed(
-            BuildLog(log_path), app_name=app_name, inputs=inputs, ipa_path=ipa,
+            log, app_name=app_name, inputs=inputs, ipa_path=ipa,
             lc_bundle_id=lc_bundle_id, remote_name=remote_name, udid=udid, dry_run=False,
             emitter=emitter, origin=ORIGIN_UPDATE,
         )
@@ -2313,12 +2359,12 @@ def _delivery_state_for(
         )
 
     if row is None:
-        # Wording deliberately identical to diff_delivery's own `never` branch,
-        # which this path skips because it has no digest to hand it; a test
-        # pins the two together.
+        # The same words as diff_delivery's own `never` branch, which this
+        # path skips because it has no digest to hand it; a test pins the two
+        # together.
         return _state_payload(
             app_name,
-            DeliveryState(kind="never", summary="Never delivered to a device."),
+            DeliveryState(kind="never", summary=NEVER_SUMMARY),
         )
 
     if row["reconcile_ok"] == 0:
@@ -2888,18 +2934,23 @@ def _fetch_into_library(cfg: Config, target: str, expected_sha: str | None,
             # The person picks the repository, by its id (exit 2: a flag is
             # missing). Graft won't guess one and record it as trusted.
             raise ConfigError(e.message, hint=e.hint) from e
-        dest = tweak_sources.place(
-            downloaded, cfg.tweaks_dir, package_id=None if is_url else target,
-            version=picked[-1][0].version if picked else None,
-        )
-    if picked:
-        pkg, repository = picked[-1]
-        source: tweak_sources.Source | None = tweak_sources.Source(
-            tweak_sources.CANISTER, pkg.repository_id, repository.uri.rstrip("/"))
-    else:
-        source = tweak_sources.repo_source_for(cfg.repos, target) if is_url else None
-    if source is not None:
-        update_tweaks.record_source(cfg, dest, source)
+        if picked:
+            pkg, repository = picked[-1]
+            source: tweak_sources.Source | None = tweak_sources.Source(
+                tweak_sources.CANISTER, pkg.repository_id, repository.uri.rstrip("/"))
+        else:
+            source = tweak_sources.repo_source_for(cfg.repos, target) if is_url else None
+        # A Stop waits for the move into the library and its record, as it
+        # does in an update (`StopGate.deferring`): cut short, a copy into
+        # place left an empty placeholder that refused this version after,
+        # and a move with no record left the tweak's source to be guessed.
+        with stop_deferral.held():
+            dest = tweak_sources.place(
+                downloaded, cfg.tweaks_dir, package_id=None if is_url else target,
+                version=picked[-1][0].version if picked else None,
+            )
+            if source is not None:
+                update_tweaks.record_source(cfg, dest, source)
     return dest
 
 
@@ -3869,12 +3920,26 @@ def _do_install_to_mac(
             version, build = playcover_handoff.archive_versions(target)
             # Before the handoff: the app's PlayCover settings as the person left them.
             before = _settings_before(cfg, info.bundle_id)
-            began = time.time()
-            result = subprocess.run(
-                ["open", "-b", PLAYCOVER_BUNDLE_ID, str(target)],
-                capture_output=True, text=True, env=child_env(),
-            )
+            # And the app's copy in PlayCover as it is, so the wait knows the
+            # install by a file that changed, not by the wall clock.
+            installed_before = playcover_handoff.install_stamp(_playcover_apps_dir(), info.bundle_id)
+            # The copy is PlayCover's from here: once `open` returned 0 it
+            # is, and a Stop before that's known (during `open`, or as it
+            # returns) can't tell, so it leaves the copy for a later
+            # handoff's sweep. Set only after the return, a Stop between the
+            # two removed the copy PlayCover was about to read. Only a failed
+            # `open`, or one that never started, takes it back.
+            handed = True
+            try:
+                result = subprocess.run(
+                    ["open", "-b", PLAYCOVER_BUNDLE_ID, str(target)],
+                    capture_output=True, text=True, env=child_env(),
+                )
+            except OSError:
+                handed = False  # `open` never ran: PlayCover has nothing
+                raise
             if result.returncode != 0:
+                handed = False
                 # Named, not passed through. Measured — `open -b` on an unregistered
                 # bundle id says "LSCopyApplicationURLsForBundleIdentifier() failed
                 # while trying to determine the application with bundle identifier
@@ -3931,21 +3996,22 @@ def _do_install_to_mac(
                         f"{result.stderr.strip() or 'no output'}"
                     ),
                 )
-            handed = True
         finally:
             if private is not None and not handed:
                 shutil.rmtree(private, ignore_errors=True)
 
     _await_playcover(
         cfg, filename=filename, bundle_id=info.bundle_id, name=info.display_name,
-        version=info.version, versions=(version, build), began=began, before=before,
+        version=info.version, versions=(version, build), installed_before=installed_before,
+        before=before,
         path=target, emitter=emitter,
     )
 
 
 def _await_playcover(
     cfg: Config, *, filename: str, bundle_id: str, name: str, version: str,
-    versions: tuple[str | None, str | None], began: float,
+    versions: tuple[str | None, str | None],
+    installed_before: playcover_handoff.InstallStamp | None,
     before: playcover_handoff.Before, path: Path, emitter: JsonEmitter | None,
 ) -> None:
     """`--install-to-mac` after a handoff that worked: say so, wait for the
@@ -3980,7 +4046,7 @@ def _await_playcover(
         try:
             installed = safe and playcover_handoff.await_install(
                 _playcover_apps_dir(), bundle_id, version=versions[0], build=versions[1],
-                began=began, timeout=playcover_handoff.INSTALL_WAIT_S,
+                before=installed_before, timeout=playcover_handoff.INSTALL_WAIT_S,
             )
         except Stopped:
             # Best effort, and only what's there already (no waiting): a
@@ -5560,8 +5626,7 @@ def _do_update_tweak(
             raise tweak_sources.trust_changed(filename, available.version, available.source)
     apps = list(record.get("used_by") or [])
 
-    rollback_dir = cfg.state_dir / "tweak-rollback"
-    rollback = rollback_dir / filename
+    rollback = cfg.state_dir / "tweak-rollback" / filename
     with update_tweaks.workdir(cfg.tweaks_dir) as work:
         # Exactly the builds whose version was compared, from the tweak's own
         # source, each against its own hash (`updates.download`). Resolving
@@ -5573,15 +5638,16 @@ def _do_update_tweak(
         # Copied once the download is in hand: a failed download replaced
         # nothing, and a copy then is a rollback of nothing, one per attempt.
         # Kept outside `tweaks_dir` so it is not itself listed as a tweak.
-        rollback_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(cfg.tweaks_dir / filename, rollback)
-        try:
-            dest = tweak_sources.place(downloaded, cfg.tweaks_dir, package_id=status.package_id,
-                                       version=available.version)
-        except Exception:
-            rollback.unlink(missing_ok=True)
-            raise
-    update_tweaks.record_source(cfg, dest, available.origin)
+        update_tweaks.keep_rollback(cfg.tweaks_dir / filename, rollback)
+        # A Stop waits for the move and its record, as `--fetch`'s does.
+        with stop_deferral.held():
+            try:
+                dest = tweak_sources.place(downloaded, cfg.tweaks_dir, package_id=status.package_id,
+                                           version=available.version)
+            except Exception:
+                rollback.unlink(missing_ok=True)
+                raise
+            update_tweaks.record_source(cfg, dest, available.origin)
 
     # The download is byte for byte the file already in use, under Graft's
     # name: every app already points at it, and re-pointing is nothing.
@@ -8770,6 +8836,17 @@ def _report_app_failure(app_name: str, exc: Exception, *, emitter: JsonEmitter |
         out.print(f"  [yellow]hint:[/yellow] {escape(hint)}")
 
 
+def _archive_path(cfg: Config, app_name: str, version: str) -> Path:
+    """Where a build archives its IPA: `<app>_<version>_<timestamp>-<random>.ipa`
+    in `built_dir` (`retention.parse_archive` reads it back). The timestamp
+    is to the second, so two builds of one version in the same second (two
+    `--update` runs at once) wrote one name, and the later replaced the
+    earlier's archive under its history row: the random part keeps them
+    apart."""
+    stamp = time.strftime("%Y%m%dT%H%M%S")
+    return cfg.built_dir / f"{app_name}_{version}_{stamp}-{secrets.token_hex(4)}.ipa"
+
+
 def _record_delivery_if_pushed(
     log: BuildLog,
     *,
@@ -9114,7 +9191,8 @@ def _require_developer_mode(
     Said before the read: a Wi-Fi phone asleep can hold it, each step for up
     to `device_info.DEVELOPER_MODE_SECONDS`.
     """
-    line = f"checking Developer Mode on {planned.udid}"
+    # Its name, as Graft last saw it, else its UDID (`Target.label`).
+    line = f"checking Developer Mode on {planned.label}"
     console.print(f"→ {escape(line)}")
     if emitter:
         emitter.emit("log", source="graft", line=line)
@@ -9484,8 +9562,7 @@ def _build_one(
                     # Shared until the history row is written (`hold_archives`).
                     report.hold_archives(cfg)
                     cfg.built_dir.mkdir(parents=True, exist_ok=True)
-                    ts = time.strftime("%Y%m%dT%H%M%S")
-                    report.ipa_path = cfg.built_dir / f"{app_name}_{cached.version}_{ts}.ipa"
+                    report.ipa_path = _archive_path(cfg, app_name, cached.version)
                     private_copy(tweaked, report.ipa_path)
                     console.print(f"   archived to [cyan]{report.ipa_path}[/cyan]")
                     if outcome is not None:
@@ -9531,7 +9608,7 @@ def _build_one(
                     else:
                         console.print(
                             f"   [green]✓[/green] {lc_result.size_bytes/1_000_000:.1f} MB into "
-                            f"{lc_result.bundle_id} on {report.udid}"
+                            f"{escape(lc_result.bundle_id)} on {escape(planned.label)}"
                         )
                         console.print(
                             "   [dim]open LiveContainer on the device, the new IPA appears in its "
@@ -9625,8 +9702,7 @@ def _build_one(
                     # Shared until the history row is written (`hold_archives`).
                     report.hold_archives(cfg)
                     cfg.built_dir.mkdir(parents=True, exist_ok=True)
-                    ts = time.strftime("%Y%m%dT%H%M%S")
-                    report.ipa_path = cfg.built_dir / f"{app_name}_{cached.version}_{ts}.ipa"
+                    report.ipa_path = _archive_path(cfg, app_name, cached.version)
                     private_copy(signed, report.ipa_path)
                     console.print(f"   archived to [cyan]{report.ipa_path}[/cyan]")
                     if outcome is not None:
@@ -9657,7 +9733,7 @@ def _build_one(
                     if dry_run:
                         console.print(f"   [dim]{ir.stdout}[/dim]")
                     else:
-                        console.print(f"   [green]✓[/green] installed on {report.udid or '(default device)'}")
+                        console.print(f"   [green]✓[/green] installed on {escape(planned.label)}")
                     if emitter:
                         emitter.emit("stage", name="install", status="end")
                     _emit_log_lines(emitter, "install", ir.stdout)

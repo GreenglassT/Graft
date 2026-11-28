@@ -172,6 +172,17 @@ def test_a_stale_cache_is_marked_stale(tmp_path: Path):
     assert updates.repo_offers(cfg, max_age=30 * 24 * 60 * 60)["com.x"][0].fresh  # type: ignore[arg-type]
 
 
+def test_a_cache_dated_in_the_future_is_stale_too(tmp_path: Path):
+    """2.3.2 F9: its age was negative, so under any bound: a clock set back
+    since the fetch, or a copied file, made an index of any age answer as
+    current."""
+    cached = _cache(tmp_path, "https://a.example", "Package: com.x\nVersion: 1.0\nFilename: d.deb\n\n")
+    ahead = cached.stat().st_mtime + 7 * 24 * 60 * 60
+    os.utime(cached, (ahead, ahead))
+
+    assert not updates.repo_offers(_repos(tmp_path, "https://a.example"))["com.x"][0].fresh  # type: ignore[arg-type]
+
+
 # --- `--tweak-updates` and `--update-tweak` ---------------------------------------
 
 
@@ -746,3 +757,74 @@ def test_update_tweak_never_takes_a_higher_version_from_another_repository(
 
     assert [s["target"] for s in seen] == ["https://r.example/debs/com.x_2.0.deb"]
     assert load_config(temp_config_env).apps[app].tweaks == [NEW]
+
+
+def test_a_stop_during_update_tweak_s_move_waits_for_it_and_its_record(temp_config_env: Path, monkeypatch):
+    """2.3.2 S1, `--update-tweak` as `--fetch`: the move into the library and
+    its record finish, then the Stop is delivered."""
+    import signal
+
+    from graft_ipa import cli as cli_mod
+
+    cfg, _app = _one_app(temp_config_env, ["old.deb"])
+    _install(cfg, "old.deb")
+    _from_source(cfg, "old.deb")
+    _publish(monkeypatch)
+    _serves(monkeypatch)
+    fired: list[str] = []
+    real_place, real_record = tweak_sources.place, cli_mod.update_tweaks.record_source
+
+    class Stop(Exception):
+        pass
+
+    def stop(_signum, _frame):
+        fired.append("stop")
+        raise Stop
+
+    def place(*a, **k):
+        os.kill(os.getpid(), signal.SIGTERM)
+        return real_place(*a, **k)
+
+    def record(*a, **k):
+        assert fired == [], "the Stop cut the move short"
+        real_record(*a, **k)
+        fired.append("recorded")
+
+    monkeypatch.setattr(tweak_sources, "place", place)
+    monkeypatch.setattr(cli_mod.update_tweaks, "record_source", record)
+    previous = signal.signal(signal.SIGTERM, stop)
+    try:
+        with pytest.raises(Stop):
+            cli_mod._do_update_tweak(cfg, "old.deb")
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+    assert fired == ["recorded", "stop"]
+    assert tweak_sources.recorded_for(cfg.state_dir, NEW, tweak_sources.file_sha256(cfg.tweaks_dir / NEW)) == ORIGIN
+
+
+def test_a_full_disk_mid_rollback_copy_keeps_update_tweak_s_earlier_rollback(temp_config_env: Path,
+                                                                           monkeypatch):
+    """2.3.2 F5, in `--update-tweak`."""
+    from graft_ipa import cli as cli_mod
+    from graft_ipa import update_tweaks
+
+    from .test_update_tweaks import _full_disk_copy
+
+    cfg, _app = _one_app(temp_config_env, ["old.deb"])
+    _install(cfg, "old.deb")
+    _from_source(cfg, "old.deb")
+    _publish(monkeypatch)
+    _serves(monkeypatch)
+    rollback = cfg.state_dir / "tweak-rollback" / "old.deb"
+    rollback.parent.mkdir(parents=True, exist_ok=True)
+    rollback.write_bytes(b"the earlier rollback, whole")
+    copied: list[Path] = []
+    monkeypatch.setattr(update_tweaks.shutil, "copy2", _full_disk_copy(copied))
+
+    with pytest.raises(OSError, match="No space left"):
+        cli_mod._do_update_tweak(cfg, "old.deb")
+
+    assert copied and copied[0] != rollback
+    assert rollback.read_bytes() == b"the earlier rollback, whole"
+    assert sorted(p.name for p in rollback.parent.iterdir()) == ["old.deb"]

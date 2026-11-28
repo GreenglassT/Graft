@@ -45,6 +45,9 @@ struct DeviceLiveContainerSection: View {
 
     static let setUpLabel = "Set Up LiveContainer…"
     static let removeItLabel = "Remove it"
+    /// The SideStore or AltStore source's Copy, said in full for VoiceOver
+    /// and its tooltip.
+    static let copySourceLabel = "Copy the LiveContainer source URL"
 
     /// The reminder's words, before its Remove it button (spec §5c).
     nonisolated static func reminder(name: String) -> String {
@@ -248,6 +251,9 @@ struct DeviceLiveContainerSection: View {
                 }
                 .controlSize(.small)
                 .fixedSize()
+                // "Copy" alone doesn't say what it copies.
+                .help(Self.copySourceLabel)
+                .accessibilityLabel(Self.copySourceLabel)
             }
         }
     }

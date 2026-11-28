@@ -806,6 +806,17 @@ enum CLIContract {
         static let refusedPrefix = "Your Apple ID doesn't have "
     }
 
+    /// `build-end`'s `next_step` (`GraftError.next_step` in the CLI): a
+    /// build that stopped at a step only the person can take, which the app
+    /// shows as that step, not as a failure (`BuildNextStep`). Pinned against
+    /// `developer_mode.NEXT_STEP` by tests/test_cli_build_developer_mode.py.
+    enum NextStep {
+        /// Developer Mode is off on the device a development-signed build
+        /// installs on. A real build has made the switch appear; the
+        /// `error`'s hint says where it is.
+        static let developerMode = "developer-mode"
+    }
+
     /// Exit statuses the GUI reacts to specifically, rather than as "the CLI
     /// failed". `CLIError.exitCode` is how a caller reads one back.
     enum Exit {
@@ -1018,7 +1029,7 @@ enum CLIContract {
     ///
     /// These are the CLI's own config-key spellings, not the Swift parameter
     /// names. A mismatch is not cosmetic: `updateAppOptions` throws
-    /// "graft didn't apply X" when a field it asked for is absent from
+    /// "Graft didn't apply X" when a field it asked for is absent from
     /// `changed`, so a stale spelling reports failure for a write that
     /// actually landed on disk.
     enum AppOptionField: String, CaseIterable {

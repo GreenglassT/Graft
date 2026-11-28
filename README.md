@@ -394,8 +394,8 @@ available: App Store 1.2.0 · 1 tweak".
   you've delivered it to, and only the ones that need it. It never adds a
   device, and the device picked for the next Build & Install doesn't apply.
 - A device that isn't connected, even one unplugged during the update,
-  waits: the app's pane says so ("iPad mini isn't connected: it'll update
-  when it is"), and the app's other devices still update. When you connect
+  waits: the app's pane says so ("iPad mini isn't connected. Connect it to
+  install this update."), and the app's other devices still update. When you connect
   it, Graft checks again within 10 minutes and offers its install. An update
   that only waits for a device doesn't mark the app in the sidebar or count
   in Update All.
@@ -582,8 +582,10 @@ On iOS 16 and later, an app signed with a development profile opens only with
 Developer Mode on. Graft checks before building one and stops if it's off. A
 real build first makes the switch appear in Settings › Privacy & Security ›
 Developer Mode, which iOS hides until a development app is installed: turn it
-on there, and confirm after the device restarts. The device's page shows
-whether it's on. Ad hoc and enterprise profiles don't need it, nor do the apps
+on there, and confirm after the device restarts. The app's pane then shows
+a "Turn on Developer Mode" card that says where the switch is and to press
+Build & Install again. The device's page shows whether it's on. Ad hoc and
+enterprise profiles don't need it, nor do the apps
 you import into LiveContainer. A LiveContainer Graft installs does: it's signed
 with a development profile. Set Up LiveContainer… shows whether Developer Mode
 is on.
@@ -896,7 +898,7 @@ of:
 
 | State | Means |
 |---|---|
-| `never` | Nothing has been delivered for this app. |
+| `never` | Nothing has been delivered for this app. Its pane says "Not sent to a device yet." with no mark: every app starts here. |
 | `stale` | Something changed since the last delivery; the reasons say what (for example `some-tweak.deb rebuilt since delivery` or `app version changed: 1.2.3 → 1.3.0`). |
 | `current` | Matches the last delivery. |
 | `unknown` | Graft can't tell (for example a tweak file it can't read, or no staged IPA), and says so instead of guessing. |
@@ -1149,7 +1151,7 @@ Graft](#removing-graft) lists everything.
 | `... isn't registered in your developer account` | The device isn't one of your Apple Developer account's devices, so no profile can include it. Add it at developer.apple.com (Certificates, Identifiers & Profiles › Devices), then build again. Graft never registers a device for you. |
 | `N LiveContainers are installed and Graft will not guess which to use` | There is no single primary: two LiveContainers installed by two Apple IDs, say, or a jailbreak's plain `com.kdt.livecontainer` next to an installer's `com.kdt.livecontainer.<TEAMID>`. Pin the app to one of the ids the error lists, in the LiveContainer picker in its Edit sheet. |
 | `... needs a paid Apple Developer Program membership` | The config has no `signing:` section, so it is set up for a free Apple ID, and the action needs a paid one. Use LiveContainer delivery, or, with a paid membership, Settings › Add a paid account…; it keeps your apps. |
-| Settings › App Store says "signed in by another ipatool (Graft 1's?): sign in again", or, with your own ipatool set in `config.yaml`, "a sign-in this ipatool can't read (another ipatool's?): sign in again" | Your sign-in was made by an ipatool this one can't read: with Graft's own, such as yours under Graft 1; with your own, Graft.app's or another. Press Sign In…; see [Upgrading from Graft 1.x](docs/upgrading.md#your-app-store-sign-in). |
+| Settings › App Store says "signed in by another ipatool (Graft 1's?): sign in again", or, with your own ipatool set in `config.yaml`, "a sign-in this ipatool can't read (another ipatool's?): sign in again" | Your sign-in was made by an ipatool this one can't read: with Graft's own, such as yours under Graft 1; with your own, Graft.app's or another. Press Sign In…. |
 | A decrypt fails as the wrong model or the wrong Apple ID | Decryption was set up with another Apple ID. Use the same Apple ID in Graft as in the Mac App Store, then press Set Up Again… in Settings › App Store. |
 | Set Up Decryption… or Set Up Again… says this Mac's App Store state isn't there, or stops with "canonical input has no SIDB state" | macOS sometimes clears the state UnfairPlay reads, even for an app you've already opened. Open the app you picked once (the sheet's Open button does it), then set up again. In Terminal, the setup script exits 69 for this. |
 | The first sign-in, or the first App Store action, fails with "Apple no longer serves the macOS 27.0.1 (26A434) restore image that ipatool 2.8.0 takes them from" | A known issue since 2.0. The bundled ipatool takes the App Store's frameworks from one macOS restore image, at a fixed Apple address, and checks every file it takes against its source's pins, so no other image can stand in. If Apple removes that file, a Mac that hasn't downloaded them yet can't get them; Apple's server then answers "403 Forbidden" (or "404 Not Found"), which the error's details show. A Mac whose ipatool already did (in `~/Library/Caches/ipatool`, a 1.x ipatool's included) isn't affected. Graft's update notice, or Help › Check for Updates…, says whether a later Graft is out (or look on [GitHub Releases](https://github.com/GreenglassT/Graft/releases)); a later Graft's ipatool will use an image Apple still serves. |
@@ -1699,7 +1701,7 @@ in Preflight, at most once every 10 seconds.
 #### Behind a proxy
 
 Graft's own requests (iTunes lookups, Canister, repos, LiveContainer's
-releases) honour the proxy variables. Graft.app's bundled Python trusts the CA
+releases) honor the proxy variables. Graft.app's bundled Python trusts the CA
 certificates it ships (certifi) and `/etc/ssl/cert.pem`, never the macOS
 Keychain, so a proxy that re-signs TLS needs its root named in a CA variable:
 export `REQUESTS_CA_BUNDLE=/path/to/corp-ca.pem` (a PEM file holding the

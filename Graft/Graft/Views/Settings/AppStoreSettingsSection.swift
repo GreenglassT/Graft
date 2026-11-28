@@ -2,10 +2,11 @@ import SwiftUI
 
 /// Settings › App Store: whether this Mac can get and decrypt App Store apps.
 ///
-/// Two rows — ipatool (installed, version, who is signed in, and the 2.8.1
-/// warning) and UnfairPlay (installed, version, enrolled, and why a model
-/// can't be used) — and, when a tool is missing, the Terminal commands that
-/// fix it, for copying.
+/// Two rows — App Store sign-in, ipatool's (installed, version, who is signed
+/// in, and the 2.8.1 warning), and Decryption, UnfairPlay's (installed,
+/// version, enrolled, and why a model can't be used) — and, when a tool is
+/// missing, the Terminal commands that fix it, for copying. The rows say what
+/// each is for, not the tool's name (2.3.2).
 ///
 /// **Signing in and enrolling happen here.** Sign In… opens
 /// `AppStoreSignInSheet`, and so does Sign In Again… beside Sign Out; the
@@ -68,6 +69,12 @@ struct AppStoreSettingsSection: View {
 
     /// A row's detail while status is read again.
     static let checkingDetail = "Checking\u{2026}"
+
+    /// The rows' titles: what each is for, not the tool behind it.
+    static let signInRowName = "App Store sign-in"
+    static let decryptionRowName = "Decryption"
+    /// What the section says before its first status read lands.
+    static let checkingLine = "Checking App Store sign-in and decryption\u{2026}"
 
     /// Under the ipatool row when status couldn't tell whether it is signed
     /// in (not a legacy sign-in): the CLI's own sentence (`unknown_message`),
@@ -250,13 +257,13 @@ struct AppStoreSettingsSection: View {
         let up = status.unfairplay
         if checking {
             return [
-                Row(name: "ipatool", ok: false, detail: checkingDetail, warning: nil, checking: true),
-                Row(name: "UnfairPlay", ok: false, detail: checkingDetail, warning: nil, checking: true),
+                Row(name: signInRowName, ok: false, detail: checkingDetail, warning: nil, checking: true),
+                Row(name: decryptionRowName, ok: false, detail: checkingDetail, warning: nil, checking: true),
             ]
         }
         return [
             Row(
-                name: "ipatool",
+                name: signInRowName,
                 // Signed in is not enough: 2.8.1 signs in and then cannot
                 // download, so a warning keeps the dot red.
                 ok: ipa.present && ipa.signedIn == true && ipa.warning == nil,
@@ -267,7 +274,7 @@ struct AppStoreSettingsSection: View {
                 install: ipa.install
             ),
             Row(
-                name: "UnfairPlay",
+                name: decryptionRowName,
                 ok: up.present && up.enrolled && unavailable == nil,
                 detail: up.present
                     ? "\(up.version ?? "unknown version") · \(up.enrolled ? "enrolled" : "not enrolled")"
@@ -373,7 +380,7 @@ struct AppStoreSettingsSection: View {
             hasLoaded: store.hasLoadedStatus, status: store.status, error: store.statusError
         ) {
         case .checking:
-            Text("Checking ipatool and UnfairPlay…")
+            Text(Self.checkingLine)
                 .font(AppFont.body)
                 .foregroundStyle(Palette.textDim)
                 .padding(Metrics.cardPadding)
@@ -428,8 +435,8 @@ struct AppStoreSettingsSection: View {
     }
 
     private func accessory(for row: Row, in status: AppStoreStatusRecord) -> AnyView? {
-        if row.name == "ipatool" { return AnyView(accountButton(status)) }
-        if row.name == "UnfairPlay", let action = Self.enrollAction(status, unavailable: mac.unavailableLine) {
+        if row.name == Self.signInRowName { return AnyView(accountButton(status)) }
+        if row.name == Self.decryptionRowName, let action = Self.enrollAction(status, unavailable: mac.unavailableLine) {
             return AnyView(
                 Button(action == .setUp ? CLIContract.SettingsLabel.setUpDecryption : CLIContract.SettingsLabel.setUpAgain) {
                     showEnroll = true

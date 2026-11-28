@@ -65,6 +65,30 @@ def test_a_get_then_a_build_and_one_result_each(world) -> None:
     assert evs[0]["type"] == "update-plan", "the plan comes first"
 
 
+def test_any_update_sweeps_what_a_killed_update_s_download_left(world) -> None:
+    """2.3.2 F9: a SIGKILL mid-download left `.update-tmp/tweak-*/….deb.partial`,
+    which only a later tweak update swept, a day on. Any `--update` sweeps
+    it, once nothing in it has changed for an hour."""
+    import os
+    import time
+
+    from graft_ipa import update_tweaks
+
+    killed = world.cfg.tweaks_dir / update_tweaks.TMP_DIRNAME / "tweak-k2j4xq_a"
+    killed.mkdir(parents=True)
+    partial = killed / "com.example.atweak_1.1.deb.partial"
+    partial.write_bytes(b"half a tweak")
+    then = time.time() - 2 * 3600
+    for path in (partial, killed):
+        os.utime(path, (then, then))
+    world.store["com.example.app"] = "2.0"  # an App Store update, no tweak update
+
+    code, _ = _run(world, ["example"])
+
+    assert code == 0
+    assert not killed.exists()
+
+
 def test_tweaks_are_updated_once_before_any_build(world) -> None:
     world.published["com.example.atweak"] = "1.1"
 

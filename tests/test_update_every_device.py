@@ -117,7 +117,7 @@ def test_a_waiting_device_never_stops_the_other(world) -> None:
     assert code == 0, "waiting isn't failing"
     assert [c[:2] for c in world.build.calls] == [("example", PHONE)]
     assert world.install.calls == []
-    waiting = "Example iPad isn't connected: it'll update when it is"
+    waiting = "Example iPad isn't connected. Connect it to install this update."
     skipped = next(e for e in _of(evs, "update-step") if e["udid"] == OTHER_PHONE)
     assert (skipped["status"], skipped["detail"], skipped["waiting"]) == ("skipped", waiting, True)
     targets = _targets(evs)
@@ -287,7 +287,7 @@ def test_the_second_devices_push_is_held_against_a_stop(world) -> None:
     assert held == [True]
 
 
-WAITING_IPAD = "Example iPad isn't connected: it'll update when it is"
+WAITING_IPAD = "Example iPad isn't connected. Connect it to install this update."
 
 
 def test_a_device_unplugged_during_the_run_waits(world) -> None:
@@ -329,7 +329,7 @@ def test_the_first_device_unplugged_before_the_build_waits_and_the_next_one_buil
     assert [c[:2] for c in world.build.calls] == [("example", PHONE), ("example", OTHER_PHONE)]
     assert world.install.calls == [], "the iPad's install was the build's own"
     targets = _targets(evs)
-    waiting = "Example iPhone isn't connected: it'll update when it is"
+    waiting = "Example iPhone isn't connected. Connect it to install this update."
     assert {k: targets[PHONE][k] for k in ("ok", "error", "left", "waiting")} == {
         "ok": False, "error": waiting, "left": ["install"], "waiting": True}
     (step,) = [e for e in _of(evs, "update-step") if e["udid"] == PHONE]
@@ -444,7 +444,7 @@ def test_the_first_device_unplugged_during_the_build_waits_and_the_next_still_in
 
     assert code == 0, "waiting isn't failing"
     targets = _targets(evs)
-    waiting = "Example iPhone isn't connected: it'll update when it is"
+    waiting = "Example iPhone isn't connected. Connect it to install this update."
     assert {k: targets[PHONE][k] for k in ("ok", "error", "left", "waiting")} == {
         "ok": False, "error": waiting, "left": ["install"], "waiting": True}
     end = next(e for e in _of(evs, "update-step") if e["udid"] == PHONE and e["status"] == "end")
@@ -635,6 +635,23 @@ def test_the_pipeline_installs_through_the_reinstall_path(world) -> None:
     assert dataclasses.is_dataclass(update_run.Built)
 
 
+def test_in_terminal_the_other_devices_install_names_it_not_its_udid(world, capsys) -> None:
+    """Where the push went, in the person's words: the device's name, never
+    its UDID (2.3.2)."""
+    _on_both(world)
+    _due(world)
+
+    with patch.object(cli_mod, "lc_runner") as lc:
+        lc.push_ipa_to_livecontainer.side_effect = lambda ipa, *, udid, **_k: _pushed(udid)
+        code, _evs = _run(world, ["example"], real_install=True)
+    said = capsys.readouterr()
+    text = said.out + said.err
+
+    assert code == 0
+    assert "into com.kdt.livecontainer on Example iPad" in text, text
+    assert OTHER_PHONE not in text, text
+
+
 def test_in_terminal_each_device_is_said(world) -> None:
     _on_both(world, connected=False)
     _due(world)
@@ -646,7 +663,7 @@ def test_in_terminal_each_device_is_said(world) -> None:
                           probe=update_readiness.FullProbe(cfg.state_dir), pipeline=pipe, emitter=None)
 
     assert code == 0
-    assert "  example: not installing on Example iPad: Example iPad isn't connected: it'll update when it is" in lines
+    assert "  example: not installing on Example iPad: Example iPad isn't connected. Connect it to install this update." in lines
     assert "→ example: install on Example iPhone" in lines
     assert lines[-1] == "updated: example; failed: none; blocked: none; waiting for 1 device"
 
@@ -709,8 +726,42 @@ def test_a_later_device_unplugged_mid_push_ends_its_envelope_waiting(world) -> N
         lc.push_ipa_to_livecontainer.side_effect = push
         code, evs = _run(world, ["example"], real_install=True)
 
-    waiting = "Example iPad isn't connected: it'll update when it is"
+    waiting = "Example iPad isn't connected. Connect it to install this update."
     assert _targets(evs)[OTHER_PHONE]["waiting"] is True, "premise"
     (end,) = _of(evs, "build-end")  # the iPad's install; the build here is a stand-in
     assert (end["ok"], end.get("waiting"), end["error"]) == (False, True, waiting)
     assert code == 0
+
+
+def test_a_log_that_won_t_open_after_the_install_landed_never_fails_it(temp_config_env, tmp_path) -> None:
+    """2.3.2 F9: `_reship` opened its BuildLog outside the guard that keeps a
+    record's failure from failing a delivery that landed, so a locked or full
+    log after an update's install read as the install failing."""
+    import dataclasses
+    import sqlite3
+    from io import StringIO
+    from types import SimpleNamespace
+
+    from graft_ipa.config import load_config
+    from graft_ipa.json_output import JsonEmitter
+
+    cfg = load_config(temp_config_env)
+    app = dataclasses.replace(cfg.get_app("example"), delivery="sideload")
+    ipa = tmp_path / "example.ipa"
+    ipa.write_bytes(b"an archive")
+    installed: list[str] = []
+
+    def locked(*_a, **_k):
+        raise sqlite3.OperationalError("database is locked")
+
+    out = StringIO()
+    with patch.object(cli_mod, "install",
+                      side_effect=lambda *_a, udid, **_k: installed.append(udid)
+                      or SimpleNamespace(stdout="", stderr="")), \
+            patch.object(cli_mod, "BuildLog", side_effect=locked):
+        cli_mod._reship(cfg, row={"version": "2.0", "bundle_id": app.bundle_id}, app_cfg=app, ipa=ipa,
+                        udid=PHONE, transport="usb", log_path=tmp_path / "log.sqlite",
+                        emitter=JsonEmitter(stream=out), for_update=True, inputs=None)
+
+    assert installed == [PHONE]
+    assert "couldn't record delivery: database is locked" in out.getvalue()

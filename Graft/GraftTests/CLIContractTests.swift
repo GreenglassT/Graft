@@ -327,6 +327,19 @@ final class CLIContractTests: XCTestCase {
         )
     }
 
+    /// Every stage the CLI emits has a plain name (2.3.2 C7): none reaches
+    /// the header's "Adding tweaks…" or the log as its wire name.
+    func test_every_stage_the_cli_emits_has_a_plain_name() throws {
+        guard let declared = try loadContract().stages else {
+            throw XCTSkip("installed graft predates `stages` in --describe")
+        }
+        let missing = Set(declared).subtracting(StageName.plainNames.keys).sorted()
+        XCTAssertTrue(
+            missing.isEmpty,
+            "StageName has no plain name for \(missing.joined(separator: ", ")): the app shows it as the CLI names it"
+        )
+    }
+
     /// The setting keys the pane reconciles against `changed`.
     ///
     /// This replaces an assertion that compared `SettingField.allCases` to the
@@ -360,7 +373,7 @@ final class CLIContractTests: XCTestCase {
             ConfigStore.updateAppOptions requests \(missing.count) field(s) the \
             CLI never lists in an app-updated `changed` array: \
             \(missing.joined(separator: ", ")). \
-            The reconciliation there throws "graft didn't apply ..." for \
+            The reconciliation there throws "Graft didn't apply ..." for \
             each one — reporting failure for a write that actually succeeded.
             """
         )

@@ -36,7 +36,7 @@ Graft.
 ## Settings › Updates
 
 Settings › Updates has three switches, all on to start with:
-- **Check for updates automatically** is the daily check. With it off, Help ›
+- **Check for Graft updates automatically** is the daily check. With it off, Help ›
   Check for Updates… still asks when you choose it.
 - **Download and install updates automatically** is the background download.
   With it off, the banner offers **Update**, which downloads, checks and
@@ -81,4 +81,4 @@ by itself once, the first time a new version of Graft starts, on what's new
 since the version you used before. **Show earlier releases** adds the rest. The
 [Changelog](../../CHANGELOG.md) has every release.
 
-![The What's New window showing the 2.3.1 release notes: Security, Changed and Fixes.](img/whats-new.png "Help › What's New…")
+![The What's New window showing the newest release's notes: Security, Changed and Fixes.](img/whats-new.png "Help › What's New…")

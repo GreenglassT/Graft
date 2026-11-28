@@ -566,6 +566,21 @@ final class SidebarDeviceLayoutTests: XCTestCase {
             "iOS 26.1 · LC"
         )
     }
+
+    /// The green dot says what it means to VoiceOver, as its tooltip does
+    /// (2.3.2): a shape alone has no words.
+    func test_the_connected_dot_says_how_it_is_connected() async throws {
+        try AccessibilityTree.requireServed()
+        let devices = await devicesStore(printing: Self.twoDevices)
+        let phone = try XCTUnwrap(devices.devices.last)
+        XCTAssertEqual(DeviceSidebarRow.connectedLabel(for: phone), "Connected over the network")
+
+        let h = hosted(DeviceSidebarRow(device: phone, isSelected: false), width: 260)
+        settle(h)
+        let nodes = try AccessibilityTree.nodes(in: h.window)
+
+        XCTAssertTrue(nodes.contains { $0.name == "Connected over the network" }, "\(nodes.map(\.name))")
+    }
 }
 
 /// A phone appearing must not navigate you away from the phone you are looking

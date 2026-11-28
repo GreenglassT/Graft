@@ -102,8 +102,16 @@ struct UpdatePlanApp: Decodable, Equatable, Identifiable {
         var confirmKey: String? = nil
         /// A key the run was given for it is for another update of it.
         var trustChanged = false
+        /// False when its source lists no SHA-256 for the download (2.3.2
+        /// S2): nothing checks the file, and a yes binds only its URL, so
+        /// its line says "no checksum", confirmed or not. Nil when there's
+        /// nothing to download, and from a CLI before 2.3.2.
+        var checksum: Bool? = nil
 
         var id: String { filename }
+
+        /// Its source lists no checksum for it (`checksum` false).
+        var lacksChecksum: Bool { checksum == false }
 
         /// A newer build that runs only once the person confirms it.
         var awaitsConfirmation: Bool { !unchecked && to != nil && !confirmed }
@@ -114,13 +122,15 @@ struct UpdatePlanApp: Decodable, Equatable, Identifiable {
             case unverifiedReason = "unverified_reason"
             case confirmKey = "confirm_key"
             case trustChanged = "trust_changed"
+            case checksum
         }
     }
 
     /// One device the app is on (spec §11.3), with what an update would do
     /// there. `waiting`: the sentence when it isn't connected ("iPad mini
-    /// isn't connected: it'll update when it is"); a waiting device never
-    /// installs in a run. `blockedReason`: any other reason it can't now.
+    /// isn't connected. Connect it to install this update."); a waiting
+    /// device never installs in a run. `blockedReason`: any other reason it
+    /// can't now.
     struct Target: Decodable, Equatable, Identifiable {
         let udid: String
         let deviceName: String?
@@ -258,6 +268,8 @@ extension UpdatePlanApp.TweakChange {
         confirmed = try c.decodeIfPresent(Bool.self, forKey: .confirmed) ?? false
         confirmKey = try c.decodeIfPresent(String.self, forKey: .confirmKey)
         trustChanged = try c.decodeIfPresent(Bool.self, forKey: .trustChanged) ?? false
+        // Absent from a CLI before 2.3.2: nothing said, either way.
+        checksum = try c.decodeIfPresent(Bool.self, forKey: .checksum)
     }
 }
 

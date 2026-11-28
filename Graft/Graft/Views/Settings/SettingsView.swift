@@ -881,7 +881,7 @@ struct UpdatesSection: View {
     /// The apps' daily check (`AppUpdatesToggle`), or nil.
     @ObservedOptionalObject var appUpdates: AppUpdatesStore? = nil
 
-    static let toggleTitle = "Check for updates automatically"
+    static let toggleTitle = "Check for Graft updates automatically"
     static let installToggleTitle = "Download and install updates automatically"
     static let note = "Graft asks GitHub for its latest release once a day while it's open, with "
         + "nothing that identifies you or this Mac, and shows a banner when there's a newer one. "

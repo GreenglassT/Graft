@@ -115,7 +115,8 @@ struct IPADropZone: View {
                     .font(AppFont.monoSmall)
                     .foregroundStyle(Palette.textDim)
             } else {
-                Text("missing")
+                // Not "missing": a new app has none yet, and that's no fault.
+                Text("none yet")
                     .font(AppFont.mono)
                     .foregroundStyle(Palette.textDim)
             }

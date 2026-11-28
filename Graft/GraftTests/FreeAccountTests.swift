@@ -486,6 +486,16 @@ final class FreeAccountViewTests: XCTestCase {
         }
     }
 
+    /// The source's Copy says what it copies, for VoiceOver and its tooltip
+    /// (2.3.2): "Copy" alone didn't. Never pressed here: no test touches the
+    /// pasteboard.
+    func test_the_sources_copy_button_says_what_it_copies() async throws {
+        let nodes = try await lcSection(account: .paid, managedBy: "altstore", instance: nil)
+        let copy = try XCTUnwrap(button(DeviceLiveContainerSection.copySourceLabel, in: nodes), "\(nodes.map(\.name))")
+        XCTAssertEqual(DeviceLiveContainerSection.copySourceLabel, "Copy the LiveContainer source URL")
+        XCTAssertEqual(copy.help, DeviceLiveContainerSection.copySourceLabel)
+    }
+
     /// And a phone whose only LiveContainer is LiveContainer2.
     func test_a_phone_with_only_livecontainer2_on_a_free_account_has_clean_up() async throws {
         let nodes = try await lcSection(

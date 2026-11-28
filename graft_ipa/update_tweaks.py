@@ -16,14 +16,16 @@ discards it. If the write fails, the moved file is taken back out, so no app
 is re-pointed. The old .deb stays, and a copy is kept for rollback, as
 `--update-tweak` keeps one.
 
-A folder a killed update left behind (a SIGKILL runs no `finally`) is swept
-by the next update once it is a day old, as `appstore.private_workdir` sweeps
-a get's.
+A folder a killed update left behind (a SIGKILL runs no `finally`), its
+half-downloaded `.deb.partial` and all, is swept as any `--update` starts and
+as any download begins, once nothing in it has changed for an hour
+(`sweep_stale`): a download still going writes to it all along.
 """
 
 from __future__ import annotations
 
 import contextlib
+import os
 import shutil
 import tempfile
 import time
@@ -39,23 +41,45 @@ from .updates import TweakStatus
 
 TMP_DIRNAME = ".update-tmp"
 STEP = "tweaks"
-#: The prefix of each download's folder: the only folders `_sweep_stale` removes.
+#: The prefix of each download's folder: the only folders `sweep_stale` removes.
 _PREFIX = "tweak-"
-#: Older than this, a folder belongs to no running update (`appstore`'s rule).
-STALE_AFTER_SECONDS = 24 * 60 * 60
+#: With nothing in it changed for this long, a folder belongs to no running
+#: update: a download writes its partial as the bytes come (`canister.
+#: fetch_deb`), and one that stops getting them fails within its timeout.
+STALE_AFTER_SECONDS = 60 * 60
 
 
-def _sweep_stale(root: Path) -> None:
+def _last_change(folder: Path) -> float:
+    """When `folder` or anything directly in it last changed."""
+    newest = folder.lstat().st_mtime
+    for entry in os.scandir(folder):
+        newest = max(newest, entry.stat(follow_symlinks=False).st_mtime)
+    return newest
+
+
+def sweep_stale(tweaks_dir: Path) -> None:
+    """Remove the download folders under `tweaks_dir`'s `.update-tmp` that a
+    killed update left (`STALE_AFTER_SECONDS`), and what a killed copy into
+    place left in the library itself (`tweak_sources.sweep_leftovers`). Run
+    as `--update` starts and as each download begins. Never raises."""
+    root = tweaks_dir / TMP_DIRNAME
     cutoff = time.time() - STALE_AFTER_SECONDS
-    for child in root.iterdir():
+    try:
+        # Not through a symlink: Graft makes `.update-tmp` a folder, and
+        # this runs on every `--update`.
+        children = [] if root.is_symlink() else list(root.iterdir())
+    except OSError:
+        children = []
+    for child in children:
         try:
             if (
                 child.name.startswith(_PREFIX) and child.is_dir() and not child.is_symlink()
-                and child.stat().st_mtime < cutoff
+                and _last_change(child) < cutoff
             ):
                 shutil.rmtree(child, ignore_errors=True)
         except OSError:
             continue
+    tweak_sources.sweep_leftovers(tweaks_dir)
 
 
 @contextlib.contextmanager
@@ -64,12 +88,29 @@ def workdir(tweaks_dir: Path) -> Iterator[Path]:
     `.update-tmp`, gone when the block exits, however it exits."""
     root = tweaks_dir / TMP_DIRNAME
     root.mkdir(parents=True, exist_ok=True)
-    _sweep_stale(root)
+    # And what a killed copy into place left in the library itself: an
+    # empty placeholder there refuses this very download.
+    sweep_stale(tweaks_dir)
     work = Path(tempfile.mkdtemp(prefix=_PREFIX, dir=root))
     try:
         yield work
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def keep_rollback(src: Path, rollback: Path) -> None:
+    """A copy of `src` at `rollback` (`tweak-rollback/<file>`), whole or not
+    at all: copied beside it, then renamed over it. Copied onto it, a full
+    disk mid-copy left a truncated rollback in place of the one there."""
+    rollback.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{rollback.name}.", suffix=".partial", dir=rollback.parent)
+    os.close(fd)
+    try:
+        shutil.copy2(src, tmp)
+        os.replace(tmp, rollback)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 @dataclass(frozen=True)
@@ -106,10 +147,8 @@ def update(
         downloaded = updates.download(available, work)
         name = tweak_sources.checked_name(downloaded, cfg.tweaks_dir, package_id=status.package_id,
                                           version=available.version)
-        rollback_dir = cfg.state_dir / "tweak-rollback"
-        rollback_dir.mkdir(parents=True, exist_ok=True)
-        rollback = rollback_dir / status.filename
-        shutil.copy2(cfg.tweaks_dir / status.filename, rollback)
+        rollback = cfg.state_dir / "tweak-rollback" / status.filename
+        keep_rollback(cfg.tweaks_dir / status.filename, rollback)
         existed = (cfg.tweaks_dir / name).exists()
         with gate.deferring(None, STEP):
             old_key = cfg.tweak_key(status.filename)

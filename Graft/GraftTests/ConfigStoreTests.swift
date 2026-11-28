@@ -546,6 +546,54 @@ final class ConfigStoreTests: XCTestCase {
         XCTAssertEqual(store.buildFailures["example"], "cyan failed: no such file")
     }
 
+    /// Developer Mode off is the person's step, not a failure (2.3.2 D1):
+    /// recorded as that, with no failure beside it, and gone when the next
+    /// build starts.
+    @MainActor
+    func test_a_build_that_stops_at_the_persons_step_is_no_failure() throws {
+        let store = makeStore()
+        let step = try XCTUnwrap(BuildNextStep(kind: CLIContract.NextStep.developerMode,
+                                               said: "Developer Mode is off on Example iPhone"))
+
+        startBuild(store, "example")
+        store.note(.nextStep(step, elapsed: 2.0), forBuildOf: "example")
+        store.endBuild(appName: "example")
+
+        XCTAssertEqual(store.buildNextSteps["example"], step)
+        XCTAssertNil(store.buildFailures["example"], "no failure card")
+
+        startBuild(store, "example")
+        XCTAssertNil(store.buildNextSteps["example"], "the next build supersedes it")
+        store.note(.nextStep(step, elapsed: 2.0), forBuildOf: "example")
+        store.endBuild(appName: "example")
+        XCTAssertEqual(store.buildNextSteps["example"], step, "premise: the step stands again")
+
+        XCTAssertTrue(store.beginUpdate(apps: ["example"]))
+        XCTAssertNil(store.buildNextSteps["example"],
+                     "an update builds it too: a card asking for Build & Install mustn't outlive it")
+        store.endUpdate()
+
+        // An update that pulls it in (`--with-affected`) builds it as well.
+        startBuild(store, "example")
+        store.note(.nextStep(step, elapsed: 2.0), forBuildOf: "example")
+        store.endBuild(appName: "example")
+        XCTAssertTrue(store.beginUpdate(apps: ["other"]))
+        XCTAssertEqual(store.buildNextSteps["example"], step, "premise: not in the update yet")
+        store.widenUpdate(to: ["other", "example"])
+        XCTAssertNil(store.buildNextSteps["example"], "widened to it: its step goes as beginUpdate's do")
+        store.endUpdate()
+
+        // A build that ended any other way replaces the step.
+        startBuild(store, "example")
+        store.note(.nextStep(step, elapsed: 2.0), forBuildOf: "example")
+        store.note(.finished(ok: true, error: nil, elapsed: 3.0), forBuildOf: "example")
+        XCTAssertNil(store.buildNextSteps["example"], "a build that ended answers it")
+        store.endBuild(appName: "example")
+        store.noteNextStep(appName: "example", step)
+        store.noteBuildFailure(appName: "example", message: "cyan failed")
+        XCTAssertNil(store.buildNextSteps["example"], "a failure the stream never explained replaces it")
+    }
+
     /// The failure the event stream never explains — the CLI raising ahead of
     /// `build-start`, so `handle(event:)` fires zero times and the only
     /// account is stderr.
@@ -1506,7 +1554,7 @@ extension ConfigStoreTests {
             store.cancelConsequence.contains("Nothing has reached the device"),
             "claimed the phone was untouched after a completed push: \(store.cancelConsequence)"
         )
-        XCTAssertTrue(store.cancelConsequence.contains("never delivered"))
+        XCTAssertTrue(store.cancelConsequence.contains("not sent to a device"))
     }
 
     /// And it must reset per build, or every later build inherits the claim.

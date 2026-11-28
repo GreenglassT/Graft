@@ -4,9 +4,9 @@ An app's targets are the devices it was delivered to (spec §11.3, option B;
 `cli._delivery_targets`), and each is asked about on its own. Connected first,
 asked of usbmux alone through the CLI's one rule (`installer.resolve_target`,
 with that device named, §11.6): not connected, the target is **waiting**
-("iPad mini isn't connected: it'll update when it is"), never blocked, and
-the app's other targets still run. No fallback to another device, and no
-"pick one".
+("iPad mini isn't connected. Connect it to install this update."), never
+blocked, and the app's other targets still run. No fallback to another
+device, and no "pick one".
 
 Then, for LiveContainer delivery, a LiveContainer on that device; for a
 development-signed install (`developer_mode.needed`), Developer Mode on
@@ -42,7 +42,7 @@ LIVECONTAINER = "livecontainer"
 SIDELOAD = "sideload"
 
 #: A target whose device isn't on usbmux (§11.3, §11.6): waiting, not blocked.
-WAITING = "{device} isn't connected: it'll update when it is"
+WAITING = "{device} isn't connected. Connect it to install this update."
 #: What a quick plan shows, without blocking, of a remembered reading.
 DEVELOPER_MODE_WAS_OFF = "Developer Mode was off on {device} when Graft last checked"
 #: A sideload target the signing profile doesn't list (§11.3: registered).

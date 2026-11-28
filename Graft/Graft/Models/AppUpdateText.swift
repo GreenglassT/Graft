@@ -15,8 +15,8 @@ enum UpdatePhase: Equatable {
     /// failure.
     case blocked(String)
     /// A device's install the run skipped, as its device isn't connected:
-    /// the CLI's sentence ("iPad mini isn't connected: it'll update when it
-    /// is"). Not a failure either.
+    /// the CLI's sentence ("iPad mini isn't connected. Connect it to install
+    /// this update."). Not a failure either.
     case skipped(String)
     /// The run ended mid-step with no word on it (a Force Stop, or a CLI
     /// that died): "Didn't finish" (review part 2, #4).
@@ -36,8 +36,9 @@ enum AppUpdateText {
         /// delivery included (that is the Install Update case), on a device
         /// that's there (`isActionable`).
         case update
-        /// Today's delivery dot: for an app never delivered, which Update
-        /// leaves to Build & Install, and whenever no plan has been read.
+        /// Today's delivery dot: for a stale delivery when no plan has been
+        /// read. An app not sent to a device yet has no mark (2.3.2): Update
+        /// leaves it to Build & Install, which its pane says.
         case deliveryDot
     }
 
@@ -134,8 +135,8 @@ enum AppUpdateText {
         }
 
         /// A device the update waits for: the CLI's sentence ("iPad mini
-        /// isn't connected: it'll update when it is"), and Stop updating
-        /// for it (spec §11.3, devices that are gone).
+        /// isn't connected. Connect it to install this update."), and Stop
+        /// updating for it (spec §11.3, devices that are gone).
         struct Waiting: Equatable, Identifiable {
             let udid: String
             let deviceName: String?
@@ -370,22 +371,33 @@ enum AppUpdateText {
         return source
     }
 
-    /// "A Tweak 1.0 → 1.1 from repo.example.com".
-    static func tweakLine(_ tweak: UpdatePlanApp.TweakChange) -> String {
+    /// What a tweak's line adds when its source lists no SHA-256 for it.
+    static let noChecksum = "no checksum"
+
+    /// "A Tweak 1.0 → 1.1 from repo.example.com", and "(no checksum)" after it
+    /// when its source lists none (2.3.2 S2): confirmed or trusted, its yes
+    /// binds only the URL, and the person should know. `checksumNote` false
+    /// leaves that to a line that says it already.
+    static func tweakLine(_ tweak: UpdatePlanApp.TweakChange, checksumNote: Bool = true) -> String {
         let change = "\(tweak.name ?? tweak.filename) \(tweak.from ?? "?") → \(tweak.to ?? "?")"
-        return tweak.source.map { "\(change) from \(sourceName($0))" } ?? change
+        let line = tweak.source.map { "\(change) from \(sourceName($0))" } ?? change
+        return checksumNote && tweak.lacksChecksum ? "\(line) (\(noChecksum))" : line
     }
 
     static func trustLine(_ tweak: UpdatePlanApp.TweakChange) -> TrustLine {
         let source = tweak.source.map(sourceName) ?? "its source"
-        return TrustLine(filename: tweak.filename, line: tweakLine(tweak),
-                         reason: "Not verified (\(tweak.unverifiedReason ?? "its source isn't known"))",
+        let reason = tweak.unverifiedReason ?? "its source isn't known"
+        // The CLI's reason names the missing checksum when that's why it
+        // isn't verified; said once, not twice.
+        return TrustLine(filename: tweak.filename,
+                         line: tweakLine(tweak, checksumNote: !reason.contains(noChecksum)),
+                         reason: "Not verified (\(reason))",
                          toggleName: "Trust \(source) for \(tweak.name ?? tweak.filename)")
     }
 
     /// One device of a confirmation's row: "Example+ → iPhone 15 Pro via
-    /// LiveContainer" for the first, "→ iPad mini via LiveContainer" after,
-    /// and what happens there.
+    /// LiveContainer", then "Example+ → iPad mini via LiveContainer" (each
+    /// line names its app), and what happens there.
     struct TargetLine: Equatable, Identifiable {
         let udid: String
         let line: String
@@ -401,6 +413,14 @@ enum AppUpdateText {
             case waiting(String, stopTitle: String)
             /// It's connected but not ready: why.
             case blocked(String)
+
+            /// Whether its words are something to fix, in warn-orange. A
+            /// device that isn't connected is only waiting for it: dim
+            /// (2.3.2).
+            var isTrouble: Bool {
+                if case .blocked = self { return true }
+                return false
+            }
         }
     }
 
@@ -443,7 +463,7 @@ enum AppUpdateText {
     /// nothing coming isn't listed.
     static func targetLines(_ app: UpdatePlanApp, title: String) -> [TargetLine] {
         let listed = app.targets.filter { $0.isReady ? $0.install : true }
-        return listed.enumerated().map { index, target in
+        return listed.map { target in
             let status: TargetLine.Status
             if let waiting = target.waiting {
                 status = .waiting(waiting, stopTitle: stopUpdatingTitle(app: title, device: target.deviceName))
@@ -453,7 +473,7 @@ enum AppUpdateText {
                 status = .installs(importNote: target.deliversToLiveContainer ? importNote(device: target.deviceName) : nil)
             }
             let via = target.deliversToLiveContainer ? " via LiveContainer" : ""
-            let line = (index == 0 ? "\(title) " : "") + "→ \(target.deviceName ?? "the device")\(via)"
+            let line = "\(title) → \(target.deviceName ?? "the device")\(via)"
             return TargetLine(udid: target.udid, line: line, status: status, note: target.readinessNote)
         }
     }
@@ -506,7 +526,7 @@ enum AppUpdateText {
         case .notStarted: return "Not started"
         case .stopped: return "Stopped"
         case .unfinished: return "Didn't finish"
-        case let .blocked(reason): return "Blocked: \(reason)"
+        case let .blocked(reason): return "Can't install yet: \(reason)"
         case let .skipped(sentence): return sentence
         }
     }
@@ -606,7 +626,7 @@ enum AppUpdateText {
 
     /// The waiting sentence, for a CLI that sent none.
     static func waitingFallback(_ deviceName: String?) -> String {
-        "\(deviceName ?? "The device") isn't connected: it'll update when it is"
+        "\(deviceName ?? "The device") isn't connected. Connect it to install this update."
     }
 
     /// A device's row under its app in the progress sheet.

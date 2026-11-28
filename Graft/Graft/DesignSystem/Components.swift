@@ -191,9 +191,10 @@ struct MetaCell: View {
             // "DELIVERY ST…", and a label is the half of a cell a reader cannot
             // reconstruct from context.
             //
-            // It is close. "DELIVERY STATE", the longest label on the app
-            // pane's 4-up strip, wants 91pt at 11pt semibold smallCaps with 0.6
-            // tracking; a cell wraps below 110pt; and the tightest cell the app
+            // It was close. "DELIVERY STATE", until 2.3.2 the longest label
+            // on the app pane's 4-up strip (now "ON DEVICE"), wants 91pt at
+            // 11pt semibold smallCaps with 0.6 tracking; a cell wraps below
+            // 110pt; and the tightest cell the app
             // can produce — 900pt window, sidebar dragged to its 360pt maximum
             // — is 117pt. Roughly one character of slack, and the strip sits
             // inside a `ScrollView` that would absorb the extra line silently,
@@ -539,6 +540,11 @@ struct TagChip: View {
     /// announces the same word the text chip did.
     var mark: Mark? = nil
 
+    /// What VoiceOver says for the chip, when `label` is an abbreviation it
+    /// would spell out letter by letter ("LC" read as "L C"). Nil says
+    /// `label`.
+    var spoken: String? = nil
+
     var body: some View {
         content
             .padding(.horizontal, 6).padding(.vertical, 2)
@@ -568,9 +574,10 @@ struct TagChip: View {
                 Text(label).font(AppFont.label).hidden()
                 mark.image(size: 11)
             }
-            .accessibilityLabel(label)
+            .accessibilityLabel(spoken ?? label)
         } else {
             Text(label).font(AppFont.label)
+                .accessibilityLabel(spoken ?? label)
         }
     }
 }
@@ -721,7 +728,10 @@ struct BuildButton: View {
     private var label: String {
         switch state {
         case .idle: return title
-        case .running(let stage): return "Building — \(stage)"
+        // In plain words, not the CLI's stage name (`StageName`), and on its
+        // own: "Building — Sending to LiveContainer" took about 110 pt more
+        // than the wire name did, all of it from the app's name beside it.
+        case .running(let stage): return "\(StageName.plain(stage))…"
         case .ok: return "Done"
         case .failed: return "Retry"
         // Not "Canceled": the button's job is to name what pressing it does,

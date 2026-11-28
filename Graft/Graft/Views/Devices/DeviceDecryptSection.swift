@@ -258,7 +258,7 @@ struct DeviceDecryptSection: View {
                     // — an errand the dump now runs itself. Not said on a
                     // phone that cannot be dumped at all; there it is untrue.
                     if !unavailable {
-                        Text("One click. The app is launched on the \(device.kindName), dumped, and verified.")
+                        Text("Graft opens the app on the \(device.kindName), dumps it, and checks that the dump is decrypted.")
                             .font(AppFont.monoSmall)
                             .foregroundStyle(Palette.textDim)
                             .lineLimit(2)

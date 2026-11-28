@@ -24,6 +24,79 @@ final class LastBuildLogTests: XCTestCase {
         return r
     }
 
+    /// A failed row, as `--builds` sends it, with its `next_step` (2.3.2 D1).
+    private func failed(error: String, nextStep: String?) throws -> BuildRecord {
+        let step = nextStep.map { "\"\($0)\"" } ?? "null"
+        let line = "{\"type\":\"build-record\",\"id\":8,\"timestamp\":\"2026-11-17T10:00:00Z\","
+            + "\"app\":\"example\",\"bundle_id\":\"com.example.app\",\"version\":\"1.0\","
+            + "\"tweaks\":[],\"ipa_path\":null,\"ipa_sha256\":null,\"log_path\":null,"
+            + "\"signing_team\":null,\"udid\":null,\"target\":\"device\",\"success\":false,"
+            + "\"error\":\"\(error)\",\"next_step\":\(step)}"
+        guard case let .buildRecord(r)? = line.buildEvents().first else {
+            throw XCTSkip("fixture did not decode: \(line)")
+        }
+        return r
+    }
+
+    /// Which card the pane shows for a build that stopped at the person's
+    /// step: the next step, neutral, from this session or from the history
+    /// row after a relaunch; never when a failure of this session's stands.
+    func test_the_next_step_card_comes_from_the_session_or_the_history_row() throws {
+        let step = try XCTUnwrap(BuildNextStep(kind: CLIContract.NextStep.developerMode,
+                                               said: "Developer Mode is off on Example iPhone"))
+        let refused = try failed(error: "Developer Mode is off on Example iPhone", nextStep: "developer-mode")
+        let failure = try failed(error: "cyan failed", nextStep: nil)
+
+        XCTAssertEqual(AppDetailView.nextStep(session: step, sessionFailure: nil, lastBuild: failure), step)
+        XCTAssertEqual(AppDetailView.nextStep(session: nil, sessionFailure: nil, lastBuild: refused), step,
+                       "after a relaunch, read off the history row")
+        XCTAssertNil(AppDetailView.nextStep(session: nil, sessionFailure: nil, lastBuild: failure),
+                     "any other failure stays the red card")
+        XCTAssertNil(AppDetailView.nextStep(session: nil, sessionFailure: "cyan failed", lastBuild: refused),
+                     "this session's failure is newer than the row")
+        XCTAssertNil(AppDetailView.nextStep(session: nil, sessionFailure: nil, lastBuild: try record(logPath: nil)))
+        XCTAssertNil(AppDetailView.nextStep(session: step, sessionFailure: nil, lastBuild: refused, running: true),
+                     "while the app builds or updates, that run is the \"again\": no card asking for it")
+        XCTAssertNil(AppDetailView.nextStep(session: nil, sessionFailure: nil, lastBuild: refused, running: true),
+                     "nor the history row's, which isn't read again until the run ends")
+        let end = try BuildEvent.decode(line: #"{"type":"build-end","app":"example","ok":false,"stopped":false,"elapsed_seconds":1.0,"error":"Developer Mode is off on Example iPhone","next_step":"developer-mode"}"#)
+        let logged = BuildLogView.lines(for: end).map(\.text)
+        XCTAssertTrue(logged.contains { $0.contains(BuildNextStep.developerModeTitle) }, "premise: a next step: \(logged)")
+        XCTAssertFalse(logged.contains { $0.contains(BuildNextStep.thenBuild) },
+                       "an update's log shows this build-end too, where Build & Install isn't what runs: \(logged)")
+        XCTAssertTrue(logged.contains { $0.contains("Developer Mode is off on Example iPhone") }, "\(logged)")
+        XCTAssertTrue(refused.stoppedAtNextStep, "Builds and its log show it neutral")
+        XCTAssertFalse(failure.stoppedAtNextStep, "any other failure stays red there")
+        XCTAssertEqual(AppDetailView.lastBuildSummary(refused), "needs Developer Mode", "not \"failed\"")
+        XCTAssertTrue(AppDetailView.lastBuildSummary(failure).hasPrefix("failed "))
+    }
+
+    /// The red card after a Developer Mode stop (release review of 2.3.2):
+    /// `nextStep` is nil while the app builds or updates, and the card used
+    /// to read that as "no step", falling through to the history row's red
+    /// "Last build failed" for the very rebuild the neutral card asked for.
+    func test_a_developer_mode_stop_is_never_the_red_card_not_even_while_rebuilding() throws {
+        let step = try XCTUnwrap(BuildNextStep(kind: CLIContract.NextStep.developerMode,
+                                               said: "Developer Mode is off on Example iPhone"))
+        let refused = try failed(error: "Developer Mode is off on Example iPhone", nextStep: "developer-mode")
+        let failure = try failed(error: "cyan failed", nextStep: nil)
+        func card(_ row: BuildRecord?, session: String? = nil, step: BuildNextStep? = nil,
+                  running: Bool = false) -> AppDetailView.FailureCard {
+            AppDetailView.failureCard(sessionFailure: session, sessionStep: step, lastBuild: row,
+                                      lastStop: nil, running: running)
+        }
+
+        XCTAssertEqual(card(refused, running: true), .none, "the rebuild the card asked for")
+        XCTAssertEqual(card(refused), .none, "after a relaunch, the row's step")
+        XCTAssertEqual(card(failure, step: step), .none, "this session's step stands over an older row")
+        XCTAssertEqual(card(failure, step: step, running: true), .none)
+        XCTAssertEqual(card(failure), .thisBuild(reason: "cyan failed"), "any other failure stays red")
+        XCTAssertEqual(card(failure, running: true), .none,
+                       "while the app builds or updates, the row is the build before it")
+        XCTAssertEqual(card(refused, session: "cyan failed", running: true), .thisBuild(reason: "cyan failed"),
+                       "this session's own failure still says so")
+    }
+
     func test_an_app_never_built_says_so() {
         XCTAssertEqual(AppDetailView.emptyLogMessage(lastBuild: nil), "No build yet for this app.")
     }
@@ -103,7 +176,7 @@ final class LastBuildLogTests: XCTestCase {
 ///
 /// Under `--json` the CLI sends its build narration to stderr, and a stop it
 /// reports prints no `error:` block. Dumping stderr then put "✗ exit 143"
-/// under "Stopped during cyan." and replayed every stage line the panel had
+/// under "Stopped while adding tweaks." and replayed every stage line the panel had
 /// already shown.
 @MainActor
 final class StopTranscriptTests: XCTestCase {
@@ -125,7 +198,7 @@ final class StopTranscriptTests: XCTestCase {
             exitCode: 143, stdout: "", stderr: Self.narration, events: Self.events(stopped: true)
         )
         let lines = AppDetailView.stopTranscript(stage: "cyan", aftermath: nil, result: result)
-        XCTAssertEqual(lines.map(\.text), ["Stopped during cyan."])
+        XCTAssertEqual(lines.map(\.text), ["Stopped while adding tweaks."])
     }
 
     func test_the_aftermath_still_follows_a_reported_stop() {
@@ -136,7 +209,7 @@ final class StopTranscriptTests: XCTestCase {
             stage: "lc-push", aftermath: "A partial .ipa may be in LiveContainer.", result: result
         )
         XCTAssertEqual(lines.map(\.text), [
-            "Stopped during lc-push.", "A partial .ipa may be in LiveContainer.",
+            "Stopped while sending to LiveContainer.", "A partial .ipa may be in LiveContainer.",
         ])
     }
 
@@ -148,7 +221,7 @@ final class StopTranscriptTests: XCTestCase {
             stderr: "error: cyan failed\n  hint: check the .deb\n", events: Self.events(stopped: false)
         )
         let lines = AppDetailView.stopTranscript(stage: "cyan", aftermath: nil, result: result)
-        XCTAssertEqual(lines.map(\.text), ["Stopped during cyan.", "✗ cyan failed", "  hint: check the .deb"])
+        XCTAssertEqual(lines.map(\.text), ["Stopped while adding tweaks.", "✗ cyan failed", "  hint: check the .deb"])
     }
 
     /// Control: a CLI killed before it could report anything — SIGKILL after
@@ -229,7 +302,7 @@ final class StoppedBuildPaneTests: XCTestCase {
     /// order, so the value is as far past the labels as the label is into them.
     private func lastBuildCell(_ nodes: [AccessibilityTree.Node]) -> String? {
         let texts = nodes.filter { $0.role == kAXStaticTextRole }.compactMap { $0.value as? String }
-        let labels = ["DELIVERY STATE", "TWEAKS", "PROFILE", "LAST BUILD"]
+        let labels = [AppDetailView.deliveryStateLabel.uppercased(), "TWEAKS", "PROFILE", "LAST BUILD"]
         guard let first = texts.firstIndex(where: { $0.uppercased() == labels[0] }),
               first + 2 * labels.count <= texts.count,
               texts[first..<first + labels.count].map({ $0.uppercased() }) == labels
@@ -322,7 +395,7 @@ final class StoppedBuildPaneTests: XCTestCase {
         XCTAssertFalse(shown.contains("Last build failed"), "\(shown)")
         XCTAssertNil(nodes.first { $0.role == kAXButtonRole && $0.name == "Retry" },
                      "a stop painted the red Retry")
-        XCTAssertTrue(shown.contains("Stopped during cyan."), "\(shown)")
+        XCTAssertTrue(shown.contains("Stopped while adding tweaks."), "\(shown)")
     }
 
     /// The exit status is not what decides it: a stopped CLI that exits 0
@@ -332,7 +405,7 @@ final class StoppedBuildPaneTests: XCTestCase {
         let nodes = try await runBuild(box, config)
         let shown = nodes.filter { $0.role == kAXStaticTextRole }.compactMap { $0.value as? String }
         XCTAssertNil(config.buildFailures["example"])
-        XCTAssertTrue(shown.contains("Stopped during cyan."), "\(shown)")
+        XCTAssertTrue(shown.contains("Stopped while adding tweaks."), "\(shown)")
         XCTAssertNil(nodes.first { $0.role == kAXButtonRole && $0.name == "Done" },
                      "a stop read as a finished build")
     }
@@ -420,5 +493,74 @@ final class BuildLogPanelTests: XCTestCase {
         XCTAssertLessThan(shown.count, 200, "the panel drew all \(shown.count) lines, not the ones in view")
         XCTAssertTrue(shown.contains("line 1000 of an update"),
                       "the panel didn't follow the log to its last line: \(shown.suffix(3))")
+    }
+}
+
+/// 2.3.2 D1 through the pane: a first Sideload build with Developer Mode off
+/// ends at the person's step. The CLI exits 1 and says so with `next_step`;
+/// the pane shows what to do, neutral, with no red card and no red Retry.
+@MainActor
+final class DeveloperModeStepPaneTests: XCTestCase {
+    private static let refused = #"{"type":"build-end","app":"example","ok":false,"stopped":false,"elapsed_seconds":1.0,"error":"Developer Mode is off on Example iPhone\n  hint: Turn on Developer Mode on your iPhone in Settings › Privacy & Security › Developer Mode; Graft has made the option visible. The device restarts; confirm after it does.","next_step":"developer-mode"}"#
+
+    func test_developer_mode_off_is_a_next_step_card_not_a_failure() async throws {
+        try AccessibilityTree.requireServed()
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("graft-devmode-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        let cli = dir.appendingPathComponent("graft")
+        try """
+        #!/bin/sh
+        case " $* " in
+          *" --builds "*) exit 0 ;;
+        esac
+        printf '%s\\n' '{"type":"build-start","app":"example","bundle_id":"com.example.app","delivery":"sideload"}'
+        printf '%s\\n' '\(Self.refused)'
+        printf 'error: Developer Mode is off on Example iPhone\\n  hint: Turn on Developer Mode\\n' >&2
+        exit 1
+        """.write(to: cli, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cli.path)
+
+        let appLine = #"{"type":"app","name":"example","bundle_id":"com.example.app","preferred_version":"latest","tweaks":[],"display_name":"Example+","delivery":"sideload","auto_profile":false,"keep_bundle_id":true,"strip_extensions":false,"strip_supported_devices":true,"compression_level":6}"#
+        let sh = CLIRunner(executable: URL(fileURLWithPath: "/bin/sh"))
+        let config = ConfigStore(runner: sh, cliArgs: ["-c", "printf '%s\\n' '\(appLine)'"], notify: { _ in })
+        config.postNote = { _ in }
+        let apps = try await config.loadApps()
+        let app = try XCTUnwrap(apps.first)
+        let view = AppDetailView(
+            app: app, runner: CLIRunner(executable: cli), store: config,
+            artwork: ArtworkStore(runner: sh), devices: DevicesStore(runner: sh),
+            tweaksStore: TweaksStore(runner: sh), staged: StagedIPAStore(runner: sh),
+            appStore: AppStoreStore(runner: sh, shell: NoAdminShell()), liveContainer: LiveContainerStore(runner: sh),
+            settings: SettingsStore(runner: sh),
+            showSettings: {},
+            playCover: .inert
+        )
+        let box = hosted(view, size: NSSize(width: 1000, height: 1000))
+        try await Task.sleep(nanoseconds: 300_000_000)
+        settle(box, seconds: 0.2)
+
+        try clickButton(named: "Build & Install", in: box.window)
+        XCTAssertEqual(config.buildingApp, "example", "premise: the click started a build")
+        var waited = 0
+        while config.buildingApp != nil || waited == 0, waited < 50 {
+            try await Task.sleep(nanoseconds: 100_000_000)
+            waited += 1
+        }
+        XCTAssertNil(config.buildingApp, "premise: the build ended")
+        try await Task.sleep(nanoseconds: 300_000_000)
+        settle(box, seconds: 0.2)
+        let nodes = try AccessibilityTree.nodes(in: box.window)
+        let shown = nodes.filter { $0.role == kAXStaticTextRole }.compactMap { $0.value as? String }
+
+        XCTAssertNil(config.buildFailures["example"], "no failure card")
+        XCTAssertNotNil(config.buildNextSteps["example"])
+        XCTAssertFalse(shown.contains("Last build failed"), "\(shown)")
+        XCTAssertNil(nodes.first { $0.role == kAXButtonRole && $0.name == "Retry" }, "no red Retry")
+        XCTAssertNil(nodes.first { $0.role == kAXButtonRole && $0.name == "Copy error" })
+        XCTAssertTrue(shown.contains(BuildNextStep.developerModeTitle), "\(shown)")
+        XCTAssertTrue(shown.contains(BuildNextStep.thenBuild), "\(shown)")
+        XCTAssertFalse(shown.contains { $0.hasPrefix("✗") }, "no failure line in the log: \(shown)")
     }
 }

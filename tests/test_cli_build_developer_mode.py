@@ -182,6 +182,43 @@ def test_off_stops_a_development_signed_build_before_it_starts(tmp_path: Path, c
     run.acquire.assert_not_called()
 
 
+def test_off_is_marked_as_the_persons_next_step(tmp_path: Path, capsys) -> None:
+    """`build-end` says so with a marker, not only in its words: the app shows
+    the steps as what to do next, not as a failure (2.3.2 D1)."""
+    run = _build(tmp_path, capsys, answer=False)
+
+    assert run.raised is DeveloperModeOffError
+    assert run.end["next_step"] == developer_mode_mod.NEXT_STEP == "developer-mode"
+
+
+def test_any_other_failure_has_no_next_step(tmp_path: Path, capsys) -> None:
+    """Stage 2's failure is a failure: no marker, and the app keeps it red."""
+    run = _build(tmp_path, capsys, answer=True)
+
+    assert run.raised is IPANotFoundError
+    assert "next_step" not in run.end
+    (row,) = BuildLog(tmp_path / "log.sqlite").recent(app="example")
+    assert (row["success"], row["next_step"]) == (0, None)
+
+
+def test_the_history_row_keeps_the_step(tmp_path: Path, capsys) -> None:
+    """So the app's card stays a next step after a relaunch, read from
+    `--builds` as from `build-end`."""
+    _build(tmp_path, capsys, answer=False)
+
+    (row,) = BuildLog(tmp_path / "log.sqlite").recent(app="example")
+    assert (row["success"], row["next_step"]) == (0, developer_mode_mod.NEXT_STEP)
+
+
+def test_the_read_names_the_device_by_the_name_graft_knows(tmp_path: Path, capsys) -> None:
+    """The log says which device in the person's words, not its UDID."""
+    run = _build(tmp_path, capsys, answer=True, select=cli_mod.Target(UDID, "Example iPhone", "usb"))
+
+    lines = [e["line"] for e in run.events if e["type"] == "log"]
+    assert "checking Developer Mode on Example iPhone" in lines
+    assert not any(UDID in line for line in lines), lines
+
+
 def test_a_real_refused_build_first_reveals_the_switch(tmp_path: Path, capsys) -> None:
     """In the session that read it, and the refusal says the switch is there."""
     run = _build(tmp_path, capsys, answer=False)
@@ -355,3 +392,10 @@ def test_the_device_check_never_reveals(temp_config_env: Path) -> None:
     assert event["developer_mode"] is False
     phone.create.assert_awaited_once()
     assert phone.revealed == []
+
+
+def test_the_apps_word_for_the_step_is_the_clis() -> None:
+    """`CLIContract.NextStep.developerMode` is what `build-end` sends."""
+    contract = Path(__file__).resolve().parent.parent / "Graft" / "Graft" / "Models" / "CLIContract.swift"
+    text = contract.read_text()
+    assert f'static let developerMode = "{developer_mode_mod.NEXT_STEP}"' in text

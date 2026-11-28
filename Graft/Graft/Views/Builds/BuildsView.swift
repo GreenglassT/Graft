@@ -588,6 +588,14 @@ struct BuildsView: View {
                     .font(AppFont.body)
                     .foregroundStyle(Palette.textMuted)
             }
+        } else if record.stoppedAtNextStep {
+            // The person's step (Developer Mode), not a failure: no red.
+            HStack(spacing: 6) {
+                Circle().fill(Palette.accent).frame(width: 7, height: 7)
+                Text(BuildNextStep.historyStatus)
+                    .font(AppFont.body)
+                    .foregroundStyle(Palette.textMuted)
+            }
         } else {
             HStack(spacing: 6) {
                 Circle().fill(Palette.danger).frame(width: 7, height: 7)

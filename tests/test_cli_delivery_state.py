@@ -1101,7 +1101,7 @@ def test_the_verb_prints_a_line_per_app_without_json(temp_config_env: Path) -> N
 
     assert result.exit_code == 0, result.output
     assert "example" in result.output
-    assert "Never delivered" in result.output
+    assert "Not sent to a device yet" in result.output
 
 
 def test_the_verb_prints_the_reasons_it_found(temp_config_env: Path) -> None:

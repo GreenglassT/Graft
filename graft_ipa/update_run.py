@@ -695,6 +695,9 @@ def run(cfg: Config, names: list[str], *, all_apps: bool, with_affected: bool, p
     (`--trust-tweak`): without that, it isn't part of the run."""
     state = _Run(emitter=emitter, say=pipeline.say if emitter is None else _quiet)
     gate = StopGate(_announcer(emitter, pipeline))
+    # What a killed update left (a half-downloaded tweak among it), whether
+    # or not this one updates a tweak: only a download swept it before.
+    update_tweaks.sweep_stale(cfg.tweaks_dir)
     with gate.installed():
         try:
             plans = _plan(cfg, names, quick=False, with_affected=with_affected, probe=probe,

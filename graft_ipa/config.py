@@ -91,6 +91,31 @@ def _atomic_write_text(path: Path, text: str) -> None:
         os.close(dir_fd)
 
 
+def _sweep_stale_temps(path: Path) -> list[Path]:
+    """Remove the temp files `_atomic_write_text` left beside `path` (its
+    real file, as it writes them) when a SIGKILL, a crash or a power cut cut
+    a write short: `.<name>.<mkstemp random>.tmp`, a day old
+    (`data_dirs.STALE_PARTIAL_SECONDS`), so another process's write in
+    progress is never touched. Never raises; returns what it removed."""
+    real = Path(os.path.realpath(path))
+    name = re.compile(rf"\.{re.escape(real.name)}\.[a-z0-9_]{{8}}\.tmp")
+    cutoff = time.time() - data_dirs.STALE_PARTIAL_SECONDS
+    removed: list[Path] = []
+    try:
+        entries = list(os.scandir(real.parent))
+    except OSError:
+        return removed
+    for entry in entries:
+        try:
+            if (name.fullmatch(entry.name) and entry.is_file(follow_symlinks=False)
+                    and entry.stat(follow_symlinks=False).st_mtime < cutoff):
+                os.unlink(entry.path)
+                removed.append(Path(entry.path))
+        except OSError:
+            continue
+    return removed
+
+
 # Which config locks this thread already holds, by lock-file path. `flock` is
 # per open file description, so taking the same lock again through a second
 # `open` in one process would wait on itself forever.
@@ -980,6 +1005,7 @@ def load_config(path: Path | None = None) -> Config:
     # interpretations rather than two readers that happen to agree.
     cfg_path = path or default_config_path()
     raw = _load_raw(cfg_path)
+    _sweep_stale_temps(cfg_path)
 
     # Optional: no section is a free Apple ID (see "account mode" above), and
     # what an app without `delivery:` means follows from it.

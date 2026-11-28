@@ -116,6 +116,10 @@ class TweakStatus:
     #: refused. Distinct from `available is None`, which means it was asked and
     #: nothing is published.
     unchecked: bool = False
+    #: Unchecked because canister.me couldn't be asked for it: the network's
+    #: failure, as against a repo index past `CACHE_MAX_AGE`, which leaves a
+    #: file unchecked though canister answered (or wasn't asked).
+    lookup_failed: bool = False
 
     @property
     def update_available(self) -> bool:
@@ -197,7 +201,9 @@ def repo_offers(cfg: Any, max_age: float = CACHE_MAX_AGE) -> dict[str, list[Offe
             continue
         cached = repo.cache_path(cfg.state_dir, url)
         try:
-            fresh = time.time() - cached.stat().st_mtime <= max_age
+            # A date in the future (a clock set back since, a copied
+            # file) is no proof of being recent: stale, as an old one is.
+            fresh = 0 <= time.time() - cached.stat().st_mtime <= max_age
             text = cached.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
@@ -275,9 +281,16 @@ def canister_offers(package_id: str, repositories: _Repositories | None = None) 
         hashes = frozenset(r.sha256.lower() for r in mine if r.sha256)
         usable = [r for r in mine if r.version and r.package_filename]
         version = max((r.version for r in usable), key=version_key) if usable else None
-        builds = sorted((r for r in usable if r.version == version), key=canister._arch_rank)
-        downloads = tuple(Download(canister.download_url(r, repository), r.sha256)
-                          for r in builds) if repository.uri else ()
+        # Best architecture first, then by URL and hash: builds of one
+        # architecture otherwise kept canister's response order, which isn't
+        # stable, and the `confirm_key` over them changed with it ("changed
+        # since you confirmed it" for an update that hadn't).
+        builds = sorted(
+            ((canister._arch_rank(r), canister.download_url(r, repository), r.sha256 or "", r)
+             for r in usable if r.version == version),
+            key=lambda ranked: ranked[:3],
+        ) if repository.uri else []
+        downloads = tuple(Download(url, r.sha256) for _rank, url, _sha, r in builds)
         out.append(Offer(Source(tweak_sources.CANISTER, repo_id, repository.uri.rstrip("/")),
                          version, downloads, hashes))
     return out
@@ -415,16 +428,21 @@ def statuses(cfg: Any, records: list[dict]) -> list[TweakStatus]:
     for record in records:
         package_id = record.get("package_id") or None
         answer = _Answer()
+        failed = False
         if package_id:
             file_sha, recorded = files[record["filename"]]
-            answer = resolve(file_sha, recorded, from_repos.get(package_id, []),
-                             from_canister.get(package_id, []))
+            asked = from_canister.get(package_id, [])
+            answer = resolve(file_sha, recorded, from_repos.get(package_id, []), asked)
+            # Only for a file canister answers for: one recorded as a repo's
+            # is its index's alone, whoever else shares its package id.
+            failed = asked is None and getattr(recorded, "kind", None) != tweak_sources.REPO
         out.append(TweakStatus(
             filename=record["filename"],
             package_id=package_id,
             installed=record.get("version") or None,
             available=answer.available,
             unchecked=answer.unchecked,
+            lookup_failed=failed,
         ))
     return out
 

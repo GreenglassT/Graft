@@ -168,15 +168,36 @@ final class BuildTargetBarTests: XCTestCase {
 
     /// One phone connected and unmarked, and no default remembered as absent:
     /// spec §5b's table sends the build there ("no default set, one device"),
-    /// as `installer.resolve_target` does, and the bar says why.
+    /// as `installer.resolve_target` does. It's the only device Graft knows,
+    /// so the bar gives no reason (2.3.2): "(no default device is set)" read
+    /// as a problem when there was nothing to choose between.
     func test_one_unmarked_phone_is_that_phone() throws {
         let phone = try device(Self.deviceJSON())
         XCTAssertFalse(phone.isDefault, "premise: the only phone is not the default")
 
         XCTAssertEqual(
             BuildTargetBar.target(devices: [phone], delivery: .livecontainer),
-            .fallback(name: "iPhone 15 Pro", mode: "LiveContainer", because: "no default device is set")
+            .fallback(name: "iPhone 15 Pro", mode: "LiveContainer", because: nil)
         )
+        XCTAssertEqual(
+            BuildTargetBar.target(devices: [phone], delivery: .livecontainer,
+                                  remembered: [try remembered(Self.phoneUDID, name: "iPhone 15 Pro", isDefault: false)]),
+            .fallback(name: "iPhone 15 Pro", mode: "LiveContainer", because: nil),
+            "seen before, and still the only one"
+        )
+    }
+
+    /// With another device Graft has seen, and none the default, the bar
+    /// says why this one: there was a choice.
+    func test_one_unmarked_phone_among_others_seen_says_no_default_is_set() throws {
+        let phone = try device(Self.deviceJSON())
+        let other = try remembered(Self.ipadUDID, name: "iPad Air", isDefault: false)
+
+        let target = BuildTargetBar.target(devices: [phone], delivery: .livecontainer, remembered: [other])
+
+        XCTAssertEqual(target, .fallback(name: "iPhone 15 Pro", mode: "LiveContainer",
+                                         because: BuildTargetBar.noDefaultReason))
+        XCTAssertEqual(BuildTargetBar.noDefaultReason, "no default device is set")
     }
 
     /// An older `graft` that does not emit `is_default` at all.
@@ -193,7 +214,7 @@ final class BuildTargetBarTests: XCTestCase {
 
         XCTAssertEqual(
             BuildTargetBar.target(devices: [phone], delivery: .livecontainer),
-            .fallback(name: "iPhone 15 Pro", mode: "LiveContainer", because: "no default device is set")
+            .fallback(name: "iPhone 15 Pro", mode: "LiveContainer", because: nil)
         )
     }
 
@@ -302,7 +323,7 @@ final class BuildTargetBarTests: XCTestCase {
             BuildTargetBar.target(
                 devices: [unmarked], delivery: .livecontainer, overrideUDID: nil
             ),
-            .fallback(name: "iPhone 15 Pro", mode: "LiveContainer", because: "no default device is set")
+            .fallback(name: "iPhone 15 Pro", mode: "LiveContainer", because: nil)
         )
         XCTAssertEqual(
             BuildTargetBar.target(devices: [], delivery: .livecontainer, overrideUDID: nil),
@@ -645,7 +666,7 @@ final class BuildTargetBarTests: XCTestCase {
             cases.map(\.0),
             [
                 .notDelivering(option: .dryRun, device: .fallback(
-                    name: "iPhone 15 Pro", mode: "LiveContainer", because: "no default device is set"
+                    name: "iPhone 15 Pro", mode: "LiveContainer", because: nil
                 )),
                 .notDelivering(option: .dryRun, device: .unreadable(count: 1)),
                 .notDelivering(option: .dryRun, device: .scanning),

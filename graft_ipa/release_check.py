@@ -19,7 +19,9 @@ numbers with trailing zeros ignored, so the app's "2.0" is the CLI's "2.0.0".
 
 from __future__ import annotations
 
+import json
 import re
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -38,6 +40,10 @@ HEADERS = {"User-Agent": USER_AGENT, "Accept": "application/vnd.github+json"}
 #: (the 2.3 self-update's own, at about 1 MB/s), where the retry passed
 #: (the 2.3.1 review's Track 4 item 1).
 TIMEOUT = 30
+#: Seconds the answer's body may take, all told, once its headers are in.
+#: `TIMEOUT` alone is a wait between bytes, so a body that trickled in ran on
+#: past it (90 s, once): one deadline bounds it.
+BODY_DEADLINE = 30
 
 #: Why a check failed, the event's `reason`: no connection to GitHub, one
 #: that didn't answer within `TIMEOUT`, an HTTP error, or an answer that
@@ -102,6 +108,7 @@ def latest_release_json() -> dict[str, Any]:
     # Function-local, as in every module here that speaks HTTP
     # (tests/test_lazy_imports.py): `cli.py` imports this one at module scope.
     import requests
+    import urllib3
 
     session = requests.Session()
     # No credentials from the environment (the module docstring), but its
@@ -110,38 +117,96 @@ def latest_release_json() -> dict[str, Any]:
     session.proxies.update(requests.utils.get_environ_proxies(LATEST_RELEASE_URL))
     try:
         with session:
-            resp = session.get(LATEST_RELEASE_URL, headers=HEADERS, timeout=TIMEOUT)
+            resp = session.get(LATEST_RELEASE_URL, headers=HEADERS, timeout=TIMEOUT, stream=True)
+            with resp:
+                if resp.status_code in (403, 429):
+                    raise UpdateCheckError(
+                        "GitHub is limiting requests from this network for now. Try again in an hour.",
+                        reason=HTTP, status=resp.status_code,
+                    )
+                if resp.status_code != 200:
+                    raise UpdateCheckError(
+                        f"GitHub answered the update check with HTTP {resp.status_code}. Try again later.",
+                        reason=HTTP, status=resp.status_code,
+                    )
+                body = _body(resp)
+    except _BodyDeadline as e:
+        raise _timed_out() from e
     except requests.Timeout as e:
         # Slow, not offline: a busy link, or GitHub itself. "Check this Mac's
         # internet connection" sent the person looking for a fault that
         # wasn't there. Ahead of the arm below: a ConnectTimeout is a
         # ConnectionError too.
-        raise UpdateCheckError(
-            "GitHub didn't answer in time. Try again in a moment.",
-            reason=TIMED_OUT,
-        ) from e
-    except requests.RequestException as e:
+        raise _timed_out() from e
+    except (requests.RequestException, urllib3.exceptions.HTTPError) as e:
+        if read_timed_out(e):
+            # The headers came, then the body stalled: as slow, and as far
+            # from offline, as an answer whose headers never came.
+            raise _timed_out() from e
         raise UpdateCheckError(
             "Couldn't reach GitHub to check for a newer Graft. Check this Mac's internet "
             "connection, then try again.",
             reason=OFFLINE,
         ) from e
-    if resp.status_code in (403, 429):
-        raise UpdateCheckError(
-            "GitHub is limiting requests from this network for now. Try again in an hour.",
-            reason=HTTP, status=resp.status_code,
-        )
-    if resp.status_code != 200:
-        raise UpdateCheckError(
-            f"GitHub answered the update check with HTTP {resp.status_code}. Try again later.",
-            reason=HTTP, status=resp.status_code,
-        )
-    return _json(resp)
+    return _json(body)
 
 
-def _json(resp: Any) -> dict[str, Any]:
+class _BodyDeadline(Exception):
+    """The body took longer than `BODY_DEADLINE`."""
+
+
+def _timed_out() -> UpdateCheckError:
+    return UpdateCheckError("GitHub didn't answer in time. Try again in a moment.", reason=TIMED_OUT)
+
+
+def read_timed_out(e: BaseException) -> bool:
+    """A read that timed out once the headers were in: urllib3's
+    `ReadTimeoutError`, as itself or as requests wraps it (in a
+    `ConnectionError`), anywhere in what `e` was raised from. Slow, not
+    offline (`app_update`'s download says so too)."""
+    import urllib3
+
+    seen: list[BaseException] = []
+    pending: list[object] = [e]
+    while pending and len(seen) < 16:
+        node = pending.pop()
+        if not isinstance(node, BaseException) or any(node is s for s in seen):
+            continue
+        if isinstance(node, urllib3.exceptions.ReadTimeoutError):
+            return True
+        seen.append(node)
+        pending += [node.__cause__, node.__context__, *node.args]
+    return False
+
+
+def _body(resp: Any) -> bytes:
+    """The body of `resp` (streamed), read by `BODY_DEADLINE`, else
+    `_BodyDeadline`. One network read at a time (`read1`), each allowed only
+    what's left of the deadline (its socket's timeout), so neither a stall
+    nor a trickle outlasts it: a stall at the deadline raises urllib3's
+    `ReadTimeoutError`, which the caller says as a timeout too."""
+    raw = resp.raw
+    deadline = time.monotonic() + BODY_DEADLINE
+    chunks: list[bytes] = []
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise _BodyDeadline()
+        sock = getattr(getattr(raw, "connection", None), "sock", None)
+        if sock is not None and hasattr(sock, "settimeout"):
+            sock.settimeout(min(left, TIMEOUT))
+        # urllib3 2's `read1`, a chunk as it comes; 1.x, which pyproject
+        # allows, has only `read` (the bundle pins 2.x).
+        read = getattr(raw, "read1", None) or raw.read
+        chunk = read(1 << 16, decode_content=True)
+        if not chunk:
+            return b"".join(chunks)
+        chunks.append(chunk)
+
+
+def _json(body: bytes) -> dict[str, Any]:
     try:
-        data = resp.json()
+        data = json.loads(body)
     except ValueError:
         data = None
     if not isinstance(data, dict):

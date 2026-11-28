@@ -227,8 +227,10 @@ def test_a_newer_tweak_is_listed_with_its_versions(world) -> None:
     plan = plan_of(world, ["bravo"])["bravo"]
 
     assert plan["tweaks"] == [{"filename": "b-tweak.deb", "name": "B Tweak", "from": "2.0", "to": "2.1",
-                               "unchecked": False, "also_affects": [], "source": REPO_URL,
+                               "unchecked": False, "lookup_failed": False, "also_affects": [],
+                               "source": REPO_URL,
                                "verified": True, "unverified_reason": None, "confirmed": True,
+                               "checksum": True,
                                "confirm_key": confirm_keys(world, ["bravo"])["b-tweak.deb"],
                                "trust_changed": False}]
     assert plan["install"] is True
@@ -241,9 +243,10 @@ def test_a_tweak_that_couldnt_be_checked_is_listed_and_left_alone(world) -> None
     plan = plan_of(world, ["bravo"])["bravo"]
 
     assert plan["tweaks"] == [{"filename": "b-tweak.deb", "name": "B Tweak", "from": "2.0", "to": None,
-                               "unchecked": True, "also_affects": [], "source": None,
+                               "unchecked": True, "lookup_failed": True, "also_affects": [],
+                               "source": None,
                                "verified": False, "unverified_reason": None, "confirmed": False,
-                               "confirm_key": None, "trust_changed": False}]
+                               "checksum": None, "confirm_key": None, "trust_changed": False}]
     assert plan["install"] is False and plan["nothing_to_do"] is True
 
 
@@ -455,6 +458,49 @@ def test_a_stale_repo_index_is_no_sign_of_being_offline(world, monkeypatch) -> N
     assert payload["checks_failed"] is False
 
 
+def test_a_stale_repo_index_under_a_tweak_canister_answered_for_is_no_failure(world, monkeypatch) -> None:
+    """2.3.2 F1: a tweak with no record, whose file only a stale repo index
+    lists, is unchecked though canister answered. Counted as canister
+    failing, an app of Apple's own using only it read as offline
+    (`checks_failed`) on every check, and the app never took its plan."""
+    from graft_ipa import tweak_sources, updates
+    from graft_ipa.tweak_sources import REPO as KIND
+    from graft_ipa.tweak_sources import Source, file_sha256
+    from graft_ipa.updates import Download, Offer
+
+    cfg = world.cfg
+    (cfg.state_dir / tweak_sources.FILENAME).unlink()  # no record, so canister is asked
+    sha = file_sha256(cfg.tweaks_dir / "a-tweak.deb")
+    stale = Offer(Source(KIND, REPO, REPO), "1.0", (Download(f"{REPO}/debs/a.deb", "0" * 64),),
+                  frozenset({sha}), fresh=False)
+    monkeypatch.setattr(updates, "repo_offers",
+                        lambda _cfg, max_age=updates.CACHE_MAX_AGE: {"com.example.atweak": [stale]})
+    world.published.pop("com.example.atweak")  # canister answers: nothing it lists
+    add_app(world.cfg_path, "apple", {"bundle_id": "com.apple.example", "delivery": "livecontainer",
+                                      "tweaks": ["a-tweak.deb"]})
+
+    payload = _payload(world, ["apple"])
+
+    (tweak,) = payload["apps"][0]["tweaks"]
+    assert world.latest_asked == ["com.example.atweak"], "premise: canister was asked, and answered"
+    assert (tweak["unchecked"], tweak["lookup_failed"]) == (True, False), "premise: the stale index"
+    assert payload["checks_failed"] is False
+
+
+def test_each_tweak_says_whether_canister_could_be_asked(world) -> None:
+    """2.3.2 F1, half online: the App Store answered and canister didn't.
+    `checks_failed` is false, so the app reads which source failed per
+    tweak (`lookup_failed`), as per app from the store's skipped reason."""
+    world.unreachable.add("com.example.btweak")
+
+    payload = _payload(world, ["bravo"])
+
+    assert payload["checks_failed"] is False
+    (tweak,) = payload["apps"][0]["tweaks"]
+    assert (tweak["filename"], tweak["unchecked"], tweak["lookup_failed"]) == ("b-tweak.deb", True, True)
+    assert payload["apps"][0]["store"]["skipped_reason"] is None
+
+
 def test_a_plan_that_asks_nothing_online_hasnt_failed(world) -> None:
     """Apple's own apps aren't looked up, and a tweak with no package id
     isn't either: nothing asked is nothing failed."""
@@ -501,7 +547,7 @@ def test_a_blocked_app_says_why_and_still_shows_its_update(world) -> None:
 
     plan = plan_of(world, ["example"])["example"]
 
-    assert plan["blocked_reason"] == "Example iPhone isn't connected: it'll update when it is"
+    assert plan["blocked_reason"] == "Example iPhone isn't connected. Connect it to install this update."
     assert plan["store"]["to"] == "2.0"
     assert (plan["install"], plan["actionable"], plan["nothing_to_do"]) == (False, False, False)
 
@@ -672,7 +718,7 @@ def test_a_target_that_isnt_connected_waits_and_the_other_installs(world) -> Non
     targets = _targets(plan)
     assert targets[PHONE]["install"] is True
     assert targets[OTHER_PHONE]["install"] is False
-    assert targets[OTHER_PHONE]["waiting"] == "Example iPad isn't connected: it'll update when it is"
+    assert targets[OTHER_PHONE]["waiting"] == "Example iPad isn't connected. Connect it to install this update."
     assert targets[OTHER_PHONE]["blocked_reason"] is None
     assert (plan["blocked_reason"], plan["actionable"], plan["install"]) == (None, True, True)
 
@@ -689,7 +735,7 @@ def test_waiting_only_work_is_not_actionable(world) -> None:
     assert plan["actionable"] is False
     assert plan["install"] is False
     assert plan["nothing_to_do"] is False, "waiting work is still work"
-    assert plan["blocked_reason"] == "Example iPad isn't connected: it'll update when it is"
+    assert plan["blocked_reason"] == "Example iPad isn't connected. Connect it to install this update."
 
 
 def test_a_current_target_that_isnt_connected_isnt_waiting(world) -> None:
@@ -727,8 +773,9 @@ def test_an_app_with_no_target_that_can_run_is_blocked_naming_each(world) -> Non
     plan = plan_of(world, ["example"])["example"]
 
     targets = _targets(plan)
-    assert plan["blocked_reason"] == "; ".join(
-        [targets[PHONE]["waiting"], targets[OTHER_PHONE]["blocked_reason"]])
+    reasons = [targets[PHONE]["waiting"], targets[OTHER_PHONE]["blocked_reason"]]
+    assert plan["blocked_reason"] == " ".join(r if r.endswith(".") else r + "." for r in reasons)
+    assert ".;" not in plan["blocked_reason"], "the waiting sentence's period, then \"; \""
     assert (plan["install"], plan["actionable"], plan["nothing_to_do"]) == (False, False, False)
 
 
@@ -808,7 +855,7 @@ def test_a_quick_plan_waits_per_device_from_memory(world) -> None:
     plan = plan_of(world, ["example"], quick=True)["example"]
 
     targets = _targets(plan)
-    assert targets[OTHER_PHONE]["waiting"] == "Example iPad isn't connected: it'll update when it is"
+    assert targets[OTHER_PHONE]["waiting"] == "Example iPad isn't connected. Connect it to install this update."
     assert targets[PHONE]["readiness"] == "likely"
     assert world.sessions == []
 
@@ -819,7 +866,7 @@ def test_the_human_line_names_each_device(world) -> None:
 
     assert update_plan.describe(_plans(world, ["example"])[0]) == (
         "Example+: App Store 2.0 · rebuild & install on Example iPhone · "
-        "Example iPad isn't connected: it'll update when it is"
+        "Example iPad isn't connected. Connect it to install this update."
     )
 
 
@@ -949,3 +996,25 @@ def test_a_target_whose_build_changed_since_says_stale(world) -> None:
     (target,) = plan_of(world, ["example"])["example"]["targets"]
 
     assert (target["kind"], target["connected"]) == ("stale", True)
+
+
+# --- a source that lists no checksum (2.3.2 S2) --------------------------------------
+
+
+def _change(*sha256s: str | None, to: str | None = "1.1") -> update_plan.TweakChange:
+    from graft_ipa import tweak_sources, updates
+
+    source = tweak_sources.Source(tweak_sources.REPO, REPO_URL, REPO_URL)
+    builds = tuple(updates.Download(f"{REPO_URL}/debs/a-{i}.deb", sha) for i, sha in enumerate(sha256s))
+    available = updates.Availability("1.1", source, builds)
+    status = updates.TweakStatus("a-tweak.deb", "com.example.atweak", "1.0", available)
+    return update_plan.TweakChange("a-tweak.deb", "A Tweak", "1.0", to, False, status)
+
+
+def test_an_update_whose_source_lists_no_checksum_says_so() -> None:
+    """Confirmed or not, its yes binds only the URL: the plan says there's no
+    checksum, for the app's confirmation to show."""
+    assert _change(None).checksum is False
+    assert _change("a" * 64).checksum is True
+    assert _change(None, "a" * 64).checksum is True, "one build it can check is a checksum"
+    assert _change(None, to=None).checksum is None, "nothing to download"

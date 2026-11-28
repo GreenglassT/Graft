@@ -1355,9 +1355,19 @@ struct BuildRecord: Decodable, Identifiable, Hashable {
     let target: String
     let success: Bool
     let error: String?
+    /// A failed build that stopped at the person's step, as its `build-end`
+    /// said (`CLIContract.NextStep`, D1): the pane keeps its card neutral
+    /// after a relaunch too. Nil for any other row, and from a CLI before
+    /// 2.3.2.
+    var nextStep: String? = nil
+
+    /// It stopped at the person's step, one this app knows (D1): Builds and
+    /// its log show it neutral, not as a failure.
+    var stoppedAtNextStep: Bool { !success && BuildNextStep(kind: nextStep, said: error) != nil }
 
     enum CodingKeys: String, CodingKey {
         case id, timestamp, app, version, tweaks, success, error, udid, target
+        case nextStep = "next_step"
         case bundleId = "bundle_id"
         case ipaPath = "ipa_path"
         case ipaSha256 = "ipa_sha256"
@@ -1731,8 +1741,11 @@ enum BuildEvent {
     /// `waiting`: under `graft --update`, its device went away during the
     /// build or its install, and `error` is the update's waiting sentence
     /// (T2-B7). Not a failure, as the update's own events say.
+    /// `nextStep`: the build stopped at a step only the person can take
+    /// (`CLIContract.NextStep`), which `error` describes. Nil for every other
+    /// ending, and from a CLI before 2.3.2.
     case buildEnd(app: String, ok: Bool, error: String?, elapsedSeconds: Double?, stopped: Bool = false,
-                  waiting: Bool = false)
+                  waiting: Bool = false, nextStep: String? = nil)
     case canisterResult(CanisterPackage)
     case canisterSearchEnd(count: Int)
     case canisterFetchStart(target: String)
@@ -1874,9 +1887,12 @@ enum BuildEvent {
         let stopped: Bool?
         /// Only under `graft --update`, and only when true (T2-B7).
         let waiting: Bool?
+        /// Only on a failure that is the person's step to take (2.3.2 D1).
+        let nextStep: String?
         enum CodingKeys: String, CodingKey {
             case app, ok, error, stopped, waiting
             case elapsedSeconds = "elapsed_seconds"
+            case nextStep = "next_step"
         }
     }
 
@@ -2012,7 +2028,8 @@ enum BuildEvent {
                 error: p.error,
                 elapsedSeconds: p.elapsedSeconds,
                 stopped: p.stopped ?? false,
-                waiting: p.waiting ?? false
+                waiting: p.waiting ?? false,
+                nextStep: p.nextStep
             )
         case "stage":
             guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
@@ -2310,6 +2327,14 @@ enum BuildProgress: Equatable {
     /// and its Show in Finder are drawn from.
     case exported(IPAExportedRecord)
     case finished(ok: Bool, error: String?, elapsed: Double?)
+    /// The build stopped at a step only the person can take, and the CLI
+    /// said which (`build-end`'s `next_step`, 2.3.2 D1): Developer Mode off
+    /// on the device a development-signed build installs on. Its own case
+    /// rather than `finished(ok: false)`, for the reason `stopped` is: it is
+    /// a required step, not a failure, and every panel that switches over
+    /// this type decides what it shows for one. The CLI still exits 1 and
+    /// writes a failed history row, with `next_step` on it too.
+    case nextStep(BuildNextStep, elapsed: Double?)
     /// The build was stopped, and the CLI said so: a `build-end` with
     /// `stopped: true` (C-STOP). Its own case rather than `finished(ok:
     /// false)`, because that is the one reading it must never get — a stop is
@@ -2328,6 +2353,108 @@ enum BuildProgress: Equatable {
     /// is read as a stop and not as the non-zero exit that follows it.
     static func stopReported(in events: [BuildEvent]) -> Bool {
         events.contains { if case .stopped? = $0.progress { return true }; return false }
+    }
+
+    /// The step a build stream stopped at (`nextStep`), or nil. Read off
+    /// `RunResult.events` once the subprocess has returned, as
+    /// `stopReported` is, so its non-zero exit isn't read as a failure.
+    static func nextStepReported(in events: [BuildEvent]) -> BuildNextStep? {
+        for event in events.reversed() {
+            if case let .nextStep(step, _)? = event.progress { return step }
+        }
+        return nil
+    }
+}
+
+/// A build that stopped at a step only the person can take (`build-end`'s
+/// `next_step`, `BuildProgress.nextStep`): Developer Mode is off on the
+/// device. Not a failure. The app pane shows it as what to do next, in
+/// neutral colors (`AppDetailView.nextStepCard`), and the build log, the
+/// header and the banner say it the same way.
+///
+/// Only the steps this app knows (`CLIContract.NextStep`): a `next_step` it
+/// doesn't is read as the failure the build also is, red, with the CLI's
+/// words.
+struct BuildNextStep: Equatable {
+    /// `CLIContract.NextStep`'s word for it.
+    let kind: String
+    /// What the CLI said, as a sentence: "Developer Mode is off on Example
+    /// iPhone."
+    let message: String
+    /// Its hint: what to do, where. Nil when it sent none.
+    let instructions: String?
+
+    /// The card's title, the log's line and the banner's title.
+    static let developerModeTitle = "Turn on Developer Mode"
+    /// What follows the instructions: the build that needed it.
+    static let thenBuild = "Then press Build & Install again."
+
+    /// `said`, as `build-end`'s `error` and the history row carry it:
+    /// `GraftError`'s message, then "\n  hint: " and its hint. Nil for a
+    /// kind this app doesn't know.
+    init?(kind: String?, said: String?) {
+        guard kind == CLIContract.NextStep.developerMode else { return nil }
+        self.kind = CLIContract.NextStep.developerMode
+        let parts = (said ?? "").components(separatedBy: "\n  hint: ")
+        let message = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
+        self.message = message.isEmpty || message.hasSuffix(".") ? message : message + "."
+        let hint = parts.dropFirst().joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        self.instructions = hint.isEmpty ? nil : AppUpdateText.sentence(hint.hasSuffix(".") ? hint : hint + ".")
+    }
+
+    var title: String { Self.developerModeTitle }
+
+    /// Every line the card says under its title, in order.
+    var lines: [String] {
+        [message, instructions, Self.thenBuild].compactMap { $0 }.filter { !$0.isEmpty }
+    }
+
+    /// What the Builds list and a build log's badge say for a build that
+    /// stopped at this step, in place of "Failed".
+    static let historyStatus = "Needs Developer Mode"
+
+    /// What a log says under its title: the card's lines without "Then press
+    /// Build & Install again.", since an update's progress log shows the
+    /// same `build-end`, and there Build & Install isn't what runs again.
+    var logLines: [String] {
+        [message, instructions].compactMap { $0 }.filter { !$0.isEmpty }
+    }
+}
+
+/// A build stage as the app shows it: the CLI's `stage` names (`acquire`,
+/// `cyan`, `lc-push`…) in plain words, for the header's "Adding tweaks…", the
+/// build log's lines and a Stop's line (2.3.2 C7). Display only: the names on
+/// the wire, which the app branches on (`CLIContract.Stage`), and
+/// `--describe` don't change.
+enum StageName {
+    /// Every stage the CLI emits (`json_output.STAGE_NAMES`), and the pane's
+    /// own "starting", before the CLI's first.
+    static let plainNames: [String: String] = [
+        "acquire": "Finding the IPA",
+        CLIContract.Stage.decryptionCheck: "Checking decryption",
+        "cyan": "Adding tweaks",
+        "sign": "Signing",
+        CLIContract.Stage.liveContainerPush: "Sending to LiveContainer",
+        CLIContract.Stage.sideloadInstall: "Installing",
+        "archive": "Saving a copy",
+        "export": "Exporting",
+        "starting": "Starting",
+    ]
+
+    /// `stage` in plain words. One this app doesn't know yet (a newer CLI's)
+    /// reads as its own name, capitalized, with its dashes as spaces.
+    static func plain(_ stage: String) -> String {
+        if let name = plainNames[stage] { return name }
+        let words = stage.replacingOccurrences(of: "-", with: " ").replacingOccurrences(of: "_", with: " ")
+        return words.prefix(1).uppercased() + words.dropFirst()
+    }
+
+    /// "Stopped while adding tweaks.": a Stop's line, naming the stage the
+    /// build was in.
+    static func stoppedLine(_ stage: String?) -> String {
+        guard let stage else { return "Stopped." }
+        let name = plain(stage)
+        return "Stopped while \(name.prefix(1).lowercased() + name.dropFirst())."
     }
 }
 
@@ -2380,10 +2507,15 @@ extension BuildEvent {
             return .liveContainerChoice(record)
         case let .ipaExported(record):
             return .exported(record)
-        case let .buildEnd(_, ok, error, elapsedSeconds, stopped, _):
+        case let .buildEnd(_, ok, error, elapsedSeconds, stopped, _, nextStep):
             // Ahead of `ok`: a stopped build-end carries `ok: false`, and
             // that is not a verdict on the build.
             if stopped { return .stopped(elapsed: elapsedSeconds) }
+            // A step for the person, not a failure (D1), when it's one this
+            // app knows; any other is the failure the build also is.
+            if !ok, let step = BuildNextStep(kind: nextStep, said: error) {
+                return .nextStep(step, elapsed: elapsedSeconds)
+            }
             return .finished(ok: ok, error: error, elapsed: elapsedSeconds)
         default:
             return nil

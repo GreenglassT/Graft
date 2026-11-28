@@ -45,6 +45,11 @@ def turn_on(name: str | None = None, *, revealed: bool = False) -> str:
     return f"{where}, then restart it."
 
 
+#: `build-end`'s `next_step` for a build refused for it (`require_on`): the
+#: app's `CLIContract.NextStep.developerMode`, which shows the hint as a step
+#: for the person, not as a failure.
+NEXT_STEP = DeveloperModeOffError.next_step
+
 #: The hint with nothing known of the device, and no reveal: word for word the
 #: app's row (`DeviceDeveloperModeRow.turnOn`), and how `--update`'s readiness
 #: reason begins (`update_readiness.DEVELOPER_MODE_OFF`).

@@ -27,8 +27,10 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-# `_build_one` names archives `f"{app_name}_{cached.version}_{ts}.ipa"` with
-# ts = time.strftime("%Y%m%dT%H%M%S").
+# `_build_one` names archives `f"{app_name}_{cached.version}_{ts}-{random}.ipa"`
+# (`cli._archive_path`) with ts = time.strftime("%Y%m%dT%H%M%S") and eight
+# lowercase hex digits after it, so two builds in one second never share a
+# name. Archives from before 2.3.2 have no random part.
 #
 # Parsed right-to-left, because the app name is the field that can contain an
 # underscore: config keys come from `slugify_name`, which turns every run of
@@ -38,7 +40,7 @@ from pathlib import Path
 # underscore would be mis-split — the greedy app capture would swallow its
 # first half — but App Store versions are dotted numerics.)
 _ARCHIVE_RE = re.compile(
-    r"^(?P<app>.+)_(?P<version>[^_]*)_(?P<stamp>\d{8}T\d{6})\.ipa$"
+    r"^(?P<app>.+)_(?P<version>[^_]*)_(?P<stamp>\d{8}T\d{6})(?:-[0-9a-f]{8})?\.ipa$"
 )
 
 

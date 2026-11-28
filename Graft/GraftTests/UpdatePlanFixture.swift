@@ -31,7 +31,7 @@ enum UpdatePlanFixture {
         _ filename: String, name: String? = nil, from: String = "1.0", to: String? = "1.1",
         unchecked: Bool = false, also: [String] = [], source: String? = tweakSource,
         verified: Bool = true, reason: String? = nil, confirmed: Bool? = nil, confirmKey: String? = nil,
-        trustChanged: Bool = false
+        trustChanged: Bool = false, checksum: Bool = true
     ) -> [String: Any] {
         let known = !unchecked && to != nil
         return ["filename": filename, "name": name as Any? ?? NSNull(), "from": from,
@@ -40,7 +40,8 @@ enum UpdatePlanFixture {
                 "unverified_reason": reason as Any? ?? NSNull(),
                 "confirmed": known && (confirmed ?? verified),
                 "confirm_key": (known ? confirmKey ?? key(filename) : nil) as Any? ?? NSNull(),
-                "trust_changed": trustChanged]
+                "trust_changed": trustChanged,
+                "checksum": (known ? checksum : nil) as Any? ?? NSNull()]
     }
 
     /// One device an app is on. `waiting`: the sentence when it isn't
@@ -69,7 +70,7 @@ enum UpdatePlanFixture {
 
     /// The sentence the CLI says for a device that isn't connected.
     static func notConnected(_ device: String) -> String {
-        "\(device) isn't connected: it'll update when it is"
+        "\(device) isn't connected. Connect it to install this update."
     }
 
     /// One app's plan. Without `targets`, one device from `device`,

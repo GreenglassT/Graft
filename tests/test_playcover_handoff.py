@@ -300,32 +300,51 @@ class TestTheInstallWait:
                 self._installed(apps)
 
         assert ph.await_install(
-            apps, BID, version="2.0", build="200", began=time.time() - 1, sleep=nap,
+            apps, BID, version="2.0", build="200", before=None, sleep=nap,
         )
         assert len(naps) == 2
 
     def test_an_earlier_install_of_the_same_version_is_not_this_one(self, tmp_path: Path) -> None:
         """A reinstall of the same build: the file already says 2.0 (200), but
-        it was written before the handoff began."""
+        it's the one that was there before the handoff."""
         apps = tmp_path / "Applications"
         self._installed(apps)
+        before = ph.install_stamp(apps, BID)
         now, nap, clock = self._clock()
 
+        assert before is not None
         assert not ph.await_install(
-            apps, BID, version="2.0", build="200", began=time.time() + 1,
+            apps, BID, version="2.0", build="200", before=before,
             timeout=120, sleep=nap, clock=clock,
         )
         assert 120 <= now[0] <= 121
 
     def test_a_kept_archive_date_still_counts_as_new(self, tmp_path: Path) -> None:
         """An unzip that keeps the archive's dates leaves the mtime in the
-        past; the file's ctime is when it was written."""
+        past; it's another file all the same."""
         apps = tmp_path / "Applications"
-        began = time.time() - 1
-        info = self._installed(apps)
-        os.utime(info, (began - 86400, began - 86400))
+        self._installed(apps, version="1.9", build="190")
+        before = ph.install_stamp(apps, BID)
+        fresh = self._installed(tmp_path / "unzipped")
+        long_ago = time.time() - 86400
+        os.utime(fresh, (long_ago, long_ago))
+        os.replace(fresh, apps / f"{BID}.app" / "Info.plist")
 
-        assert ph.await_install(apps, BID, version="2.0", build="200", began=began, sleep=_no_sleep)
+        assert ph.await_install(apps, BID, version="2.0", build="200", before=before, sleep=_no_sleep)
+
+    def test_a_wall_clock_that_steps_back_doesn_t_hide_the_install(self, tmp_path: Path, monkeypatch) -> None:
+        """2.3.2 F9: the wait compared the file's dates with the wall clock
+        as the handoff began, so a clock stepped back meanwhile (a time sync)
+        hid the install until the wait ran out. A file other than the one
+        there before is the install, whatever the clock says."""
+        apps = tmp_path / "Applications"
+        self._installed(apps, version="1.9", build="190")
+        before = ph.install_stamp(apps, BID)
+        self._installed(tmp_path / "unzipped")
+        os.replace(tmp_path / "unzipped" / f"{BID}.app" / "Info.plist", apps / f"{BID}.app" / "Info.plist")
+        monkeypatch.setattr(time, "time", lambda: 4_000_000_000.0)  # the wall clock, far on
+
+        assert ph.await_install(apps, BID, version="2.0", build="200", before=before, sleep=_no_sleep)
 
     @pytest.mark.parametrize("version,build", [("1.9", "200"), ("2.0", "199")])
     def test_another_version_or_build_is_not_the_install(self, tmp_path: Path, version, build) -> None:
@@ -333,14 +352,14 @@ class TestTheInstallWait:
         self._installed(apps, version=version, build=build)
         _, nap, clock = self._clock()
         assert not ph.await_install(
-            apps, BID, version="2.0", build="200", began=time.time() - 1,
+            apps, BID, version="2.0", build="200", before=None,
             timeout=3, sleep=nap, clock=clock,
         )
 
     def test_nothing_there_waits_out_the_timeout(self, tmp_path: Path) -> None:
         now, nap, clock = self._clock()
         assert not ph.await_install(
-            tmp_path / "nowhere", BID, version="2.0", build="200", began=time.time(),
+            tmp_path / "nowhere", BID, version="2.0", build="200", before=None,
             timeout=120, sleep=nap, clock=clock,
         )
         assert 120 <= now[0] <= 121
@@ -352,7 +371,7 @@ class TestTheInstallWait:
         info.write_bytes(b"bplist00 half")
         _, nap, clock = self._clock()
         assert not ph.await_install(
-            apps, BID, version="2.0", build="200", began=time.time() - 1,
+            apps, BID, version="2.0", build="200", before=None,
             timeout=2, sleep=nap, clock=clock,
         )
 
@@ -417,7 +436,7 @@ class TestAnUntrustedBundleId:
         planted.write_bytes(plistlib.dumps({"CFBundleShortVersionString": "2.0", "CFBundleVersion": "200"}))
 
         assert not ph.await_install(
-            apps, "../../escape", version="2.0", build="200", began=time.time() - 1, sleep=_no_sleep,
+            apps, "../../escape", version="2.0", build="200", before=None, sleep=_no_sleep,
         )
 
     def test_a_settings_file_linked_elsewhere_is_left_alone(self, dirs, tmp_path: Path) -> None:
@@ -514,7 +533,7 @@ class TestHalfWrittenXML:
             now[0] += seconds
 
         assert not ph.await_install(
-            apps, BID, version="2.0", build="200", began=time.time() - 1,
+            apps, BID, version="2.0", build="200", before=None,
             timeout=2, sleep=nap, clock=lambda: now[0],
         )
 
@@ -554,6 +573,20 @@ class TestADeeplyNestedSettingsFile:
         before = ph.snapshot(settings, state, BID)
         (settings / f"{BID}.plist").write_bytes(_nested_bplist(5000))
         assert ph.settle(settings, state, BID, before, sleep=_no_sleep) == ph.Settled()
+
+
+def test_a_fifo_for_a_settings_file_is_unreadable_not_a_hang(dirs) -> None:
+    """2.3.2 F4: `read_bytes` on a FIFO waits for a writer that never comes,
+    so the handoff stopped there for good."""
+    from .test_delivery import _without_hanging
+
+    settings, state = dirs
+    fifo = settings / f"{BID}.plist"
+    os.mkfifo(fifo)
+
+    before = _without_hanging(lambda: ph.snapshot(settings, state, BID), fifo)
+
+    assert before == ph.Before(existed=False, values=None)
 
 
 class TestFirstHandoffDefaultsAreNeverLost:

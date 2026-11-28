@@ -746,6 +746,13 @@ def _fetch(asset: Asset, dest: Path, *, release_url: str, progress: Progress) ->
                     reason=HTTP, url=release_url,
                 )
     except requests.RequestException as e:
+        if isinstance(e, requests.Timeout) or release_check.read_timed_out(e):
+            # Slow, not offline, as the check says it: no answer in time, or
+            # a download that stalled once it began.
+            raise UpdateError(
+                "GitHub didn't answer in time. Try again in a moment.",
+                reason=TIMED_OUT, url=release_url,
+            ) from e
         raise UpdateError(
             "Couldn't download the new Graft. Check this Mac's internet connection, then try "
             "again.",

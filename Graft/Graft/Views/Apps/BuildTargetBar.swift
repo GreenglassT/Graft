@@ -61,8 +61,10 @@ enum BuildTarget: Equatable {
     case thisBuild(name: String, mode: String, then: String)
     /// Nothing picked, and spec §5b's table chose: the only device connected,
     /// because the default isn't ("iPhone 15 Pro, your default, isn't
-    /// connected") or none is set ("no default device is set").
-    case fallback(name: String, mode: String, because: String)
+    /// connected") or none is set ("no default device is set"). Nil when none
+    /// is set and it's the only device Graft knows (2.3.2): with nothing to
+    /// choose between, a reason reads as a problem.
+    case fallback(name: String, mode: String, because: String?)
     /// The default is set and not connected, several others are, and none
     /// was picked: the person picks, and Build & Install waits.
     case defaultMissing(name: String)
@@ -593,10 +595,13 @@ struct BuildTargetBar: View {
             return .defaultUnreadable(name: absentDefault.displayName)
         }
         if devices.count + deviceErrors.count == 1, let only = devices.first {
+            // No default, and no other device seen: nothing to choose
+            // between, so no reason to give.
+            let onlyKnown = remembered.allSatisfy { $0.udid == only.udid }
             return liveContainerMissing(on: only, delivery: delivery, account: account) ?? .fallback(
                 name: only.name, mode: delivery.displayName,
                 because: absentDefault.map { "\($0.displayName), your default, isn't connected" }
-                    ?? "no default device is set"
+                    ?? (onlyKnown ? nil : Self.noDefaultReason)
             )
         }
         if let absentDefault { return .defaultMissing(name: absentDefault.displayName) }
@@ -619,6 +624,10 @@ struct BuildTargetBar: View {
             sideload: account == .paid
         )
     }
+
+    /// Why the build goes to the only device connected, when Graft knows
+    /// others and none is the default.
+    static let noDefaultReason = "no default device is set"
 
     /// Settings' "Ask each time", as the bar's "· then …" says it.
     static let askEachTime = "Ask each time"
@@ -853,10 +862,12 @@ struct BuildTargetBar: View {
                 Text(" via \(mode)")
                     .foregroundStyle(Palette.textMuted)
                     .layoutPriority(1)
-                Text(" (\(because))")
-                    .foregroundStyle(Palette.textMuted)
-                    .truncationMode(.tail)
-                    .layoutPriority(-2)
+                if let because {
+                    Text(" (\(because))")
+                        .foregroundStyle(Palette.textMuted)
+                        .truncationMode(.tail)
+                        .layoutPriority(-2)
+                }
             }
             .font(AppFont.body)
             .lineLimit(1)
@@ -1053,9 +1064,9 @@ struct BuildTargetBar: View {
                 + "succeeded, and \(after). A build that fails or is stopped before installing keeps "
                 + "it, for the retry. An update doesn't use the pick. The ✕ clears it now."
         case let .fallback(name, mode, because):
-            return "\(name) is the only device connected (\(because)), so Build & Install sends "
-                + "this app there via \(mode). Change picks another device for one Build & "
-                + "Install, or makes this one the default."
+            return "\(name) is the only device connected\(because.map { " (\($0))" } ?? ""), so Build & "
+                + "Install sends this app there via \(mode). Change picks another device for one "
+                + "Build & Install, or makes this one the default."
         case let .defaultMissing(name):
             return "Settings' default device, \(name), isn't connected, and more than one other "
                 + "device is, so Graft won't guess which gets the build. Pick one for Build & "

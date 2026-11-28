@@ -178,7 +178,7 @@ final class IntelGatingTests: XCTestCase {
     func test_the_unfairplay_row_says_why_instead_of_a_path_that_looks_damaged() throws {
         let line = MacSupport.needsAppleSilicon
         let rows = AppStoreSettingsSection.rows(for: status(present: false), unavailable: line)
-        let up = try XCTUnwrap(rows.first { $0.name == "UnfairPlay" })
+        let up = try XCTUnwrap(rows.first { $0.name == AppStoreSettingsSection.decryptionRowName })
         XCTAssertEqual(up.detail, AppStoreSettingsSection.notInThisDownload)
         XCTAssertEqual(up.warning, line)
         XCTAssertNil(up.install)
@@ -187,7 +187,7 @@ final class IntelGatingTests: XCTestCase {
                        "no Terminal block for what can't be set up here")
 
         let asBefore = AppStoreSettingsSection.rows(for: status(present: false))
-        XCTAssertEqual(asBefore.first { $0.name == "UnfairPlay" }?.detail,
+        XCTAssertEqual(asBefore.first { $0.name == AppStoreSettingsSection.decryptionRowName }?.detail,
                        "not found at /Applications/Graft.app/Contents/Helpers/unfairplay")
         XCTAssertTrue(AppStoreSettingsSection.showsTerminalCommands(status(present: false)))
     }
@@ -340,7 +340,8 @@ final class IntelGatingTests: XCTestCase {
     }
 
     /// Before any status read, where it needs Apple silicon: the line, not
-    /// "Checking ipatool and UnfairPlay…" (nothing on the card waits for it).
+    /// "Checking App Store sign-in and decryption…" (nothing on the card waits
+    /// for it).
     func test_without_apple_silicon_the_card_never_says_checking() throws {
         try AccessibilityTree.requireServed()
         let store = AppStoreStore(runner: CLIRunner(executable: URL(fileURLWithPath: "/usr/bin/false")),
@@ -348,7 +349,7 @@ final class IntelGatingTests: XCTestCase {
         let (_, text) = try render(AppStoreSettingsSection(store: store), Self.intelMac, width: 720)
 
         XCTAssertTrue(text.contains(MacSupport.appStoreNeedsAppleSilicon), "\(text)")
-        XCTAssertFalse(text.contains("Checking ipatool and UnfairPlay…"), "\(text)")
+        XCTAssertFalse(text.contains(AppStoreSettingsSection.checkingLine), "\(text)")
     }
 
     func test_the_versions_sheet_asks_only_where_store_requests_can_run() {

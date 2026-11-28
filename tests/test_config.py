@@ -447,6 +447,31 @@ def test_successful_rewrite_round_trips_contents(tmp_path) -> None:
     assert load_config(cfg_path).signing.team_id == "T1"
 
 
+def test_a_temp_file_a_killed_write_left_is_swept_when_the_config_loads(tmp_path) -> None:
+    """2.3.2 F9: a SIGKILL mid-write runs no clean-up, and the whole config's
+    `.config.yaml.<random>.tmp` stayed beside it for good. Swept a day on, so
+    another process's write in progress is never touched, and only that name."""
+    import os
+    import time
+
+    cfg_path = tmp_path / "config.yaml"
+    write_test_config(cfg_path, team_id="T1")
+    stale = tmp_path / ".config.yaml.k2j4xq_a.tmp"
+    running = tmp_path / ".config.yaml.abcd1234.tmp"
+    other = tmp_path / ".other.yaml.k2j4xq_b.tmp"
+    for f in (stale, running, other):
+        f.write_text("apps: {}\n")
+    long_ago = time.time() - 2 * 24 * 3600
+    for f in (stale, other):
+        os.utime(f, (long_ago, long_ago))
+
+    load_config(cfg_path)
+
+    assert not stale.exists()
+    assert running.exists(), "a write in progress elsewhere"
+    assert other.exists(), "not this config's"
+
+
 def test_atomic_write_preserves_target_permissions(tmp_path) -> None:
     """Rewrites keep the config's existing mode — mkstemp's 0600 must not leak in."""
     import os

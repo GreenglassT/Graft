@@ -65,7 +65,7 @@ final class DeviceDeliveryStoreTests: XCTestCase {
         await load(
             store, udid: Self.phoneB,
             printing: Self.stateJSON(
-                app: "example", kind: "never", summary: "Never delivered to a device."
+                app: "example", kind: "never", summary: "Not sent to a device yet."
             )
         )
 
@@ -98,7 +98,7 @@ final class DeviceDeliveryStoreTests: XCTestCase {
         await load(
             store, udid: Self.phoneA,
             printing: Self.stateJSON(
-                app: "example", kind: "never", summary: "Never delivered to a device."
+                app: "example", kind: "never", summary: "Not sent to a device yet."
             ) + Self.stateJSON(
                 app: "example", kind: "stale", summary: "Changed since the last delivery."
             )
@@ -197,11 +197,11 @@ final class DeviceAppsSectionCopyTests: XCTestCase {
     /// strings are not rendered here as a second opinion.
     func test_an_answered_app_shows_the_clis_own_summary() {
         let readout = DeviceDeliveryStore.Readout.ready([
-            "example": Self.record(kind: .never, summary: "Never delivered to a device."),
+            "example": Self.record(kind: .never, summary: "Not sent to a device yet."),
         ])
         XCTAssertEqual(
             DeviceAppsSection.statusLine(of: "example", in: readout, kind: "iPhone"),
-            "Never delivered to a device."
+            "Not sent to a device yet."
         )
     }
 
@@ -249,10 +249,10 @@ final class DeviceAppsSectionCopyTests: XCTestCase {
     }
 
     /// The dot's predicate is `DeliveryKind`'s, not a second copy of it. This
-    /// pins the pairing the row relies on: the two kinds that earn a mark, and
-    /// the two that stay quiet.
+    /// pins the pairing the row relies on: the one kind that earns a mark, and
+    /// the three that stay quiet.
     func test_the_dot_follows_the_models_own_decision() {
-        XCTAssertTrue(DeliveryKind.never.needsAttention)
+        XCTAssertFalse(DeliveryKind.never.needsAttention, "every app starts there: a next step, not a mark (2.3.2)")
         XCTAssertTrue(DeliveryKind.stale.needsAttention)
         XCTAssertFalse(DeliveryKind.current.needsAttention)
         XCTAssertFalse(
@@ -271,7 +271,7 @@ final class DeviceAppsSectionCopyTests: XCTestCase {
     /// `AppDetailView`'s delivery card — and neither names a phone.
     ///
     /// The regression this guards is not hypothetical, it is the *obvious fix*:
-    /// a row on phone B reading "Never delivered to a device." for an app the
+    /// a row on phone B reading "Not sent to a device yet." for an app the
     /// sidebar shows as delivered looks exactly like a bug, and the one-line
     /// repair is to reach for the map that agrees with the sidebar. Nothing
     /// else here would fail — the rows would keep rendering, the section would
@@ -376,8 +376,8 @@ final class DeviceKindWordingTests: XCTestCase {
 
         for line in [
             "your apps on this ipad", "delivery state below is for this ipad alone.",
-            "an app delivered to another device and never to this one",
-            "couldn't read this ipad's delivery log.", "the app is launched on the ipad",
+            "an app sent to another device and never to this one",
+            "couldn't read this ipad's delivery log.", "graft opens the app on the ipad",
             "keychain for this ipad", "everything on this ipad", "launch example on the ipad",
             "pulls the app bundle off the ipad over ssh",
         ] {

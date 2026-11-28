@@ -616,6 +616,24 @@ def test_a_download_of_the_wrong_size_is_deleted(
     assert leftovers() == []
 
 
+def test_a_download_that_stalls_is_too_slow_not_offline(
+    server: FixtureServer, tools: FakeTools, tmp_path: Path, installed: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2.3.2 F2: the headers came, then the bytes stopped. requests raises
+    that as a ConnectionError around urllib3's ReadTimeoutError, which was
+    said as offline ("Check this Mac's internet connection")."""
+    data = publish(server, tmp_path)
+    server.routes[ZIP_PATH] = Route(body=data, stall_after=100)
+    monkeypatch.setattr(app_update, "TIMEOUT", (5, 1))
+
+    error = failed_download(installed)
+
+    assert error.reason == app_update.TIMED_OUT
+    assert error.message == "GitHub didn't answer in time. Try again in a moment."
+    assert leftovers() == []
+
+
 def test_an_http_error_on_the_file_is_a_failure(server: FixtureServer, tools: FakeTools,
                                                 tmp_path: Path, installed: Path) -> None:
     publish(server, tmp_path)

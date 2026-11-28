@@ -10,6 +10,10 @@ class GraftError(Exception):
     """Base class for all graft errors. Carries an exit code + a hint."""
 
     exit_code: int = 1
+    #: A failure that is a step only the person can take, named for
+    #: `build-end`'s `next_step` (`cli._BuildReport`): the app shows it as
+    #: what to do next, not as a failure. None for every other failure.
+    next_step: str | None = None
 
     def __init__(self, message: str, *, hint: str | None = None) -> None:
         super().__init__(message)
@@ -103,7 +107,11 @@ class DeveloperModeOffError(PreflightError):
     before the build starts (`developer_mode.require_on`). A device that
     isn't ready, so a `PreflightError`, with no code of its own; the build
     that hits it exits 1, as any failed build does, with the message and the
-    hint in its `build-end.error`."""
+    hint in its `build-end.error`, and `next_step` "developer-mode"
+    (`developer_mode.NEXT_STEP`): a first development-signed build is how
+    the switch appears, so the app shows the hint as the next step."""
+
+    next_step = "developer-mode"
 
 
 class IPANotFoundError(GraftError):
@@ -311,14 +319,19 @@ OUT_OF_SPACE = "Your Mac is out of disk space: free some and press Try Again"
 #: A full disk: no space left, or the user's quota used up.
 _FULL_ERRNOS = frozenset({errno.ENOSPC, errno.EDQUOT})
 
-#: How what Graft reads says it: Python's own "[Errno 28]", the system's
-#: sentence (in a tool's stderr, or lowercase in ipatool's, Go's), and
-#: SQLite's. Matched without regard to case.
+#: How Graft's own words say it: Python's "[Errno 28]", the text of the
+#: OSError a local write raised, as Graft puts it in a message of its own;
+#: and SQLite's, for Graft's own databases. Matched without regard to case.
 _FULL_WORDS = (
     *(f"[errno {n}]" for n in sorted(_FULL_ERRNOS)),
-    *(os.strerror(n).lower() for n in sorted(_FULL_ERRNOS)),
     "database or disk is full",
 )
+
+#: The system's sentence for it, as a tool on this Mac says it of its own
+#: write (`tool_out_of_space`), lowercase in Go's. Not matched in just any
+#: error: another program's "No space left on device" can be any disk's, a
+#: phone's or a server's.
+_SYSTEM_WORDS = tuple(os.strerror(n).lower() for n in sorted(_FULL_ERRNOS))
 
 #: The errors whose words are the device's: an install, a LiveContainer push,
 #: a dump from a jailbroken device. "No space left on device" there is the
@@ -341,8 +354,10 @@ def _chain(exc: BaseException) -> list[BaseException]:
 
 def out_of_space(exc: BaseException) -> bool:
     """Whether `exc` is this Mac's disk being full, said in no words of
-    Graft's own yet: an OSError for it (ENOSPC, EDQUOT) anywhere it was
-    raised from, or the words for it in what it says (`_FULL_WORDS`).
+    Graft's own yet: an OSError for it (ENOSPC, EDQUOT), a local write's,
+    anywhere it was raised from, or that OSError's own words, or SQLite's, in
+    what it says (`_FULL_WORDS`). Another program's words for it alone
+    (`_SYSTEM_WORDS`) aren't enough: they can be about any disk.
 
     Not when what it says already talks about the space once those words
     are taken out (an export's "free some space on the disk … is on, or
@@ -352,7 +367,7 @@ def out_of_space(exc: BaseException) -> bool:
     if isinstance(exc, GraftError):
         said = f"{exc.message} {exc.hint or ''}".lower()
         rest = said
-        for words in _FULL_WORDS:
+        for words in (*_FULL_WORDS, *_SYSTEM_WORDS):
             rest = rest.replace(words, "")
         if "space" in rest:
             return False
@@ -361,6 +376,14 @@ def out_of_space(exc: BaseException) -> bool:
     elif any(w in str(exc).lower() for w in _FULL_WORDS):
         return True
     return any(isinstance(e, OSError) and e.errno in _FULL_ERRNOS for e in _chain(exc))
+
+
+def tool_out_of_space(said: str) -> bool:
+    """Whether a tool that writes only to this Mac (ipatool, writing its
+    download) says this Mac's disk is full: the system's sentence for it,
+    or Graft's own words for it, in `said`."""
+    said = said.lower()
+    return any(w in said for w in (*_FULL_WORDS, *_SYSTEM_WORDS))
 
 
 def presented(exc: BaseException) -> BaseException:

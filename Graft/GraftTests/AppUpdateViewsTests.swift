@@ -88,6 +88,48 @@ final class AppUpdateViewsTests: XCTestCase {
                        "no text chip in the 260 pt row (review S8)")
     }
 
+    /// VoiceOver's words for the row's delivery dot (2.3.2): what it means,
+    /// as a shape alone has none.
+    func test_the_rows_delivery_dot_says_what_it_means() throws {
+        try AccessibilityTree.requireServed()
+        let row = AppSidebarRow(app: F.appRecord("example", displayName: "Example+"), state: stale(),
+                                isSelected: false, artwork: nil, update: nil)
+
+        let found = try nodes(row, width: 260)
+
+        let dot = try XCTUnwrap(found.first { $0.name == DeliveryKind.stale.markLabel }, "\(found.map(\.name))")
+        XCTAssertEqual(dot.help, "Something changed.", "its tooltip is still the CLI's sentence")
+    }
+
+    /// The LiveContainer chip says "LiveContainer" to VoiceOver, not "L C"
+    /// (2.3.2).
+    func test_the_livecontainer_chip_says_livecontainer() throws {
+        try AccessibilityTree.requireServed()
+        let row = AppSidebarRow(app: F.appRecord("example", displayName: "Example+"), state: nil,
+                                isSelected: false, artwork: nil, update: nil)
+
+        let found = try nodes(row, width: 260)
+
+        XCTAssertTrue(found.contains { $0.name == "LiveContainer" }, "\(found.map(\.name))")
+        XCTAssertFalse(found.contains { $0.name == "LC" }, "read as \"L C\"")
+    }
+
+    /// An app not sent to a device yet has no mark at all (2.3.2): every app
+    /// starts there.
+    func test_a_row_not_sent_to_a_device_yet_has_no_dot() throws {
+        try AccessibilityTree.requireServed()
+        let never = DeliveryStateRecord(app: "example", kind: .never,
+                                        summary: "Not sent to a device yet.",
+                                        reasons: [], pushedAt: nil)
+        let row = AppSidebarRow(app: F.appRecord("example", displayName: "Example+"), state: never,
+                                isSelected: false, artwork: nil, update: nil)
+
+        let found = try nodes(row, width: 260)
+
+        XCTAssertFalse(found.contains { $0.name == DeliveryKind.never.markLabel }, "\(found.map(\.name))")
+        XCTAssertFalse(found.contains { $0.help == never.summary }, "no dot carrying its sentence")
+    }
+
     func test_a_row_with_nothing_to_update_has_no_glyph() throws {
         try AccessibilityTree.requireServed()
         let row = AppSidebarRow(app: F.appRecord("example", displayName: "Example+"), state: stale(),
@@ -502,7 +544,7 @@ final class AppUpdateViewsTests: XCTestCase {
         settle(h)
 
         let texts = try AccessibilityTree.nodes(in: h.window).compactMap { $0.value as? String }
-        XCTAssertTrue(texts.contains("→ Example iPad via LiveContainer"))
+        XCTAssertTrue(texts.contains("Example+ → Example iPad via LiveContainer"), "the second device's line names its app too")
         XCTAssertTrue(texts.contains(F.notConnected("Example iPad")))
         try clickButton(named: "Stop updating Example+ on Example iPad", in: h.window)
 

@@ -127,8 +127,9 @@ STALE_SECONDS = 60 * 60
 #: The temporary folders Graft's own code makes, by name, and no other:
 #: `mkdtemp`'s eight random characters after one of its prefixes. A build's
 #: is `graft-<app>-`, so any `graft-…-`; LiveContainer's signing and install
-#: use `lcsign-` and `lcinstall-`.
-_TEMP_DIR = re.compile(r"(?:graft-.+-|lcsign-|lcinstall-)[a-z0-9_]{8}")
+#: use `lcsign-` and `lcinstall-`, and `--lc-push-cert`'s copy of the .p12
+#: `lcdoc-` (`lc_manage.UsbmuxDevice.push_document`).
+_TEMP_DIR = re.compile(r"(?:graft-.+-|lcsign-|lcinstall-|lcdoc-)[a-z0-9_]{8}")
 #: The file the app makes to stop root's enrollment run
 #: (`enrollment.cancel_file_path`), if one was left.
 _TEMP_FILE = re.compile(r"graft-enroll-cancel\.[0-9a-f]{16}")

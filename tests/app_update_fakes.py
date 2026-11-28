@@ -134,6 +134,9 @@ class Route:
     status: int = 200
     body: bytes = b""
     headers: dict[str, str] = field(default_factory=dict)
+    #: Send only this many bytes of `body`, then nothing more (the length
+    #: says all of it) until the server closes.
+    stall_after: int | None = None
 
 
 class FixtureServer:
@@ -143,6 +146,8 @@ class FixtureServer:
     def __init__(self) -> None:
         self.routes: dict[str, Route] = {}
         self.requests: list[tuple[str, dict[str, str]]] = []
+        #: Set as the server closes: frees a route that stalls.
+        self.closing = threading.Event()
         server = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -158,6 +163,11 @@ class FixtureServer:
                     self.send_header(name, value)
                 self.send_header("Content-Length", str(len(route.body)))
                 self.end_headers()
+                if route.stall_after is not None:
+                    self.wfile.write(route.body[:route.stall_after])
+                    self.wfile.flush()
+                    server.closing.wait(30)
+                    return
                 self.wfile.write(route.body)
 
             def log_message(self, *args: Any) -> None:
@@ -176,6 +186,7 @@ class FixtureServer:
         return [path for path, _ in self.requests]
 
     def close(self) -> None:
+        self.closing.set()
         self._httpd.shutdown()
         self._httpd.server_close()
 

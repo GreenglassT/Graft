@@ -69,14 +69,22 @@ def _connected() -> list[tuple[str, str]]:
     return devices
 
 
+def _same_udid(a: str, b: str) -> bool:
+    """One device's UDID, however it's cased: usbmux's is uppercase, and
+    one written by hand into config.yaml (`default_device_udid`) or typed
+    for `--device` may not be."""
+    return a.casefold() == b.casefold()
+
+
 def _require_connected(
     udid: str, devices: list[tuple[str, str]], *, state_dir: Path | None = None
 ) -> tuple[str, str]:
     """`udid`'s pair from `devices`, or `DeviceNotConnectedError` ("requested
     device … not connected"), naming it as `state_dir`'s `devices_seen` last
-    saw it when there is one."""
+    saw it when there is one. Matched whatever its case (`_same_udid`); the
+    pair is usbmux's spelling."""
     for found, transport in devices:
-        if found == udid:
+        if _same_udid(found, udid):
             return found, transport
     connected = ", ".join(u for u, _ in devices)
     raise DeviceNotConnectedError(
@@ -114,7 +122,7 @@ def resolve_target(
         return Target(udid, devices_seen.name_of(state_dir, udid), transport)
     default = cfg.default_device_udid
     for udid, transport in devices:
-        if default and udid == default:
+        if default and _same_udid(udid, default):
             return Target(udid, devices_seen.name_of(state_dir, udid), transport)
     if len(devices) == 1:
         udid, transport = devices[0]

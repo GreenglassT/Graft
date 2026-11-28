@@ -27,7 +27,7 @@ final class DeliveryStateTests: XCTestCase {
     }
 
     func test_decodes_never_with_no_pushed_at() throws {
-        let line = #"{"type":"delivery-state","app":"delta","kind":"never","summary":"Never delivered to a device.","reasons":[],"pushed_at":null}"#
+        let line = #"{"type":"delivery-state","app":"delta","kind":"never","summary":"Not sent to a device yet.","reasons":[],"pushed_at":null}"#
         guard case let .deliveryState(rec) = try BuildEvent.decode(line: line) else {
             return XCTFail("expected a delivery-state event")
         }
@@ -68,8 +68,10 @@ final class DeliveryStateTests: XCTestCase {
         XCTAssertEqual(states.count, 1, "a kind this GUI predates must degrade, not vanish")
     }
 
-    func test_only_never_and_stale_show_a_badge() {
-        XCTAssertTrue(DeliveryKind.never.needsAttention)
+    /// `never` lost its dot in 2.3.2: every app starts there, so it marked
+    /// every new app as if something were wrong.
+    func test_only_stale_shows_a_badge() {
+        XCTAssertFalse(DeliveryKind.never.needsAttention, "not yet is a next step, not a warning")
         XCTAssertTrue(DeliveryKind.stale.needsAttention)
         XCTAssertFalse(DeliveryKind.current.needsAttention)
         XCTAssertFalse(DeliveryKind.unknown.needsAttention)
@@ -88,7 +90,7 @@ final class DeliveryStateTests: XCTestCase {
     /// is not a badge for it, and the day the wording goes back to being the
     /// decision, every app in the sidebar grows a warning dot.
     func test_every_state_has_words_even_the_ones_without_a_badge() {
-        XCTAssertEqual(DeliveryKind.never.stateLabel, "not delivered")
+        XCTAssertEqual(DeliveryKind.never.stateLabel, "not yet")
         XCTAssertEqual(DeliveryKind.stale.stateLabel, "out of date")
         XCTAssertEqual(DeliveryKind.current.stateLabel, "up to date")
         XCTAssertEqual(DeliveryKind.unknown.stateLabel, "unknown")
@@ -122,10 +124,10 @@ final class DeliveryStateTests: XCTestCase {
     func test_detail_of_a_reasonless_state_is_just_the_summary() {
         let rec = DeliveryStateRecord(
             app: "delta", kind: .never,
-            summary: "Never delivered to a device.", reasons: [], pushedAt: nil
+            summary: "Not sent to a device yet.", reasons: [], pushedAt: nil
         )
         XCTAssertNil(rec.reasonLine)
-        XCTAssertEqual(rec.detail, "Never delivered to a device.")
+        XCTAssertEqual(rec.detail, "Not sent to a device yet.")
     }
 
     // MARK: - Carrying it on the store
@@ -618,7 +620,7 @@ final class DeliveryStateTests: XCTestCase {
         static let exampleApp = #"{"type":"app","name":"example","bundle_id":"com.example.app","preferred_version":"latest","tweaks":["d-tweak.deb"],"display_name":"Example+","delivery":"livecontainer","auto_profile":false,"keep_bundle_id":true,"strip_extensions":false,"strip_supported_devices":true,"compression_level":6}"#
         static let exampleState = #"{"type":"delivery-state","app":"example","kind":"stale","summary":"Changed since the last delivery.","reasons":["d-tweak.deb added"],"pushed_at":"2026-05-13T16:20:00+00:00"}"#
         static let deltaApp = #"{"type":"app","name":"delta","bundle_id":"com.delta.app","preferred_version":"44.7.0","tweaks":[],"display_name":null,"delivery":"sideload","auto_profile":false,"keep_bundle_id":true,"strip_extensions":false,"strip_supported_devices":true,"compression_level":6}"#
-        static let deltaState = #"{"type":"delivery-state","app":"delta","kind":"never","summary":"Never delivered to a device.","reasons":[],"pushed_at":null}"#
+        static let deltaState = #"{"type":"delivery-state","app":"delta","kind":"never","summary":"Not sent to a device yet.","reasons":[],"pushed_at":null}"#
         /// The same app twice, the second carrying a different state.
         static let exampleStateCurrent = #"{"type":"delivery-state","app":"example","kind":"current","summary":"Up to date with the last delivery.","reasons":[],"pushed_at":"2026-05-13T16:20:00+00:00"}"#
         /// Listed, but the CLI said nothing about its delivery.

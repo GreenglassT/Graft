@@ -369,7 +369,8 @@ def test_no_record_is_never_delivered(temp_config_env: Path) -> None:
     state = diff_delivery(current, None)
 
     assert state.kind == "never"
-    assert "never" in state.summary.lower()
+    # A next step, not a warning (2.3.2): it says what sends it.
+    assert state.summary == "Not sent to a device yet."
 
 
 def test_matching_digests_are_current(temp_config_env: Path) -> None:
@@ -937,3 +938,50 @@ def test_summaries_describe_the_record_not_the_device(temp_config_env: Path) -> 
     for s in (matching.summary, changed.summary):
         assert "phone" not in s.lower()
         assert "installed" not in s.lower()
+
+
+def _without_hanging(fn, fifo: Path, seconds: float = 5.0):
+    """`fn()`'s result, or a failure if it was still reading `fifo` after
+    `seconds` (then freed: a writer opens the FIFO and closes it)."""
+    import os
+    import threading
+
+    out: list = []
+    errors: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            out.append(fn())
+        except BaseException as e:  # reported below
+            errors.append(e)
+
+    reader = threading.Thread(target=run, daemon=True)
+    reader.start()
+    reader.join(seconds)
+    if reader.is_alive():
+        try:
+            os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+        except OSError:
+            pass
+        reader.join(5)
+        pytest.fail(f"waited on the FIFO at {fifo.name}")
+    if errors:
+        raise errors[0]
+    return out[0]
+
+
+def test_a_fifo_at_an_attached_tweak_s_path_is_unreadable_not_a_hang(temp_config_env: Path) -> None:
+    """2.3.2 F4: `sha256_of` opened it to read, which waits for a writer, so a
+    status check, a plan or a build stopped there for good."""
+    import os
+
+    cfg = load_config(temp_config_env)
+    cfg.tweaks_dir.mkdir(parents=True, exist_ok=True)
+    fifo = cfg.tweaks_dir / "a.deb"
+    os.mkfifo(fifo)
+    app = _app(tweaks=["a.deb"])
+
+    d = _without_hanging(lambda: compute_inputs_digest(cfg, app, source_version="1"), fifo)
+
+    assert d.tweaks[0].sha256 is None
+    assert d.tweaks[0].error == "unreadable"

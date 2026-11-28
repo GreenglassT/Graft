@@ -525,13 +525,13 @@ final class CLIRunner {
                 // the advice that loops ("already installed"). Say what is
                 // wrong with the file and how to rebuild it.
                 if let broken = BrokenCLI.diagnose(path: executable, underlying: underlying) {
-                    return "Couldn't run the graft command-line tool at \(executable): "
+                    return "Couldn't run Graft's command-line tool at \(executable): "
                         + "\(broken.reason). Reinstall it: \(GraftExecutable.reinstallCommand)"
                 }
                 let dirs = ProcessEnvironment.toolDirs(home: "~").joined(separator: ", ")
-                return "Couldn't run the graft command-line tool at \(executable). "
-                    + "\(underlying.localizedDescription) Graft.app needs the CLI installed: "
-                    + "\(GraftExecutable.installCommand) — the app looks for graft in "
+                return "Couldn't run Graft's command-line tool at \(executable). "
+                    + "\(underlying.localizedDescription) Graft.app needs its command-line tool "
+                    + "installed: \(GraftExecutable.installCommand). Graft looks for `graft` in "
                     + "\(dirs), then on PATH."
             }
         }
@@ -1109,7 +1109,7 @@ enum CLIFailure {
         }
         let raw = stderrLines(stderr)
         guard !raw.isEmpty else {
-            return ["✗ exit \(exitCode) — the CLI exited without saying why"]
+            return ["✗ exit \(exitCode): Graft stopped without saying why"]
         }
         return ["✗ exit \(exitCode)"] + raw
     }
@@ -1255,7 +1255,7 @@ func requireApplied(_ requested: Set<String>, reportedIn changed: [String]) thro
     let dropped = requested.subtracting(changed)
     guard dropped.isEmpty else {
         throw CLIError.reported(
-            "graft didn't apply: " + dropped.sorted().joined(separator: ", ")
+            "Graft didn't apply: " + dropped.sorted().joined(separator: ", ")
         )
     }
 }

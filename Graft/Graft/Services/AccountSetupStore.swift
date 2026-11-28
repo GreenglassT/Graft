@@ -267,7 +267,7 @@ final class AccountSetupStore: ObservableObject {
                 if case let .initResult(record) = event { return record }
                 return nil
             }).first else {
-                self.error = "graft didn't say how the setup went, so Graft doesn't assume it worked."
+                self.error = "Graft didn't report how the setup went, so it doesn't assume it worked."
                 return nil
             }
             return result

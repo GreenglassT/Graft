@@ -72,7 +72,8 @@ struct AppSidebarRow: View {
             // One mark per row (spec 4.2): the update glyph whenever the plan
             // has something Update can do now, a stale delivery included;
             // nothing for work that waits for a device (§11.3); otherwise the
-            // dot, which stays for an app never delivered.
+            // dot, for a stale delivery no plan has read. An app not sent to a
+            // device yet has none (2.3.2): every app starts there.
             // `AppUpdateText.indicator` decides, and never answers both. A
             // glyph and not an "Update" chip, for the reason above (review S8):
             // 11 pt beside the 6 pt dot it replaces, with VoiceOver's words.
@@ -86,6 +87,9 @@ struct AppSidebarRow: View {
                 Circle()
                     .fill(Palette.warn)
                     .frame(width: 6, height: 6)
+                    // A shape with no words: what it means, for VoiceOver.
+                    .accessibilityElement()
+                    .accessibilityLabel(state?.kind.markLabel ?? "")
                     .help(state?.detail ?? "")
             case nil:
                 EmptyView()
@@ -121,7 +125,8 @@ struct AppSidebarRow: View {
     private var deliveryChip: some View {
         Group {
             if app.delivery == .livecontainer {
-                TagChip(label: "LC", mark: Marks.liveContainer)
+                // "LiveContainer" for VoiceOver, which reads "LC" as "L C".
+                TagChip(label: "LC", mark: Marks.liveContainer, spoken: "LiveContainer")
                     .help("Delivered through LiveContainer")
             } else {
                 TagChip(label: "Sideload")

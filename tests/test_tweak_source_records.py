@@ -328,3 +328,78 @@ def test_without_hard_links_the_same_file_is_reused(tmp_path: Path, monkeypatch)
 
     assert tweak_sources.place(work, library) == there
     assert sorted(p.name for p in library.iterdir()) == [there.name]
+
+
+# --- what a killed copy into place leaves (2.3.2 S1) ----------------------------
+
+
+def _aged(path: Path, seconds: float) -> Path:
+    import os
+    import time
+
+    then = time.time() - seconds
+    os.utime(path, (then, then), follow_symlinks=False)
+    return path
+
+
+def test_a_stale_empty_placeholder_is_swept_and_the_version_fetches_again(tmp_path: Path, monkeypatch):
+    """A SIGKILL between the claim and the rename left an empty `<name>.deb`,
+    which refused every later fetch of that version as "a different file"."""
+    import errno
+    import os
+
+    from graft_ipa import update_tweaks
+
+    monkeypatch.setattr(tweak_sources.os, "link",
+                        lambda *_a, **_k: (_ for _ in ()).throw(OSError(errno.EXDEV, "cross-device")))
+    library = tmp_path / "tweaks"
+    library.mkdir()
+    (library / "com.example.atweak_1.1.deb").touch()
+    _aged(library / "com.example.atweak_1.1.deb", tweak_sources.STALE_PLACEHOLDER_SECONDS + 60)
+
+    with update_tweaks.workdir(library) as work:
+        downloaded = write_deb(work / "x.deb", "com.example.atweak", "1.1")
+        body = downloaded.read_bytes()
+        dest = tweak_sources.place(downloaded, library, package_id="com.example.atweak", version="1.1")
+
+    assert dest.read_bytes() == body
+    assert os.path.getsize(dest) > 0
+
+
+def test_the_sweep_leaves_a_fresh_placeholder_and_any_real_deb(tmp_path: Path):
+    """Age-gated, so another run's claim mid-rename survives; and never a file
+    with anything in it, however old: a real .deb is never empty."""
+    library = tmp_path / "tweaks"
+    fresh = library / "com.example.atweak_1.1.deb"
+    library.mkdir()
+    fresh.touch()
+    real = _aged(write_deb(library / "com.example.btweak_2.0.deb", "com.example.btweak", "2.0"), 10 * 86400)
+    other = library / "notes.txt"
+    other.touch()
+    _aged(other, 10 * 86400)
+    hidden = library / ".com.example.ctweak_1.0.deb"
+    hidden.touch()
+    _aged(hidden, 10 * 86400)
+    link = library / "com.example.dtweak_1.0.deb"
+    link.symlink_to(tmp_path / "missing")
+
+    assert tweak_sources.sweep_leftovers(library) == []
+    assert fresh.exists() and real.exists() and other.exists() and hidden.exists() and link.is_symlink()
+
+
+def test_the_sweep_removes_a_stale_partial_copy_but_not_a_running_one(tmp_path: Path):
+    """A kill mid-copy left `.<name>.<random>.partial`, which nothing swept."""
+    library = tmp_path / "tweaks"
+    library.mkdir()
+    stale = library / ".com.example.atweak_1.1.deb.k2j4xq_a.partial"
+    stale.write_bytes(b"half a deb")
+    _aged(stale, 2 * 86400)
+    running = library / ".com.example.btweak_2.0.deb.abcd1234.partial"
+    running.write_bytes(b"still copying")
+    _aged(running, 3600)
+    theirs = library / ".download.k2j4xq_a.partial"
+    theirs.write_bytes(b"someone else's")
+    _aged(theirs, 2 * 86400)
+
+    assert tweak_sources.sweep_leftovers(library) == [stale]
+    assert running.exists() and theirs.exists()

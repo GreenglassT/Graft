@@ -186,4 +186,24 @@ def test_ipatool_s_full_disk_is_said_as_one_not_as_ipatool_s_own_error() -> None
 
 
 def test_the_words_are_matched_without_regard_to_case() -> None:
-    assert errors.out_of_space(GraftError("tool said: NO SPACE LEFT ON DEVICE"))
+    assert errors.out_of_space(GraftError("couldn't write it: [ERRNO 28] NO SPACE LEFT ON DEVICE"))
+
+
+# --- Another program's words alone (2.3.2 F6) -----------------------------------
+
+
+@pytest.mark.parametrize("exc", [
+    # A tool's or a server's sentence, in an error of Graft's: it can be any
+    # disk's, a phone's or a server's, not this Mac's.
+    GraftError("couldn't read the device's apps: No space left on device"),
+    GraftError("tool said: NO SPACE LEFT ON DEVICE"),
+    RuntimeError("AFC error: No space left on device"),
+    AppStoreError("the App Store said: no space left on device"),
+], ids=["graft-error", "upper", "library", "server"])
+def test_another_program_s_words_alone_are_left_as_they_are(exc: BaseException) -> None:
+    assert presented(exc) is exc
+
+
+def test_a_local_write_s_oserror_under_those_words_is_still_the_mac_s() -> None:
+    assert presented(_raised_from(GraftError("couldn't write it: No space left on device"),
+                                  _enospc())).message == OUT_OF_SPACE

@@ -637,7 +637,7 @@ def _refuse_if_frida_dump_would_target_another_device(udid: str | None) -> None:
         hint=(
             f"it always takes frida's first USB device ({first.name}, {first.id}) "
             f"and has no way to be pointed at {udid} — unplug the other device, or "
-            "use bagbak, which honours --device"
+            "use bagbak, which honors --device"
         ),
     )
 

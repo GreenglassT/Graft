@@ -13,12 +13,14 @@ the wire. The suite's network guard is the backstop.
 
 from __future__ import annotations
 
+import io
 import json
 from pathlib import Path
 from typing import Any
 
 import pytest
 import requests
+import urllib3
 from requests.adapters import HTTPAdapter
 from typer.testing import CliRunner
 
@@ -63,16 +65,21 @@ class FakeGitHub:
             raise self.error
         resp = requests.Response()
         resp.request, resp.url, resp.encoding = request, request.url, "utf-8"
-        resp._content_consumed = True
         if self.redirect and request.url == URL:
-            resp.status_code, resp._content = 301, b""
+            resp.status_code, resp.raw = 301, _raw(b"")
             resp.headers["Location"] = MOVED
             return resp
         assert request.url in {URL, MOVED}, f"a request to {request.url}, which no test here answers"
         resp.status_code = self.status
-        resp._content = self.body if isinstance(self.body, bytes) else json.dumps(self.body).encode()
+        resp.raw = _raw(self.body if isinstance(self.body, bytes) else json.dumps(self.body).encode())
         resp.headers["Content-Type"] = "application/json; charset=utf-8"
         return resp
+
+
+def _raw(body: bytes) -> urllib3.HTTPResponse:
+    """The body as the adapter hands it over: urllib3's response, unread
+    (the check streams it)."""
+    return urllib3.HTTPResponse(body=io.BytesIO(body), preload_content=False, decode_content=False)
 
 
 @pytest.fixture
@@ -258,6 +265,78 @@ def test_the_timeout_is_short_but_outlasts_a_busy_link(github: FakeGitHub) -> No
     assert 30 <= release_check.TIMEOUT <= 60
 
 
+class _SlowBody:
+    """A local server whose one answer sends its headers, then its body as
+    `body` says: "stall" sends nothing more; "trickle" sends a byte every
+    tenth of a second, for at most `trickle_for` seconds."""
+
+    def __init__(self, body: str, *, trickle_for: float = 4.0) -> None:
+        import socket
+        import threading
+
+        self._listener = socket.socket()
+        self._listener.bind(("127.0.0.1", 0))
+        self._listener.listen(1)
+        self.url = f"http://127.0.0.1:{self._listener.getsockname()[1]}/latest"
+        self._done = threading.Event()
+
+        def serve() -> None:
+            import time as _time
+
+            conn, _ = self._listener.accept()
+            with conn:
+                data = b""
+                while b"\r\n\r\n" not in data:
+                    data += conn.recv(4096)
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                             b"Content-Length: 100000\r\n\r\n")
+                end = _time.monotonic() + trickle_for
+                while not self._done.is_set() and _time.monotonic() < end:
+                    if body == "trickle":
+                        try:
+                            conn.sendall(b" ")
+                        except OSError:
+                            return
+                    self._done.wait(0.1)
+
+        self._thread = threading.Thread(target=serve, daemon=True)
+        self._thread.start()
+
+    def close(self) -> None:
+        self._done.set()
+        self._thread.join(5)
+        self._listener.close()
+
+
+@pytest.mark.parametrize("body", ["stall", "trickle"])
+def test_a_body_that_stalls_or_trickles_is_too_slow_by_one_deadline(
+    monkeypatch: pytest.MonkeyPatch, body: str
+) -> None:
+    """2.3.2 F2: once the headers were in, a stall raised requests'
+    ConnectionError around urllib3's ReadTimeoutError, said as offline
+    ("Check this Mac's internet connection"); and a body that trickled ran
+    on past the timeout, which is a wait between bytes. Both are an answer
+    too slow, by one deadline for the body."""
+    import time
+
+    for var in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        monkeypatch.delenv(var, raising=False)
+    server = _SlowBody(body)
+    monkeypatch.setattr(release_check, "LATEST_RELEASE_URL", server.url)
+    monkeypatch.setattr(release_check, "TIMEOUT", 1)
+    monkeypatch.setattr(release_check, "BODY_DEADLINE", 1)
+    began = time.monotonic()
+    try:
+        found = _check()
+    finally:
+        server.close()
+    took = time.monotonic() - began
+
+    assert (found["ok"], found["reason"]) == (False, release_check.TIMED_OUT), found
+    assert found["message"].startswith("GitHub didn't answer in time.")
+    assert took < 2.5, f"the body ran {took:.1f} s past a 1 s deadline"
+
+
 # --- What it sends ----------------------------------------------------------
 
 
@@ -412,3 +491,23 @@ def test_it_needs_no_config_and_touches_no_user_folder(github: FakeGitHub, tmp_p
 
     assert result.exit_code == 0, result.output
     assert sorted(tmp_path.rglob("*")) == before
+
+
+def test_a_urllib3_without_read1_reads_the_body_too() -> None:
+    """2.3.2 release review: `read1` is urllib3 2's. pyproject allows 1.x,
+    which has only `read`, and the AttributeError fell outside the check's
+    except tuple. The bundle pins 2.x; a pip install may not."""
+
+    class Raw:
+        connection = None
+
+        def __init__(self) -> None:
+            self.parts = [b'{"tag_name":', b' "v9.9"}']
+
+        def read(self, n: int, decode_content: bool = True) -> bytes:
+            return self.parts.pop(0) if self.parts else b""
+
+    class Response:
+        raw = Raw()
+
+    assert release_check._body(Response()) == b'{"tag_name": "v9.9"}'

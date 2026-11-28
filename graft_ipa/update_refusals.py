@@ -14,8 +14,9 @@ its bundle id is the same. Nothing here names the Apple ID.
 `update-refusals.json` in the state folder: read leniently (a missing,
 unreadable or foreign file is no memory, and one that isn't a regular file
 or is too big isn't read: `data_dirs.read_small_json`), written owner-only
-and whole (`data_dirs.private_write`); a write that fails is dropped, since
-this only saves the plan a sentence.
+and whole (`data_dirs.private_write`), each change read and written under a
+lock (`data_dirs.locked`), so two runs at once don't lose one's; a write that
+fails is dropped, since this only saves the plan a sentence.
 """
 
 from __future__ import annotations
@@ -64,12 +65,20 @@ def refused_version(state_dir: Path, app: AppConfig) -> str | None:
 
 
 def remember(state_dir: Path, app: AppConfig, version: str) -> None:
-    apps = _load(state_dir)
-    apps[app.name] = {"bundle_id": app.bundle_id, "version": version}
-    _save(state_dir, apps)
+    try:
+        with data_dirs.locked(_path(state_dir)):
+            apps = _load(state_dir)
+            apps[app.name] = {"bundle_id": app.bundle_id, "version": version}
+            _save(state_dir, apps)
+    except OSError:
+        pass  # another writer held it too long: dropped, as a failed write is
 
 
 def forget(state_dir: Path, app_name: str) -> None:
-    apps = _load(state_dir)
-    if apps.pop(app_name, None) is not None:
-        _save(state_dir, apps)
+    try:
+        with data_dirs.locked(_path(state_dir)):
+            apps = _load(state_dir)
+            if apps.pop(app_name, None) is not None:
+                _save(state_dir, apps)
+    except OSError:
+        pass

@@ -789,7 +789,7 @@ final class CLIRunnerTests: XCTestCase {
     func test_logText_says_something_even_when_stderr_is_empty() {
         XCTAssertEqual(
             CLIFailure.logText(exitCode: 8, stderr: ""),
-            ["✗ exit 8 — the CLI exited without saying why"]
+            ["✗ exit 8: Graft stopped without saying why"]
         )
     }
 

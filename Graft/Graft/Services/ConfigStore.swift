@@ -73,6 +73,12 @@ final class ConfigStore: ObservableObject, CLIStore {
     /// a state directory that wouldn't open.
     @Published private(set) var buildFailures: [String: String] = [:]
 
+    /// The step this session's last build of each app stopped at, for the
+    /// person to take (`BuildProgress.nextStep`, 2.3.2 D1): Developer Mode
+    /// off. In place of a failure, never beside one: the pane shows it as
+    /// what to do next, not in red. Scoped and cleared as `buildFailures` is.
+    @Published private(set) var buildNextSteps: [String: BuildNextStep] = [:]
+
     @Published var lastError: String?
 
     /// Name of the app whose build subprocess is currently in flight, or nil.
@@ -96,6 +102,9 @@ final class ConfigStore: ObservableObject, CLIStore {
     func beginUpdate(apps: [String]) -> Bool {
         guard busy == nil else { return false }
         updatingApps = apps
+        // An update builds them: a step the last build left (Developer Mode)
+        // is the update's to meet now, as a new build's is (`beginBuild`).
+        for app in apps { buildNextSteps[app] = nil }
         return true
     }
 
@@ -105,6 +114,8 @@ final class ConfigStore: ObservableObject, CLIStore {
     func widenUpdate(to apps: [String]) {
         guard updatingApps != nil else { return }
         updatingApps = apps
+        // The apps it pulls in are built too: their steps go as `beginUpdate`'s do.
+        for app in apps { buildNextSteps[app] = nil }
     }
 
     /// Give the slot back once the update has ended.
@@ -340,6 +351,7 @@ final class ConfigStore: ObservableObject, CLIStore {
         // say "running" and a red card underneath describing the previous
         // attempt would read as this one's.
         buildFailures[appName] = nil
+        buildNextSteps[appName] = nil
         // None of these describe the build that is starting. A stale
         // `cancellingApp` in particular would make this build report itself as
         // canceled the moment it ended, however it ended.
@@ -496,7 +508,7 @@ final class ConfigStore: ObservableObject, CLIStore {
         if let waitingForPlayCover, waitingForPlayCover == buildingApp {
             return Self.waitingConsequence
         }
-        return deviceExposure.cancelWarning + " graft stops and removes its temp files; "
+        return deviceExposure.cancelWarning + " Graft stops and removes its temp files; "
             + "they are left behind only if that takes longer than the "
             + "\(Int(cliStopGrace)) seconds it is given before it is killed."
     }
@@ -609,8 +621,12 @@ final class ConfigStore: ObservableObject, CLIStore {
             deviceExposure = deviceExposure.advanced(stage: name, status: status)
         case let .finished(ok, error, elapsed):
             buildFailures[appName] = ok ? nil : (error ?? "failed")
+            // A build that ended any other way answers the step, or replaces it.
+            buildNextSteps[appName] = nil
             if ok { spentPicks.insert(appName) }
             notify(appName, outcome(ok: ok, error: error, elapsed: elapsed, of: appName))
+        case let .nextStep(step, _):
+            noteNextStep(appName: appName, step)
         case .stopped:
             // C-STOP: the CLI was stopped, and says so. A stop, whoever sent
             // the signal — Stop here, or a `kill` from Terminal — so it is
@@ -635,6 +651,17 @@ final class ConfigStore: ObservableObject, CLIStore {
         }
     }
 
+    /// A build that stopped at a step for the person (D1): what to do next,
+    /// in place of a failure, and a banner that says it the same way. Also
+    /// from the pane once the subprocess has returned (`nextStepReported`),
+    /// for a `build-end` still queued behind it; saying it twice changes
+    /// nothing, and the banner is once per build (`notify`).
+    func noteNextStep(appName: String, _ step: BuildNextStep) {
+        buildFailures[appName] = nil
+        buildNextSteps[appName] = step
+        notify(appName, wasCancelled(appName) ? .cancelled : .nextStep(step))
+    }
+
     /// A build that failed without the event stream accounting for it — the
     /// CLI raising before `build-start`, or the subprocess never launching.
     ///
@@ -642,6 +669,7 @@ final class ConfigStore: ObservableObject, CLIStore {
     /// this is what the panel knows from the exit status and stderr.
     func noteBuildFailure(appName: String, message: String) {
         buildFailures[appName] = message
+        buildNextSteps[appName] = nil
         notify(appName, outcome(ok: false, error: message, elapsed: nil, of: appName))
     }
 
@@ -821,6 +849,7 @@ final class ConfigStore: ObservableObject, CLIStore {
         let live = Set(apps.map(\.name))
         encryptedBinaries = encryptedBinaries.filter { live.contains($0.key) }
         buildFailures = buildFailures.filter { live.contains($0.key) }
+        buildNextSteps = buildNextSteps.filter { live.contains($0.key) }
         encryptedReportedThisBuild.formIntersection(live)
         // And the device pick for an app's next build: re-added under the
         // same key, the app's bar named the old app's device, and its first
