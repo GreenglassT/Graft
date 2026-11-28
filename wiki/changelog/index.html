@@ -79,11 +79,12 @@ is on <a href="https://github.com/GreenglassT/Graft/releases">GitHub Releases</a
 <h3 id="security">Security</h3>
 <ul>
 <li>When a tweak fetch or update is stopped hard on a disk without hard links
-(exFAT, a network share), Graft clears what it left in the tweaks library,
-so a later fetch of that version goes through. A Stop during <code>--fetch</code> or
-<code>--update-tweak</code> waits until the tweak is in place.</li>
-<li>Graft orders a tweak version's builds on canister by address and checksum,
-so an update you confirmed isn't refused as changed when canister lists
+(exFAT, a network share), Graft clears the empty file it left in the
+tweaks library once it's 10 minutes old, so a later fetch of that version
+goes through. A Stop during <code>--fetch</code> or <code>--update-tweak</code> waits until the
+tweak is in place.</li>
+<li>Graft orders a tweak version's builds on Canister by address and checksum,
+so an update you confirmed isn't refused as changed when Canister lists
 them in another order.</li>
 <li>The update confirmation adds &quot;(no checksum)&quot; to a tweak whose source lists
 no checksum, even once you trust it: Graft can't check that download, and
@@ -95,22 +96,23 @@ your yes covers only its address.</li>
 LiveContainer&quot;.</li>
 <li>A device that isn't connected during an update says &quot;Connect it to install
 this update.&quot;, in dim text.</li>
-<li>An app not sent to a device yet shows On device: not yet, with no warning
-dot, and its pane says &quot;Not sent to a device yet.&quot;</li>
-<li>A first Sideload build with Developer Mode off ends with a neutral <strong>Turn
-on Developer Mode</strong> card that says where the switch is and to press Build
-&amp; Install again. The card goes once a build or an update of the app
-starts, and Builds lists that build as Needs Developer Mode, not Failed.</li>
+<li>An app not sent to a device yet shows &quot;On device: not yet&quot;, with no
+warning dot, and its pane says &quot;Not sent to a device yet.&quot;</li>
+<li>A Sideload build signed with a development profile that stops because
+Developer Mode is off ends with a neutral &quot;Turn on Developer Mode&quot; card
+that says where the switch is and to press Build &amp; Install again. The card
+goes once a build or an update of the app starts, and Builds lists that
+build as &quot;Needs Developer Mode&quot;, not &quot;Failed&quot;.</li>
 <li>Build progress, the build log and Re-install name each step in plain
 words, such as &quot;Adding tweaks…&quot; and &quot;Sending to LiveContainer&quot;.</li>
 <li>Settings names the switch &quot;Check for Graft updates automatically&quot;, and the
 App Store rows &quot;App Store sign-in&quot; and &quot;Decryption&quot;.</li>
 <li>The update sheet says &quot;Can't install yet:&quot; for a device that isn't ready,
 and the update log names each device it installs on.</li>
-<li>Graft's messages call it Graft, not &quot;graft&quot; or &quot;the CLI&quot;.</li>
-<li>The empty app list says to press + at the top of the sidebar, an app with
-no IPA shows &quot;IPA: none yet&quot;, and the build bar leaves out &quot;(no default
-device is set)&quot; when Graft knows only one device.</li>
+<li>More of Graft's messages call it Graft, not &quot;graft&quot; or &quot;the CLI&quot;.</li>
+<li>With no apps yet, the main pane says to press + at the top of the sidebar;
+an app with no IPA shows &quot;IPA: none yet&quot;; and the build bar leaves out
+&quot;(no default device is set)&quot; when Graft knows only one device.</li>
 <li>VoiceOver says what the delivery and connected dots mean, reads the LC
 chip as &quot;LiveContainer&quot;, and says what the LiveContainer source's Copy
 button copies.</li>
@@ -123,8 +125,8 @@ the update plan's tweaks carry <code>checksum</code> and <code>lookup_failed</co
 lists, an update check where canister.me answered counts as answered, not
 as offline.</li>
 <li>When GitHub stops sending partway through Graft's update check or a Graft
-download, Graft says GitHub didn't answer in time, and an update check has
-30 seconds in all.</li>
+download, Graft says GitHub didn't answer in time, and once GitHub starts
+answering an update check, Graft waits at most 30 seconds for the rest.</li>
 <li>A damaged <code>.appstore-versions.json</code> doesn't stop Get an older version…:
 Graft keeps only what it wrote there.</li>
 <li>Graft refuses a FIFO in place of an attached tweak or a PlayCover settings
