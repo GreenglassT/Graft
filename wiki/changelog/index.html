@@ -75,8 +75,86 @@
 <h1>Changelog</h1>
 <p>What changed in each release of Graft, newest first. Each release's download
 is on <a href="https://github.com/GreenglassT/Graft/releases">GitHub Releases</a>.</p>
-<h2 id="231-2026-11-26">2.3.1 (2026-11-26)</h2>
+<h2 id="232-2026-11-28">2.3.2 (2026-11-28)</h2>
 <h3 id="security">Security</h3>
+<ul>
+<li>When a tweak fetch or update is stopped hard on a disk without hard links
+(exFAT, a network share), Graft clears what it left in the tweaks library,
+so a later fetch of that version goes through. A Stop during <code>--fetch</code> or
+<code>--update-tweak</code> waits until the tweak is in place.</li>
+<li>Graft orders a tweak version's builds on canister by address and checksum,
+so an update you confirmed isn't refused as changed when canister lists
+them in another order.</li>
+<li>The update confirmation adds &quot;(no checksum)&quot; to a tweak whose source lists
+no checksum, even once you trust it: Graft can't check that download, and
+your yes covers only its address.</li>
+</ul>
+<h3 id="changed">Changed</h3>
+<ul>
+<li>Update Apps names the app on every device line: &quot;Photos → iPad mini via
+LiveContainer&quot;.</li>
+<li>A device that isn't connected during an update says &quot;Connect it to install
+this update.&quot;, in dim text.</li>
+<li>An app not sent to a device yet shows On device: not yet, with no warning
+dot, and its pane says &quot;Not sent to a device yet.&quot;</li>
+<li>A first Sideload build with Developer Mode off ends with a neutral <strong>Turn
+on Developer Mode</strong> card that says where the switch is and to press Build
+&amp; Install again. The card goes once a build or an update of the app
+starts, and Builds lists that build as Needs Developer Mode, not Failed.</li>
+<li>Build progress, the build log and Re-install name each step in plain
+words, such as &quot;Adding tweaks…&quot; and &quot;Sending to LiveContainer&quot;.</li>
+<li>Settings names the switch &quot;Check for Graft updates automatically&quot;, and the
+App Store rows &quot;App Store sign-in&quot; and &quot;Decryption&quot;.</li>
+<li>The update sheet says &quot;Can't install yet:&quot; for a device that isn't ready,
+and the update log names each device it installs on.</li>
+<li>Graft's messages call it Graft, not &quot;graft&quot; or &quot;the CLI&quot;.</li>
+<li>The empty app list says to press + at the top of the sidebar, an app with
+no IPA shows &quot;IPA: none yet&quot;, and the build bar leaves out &quot;(no default
+device is set)&quot; when Graft knows only one device.</li>
+<li>VoiceOver says what the delivery and connected dots mean, reads the LC
+chip as &quot;LiveContainer&quot;, and says what the LiveContainer source's Copy
+button copies.</li>
+<li>For agents: <code>build-end</code> and <code>--builds</code> rows carry <code>next_step: &quot;developer-mode&quot;</code> for a build refused because Developer Mode is off, and
+the update plan's tweaks carry <code>checksum</code> and <code>lookup_failed</code>.</li>
+</ul>
+<h3 id="fixes">Fixes</h3>
+<ul>
+<li>With an app of Apple's own whose tweak only an out-of-date repo index
+lists, an update check where canister.me answered counts as answered, not
+as offline.</li>
+<li>When GitHub stops sending partway through Graft's update check or a Graft
+download, Graft says GitHub didn't answer in time, and an update check has
+30 seconds in all.</li>
+<li>A damaged <code>.appstore-versions.json</code> doesn't stop Get an older version…:
+Graft keeps only what it wrote there.</li>
+<li>Graft refuses a FIFO in place of an attached tweak or a PlayCover settings
+file, without waiting on it.</li>
+<li>A full disk during a tweak update leaves the earlier rollback copy whole.</li>
+<li>Graft says &quot;Your Mac is out of disk space&quot; only when this Mac's disk is
+full, not when another program reports &quot;No space left on device&quot;.</li>
+<li>Stop during an update takes effect at once, even when the device
+connection hangs while Graft asks whether a failed build's device is still
+there.</li>
+<li>A Stop just as PlayCover is handed an app leaves PlayCover the copy it's
+about to install, and Graft knows PlayCover has installed it by the app's
+changed Info.plist, whatever the Mac's clock does.</li>
+<li>Graft clears what stopped runs leave behind: half-downloaded tweaks, once
+they've sat an hour, at any update; temporary copies beside config.yaml;
+and, with <code>--lc-clean --cert-only</code>, the hidden partial certificate a
+cut-off <code>--lc-push-cert</code> left in LiveContainer. Remove Graft's Data lists
+the folder a stopped <code>--lc-push-cert</code> leaves.</li>
+<li>Two Graft runs at once keep each other's App Store refusals and PlayCover
+settings.</li>
+<li>An install on another device that landed reads as done even when Graft's
+delivery log won't open.</li>
+<li>A default device whose UDID is written in lowercase in config.yaml is
+still the default.</li>
+<li>A repo index dated in the future counts as out of date.</li>
+<li>Each archived build's name ends with a short random part after its time,
+so two builds of one version in the same second keep separate archives.</li>
+</ul>
+<h2 id="231-2026-11-26">2.3.1 (2026-11-26)</h2>
+<h3 id="security-1">Security</h3>
 <ul>
 <li>A tweak updates only from where it came from: the repo or Canister
 repository you fetched it from. Another repo that publishes the same
@@ -99,14 +177,14 @@ counts as unverified.</li>
 <li>A copy of the LiveContainer certificate left in the temporary folder by a
 push that was killed is removed the next time Graft runs.</li>
 </ul>
-<h3 id="changed">Changed</h3>
+<h3 id="changed-1">Changed</h3>
 <ul>
 <li>With a paid account, Add App starts a new app on Sideload, as the setup
 screen and the docs say, then on what you chose last. A line under the
 picker says what each mode does. With a free Apple ID, Add App shows
 Delivery: LiveContainer.</li>
 </ul>
-<h3 id="fixes">Fixes</h3>
+<h3 id="fixes-1">Fixes</h3>
 <ul>
 <li>⌘Q and Graft › Quit Graft work while a sheet is open: an update's
 progress, Edit…, a confirmation. With work running, Graft asks first, as
@@ -288,7 +366,7 @@ Preferences framework too, as its libraries already did. The tooltips say
 that not every iPhone or iPad app runs under PlayCover, even without
 tweaks, and how to tell.</li>
 </ul>
-<h3 id="fixes-1">Fixes</h3>
+<h3 id="fixes-2">Fixes</h3>
 <ul>
 <li>An iPad's page in the sidebar says iPad where it used to say phone.</li>
 <li>Check device on a LiveContainer app's pane looks on the device the app was
@@ -343,7 +421,7 @@ silicon on macOS 13 can run <code>Graft-Intel.zip</code> too, and its banner say
 don't move through Add App's search results: click a result, or press
 Return to pick the first.</li>
 </ul>
-<h3 id="fixes-2">Fixes</h3>
+<h3 id="fixes-3">Fixes</h3>
 <ul>
 <li>Get an older version… tells apart builds the App Store has under the same
 version number. They used to look like the same row twice. Now they read
@@ -383,7 +461,7 @@ Mac runs, with a banner saying to download <code>Graft.zip</code> for everything
 <li>Help › Join the Graft Discord, the same button in Settings › Version, and a
 link in Graft › About Graft open the Graft Discord, for questions and help.</li>
 </ul>
-<h3 id="fixes-3">Fixes</h3>
+<h3 id="fixes-4">Fixes</h3>
 <ul>
 <li>Get an older version… stops when the connection stalls. It used to wait
 about a minute on the version it was reading, mark that version as
@@ -444,7 +522,7 @@ pages in your browser. The same two buttons are in Settings › Version, and
 Graft › About Graft links them too.</p>
 </li>
 </ul>
-<h3 id="fixes-4">Fixes</h3>
+<h3 id="fixes-5">Fixes</h3>
 <ul>
 <li>Help › Check for Updates… no longer offers Update for an update Graft is
 already downloading. It used to, and still said the update was available
@@ -497,7 +575,7 @@ Graft and move it to the Trash. In Terminal, <code>graft --remove-data</code> li
 the same, and <code>--items</code> removes what you name.
 <a href="/wiki/removing/">Removing Graft</a> has the whole list.</li>
 </ul>
-<h3 id="fixes-5">Fixes</h3>
+<h3 id="fixes-6">Fixes</h3>
 <ul>
 <li><strong>If Apple stops serving the macOS restore image</strong> that the bundled ipatool
 takes the App Store's frameworks from, the first sign-in or App Store action
@@ -588,7 +666,7 @@ Get latest from App Store downloads nothing and says &quot;Already have
 &lt;version&gt;&quot;. Get Again, or <code>--again</code> with <code>--appstore-get</code>, downloads it
 anyway.</li>
 </ul>
-<h3 id="fixes-6">Fixes</h3>
+<h3 id="fixes-7">Fixes</h3>
 <ul>
 <li><strong>Set Up Decryption</strong> suggests opening the app you picked first, with a
 button that does it: macOS sometimes clears the App Store state that step
@@ -666,7 +744,7 @@ waits a minute for it, instead of failing.</li>
 lists every bundled component, and each release page carries the source
 archive.</li>
 </ul>
-<h3 id="fixes-7">Fixes</h3>
+<h3 id="fixes-8">Fixes</h3>
 <ul>
 <li>Re-saving a password no longer asks for your keychain password. In 1.1,
 storing a <code>.p12</code> or SSH password over one already there asked for your login
@@ -710,7 +788,7 @@ keep their store.</li>
 <li>Warnings from saving an app's options or an App Store Connect key show in the
 app instead of being lost.</li>
 </ul>
-<h3 id="changed-1">Changed</h3>
+<h3 id="changed-2">Changed</h3>
 <ul>
 <li>Graft.app always runs the CLI inside it, never a <code>graft</code> installed with pipx.
 The pipx install still works on its own, with the tools you install.</li>

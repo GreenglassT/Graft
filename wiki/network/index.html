@@ -137,7 +137,7 @@
 <tr>
 <td><code>api.github.com</code> (<code>/repos/GreenglassT/Graft/releases/latest</code>)</td>
 <td>CLI: <code>--check-update</code>, <code>--download-update</code></td>
-<td><code>--check-update</code> runs <strong>on its own</strong>, at most once a day while the app is open: at launch, and every hour after, the app runs it if the last successful check was more than 24 hours ago or there hasn't been one. A failed check is tried again an hour later. Turn it off in Settings › Updates (Check for updates automatically). Also when you choose Help › Check for Updates…, whether that's on or off. <code>--download-update</code> asks again, for the release's files and their SHA-256s, right before it downloads (next row).</td>
+<td><code>--check-update</code> runs <strong>on its own</strong>, at most once a day while the app is open: at launch, and every hour after, the app runs it if the last successful check was more than 24 hours ago or there hasn't been one. A failed check is tried again an hour later. Turn it off in Settings › Updates (Check for Graft updates automatically). Also when you choose Help › Check for Updates…, whether that's on or off. <code>--download-update</code> asks again, for the release's files and their SHA-256s, right before it downloads (next row).</td>
 <td>The request only, with <code>User-Agent: Graft</code>: no version, account, cookie or device data, and not a <code>~/.netrc</code> login. It compares the answer with the app's version on your Mac.</td>
 </tr>
 <tr>
