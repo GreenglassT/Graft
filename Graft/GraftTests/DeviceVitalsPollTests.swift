@@ -143,6 +143,9 @@ final class DeviceVitalsPollTests: XCTestCase {
         @ObservedObject var config: ConfigStore
         let interval: UInt64
         let active: ControlActiveState
+        /// Where the pane's `@AppStorage` reads (Settings' dumping switch):
+        /// a suite of the case's own, never the test host's preferences.
+        let appStorage: UserDefaults
 
         var body: some View {
             DeviceDetailView(
@@ -163,6 +166,7 @@ final class DeviceVitalsPollTests: XCTestCase {
                 vitalsPollInterval: interval
             )
             .environment(\.controlActiveState, active)
+            .defaultAppStorage(appStorage)
         }
     }
 
@@ -194,10 +198,12 @@ final class DeviceVitalsPollTests: XCTestCase {
         private let info: DeviceInfoStore
         private let config: ConfigStore
         private let interval: UInt64
+        private let appStorage: UserDefaults
 
         init(
             store: DevicesStore, info: DeviceInfoStore, config: ConfigStore,
-            interval: UInt64, device: DeviceRecord, active: ControlActiveState
+            interval: UInt64, device: DeviceRecord, active: ControlActiveState,
+            appStorage: UserDefaults
         ) {
             self.store = store
             self.devices = store.devices
@@ -205,10 +211,11 @@ final class DeviceVitalsPollTests: XCTestCase {
             self.config = config
             self.interval = interval
             self.device = device
+            self.appStorage = appStorage
             self.host = NSHostingView(
                 rootView: Harness(
                     device: device, devices: store, info: info, config: config,
-                    interval: interval, active: active
+                    interval: interval, active: active, appStorage: appStorage
                 )
             )
             self.window = NSWindow(
@@ -227,7 +234,7 @@ final class DeviceVitalsPollTests: XCTestCase {
             self.device = device
             host.rootView = Harness(
                 device: device, devices: store, info: info, config: config,
-                interval: interval, active: active
+                interval: interval, active: active, appStorage: appStorage
             )
             host.layoutSubtreeIfNeeded()
             window.displayIfNeeded()
@@ -251,8 +258,18 @@ final class DeviceVitalsPollTests: XCTestCase {
             config: ConfigStore(runner: sh(), cliArgs: ["-c", "true"], notify: { _ in }),
             interval: interval,
             device: device,
-            active: active
+            active: active,
+            appStorage: throwawayDefaults()
         )
+    }
+
+    /// A suite named for this one case, removed when it ends: the pane reads
+    /// Settings' dumping switch through `@AppStorage`.
+    private func throwawayDefaults() -> UserDefaults {
+        let name = "DeviceVitalsPollTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        addTeardownBlock { UserDefaults(suiteName: name)?.removePersistentDomain(forName: name) }
+        return defaults
     }
 
     /// Poll a condition to a deadline. Polled rather than slept on a fixed

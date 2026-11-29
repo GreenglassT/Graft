@@ -59,7 +59,7 @@ final class BuildsStore: ObservableObject {
             if case let .pruneEnd(summary) = event { return summary }
             return nil
         }
-        guard let summary else { throw CLIError.reported("graft didn't say what it would clean up") }
+        guard let summary else { throw CLIError.reported("Graft couldn't tell which old builds would be cleaned up. Try again.") }
         return summary
     }
 

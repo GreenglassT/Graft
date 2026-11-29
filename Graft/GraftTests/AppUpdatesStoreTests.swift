@@ -112,6 +112,42 @@ final class AppUpdatesStoreTests: XCTestCase {
         [F.app("example", skipped: CLIContract.Update.lookupFailed, install: false, nothingToDo: true)],
         checksFailed: true)
 
+    /// The two CLIs a plan can come from, for the offline tests (review Q2):
+    /// 2.3.3's, which says neither `store.lookup_failed` nor
+    /// `attached_tweaks`, and this one's, which says both for every app (2.4
+    /// F1). Graft ships the second, so each offline test runs against both.
+    private enum Shape: String, CaseIterable { case cli233, current }
+
+    /// `app` as `shape`'s CLI writes it. This CLI says the App Store couldn't
+    /// be asked where its step says "couldn't check the App Store", and
+    /// canister.me for each unchecked tweak, as offline, and lists each tweak
+    /// attached at its `from`.
+    nonisolated private static func shaped(_ app: [String: Any], _ shape: Shape) -> [String: Any] {
+        guard shape == .current else { return app }
+        var app = app
+        var store = app["store"] as? [String: Any] ?? [:]
+        store["lookup_failed"] = (store["skipped_reason"] as? String) == CLIContract.Update.lookupFailed
+        app["store"] = store
+        let tweaks = (app["tweaks"] as? [[String: Any]] ?? []).map { tweak -> [String: Any] in
+            var tweak = tweak
+            tweak["lookup_failed"] = tweak["unchecked"] as? Bool ?? false
+            tweak["stale_index"] = false
+            tweak["lookup_error"] = NSNull()
+            return tweak
+        }
+        app["tweaks"] = tweaks
+        app["attached_tweaks"] = tweaks.map {
+            F.attachment($0["filename"] as? String ?? "", version: $0["from"] as? String)
+        }
+        return app
+    }
+
+    /// Every lookup failed, from `shape`'s CLI.
+    private static func unreachedPlan(_ shape: Shape) -> String {
+        F.planLine([shaped(F.app("example", skipped: CLIContract.Update.lookupFailed, install: false, nothingToDo: true),
+                           shape)], checksFailed: true)
+    }
+
     func test_a_plan_says_when_its_checks_failed() throws {
         XCTAssertTrue(F.record([F.app("example")], quick: true).checksFailed == false, "absent is false")
         guard case let .updatePlan(record) = try BuildEvent.decode(line: Self.offlinePlan) else {
@@ -123,34 +159,41 @@ final class AppUpdatesStoreTests: XCTestCase {
     /// A launch on a dead hotspot: every lookup fails and the plan still says
     /// nothing to do. That took the badges down and started the day's clock.
     func test_a_daily_check_that_reached_nothing_keeps_the_badges_and_tries_again() async throws {
-        let offline = temporaryURL("offline")
-        let cli = try switchingCLI(online: F.planLine([F.app("example", to: "2.0")]),
-                                   whenOffline: Self.offlinePlan, offline: offline)
-        let (store, _) = try makeStore(cli)
-        await store.checkIfDue()
-        XCTAssertEqual(store.plans["example"]?.hasUpdate, true, "premise: the update was found")
+        for shape in Shape.allCases {
+            let offline = temporaryURL("offline")
+            let cli = try switchingCLI(online: F.planLine([Self.shaped(F.app("example", to: "2.0"), shape)]),
+                                       whenOffline: Self.unreachedPlan(shape), offline: offline)
+            let (store, _) = try makeStore(cli)
+            await store.checkIfDue()
+            XCTAssertEqual(store.plans["example"]?.hasUpdate, true, "\(shape) premise: the update was found")
 
-        FileManager.default.createFile(atPath: offline.path, contents: nil)
-        clock.now += AppUpdatesStore.interval + 1
-        await store.checkIfDue()
-        XCTAssertEqual(cli.argv().count, 2, "premise: the day's check ran")
+            FileManager.default.createFile(atPath: offline.path, contents: nil)
+            clock.now += AppUpdatesStore.interval + 1
+            await store.checkIfDue()
+            XCTAssertEqual(cli.argv().count, 2, "\(shape) premise: the day's check ran")
 
-        XCTAssertEqual(store.plans["example"]?.hasUpdate, true, "an answer from nowhere took the badge down")
-        await store.checkIfDue()
-        XCTAssertEqual(cli.argv().count, 3, "a check that reached nothing counted as the day's")
+            XCTAssertEqual(store.plans["example"]?.hasUpdate, true, "\(shape): an answer from nowhere took the badge down")
+            XCTAssertEqual(AppUpdateText.indicator(plan: store.plans["example"], delivery: nil), .update,
+                           "\(shape): and the chip")
+            await store.checkIfDue()
+            XCTAssertEqual(cli.argv().count, 3, "\(shape): a check that reached nothing counted as the day's")
+        }
     }
 
     func test_a_check_of_one_app_that_reached_nothing_keeps_its_plan() async throws {
-        let offline = temporaryURL("offline")
-        let cli = try switchingCLI(online: F.planLine([F.app("example", to: "2.0")]),
-                                   whenOffline: Self.offlinePlan, offline: offline)
-        let (store, _) = try makeStore(cli)
-        await store.checkIfDue()
-        FileManager.default.createFile(atPath: offline.path, contents: nil)
+        for shape in Shape.allCases {
+            let offline = temporaryURL("offline")
+            let cli = try switchingCLI(online: F.planLine([Self.shaped(F.app("example", to: "2.0"), shape)]),
+                                       whenOffline: Self.unreachedPlan(shape), offline: offline)
+            let (store, _) = try makeStore(cli)
+            await store.checkIfDue()
+            FileManager.default.createFile(atPath: offline.path, contents: nil)
 
-        await store.recheck(apps: ["example"])
+            await store.recheck(apps: ["example"])
 
-        XCTAssertEqual(store.plans["example"]?.store.to, "2.0")
+            XCTAssertEqual(store.plans["example"]?.store.to, "2.0", "\(shape)")
+            XCTAssertEqual(store.plans["example"]?.showsUpdateChip, true, "\(shape)")
+        }
     }
 
     private func checkNowResult(_ quick: String, apps: [String]? = nil, exit: Int = 0) async throws
@@ -239,96 +282,117 @@ final class AppUpdatesStoreTests: XCTestCase {
     /// no network: the plan says `checks_failed` and `actionable`, and the
     /// whole plan was dropped, so no badge.
     func test_an_offline_check_still_shows_an_install_it_knows_of() async throws {
-        let offline = F.planLine([F.app("example", from: "2.0", skipped: CLIContract.Update.lookupFailed)],
-                                 checksFailed: true)
-        let cli = try fakeCLI(quick: offline)
-        let (store, _) = try makeStore(cli)
+        for shape in Shape.allCases {
+            let offline = F.planLine([Self.shaped(F.app("example", from: "2.0", skipped: CLIContract.Update.lookupFailed),
+                                                  shape)], checksFailed: true)
+            let cli = try fakeCLI(quick: offline)
+            let (store, _) = try makeStore(cli)
 
-        await store.checkIfDue()
+            await store.checkIfDue()
 
-        XCTAssertEqual(store.plans["example"]?.isActionable, true)
+            XCTAssertEqual(store.plans["example"]?.isActionable, true, "\(shape)")
+            XCTAssertEqual(store.plans["example"]?.showsUpdateChip, true, "\(shape)")
+        }
     }
 
     /// The App Store's 2.0, from the last online check, and then 2.0 staged by
     /// hand offline: what the old answer rested on changed, so the offline
     /// plan, right about the staged IPA, stands.
     func test_an_ipa_staged_since_the_online_answer_takes_the_offline_plan() async throws {
-        let offline = temporaryURL("offline")
-        let cli = try switchingCLI(
-            online: F.planLine([F.app("example", from: "1.0", to: "2.0")]),
-            whenOffline: F.planLine([F.app("example", from: "2.0", skipped: CLIContract.Update.lookupFailed)],
-                                    checksFailed: true),
-            offline: offline)
-        let (store, _) = try makeStore(cli)
-        await store.checkIfDue()
-        FileManager.default.createFile(atPath: offline.path, contents: nil)
+        for shape in Shape.allCases {
+            let offline = temporaryURL("offline")
+            let cli = try switchingCLI(
+                online: F.planLine([Self.shaped(F.app("example", from: "1.0", to: "2.0"), shape)]),
+                whenOffline: F.planLine([Self.shaped(F.app("example", from: "2.0",
+                                                           skipped: CLIContract.Update.lookupFailed), shape)],
+                                        checksFailed: true),
+                offline: offline)
+            let (store, _) = try makeStore(cli)
+            await store.checkIfDue()
+            touch(offline)
 
-        await store.recheck(apps: nil)
+            await store.recheck(apps: nil)
 
-        XCTAssertEqual(store.plans["example"]?.store.from, "2.0")
-        XCTAssertEqual(store.plans["example"]?.getsFromStore, false)
-        XCTAssertEqual(store.plans["example"]?.isActionable, true)
+            XCTAssertEqual(store.plans["example"]?.store.from, "2.0", "\(shape)")
+            XCTAssertEqual(store.plans["example"]?.getsFromStore, false, "\(shape)")
+            XCTAssertEqual(store.plans["example"]?.isActionable, true, "\(shape)")
+            XCTAssertEqual(store.plans["example"]?.carriedStore, false, "\(shape)")
+        }
     }
 
     /// After an update or a build offline, `finish`'s recheck reads the plan
     /// offline: what it did locally is done, so its badge goes. An App Store
     /// update it couldn't get offline still stands.
     func test_an_offline_recheck_after_an_update_clears_what_it_did_and_keeps_what_it_couldnt() async throws {
-        let offline = temporaryURL("offline")
-        let cli = try ScriptCLI("""
-        case "$*" in
-        *--quick*)
-        if [ -e '\(offline.path)' ]; then
-        cat <<'EOF'
-        \(F.planLine([F.app("example", skipped: CLIContract.Update.lookupFailed, install: false, nothingToDo: true),
-                     F.app("bravo", skipped: CLIContract.Update.lookupFailed, install: false, nothingToDo: true)],
-                    checksFailed: true))
-        EOF
-        else
-        cat <<'EOF'
-        \(F.planLine([F.app("example"), F.app("bravo", to: "2.0")]))
-        EOF
-        fi
-        ;;
-        *--plan*) ;;
-        *)
-        touch '\(offline.path)'
-        cat <<'EOF'
-        \(F.end(ok: true, updated: ["example"]))
-        EOF
-        ;;
-        esac
-        """, test: self)
-        let (store, _) = try makeStore(cli)
-        await store.checkIfDue()
-        XCTAssertEqual(store.plans["example"]?.isActionable, true, "premise: a local install to do")
+        for shape in Shape.allCases {
+            let offline = temporaryURL("offline")
+            let down = F.planLine([
+                Self.shaped(F.app("example", skipped: CLIContract.Update.lookupFailed, install: false, nothingToDo: true),
+                            shape),
+                Self.shaped(F.app("bravo", skipped: CLIContract.Update.lookupFailed, install: false, nothingToDo: true),
+                            shape),
+            ], checksFailed: true)
+            let up = F.planLine([Self.shaped(F.app("example"), shape), Self.shaped(F.app("bravo", to: "2.0"), shape)])
+            let cli = try ScriptCLI("""
+            case "$*" in
+            *--quick*)
+            if [ -e '\(offline.path)' ]; then
+            cat <<'EOF'
+            \(down)
+            EOF
+            else
+            cat <<'EOF'
+            \(up)
+            EOF
+            fi
+            ;;
+            *--plan*) ;;
+            *)
+            touch '\(offline.path)'
+            cat <<'EOF'
+            \(F.end(ok: true, updated: ["example"]))
+            EOF
+            ;;
+            esac
+            """, test: self)
+            let (store, _) = try makeStore(cli)
+            await store.checkIfDue()
+            XCTAssertEqual(store.plans["example"]?.isActionable, true, "\(shape) premise: a local install to do")
 
-        XCTAssertTrue(store.start(apps: ["example"], withAffected: false, plan: nil))
-        await eventually { store.lastFinished != nil && cli.argv().filter { $0.contains("--quick") }.count == 2 }
-        try await Task.sleep(for: .milliseconds(100))
+            XCTAssertTrue(store.start(apps: ["example"], withAffected: false, plan: nil))
+            await eventually { store.lastFinished != nil && cli.argv().filter { $0.contains("--quick") }.count == 2 }
+            try await Task.sleep(for: .milliseconds(100))
 
-        XCTAssertEqual(store.plans["example"]?.hasUpdate, false, "installed: the badge goes")
-        XCTAssertEqual(store.plans["bravo"]?.getsFromStore, true, "the App Store's 2.0 is still to get")
+            XCTAssertEqual(store.plans["example"]?.hasUpdate, false, "\(shape): installed, the badge goes")
+            XCTAssertEqual(store.plans["bravo"]?.getsFromStore, true, "\(shape): the App Store's 2.0 is still to get")
+            XCTAssertEqual(store.plans["bravo"]?.showsUpdateChip, true, "\(shape): with its chip")
+            store.closeSheet()
+        }
     }
 
     /// The confirmation's full plan, offline, said "Nothing left to update"
     /// and cleared the badges. It shows what Graft knows, and says so.
     func test_the_confirmation_offline_shows_what_graft_knows() async throws {
-        let cli = try fakeCLI(
-            quick: F.planLine([F.app("example", to: "2.0")]),
-            full: F.planLine([F.app("example", skipped: CLIContract.Update.lookupFailed, install: false,
-                                    nothingToDo: true)], quick: false, checksFailed: true))
-        let (store, _) = try makeStore(cli)
-        await store.checkIfDue()
+        for shape in Shape.allCases {
+            let cli = try fakeCLI(
+                quick: F.planLine([Self.shaped(F.app("example", to: "2.0"), shape)]),
+                full: F.planLine([Self.shaped(F.app("example", skipped: CLIContract.Update.lookupFailed, install: false,
+                                                    nothingToDo: true), shape)], quick: false, checksFailed: true))
+            let (store, _) = try makeStore(cli)
+            await store.checkIfDue()
 
-        store.openConfirmation(apps: ["example"])
-        await eventually { store.confirmation?.plan != nil }
+            store.openConfirmation(apps: ["example"])
+            await eventually { store.confirmation?.plan != nil }
 
-        let confirmation = try XCTUnwrap(store.confirmation)
-        XCTAssertFalse(confirmation.isNothingLeft)
-        XCTAssertEqual(confirmation.plan?.apps.first?.getsFromStore, true)
-        XCTAssertEqual(confirmation.offlineNote, AppUpdatesStore.offlineNote)
-        XCTAssertEqual(store.plans["example"]?.hasUpdate, true, "the badge stays")
+            let confirmation = try XCTUnwrap(store.confirmation)
+            XCTAssertFalse(confirmation.isNothingLeft, "\(shape)")
+            XCTAssertEqual(confirmation.plan?.apps.first?.getsFromStore, true, "\(shape)")
+            XCTAssertEqual(confirmation.offlineNote, AppUpdatesStore.offlineNote, "\(shape)")
+            XCTAssertNil(confirmation.sourceNote, "\(shape): offline has its own note")
+            XCTAssertEqual(store.plans["example"]?.hasUpdate, true, "\(shape): the badge stays")
+            XCTAssertEqual(store.plans["example"]?.showsUpdateChip, true, "\(shape): the chip too")
+            store.cancelConfirmation()
+        }
     }
 
     // MARK: The merge keeps the old plan only while every local fact is the same
@@ -337,115 +401,976 @@ final class AppUpdatesStoreTests: XCTestCase {
 
     /// The plan from the last online check: the App Store's 2.0, a tweak's
     /// 1.1, on the iPhone (connected) and the iPad (not, so it waits).
-    private static func online(from: String = "1.0", tweak: String = "1.0") -> UpdatePlanApp {
-        F.plan(F.app("example", from: from, to: "2.0",
-                     tweaks: [F.tweak("a.deb", from: tweak, to: "1.1")],
-                     targets: [F.target("Example iPhone"),
-                               F.target("Example iPad", udid: pad, waiting: F.notConnected("Example iPad"))]))
+    private static func online(_ shape: Shape, from: String = "1.0", tweak: String = "1.0") -> UpdatePlanApp {
+        F.plan(shaped(F.app("example", from: from, to: "2.0",
+                            tweaks: [F.tweak("a.deb", from: tweak, to: "1.1")],
+                            targets: [F.target("Example iPhone"),
+                                      F.target("Example iPad", udid: pad, waiting: F.notConnected("Example iPad"))]),
+                      shape))
     }
 
     /// The same Mac offline: the App Store and canister couldn't be asked, so
     /// nothing has work, and readiness wasn't asked: no `install`, no
     /// `waiting`, though the iPad is still unplugged (`connected`).
-    private static func offline(from: String = "1.0", tweak: String = "1.0", kind: String = "current",
+    private static func offline(_ shape: Shape, from: String = "1.0", tweak: String = "1.0", kind: String = "current",
                                 targets: [[String: Any]]? = nil) -> UpdatePlanApp {
-        F.plan(F.app("example", from: from, skipped: CLIContract.Update.lookupFailed,
-                     tweaks: [F.tweak("a.deb", from: tweak, to: nil, unchecked: true)],
-                     nothingToDo: true,
-                     targets: targets ?? [F.target("Example iPhone", install: false, kind: kind),
-                                          F.target("Example iPad", udid: pad, install: false, kind: kind,
-                                                   connected: false)]))
+        F.plan(shaped(F.app("example", from: from, skipped: CLIContract.Update.lookupFailed,
+                            tweaks: [F.tweak("a.deb", from: tweak, to: nil, unchecked: true)],
+                            nothingToDo: true,
+                            targets: targets ?? [F.target("Example iPhone", install: false, kind: kind),
+                                                 F.target("Example iPad", udid: pad, install: false, kind: kind,
+                                                          connected: false)]),
+                      shape))
+    }
+
+    /// The online answer stood, as `shape`'s merge keeps it: 2.3.3's keeps
+    /// the old plan whole; this CLI's keeps its answers field by field, and
+    /// the chip while a device it can go to is connected
+    /// (`showsUpdateChip`).
+    private func assertKeepsOnlineAnswer(_ merged: UpdatePlanApp, _ old: UpdatePlanApp, _ shape: Shape,
+                                         _ message: String = "", file: StaticString = #filePath, line: UInt = #line) {
+        let what = message.isEmpty ? "\(shape)" : "\(shape): \(message)"
+        guard shape == .current else { return XCTAssertEqual(merged, old, what, file: file, line: line) }
+        XCTAssertEqual(merged.store.to, old.store.to, what, file: file, line: line)
+        XCTAssertEqual(merged.getsFromStore, old.getsFromStore, what, file: file, line: line)
+        XCTAssertEqual(merged.tweakUpdates.map(\.to), old.tweakUpdates.map(\.to), what, file: file, line: line)
+        XCTAssertEqual(merged.hasUpdate, old.hasUpdate, what, file: file, line: line)
+        XCTAssertEqual(merged.showsUpdateChip, old.isActionable, what, file: file, line: line)
     }
 
     /// Nothing local changed: the old plan's network facts stand, its
     /// `install` and `waiting` included, though the offline plan's differ
     /// (they're worked out only for a target with work).
     func test_with_nothing_local_changed_the_online_answer_stands() {
-        XCTAssertEqual(AppUpdatesStore.merged(Self.offline(), over: Self.online()), Self.online())
+        for shape in Shape.allCases {
+            assertKeepsOnlineAnswer(AppUpdatesStore.merged(Self.offline(shape), over: Self.online(shape)),
+                                    Self.online(shape), shape)
+        }
     }
 
     /// The final check of the merge: Stop updating a device offline left it
     /// listed, as `dropTarget`'s recheck got the old plan back.
     func test_a_device_stopped_updating_offline_leaves_the_list() {
-        let dropped = Self.offline(targets: [F.target("Example iPhone", install: false)])
+        for shape in Shape.allCases {
+            let dropped = Self.offline(shape, targets: [F.target("Example iPhone", install: false)])
 
-        XCTAssertEqual(AppUpdatesStore.merged(dropped, over: Self.online()), dropped)
+            XCTAssertEqual(AppUpdatesStore.merged(dropped, over: Self.online(shape)), dropped, "\(shape)")
+        }
     }
 
     /// An offline Build & Install: what was stale on the device is current.
     func test_an_offline_build_and_install_shows_what_the_device_has_now() {
-        let before = F.plan(F.app("example", to: "2.0",
-                                  targets: [F.target("Example iPhone", kind: "stale")]))
-        let after = Self.offline(targets: [F.target("Example iPhone", install: false, kind: "current")])
+        for shape in Shape.allCases {
+            let before = F.plan(Self.shaped(F.app("example", to: "2.0",
+                                                  targets: [F.target("Example iPhone", kind: "stale")]), shape))
+            let after = Self.offline(shape, targets: [F.target("Example iPhone", install: false, kind: "current")])
 
-        XCTAssertEqual(AppUpdatesStore.merged(after, over: before), after)
+            XCTAssertEqual(AppUpdatesStore.merged(after, over: before), after, "\(shape)")
+        }
     }
 
     /// A hand-staged IPA hid behind a tweak update the old plan showed: the
     /// tweak's base was the same, so the old plan was kept whole.
     func test_an_ipa_staged_by_hand_shows_though_a_tweak_update_was_shown() {
-        let staged = Self.offline(from: "2.0", kind: "stale")
+        for shape in Shape.allCases {
+            let staged = Self.offline(shape, from: "2.0", kind: "stale")
 
-        XCTAssertEqual(AppUpdatesStore.merged(staged, over: Self.online()), staged)
+            XCTAssertEqual(AppUpdatesStore.merged(staged, over: Self.online(shape)), staged, "\(shape)")
+        }
     }
 
     /// An update that got and built 2.0 and failed its tweak still said
     /// "App Store 2.0".
     func test_a_half_done_update_shows_what_it_did() {
-        let halfDone = Self.offline(from: "2.0", kind: "current")
+        for shape in Shape.allCases {
+            let halfDone = Self.offline(shape, from: "2.0", kind: "current")
 
-        XCTAssertEqual(AppUpdatesStore.merged(halfDone, over: Self.online()), halfDone)
+            XCTAssertEqual(AppUpdatesStore.merged(halfDone, over: Self.online(shape)), halfDone, "\(shape)")
+        }
     }
 
     /// The iPad plugged back in offline: its "isn't connected" line is the
     /// old plan's, and wrong now.
     func test_a_device_plugged_in_since_shows_it() {
-        let plugged = Self.offline(targets: [F.target("Example iPhone", install: false),
-                                             F.target("Example iPad", udid: Self.pad, install: false)])
+        for shape in Shape.allCases {
+            let plugged = Self.offline(shape, targets: [F.target("Example iPhone", install: false),
+                                                        F.target("Example iPad", udid: Self.pad, install: false)])
 
-        XCTAssertEqual(AppUpdatesStore.merged(plugged, over: Self.online()), plugged)
+            XCTAssertEqual(AppUpdatesStore.merged(plugged, over: Self.online(shape)), plugged, "\(shape)")
+        }
     }
 
     /// A tweak detached offline is a local change too.
     func test_a_tweak_detached_offline_shows_it() {
-        let detached = F.plan(F.app("example", skipped: CLIContract.Update.lookupFailed, tweaks: [],
-                                    nothingToDo: true,
-                                    targets: [F.target("Example iPhone", install: false),
-                                              F.target("Example iPad", udid: Self.pad, install: false,
-                                                       connected: false)]))
+        for shape in Shape.allCases {
+            let detached = F.plan(Self.shaped(F.app("example", skipped: CLIContract.Update.lookupFailed, tweaks: [],
+                                                    nothingToDo: true,
+                                                    targets: [F.target("Example iPhone", install: false),
+                                                              F.target("Example iPad", udid: Self.pad, install: false,
+                                                                       connected: false)]), shape))
 
-        XCTAssertEqual(AppUpdatesStore.merged(detached, over: Self.online()), detached)
+            XCTAssertEqual(AppUpdatesStore.merged(detached, over: Self.online(shape)), detached, "\(shape)")
+        }
     }
 
     /// With no device to compare, why there's none is the local fact: every
     /// device dropped since (`--drop-update-target`) is a change.
     func test_with_no_device_why_there_is_none_is_compared() {
-        let before = F.plan(F.app("example", to: "2.0", installSkipped: CLIContract.Update.notInstalledYet))
-        let dropped = F.plan(F.app("example", skipped: CLIContract.Update.lookupFailed,
-                                   installSkipped: "Update was stopped on every device it's on", targets: []))
-        let same = F.plan(F.app("example", skipped: CLIContract.Update.lookupFailed,
-                                installSkipped: CLIContract.Update.notInstalledYet))
+        for shape in Shape.allCases {
+            let before = F.plan(Self.shaped(F.app("example", to: "2.0", installSkipped: CLIContract.Update.notInstalledYet),
+                                            shape))
+            let dropped = F.plan(Self.shaped(F.app("example", skipped: CLIContract.Update.lookupFailed,
+                                                   installSkipped: "Update was stopped on every device it's on",
+                                                   targets: []), shape))
+            let same = F.plan(Self.shaped(F.app("example", skipped: CLIContract.Update.lookupFailed,
+                                                installSkipped: CLIContract.Update.notInstalledYet), shape))
 
-        XCTAssertEqual(AppUpdatesStore.merged(dropped, over: before), dropped)
-        XCTAssertEqual(AppUpdatesStore.merged(same, over: before), before)
+            XCTAssertEqual(AppUpdatesStore.merged(dropped, over: before), dropped, "\(shape)")
+            assertKeepsOnlineAnswer(AppUpdatesStore.merged(same, over: before), before, shape)
+        }
     }
 
     /// The boundary itself: which of an app's facts are the network's.
     func test_an_old_online_answer_stands_only_while_unanswered_and_what_it_rests_on_is_the_same() {
-        let old = F.plan(F.app("example", from: "1.0", to: "2.0"))
-        let offline = F.plan(F.app("example", from: "1.0", skipped: CLIContract.Update.lookupFailed,
-                                   install: false, nothingToDo: true))
-        let answered = F.plan(F.app("example", from: "1.0", install: false, nothingToDo: true))
-        let staged = F.plan(F.app("example", from: "2.0", skipped: CLIContract.Update.lookupFailed))
-        let oldTweak = F.plan(F.app("example", tweaks: [F.tweak("a.deb", from: "1.0", to: "1.1")]))
-        let tweakOffline = F.plan(F.app("example", tweaks: [F.tweak("a.deb", from: "1.0", to: nil, unchecked: true)],
-                                        install: false, nothingToDo: true))
+        for shape in Shape.allCases {
+            let plan = { (app: [String: Any]) in F.plan(Self.shaped(app, shape)) }
+            let old = plan(F.app("example", from: "1.0", to: "2.0"))
+            let offline = plan(F.app("example", from: "1.0", skipped: CLIContract.Update.lookupFailed,
+                                     install: false, nothingToDo: true))
+            let answered = plan(F.app("example", from: "1.0", install: false, nothingToDo: true))
+            let staged = plan(F.app("example", from: "2.0", skipped: CLIContract.Update.lookupFailed))
+            let oldTweak = plan(F.app("example", tweaks: [F.tweak("a.deb", from: "1.0", to: "1.1")]))
+            let tweakOffline = plan(F.app("example", tweaks: [F.tweak("a.deb", from: "1.0", to: nil, unchecked: true)],
+                                          install: false, nothingToDo: true))
 
-        XCTAssertEqual(AppUpdatesStore.merged(offline, over: old), old, "the App Store couldn't be asked")
-        XCTAssertEqual(AppUpdatesStore.merged(answered, over: old), answered, "it was asked")
-        XCTAssertEqual(AppUpdatesStore.merged(staged, over: old), staged, "a newer IPA was staged since")
-        XCTAssertEqual(AppUpdatesStore.merged(tweakOffline, over: oldTweak), oldTweak, "canister couldn't be asked")
-        XCTAssertEqual(AppUpdatesStore.merged(offline, over: nil), offline)
+            assertKeepsOnlineAnswer(AppUpdatesStore.merged(offline, over: old), old, shape,
+                                    "the App Store couldn't be asked")
+            XCTAssertEqual(AppUpdatesStore.merged(answered, over: old), answered, "\(shape): it was asked")
+            XCTAssertEqual(AppUpdatesStore.merged(staged, over: old), staged, "\(shape): a newer IPA was staged since")
+            assertKeepsOnlineAnswer(AppUpdatesStore.merged(tweakOffline, over: oldTweak), oldTweak, shape,
+                                    "canister couldn't be asked")
+            XCTAssertEqual(AppUpdatesStore.merged(offline, over: nil), offline, "\(shape)")
+        }
+    }
+
+    // MARK: Half online: each source's last answer, field by field (2.4 F1)
+
+    private typealias Step = UpdatePlanApp.StoreStep
+    private static let failedLookup = CLIContract.Update.lookupFailed
+    /// Two tweaks attached at 1.0, as this CLI lists them (`attached_tweaks`).
+    private static let both = [F.attachment("a.deb"), F.attachment("b.deb")]
+    /// What the confirmation's row says of an App Store answer Graft
+    /// couldn't check now (§2.5).
+    private static let carriedStoreLine =
+        "App Store 1.0 → 2.0: couldn't check the App Store now; Update gets it once it answers"
+
+    /// The last online answer, from this CLI: the App Store's `store`, and
+    /// `tweaks`, each answered.
+    private static func answered(_ name: String = "example", store: String? = "2.0", tweaks: [[String: Any]] = [],
+                                 attached: [[String: Any]] = both,
+                                 targets: [[String: Any]]? = nil) -> [String: Any] {
+        F.app(name, to: store, tweaks: tweaks, install: store != nil || !tweaks.isEmpty,
+              targets: targets, storeLookupFailed: false, attached: attached)
+    }
+
+    /// The App Store couldn't be asked now: nothing to do, unless `tweaks`
+    /// or `targets` give it work of its own.
+    /// `skipped`: the step's reason, "couldn't check the App Store" unless
+    /// this Mac has its own (a hold).
+    private static func storeDown(_ name: String = "example", skipped: String? = nil, tweaks: [[String: Any]] = [],
+                                  from: String = "1.0", attached: [[String: Any]] = both,
+                                  targets: [[String: Any]]? = nil, readiness: String = "likely") -> [String: Any] {
+        let work = tweaks.contains { $0["to"] is String && !($0["unchecked"] as? Bool ?? false) }
+        return F.app(name, from: from, skipped: skipped ?? failedLookup, tweaks: tweaks, install: work,
+                     readiness: readiness, targets: targets, storeLookupFailed: true, attached: attached)
+    }
+
+    /// canister.me couldn't be asked for `filename` now.
+    private static func tweakDown(_ filename: String = "a.deb") -> [String: Any] {
+        F.tweak(filename, to: nil, unchecked: true, lookupFailed: true, staleIndex: false)
+    }
+
+    private static func canisterDown(store: String? = nil, tweaks: [[String: Any]]? = nil) -> [String: Any] {
+        F.app("example", to: store, tweaks: tweaks ?? [tweakDown()], install: store != nil, storeLookupFailed: false,
+              attached: both)
+    }
+
+    /// A `graft` whose quick plan is `online`, then `down` once `downFile`
+    /// exists, then `back` once `backFile` does; its full plan is `full`,
+    /// then `fullDown` once `downFile` exists.
+    private func sourcesCLI(online: String, down: String, back: String = "", full: String = "",
+                            fullDown: String = "", downFile: URL, backFile: URL? = nil) throws -> ScriptCLI {
+        return try ScriptCLI("""
+        case "$*" in
+        *--quick*)
+        if [ -e '\(backFile?.path ?? "/nonexistent")' ]; then
+        cat <<'EOF'
+        \(back)
+        EOF
+        elif [ -e '\(downFile.path)' ]; then
+        cat <<'EOF'
+        \(down)
+        EOF
+        else
+        cat <<'EOF'
+        \(online)
+        EOF
+        fi
+        ;;
+        *--plan*)
+        if [ -e '\(downFile.path)' ]; then
+        cat <<'EOF'
+        \(fullDown)
+        EOF
+        else
+        cat <<'EOF'
+        \(full)
+        EOF
+        fi
+        ;;
+        esac
+        """, test: self)
+    }
+
+    private func touch(_ url: URL) {
+        FileManager.default.createFile(atPath: url.path, contents: nil)
+    }
+
+    /// 1. A 2.3.3 CLI says only `unchecked` and "couldn't check the App
+    /// Store", with `checks_failed` false half online: that plan stands
+    /// whole, as it did, names no source, and starts the day's clock.
+    func test_a_plan_without_the_new_fields_reads_as_today() async throws {
+        let down = temporaryURL("half-online")
+        let cli = try sourcesCLI(
+            online: F.planLine([F.app("example", to: "2.0")]),
+            down: F.planLine([F.app("example", skipped: Self.failedLookup,
+                                    tweaks: [F.tweak("a.deb", to: nil, unchecked: true)],
+                                    install: false, nothingToDo: true)], checksFailed: false),
+            downFile: down)
+        let (store, _) = try makeStore(cli)
+        await store.checkIfDue()
+        XCTAssertEqual(store.plans["example"]?.hasUpdate, true, "premise: the App Store's 2.0")
+        touch(down)
+        clock.now += AppUpdatesStore.interval + 1
+        var said: [String] = []
+        store.announce = { said.append($0) }
+
+        await store.checkNow(apps: nil)
+
+        XCTAssertEqual(store.plans["example"]?.hasUpdate, false, "merged nothing: checks_failed is false")
+        XCTAssertEqual(store.plans["example"]?.carriedStore, false)
+        XCTAssertEqual(said, ["Your apps are up to date."], "and names no source")
+        await store.checkIfDue()
+        XCTAssertEqual(cli.argv().count, 2, "the day's clock started, as in 2.3.3")
+        let shown = AppUpdatesStore.Confirmation(apps: ["example"], plan: F.record([
+            F.app("example", skipped: Self.failedLookup, tweaks: [F.tweak("a.deb", to: nil, unchecked: true)],
+                  install: false, nothingToDo: true),
+        ]))
+        XCTAssertNil(shown.sourceNote)
+        XCTAssertNil(shown.offlineNote)
+    }
+
+    /// 2.
+    func test_the_new_fields_decode_and_are_nil_or_false_when_left_out() {
+        let new = F.plan(F.app("example", skipped: Self.failedLookup, tweaks: [
+            Self.tweakDown("a.deb"),
+            F.tweak("b.deb", to: nil, unchecked: true, lookupFailed: false, staleIndex: true),
+            F.tweak("c.deb", to: nil, unchecked: true, lookupFailed: false, staleIndex: false,
+                    lookupError: "canister.me no longer has the repository example-repo"),
+        ], install: false, nothingToDo: true, storeLookupFailed: true, attached: Self.both))
+
+        XCTAssertEqual(new.store.lookupFailed, true)
+        XCTAssertEqual(new.tweaks.map(\.lookupFailed), [true, false, false])
+        XCTAssertEqual(new.tweaks.map(\.staleIndex), [false, true, false])
+        XCTAssertEqual(new.tweaks.map(\.lookupError), [nil, nil, "canister.me no longer has the repository example-repo"])
+        XCTAssertEqual(new.attachedTweaks, [
+            .init(filename: "a.deb", packageId: "com.example.a", version: "1.0"),
+            .init(filename: "b.deb", packageId: "com.example.b", version: "1.0"),
+        ])
+        XCTAssertTrue(new.saysWhichSourceFailed)
+        XCTAssertTrue(new.storeCouldntBeAsked)
+        XCTAssertEqual(new.tweaksCouldntBeAsked, ["a.deb"])
+
+        let old = F.plan(F.app("example", skipped: Self.failedLookup,
+                               tweaks: [F.tweak("a.deb", to: nil, unchecked: true)], install: false, nothingToDo: true))
+        XCTAssertNil(old.store.lookupFailed)
+        XCTAssertEqual(old.tweaks.map(\.lookupFailed), [nil])
+        XCTAssertEqual(old.tweaks.map(\.staleIndex), [false])
+        XCTAssertEqual(old.tweaks.map(\.lookupError), [nil])
+        XCTAssertNil(old.attachedTweaks)
+        XCTAssertFalse(old.saysWhichSourceFailed)
+        XCTAssertFalse(old.storeCouldntBeAsked, "absent is not \"couldn't be asked\"")
+        XCTAssertEqual(old.tweaksCouldntBeAsked, [])
+        XCTAssertFalse(old.carriedStore)
+        XCTAssertEqual(old.carriedTweaks, [])
+    }
+
+    /// 3. "couldn't check the App Store" is also what "not sold" says, and
+    /// 3b8cd5ea kept that app's mark for good.
+    func test_an_app_the_app_store_doesnt_sell_never_keeps_a_mark() async throws {
+        let notSold = F.app("example", skipped: Self.failedLookup, install: false, storeLookupFailed: false,
+                            attached: Self.both)
+        XCTAssertEqual(AppUpdatesStore.merged(F.plan(notSold), over: F.plan(Self.answered())), F.plan(notSold))
+
+        let down = temporaryURL("not-sold")
+        let cli = try sourcesCLI(online: F.planLine([Self.answered()]), down: F.planLine([notSold]), downFile: down)
+        let (store, _) = try makeStore(cli)
+        await store.checkIfDue()
+        XCTAssertEqual(store.plans["example"]?.isActionable, true, "premise")
+        touch(down)
+        clock.now += AppUpdatesStore.interval + 1
+
+        await store.checkIfDue()
+
+        XCTAssertEqual(cli.argv().count, 2, "premise: the day's check ran")
+        XCTAssertEqual(store.plans["example"]?.hasUpdate, false, "the mark drops")
+        await store.checkIfDue()
+        XCTAssertEqual(cli.argv().count, 2, "an App Store that answered starts the day's clock")
+    }
+
+    /// 4.
+    func test_the_app_store_down_alone_keeps_its_last_answer_and_canisters_new_one_stands() {
+        let old = F.plan(Self.answered(tweaks: [F.tweak("a.deb", to: "1.2", lookupFailed: false)]))
+        let found = F.plan(Self.storeDown(tweaks: [F.tweak("a.deb", to: "1.3", lookupFailed: false)]))
+
+        let merged = AppUpdatesStore.merged(found, over: old)
+
+        XCTAssertEqual(merged.store, Step(from: "1.0", to: "2.0", skippedReason: nil, lookupFailed: true))
+        XCTAssertTrue(merged.getsFromStore)
+        XCTAssertTrue(merged.carriedStore)
+        XCTAssertEqual(merged.tweaks, found.tweaks, "canister's 1.3, not the old 1.2")
+        XCTAssertEqual(merged.carriedTweaks, [])
+        XCTAssertEqual(merged.targets, found.targets, "both change the build: the rest is the new plan's")
+        XCTAssertEqual(merged.actionable, found.actionable)
+    }
+
+    /// 5.
+    func test_canister_down_alone_keeps_a_tweaks_last_answer_and_the_app_stores_new_one_stands() {
+        let old = F.plan(Self.answered(tweaks: [F.tweak("a.deb", to: "1.2", lookupFailed: false)]))
+
+        let newer = AppUpdatesStore.merged(F.plan(Self.canisterDown(store: "2.1")), over: old)
+        XCTAssertEqual(newer.store.to, "2.1", "the App Store's new answer")
+        XCTAssertFalse(newer.carriedStore)
+        XCTAssertEqual(newer.tweaks.map(\.to), ["1.2"], "canister's last answer")
+        XCTAssertEqual(newer.tweaks.first?.lookupFailed, true, "and it says it couldn't be asked now")
+        XCTAssertEqual(newer.carriedTweaks, ["a.deb"])
+
+        let none = AppUpdatesStore.merged(F.plan(Self.canisterDown(store: nil)), over: old)
+        XCTAssertNil(none.store.to, "the App Store answered: nothing newer")
+        XCTAssertEqual(none.tweaks.map(\.to), ["1.2"])
+        XCTAssertTrue(none.showsUpdateChip, "the tweak's update is still a mark")
+        XCTAssertFalse(none.isActionable, "but nothing Update All counts")
+    }
+
+    /// 6. Offline, a repo index passing 24 h made the answers differ, and
+    /// 3b8cd5ea dropped every mark 2.3.1 kept.
+    func test_a_stale_index_tweak_doesnt_drop_every_mark_offline() async throws {
+        let down = temporaryURL("offline")
+        let stale = F.tweak("b.deb", to: nil, unchecked: true, lookupFailed: false, staleIndex: true)
+        let cli = try sourcesCLI(
+            online: F.planLine([Self.answered(tweaks: [F.tweak("a.deb", lookupFailed: false),
+                                                       F.tweak("b.deb", lookupFailed: false)])]),
+            down: F.planLine([Self.storeDown(tweaks: [Self.tweakDown("a.deb"), stale])], checksFailed: true),
+            downFile: down)
+        let (store, _) = try makeStore(cli)
+        await store.checkIfDue()
+        touch(down)
+
+        await store.recheck(apps: nil)
+
+        let plan = try XCTUnwrap(store.plans["example"])
+        XCTAssertEqual(plan.store.to, "2.0", "the App Store's mark stands")
+        XCTAssertEqual(plan.tweaks.first { $0.filename == "a.deb" }?.to, "1.1", "the failed tweak's stands")
+        XCTAssertEqual(plan.tweaks.first { $0.filename == "b.deb" },
+                       F.plan(Self.storeDown(tweaks: [stale])).tweaks.first, "the stale one is the new plan's")
+        XCTAssertTrue(plan.hasUpdate)
+        XCTAssertTrue(plan.showsUpdateChip)
+        let rows = AppUpdateText.confirmRows(UpdatePlanRecord(quick: true, apps: [plan]), names: [:])
+        XCTAssertEqual(rows.first?.skipped, ["b.deb: couldn't check: its repo's index is over a day old"])
+    }
+
+    /// 7. canister.me said what it will say next time: nothing is kept.
+    func test_a_lookup_error_tweak_keeps_nothing_and_its_row_says_why() {
+        let why = "canister.me no longer has the repository example-repo"
+        let old = F.plan(Self.answered(tweaks: [F.tweak("a.deb", lookupFailed: false)]))
+        let found = F.plan(F.app("example", to: "2.0", tweaks: [
+            F.tweak("a.deb", to: nil, unchecked: true, lookupFailed: false, staleIndex: false, lookupError: why),
+        ], storeLookupFailed: false, attached: Self.both))
+
+        let merged = AppUpdatesStore.merged(found, over: old)
+
+        XCTAssertEqual(merged, found)
+        let rows = AppUpdateText.confirmRows(UpdatePlanRecord(quick: false, apps: [merged]), names: [:])
+        XCTAssertEqual(rows.first?.changes, ["App Store 1.0 → 2.0"])
+        XCTAssertEqual(rows.first?.skipped, ["a.deb: couldn't check: \(why)"])
+    }
+
+    /// 8. Each local fact on its own: a change takes the new plan.
+    func test_a_local_change_still_wins() {
+        let old = F.plan(Self.answered())
+        XCTAssertTrue(AppUpdatesStore.merged(F.plan(Self.storeDown()), over: old).carriedStore,
+                      "premise: nothing changed here, so the App Store's answer is kept")
+
+        let staged = F.plan(Self.storeDown(from: "2.0"))
+        XCTAssertEqual(AppUpdatesStore.merged(staged, over: old), staged, "a. an IPA staged")
+        let detached = F.plan(Self.storeDown(attached: [F.attachment("a.deb")]))
+        XCTAssertEqual(AppUpdatesStore.merged(detached, over: old), detached, "b. a tweak detached")
+        let unplugged = F.plan(Self.storeDown(targets: [F.target("Example iPhone", install: false, connected: false)]))
+        XCTAssertEqual(AppUpdatesStore.merged(unplugged, over: old), unplugged, "c. a device unplugged")
+    }
+
+    /// 9. An online plan names only the tweaks with something to say: one
+    /// that has nothing to say now isn't one detached.
+    func test_a_tweak_whose_answer_became_nothing_to_say_keeps_the_other_sources_marks() {
+        let old = F.plan(Self.answered(tweaks: [
+            F.tweak("b.deb", to: nil, unchecked: true, lookupFailed: false, staleIndex: false,
+                    lookupError: "canister.me answered with something Graft can't read"),
+        ]))
+        let found = F.plan(Self.storeDown(tweaks: []))
+
+        let merged = AppUpdatesStore.merged(found, over: old)
+
+        XCTAssertEqual(merged.store.to, "2.0")
+        XCTAssertTrue(merged.getsFromStore)
+        XCTAssertTrue(merged.carriedStore)
+    }
+
+    /// 10. A carried entry never has two reasons.
+    func test_an_unchecked_old_entry_is_never_carried() {
+        let old = F.plan(F.app("example", tweaks: [
+            F.tweak("a.deb", to: nil, unchecked: true, lookupFailed: false, staleIndex: true),
+        ], install: false, storeLookupFailed: false, attached: Self.both))
+        let found = F.plan(Self.canisterDown())
+
+        let merged = AppUpdatesStore.merged(found, over: old)
+
+        XCTAssertEqual(merged, found)
+        XCTAssertEqual(merged.tweaks.first?.staleIndex, false)
+        XCTAssertEqual(merged.tweaks.first?.lookupFailed, true)
+    }
+
+    /// The quick plan's App Store 2.0, then the full plan with the App Store
+    /// down: its confirmation, once read.
+    private func confirmationOverStoreDown(quick: [String: Any], full: [String: Any]) async throws
+        -> (AppUpdatesStore, AppUpdatesStore.Confirmation) {
+        let cli = try fakeCLI(quick: F.planLine([quick]), full: F.planLine([full], quick: false))
+        let (store, _) = try makeStore(cli)
+        await store.checkIfDue()
+        XCTAssertEqual(store.plans["example"]?.isActionable, true, "premise: the App Store's 2.0")
+        store.openConfirmation(apps: ["example"])
+        await eventually { store.confirmation?.plan != nil }
+        return (store, try XCTUnwrap(store.confirmation))
+    }
+
+    /// 11. Finding 3 of the revert: a quick plan's "likely" stood for the
+    /// full probe's block.
+    func test_the_confirmation_keeps_the_full_probes_readiness_blocks_and_targets() async throws {
+        let blocked = "Developer Mode is off on Example iPhone"
+        let probed = Self.storeDown(targets: [F.target("Example iPhone", blocked: blocked, readiness: "checked",
+                                                       kind: "stale")], readiness: "checked")
+        let (_, a) = try await confirmationOverStoreDown(
+            quick: Self.answered(targets: [F.target("Example iPhone", kind: "stale")]), full: probed)
+        let sheet = try XCTUnwrap(a.plan?.apps.first)
+        XCTAssertEqual(sheet.targets, F.plan(probed).targets, "a. the probe's block")
+        XCTAssertEqual(sheet.blockedReason, blocked)
+        XCTAssertEqual(sheet.readiness, "checked")
+        XCTAssertTrue(sheet.carriedStore, "premise: the App Store's 2.0 is kept")
+
+        let nothing = Self.storeDown(targets: [F.target("Example iPhone", install: false, readiness: "checked")],
+                                     readiness: "checked")
+        let (_, b) = try await confirmationOverStoreDown(quick: Self.answered(), full: nothing)
+        let quiet = try XCTUnwrap(b.plan?.apps.first)
+        XCTAssertEqual(quiet.targets, F.plan(nothing).targets, "b. nothing to do: still the probe's")
+        XCTAssertEqual(quiet.readiness, "checked")
+        XCTAssertTrue(quiet.carriedStore, "premise")
+    }
+
+    /// 12a. A run makes its own plan, and can't get from a source that's
+    /// down: the change is shown, on its own line, and nothing runs.
+    func test_a_carried_change_is_shown_and_never_run() async throws {
+        let (_, sheet) = try await confirmationOverStoreDown(
+            quick: Self.answered(),
+            full: Self.storeDown(targets: [F.target("Example iPhone", install: false, readiness: "checked")]))
+        let plan = try XCTUnwrap(sheet.plan)
+
+        XCTAssertFalse(sheet.isNothingLeft)
+        let rows = AppUpdateText.confirmRows(plan, names: [:])
+        XCTAssertEqual(rows.first?.carried, [Self.carriedStoreLine])
+        XCTAssertEqual(rows.first?.changes, [])
+        XCTAssertEqual(sheet.runnable, [], "nothing of its own to do")
+        XCTAssertEqual(AppUpdatesSheet.confirmTitle(sheet), "Done")
+    }
+
+    /// 12b. A stale delivery on a ready device runs; the carried change
+    /// isn't part of it.
+    func test_beside_work_of_its_own_a_carried_change_is_not_part_of_the_run() async throws {
+        let (_, sheet) = try await confirmationOverStoreDown(
+            quick: Self.answered(targets: [F.target("Example iPhone", kind: "stale")]),
+            full: Self.storeDown(targets: [F.target("Example iPhone", readiness: "checked", kind: "stale")],
+                                 readiness: "checked"))
+        let plan = try XCTUnwrap(sheet.plan)
+
+        XCTAssertEqual(sheet.runnable, ["example"], "the stale delivery runs")
+        let rows = AppUpdateText.confirmRows(plan, names: [:])
+        XCTAssertFalse(rows.first?.changes.contains("App Store 1.0 → 2.0") ?? true)
+        XCTAssertEqual(rows.first?.carried, [Self.carriedStoreLine])
+    }
+
+    /// 13. The sheet's record has the full plan's `actionable`, false:
+    /// written to `plans`, it took the mark down as the sheet opened, and
+    /// kept it down on the next half-online check.
+    func test_opening_the_confirmation_leaves_the_sidebars_mark() async throws {
+        let down = temporaryURL("store-down")
+        let cli = try sourcesCLI(
+            online: F.planLine([Self.answered()]), down: F.planLine([Self.storeDown()]),
+            fullDown: F.planLine([Self.storeDown(targets: [F.target("Example iPhone", install: false,
+                                                                    readiness: "checked")])], quick: false),
+            downFile: down)
+        let (store, _) = try makeStore(cli)
+        await store.checkIfDue()
+        touch(down)
+
+        store.openConfirmation(apps: ["example"])
+        await eventually { store.confirmation?.plan != nil }
+        XCTAssertEqual(store.confirmation?.runnable, [], "premise: the sheet runs nothing")
+
+        XCTAssertEqual(store.plans["example"]?.showsUpdateChip, true, "the mark stays as the sheet opens")
+        store.cancelConfirmation()
+        await store.recheck(apps: nil)
+        XCTAssertEqual(store.plans["example"]?.showsUpdateChip, true, "and on the next half-online check")
+    }
+
+    /// 14. Offline doesn't start the day's clock; half online doesn't
+    /// either, so the next hourly poll asks again until both answer.
+    func test_a_half_online_check_doesnt_start_the_days_clock() async throws {
+        let down = temporaryURL("canister-down")
+        let cli = try sourcesCLI(online: F.planLine([Self.answered()]), down: F.planLine([Self.canisterDown()]),
+                                 downFile: down)
+        let (store, _) = try makeStore(cli)
+        await store.checkIfDue()
+        touch(down)
+        clock.now += AppUpdatesStore.interval + 1
+        await store.checkIfDue()
+        XCTAssertEqual(cli.argv().count, 2, "premise: the day's check ran")
+
+        await store.checkIfDue()
+
+        XCTAssertEqual(cli.argv().count, 3, "canister.me wasn't asked: the next poll asks again")
+    }
+
+    /// 15. A carried answer is carried again; once its source answers, its
+    /// new answer replaces it.
+    func test_two_half_online_checks_in_a_row_keep_the_mark() async throws {
+        let down = temporaryURL("canister-down")
+        let back = temporaryURL("canister-back")
+        let online = Self.answered(store: nil, tweaks: [F.tweak("a.deb", to: "1.1", lookupFailed: false)])
+        let cli = try sourcesCLI(
+            online: F.planLine([online]), down: F.planLine([Self.canisterDown()]),
+            back: F.planLine([Self.answered(store: nil, tweaks: [F.tweak("a.deb", to: "1.2", lookupFailed: false)])]),
+            fullDown: F.planLine([Self.canisterDown()], quick: false), downFile: down, backFile: back)
+        let (store, _) = try makeStore(cli)
+        await store.checkIfDue()
+        touch(down)
+        clock.now += 60 * 60
+        var said: [String] = []
+        store.announce = { said.append($0) }
+
+        await store.checkNow(apps: nil)
+        await store.checkNow(apps: nil)
+
+        XCTAssertEqual(store.plans["example"]?.showsUpdateChip, true, "the mark stands")
+        XCTAssertEqual(store.plans["example"]?.tweakUpdates.map(\.to), ["1.1"])
+        XCTAssertEqual(said.last, "Couldn't check canister.me. 1 app has an update.")
+        store.openConfirmation(apps: ["example"])
+        await eventually { store.confirmation?.plan != nil }
+        XCTAssertEqual(store.confirmation?.sourceNote, "Couldn't check canister.me; showing what Graft knows.")
+        store.cancelConfirmation()
+        let checks = cli.argv().count
+        clock.now += AppUpdatesStore.interval - 60 * 60 + 1
+        await store.checkIfDue()
+        XCTAssertEqual(cli.argv().count, checks + 1, "the day's clock is still the online check's")
+
+        touch(back)
+        await store.checkNow(apps: nil)
+        XCTAssertEqual(store.plans["example"]?.tweakUpdates.map(\.to), ["1.2"], "canister's new answer")
+        XCTAssertEqual(store.plans["example"]?.carriedTweaks, [])
+        XCTAssertEqual(said.last, "1 app has an update.")
+
+        // The App Store's own, twice in a row, by the merge alone.
+        let storeOnce = AppUpdatesStore.merged(F.plan(Self.storeDown()), over: F.plan(Self.answered()))
+        let storeTwice = AppUpdatesStore.merged(F.plan(Self.storeDown()), over: storeOnce)
+        XCTAssertEqual(storeTwice.store.to, "2.0")
+        XCTAssertTrue(storeTwice.getsFromStore)
+        XCTAssertTrue(storeTwice.showsUpdateChip)
+    }
+
+    /// 16. It counts what it shows, and names the source it couldn't check.
+    func test_check_now_counts_the_merged_plans_and_names_the_source_it_couldnt_check() async throws {
+        let down = temporaryURL("store-down")
+        let cli = try sourcesCLI(online: F.planLine([Self.answered()]), down: F.planLine([Self.storeDown()]),
+                                 downFile: down)
+        let (store, _) = try makeStore(cli)
+        await store.checkIfDue()
+        touch(down)
+        var said: [String] = []
+        store.announce = { said.append($0) }
+
+        await store.checkNow(apps: nil)
+
+        XCTAssertEqual(said, ["Couldn't check the App Store. 1 app has an update."])
+        XCTAssertEqual(store.checkResult?.failed, false, "half an answer isn't a failure")
+        await store.checkNow(apps: ["example"])
+        XCTAssertEqual(said.last, "Couldn't check the App Store. example has an update.")
+    }
+
+    /// 17. §3's table.
+    func test_the_note_says_which_source_couldnt_be_checked() {
+        func note(_ apps: [[String: Any]], checksFailed: Bool = false) -> AppUpdatesStore.Confirmation {
+            AppUpdatesStore.Confirmation(apps: ["example"],
+                                         plan: UpdatePlanRecord(quick: false, checksFailed: checksFailed,
+                                                                apps: F.record(apps).apps))
+        }
+        let stale = F.tweak("b.deb", to: nil, unchecked: true, lookupFailed: false, staleIndex: true)
+        let unusable = F.tweak("b.deb", to: nil, unchecked: true, lookupFailed: false, staleIndex: false,
+                               lookupError: "canister.me answered with something Graft can't read")
+        let notSold = F.app("example", skipped: Self.failedLookup, install: false, storeLookupFailed: false,
+                            attached: Self.both)
+        let offline = note([Self.storeDown(tweaks: [Self.tweakDown()])], checksFailed: true)
+
+        XCTAssertEqual(offline.offlineNote, "Couldn't check online; showing what Graft knows.")
+        XCTAssertNil(offline.sourceNote, "offline has its own note")
+        XCTAssertEqual(note([Self.storeDown()]).sourceNote, "Couldn't check the App Store; showing what Graft knows.")
+        XCTAssertEqual(note([Self.canisterDown()]).sourceNote, "Couldn't check canister.me; showing what Graft knows.")
+        XCTAssertEqual(note([Self.storeDown(tweaks: [Self.tweakDown()])]).sourceNote,
+                       "Couldn't check the App Store or canister.me; showing what Graft knows.")
+        XCTAssertEqual(note([Self.storeDown(), F.app("bravo", tweaks: [Self.tweakDown()], install: false,
+                                                     storeLookupFailed: false, attached: Self.both)]).sourceNote,
+                       "Couldn't check the App Store or canister.me; showing what Graft knows.", "across apps")
+        XCTAssertNil(note([notSold]).sourceNote, "not sold: the App Store answered")
+        XCTAssertNil(note([Self.canisterDown(tweaks: [stale])]).sourceNote, "a stale index: no source failed")
+        XCTAssertNil(note([Self.canisterDown(tweaks: [unusable])]).sourceNote, "canister.me answered")
+        XCTAssertNil(note([Self.storeDown()]).offlineNote)
+    }
+
+    // MARK: The chip while a source is down (review fix 1)
+
+    private static let reinstalled = "Re-installed an older build"
+
+    /// (a) On an iPhone, connected and current, and an iPad, unplugged with
+    /// a stale delivery: the App Store's 2.0 online, or the App Store down.
+    private static func onTwoDevices(_ name: String = "example", down: Bool) -> [String: Any] {
+        let pad = F.target("Example iPad", udid: F.pad, waiting: F.notConnected("Example iPad"), kind: "stale")
+        return down ? storeDown(name, targets: [F.target("Example iPhone", install: false), pad])
+            : answered(name, targets: [F.target("Example iPhone"), pad])
+    }
+
+    /// (b) On one device, whose last install was a Re-install of an older
+    /// build: online the App Store's 2.0 gives it work; with the App Store
+    /// down, its install is only offered, so `nothing_to_do` is false and
+    /// `actionable` false, as the CLI writes it.
+    private static func afterReinstall(down: Bool) -> [String: Any] {
+        guard down else { return answered(targets: [F.target("Example iPhone", kind: "stale")]) }
+        return F.app("example", skipped: failedLookup, installSkipped: reinstalled,
+                     targets: [F.target("Example iPhone", install: false, installSkipped: reinstalled,
+                                        manualInstall: true, kind: "stale")],
+                     storeLookupFailed: true, attached: both)
+    }
+
+    /// `app` as 2.3.3's CLI wrote it, without what 2.4 F1 added.
+    nonisolated private static func asCLI233(_ app: [String: Any]) -> [String: Any] {
+        var app = app
+        var store = app["store"] as? [String: Any] ?? [:]
+        store["lookup_failed"] = nil
+        app["store"] = store
+        app["attached_tweaks"] = nil
+        app["tweaks"] = (app["tweaks"] as? [[String: Any]] ?? []).map { tweak -> [String: Any] in
+            var tweak = tweak
+            for key in ["lookup_failed", "stale_index", "lookup_error"] { tweak[key] = nil }
+            return tweak
+        }
+        return app
+    }
+
+    /// `down` over `online` keeps the chip, and isn't Update All's: through
+    /// the day's check half online, offline (`checksFailed`), and offline
+    /// from 2.3.3's CLI, which kept it too; and through the confirmation's
+    /// write into the sidebar.
+    private func assertKeepsTheChip(online: [String: Any], down: [String: Any], _ label: String,
+                                    file: StaticString = #filePath, line: UInt = #line) async throws {
+        for (checksFailed, cli233) in [(false, false), (true, false), (true, true)] {
+            let what = "\(label), the day's check" + (checksFailed ? ", offline" : "") + (cli233 ? ", 2.3.3's CLI" : "")
+            let shown = { (app: [String: Any]) in cli233 ? Self.asCLI233(app) : app }
+            let flag = temporaryURL("down")
+            let cli = try sourcesCLI(online: F.planLine([shown(online)]),
+                                     down: F.planLine([shown(down)], checksFailed: checksFailed), downFile: flag)
+            let (store, _) = try makeStore(cli)
+            await store.checkIfDue()
+            XCTAssertEqual(store.plans["example"]?.isActionable, true, "\(what): premise", file: file, line: line)
+            touch(flag)
+            clock.now += AppUpdatesStore.interval + 1
+
+            await store.checkIfDue()
+
+            XCTAssertEqual(AppUpdateText.indicator(plan: store.plans["example"], delivery: nil), .update, what,
+                           file: file, line: line)
+            if !cli233 {
+                XCTAssertEqual(AppUpdateText.offered(store.plans, order: ["example"]), [],
+                               "\(what): not Update All's", file: file, line: line)
+            }
+        }
+        let flag = temporaryURL("down")
+        let cli = try sourcesCLI(online: F.planLine([online]), down: F.planLine([online]),
+                                 fullDown: F.planLine([down], quick: false), downFile: flag)
+        let (store, _) = try makeStore(cli)
+        await store.checkIfDue()
+        touch(flag)
+        store.openConfirmation(apps: ["example"])
+        await eventually({ store.confirmation?.plan != nil }, file: file, line: line)
+        XCTAssertEqual(store.confirmation?.runnable, [], "\(label): the sheet runs nothing", file: file, line: line)
+        XCTAssertEqual(AppUpdateText.indicator(plan: store.plans["example"], delivery: nil), .update,
+                       "\(label), the confirmation's write", file: file, line: line)
+        XCTAssertEqual(AppUpdateText.offered(store.plans, order: ["example"]), [],
+                       "\(label), the confirmation's write: not Update All's", file: file, line: line)
+        store.cancelConfirmation()
+    }
+
+    /// The first build took `actionable` from the new plan whenever it had
+    /// work of its own, and an iPad that isn't connected is work: the chip
+    /// dropped though the iPhone could take the App Store's 2.0.
+    func test_a_kept_answer_keeps_the_chip_beside_a_device_that_isnt_connected() async throws {
+        try await assertKeepsTheChip(online: Self.onTwoDevices(down: false), down: Self.onTwoDevices(down: true), "(a)")
+    }
+
+    /// And an install only offered is work too, never actionable.
+    func test_a_kept_answer_keeps_the_chip_beside_an_install_only_offered() async throws {
+        try await assertKeepsTheChip(online: Self.afterReinstall(down: false), down: Self.afterReinstall(down: true),
+                                     "(b)")
+    }
+
+    /// Online, work that waits for a device that isn't connected raises
+    /// nothing (spec §11.3): a kept answer doesn't either.
+    func test_an_app_on_an_unplugged_ipad_alone_keeps_no_chip() {
+        let old = F.plan(Self.answered(targets: [F.target("Example iPad", udid: F.pad,
+                                                          waiting: F.notConnected("Example iPad"))]))
+        let merged = AppUpdatesStore.merged(
+            F.plan(Self.storeDown(targets: [F.target("Example iPad", udid: F.pad, install: false, connected: false)])),
+            over: old)
+
+        XCTAssertTrue(merged.carriedStore, "premise: the App Store's answer is kept")
+        XCTAssertNil(AppUpdateText.indicator(plan: old, delivery: nil), "premise: online, no chip either")
+        XCTAssertNil(AppUpdateText.indicator(plan: merged, delivery: nil))
+        XCTAssertNil(AppUpdateText.paneLine(merged)?.action, "and no button")
+    }
+
+    /// The full probe found the only device blocked: no chip, as online.
+    func test_a_kept_answer_whose_only_device_is_blocked_keeps_no_chip() async throws {
+        let blocked = "Developer Mode is off on Example iPhone"
+        let (store, sheet) = try await confirmationOverStoreDown(
+            quick: Self.answered(targets: [F.target("Example iPhone", kind: "stale")]),
+            full: Self.storeDown(targets: [F.target("Example iPhone", blocked: blocked, readiness: "checked",
+                                                    kind: "stale")], readiness: "checked"))
+
+        XCTAssertEqual(sheet.plan?.apps.first?.carriedStore, true, "premise")
+        XCTAssertNil(AppUpdateText.indicator(plan: store.plans["example"], delivery: nil))
+    }
+
+    /// Update All counts and runs what an app can do on its own: a kept
+    /// change isn't, with nothing else to do or beside work that can't run
+    /// now. An app the App Store answered for still counts.
+    func test_update_all_leaves_out_an_app_whose_only_update_is_kept() async throws {
+        let down = temporaryURL("store-down")
+        let answeredApp = F.app("bravo", to: "3.0", storeLookupFailed: false, attached: [])
+        let order = ["example", "delta", "bravo"]
+        let cli = try sourcesCLI(
+            online: F.planLine([Self.answered(), Self.onTwoDevices("delta", down: false), answeredApp]),
+            down: F.planLine([Self.storeDown(), Self.onTwoDevices("delta", down: true), answeredApp]),
+            downFile: down)
+        let (store, _) = try makeStore(cli)
+        await store.checkIfDue()
+        XCTAssertEqual(AppUpdateText.offered(store.plans, order: order), order, "premise")
+        touch(down)
+
+        await store.recheck(apps: nil)
+
+        XCTAssertEqual(store.plans["example"]?.showsUpdateChip, true, "premise: nothing of its own to do")
+        XCTAssertEqual(store.plans["delta"]?.showsUpdateChip, true, "premise: work of its own that can't run now")
+        XCTAssertEqual(AppUpdateText.offered(store.plans, order: order), ["bravo"])
+    }
+
+    /// The chip's app has the pane's button. The confirmation it opens asks
+    /// the App Store again, and while it's still down runs nothing.
+    func test_a_kept_only_apps_button_opens_a_confirmation_that_runs_nothing_while_the_store_is_down() async throws {
+        let down = temporaryURL("store-down")
+        let cli = try sourcesCLI(online: F.planLine([Self.answered()]), down: F.planLine([Self.storeDown()]),
+                                 fullDown: F.planLine([Self.storeDown()], quick: false), downFile: down)
+        let (store, _) = try makeStore(cli)
+        await store.checkIfDue()
+        touch(down)
+        await store.recheck(apps: nil)
+        let plan = try XCTUnwrap(store.plans["example"])
+        XCTAssertEqual(plan.showsUpdateChip, true, "premise")
+
+        XCTAssertEqual(AppUpdateText.paneLine(plan)?.action, .button("Update & Install"))
+        store.openConfirmation(apps: ["example"])
+        await eventually { store.confirmation?.plan != nil }
+
+        XCTAssertTrue(cli.argv().contains("--json --update example --plan"), "it asks the App Store again")
+        XCTAssertEqual(store.confirmation?.runnable, [])
+        XCTAssertFalse(store.confirm())
+        XCTAssertFalse(cli.argv().contains("--json --update example"), "nothing ran")
+        XCTAssertNil(store.sheet)
+    }
+
+    // MARK: A kept tweak update is never part of a run (review Q1)
+
+    private static let unverified = F.tweak("a.deb", verified: false, reason: "source unknown: https://repo.example.com",
+                                            lookupFailed: false)
+
+    func test_a_kept_tweak_update_isnt_among_the_changes() {
+        let old = F.plan(Self.answered(store: nil, tweaks: [F.tweak("a.deb", lookupFailed: false)]))
+        let merged = AppUpdatesStore.merged(F.plan(Self.canisterDown()), over: old)
+        XCTAssertEqual(merged.carriedTweaks, ["a.deb"], "premise")
+
+        let rows = AppUpdateText.confirmRows(UpdatePlanRecord(quick: false, apps: [merged]), names: [:])
+
+        XCTAssertEqual(rows.first?.changes, [])
+        XCTAssertEqual(rows.first?.carried, [
+            "a.deb 1.0 → 1.1 from repo.example.com: couldn't check canister.me now; Update gets it once it answers",
+        ])
+    }
+
+    /// The key is for an update the run can't see: the run's own plan can't
+    /// ask canister.me.
+    func test_a_kept_tweak_to_confirm_has_no_trust_line_no_key_and_runs_nothing() throws {
+        let old = F.plan(Self.answered(tweaks: [Self.unverified]))
+        let merged = AppUpdatesStore.merged(F.plan(Self.storeDown(tweaks: [Self.tweakDown()])), over: old)
+        XCTAssertEqual(merged.carriedTweaks, ["a.deb"], "premise")
+        XCTAssertTrue(merged.carriedStore, "premise: a row, for the App Store's 2.0")
+        let record = UpdatePlanRecord(quick: false, apps: [merged])
+
+        let sheet = AppUpdatesStore.Confirmation(apps: ["example"], plan: record, trusted: ["a.deb"])
+
+        XCTAssertEqual(AppUpdateText.confirmRows(record, names: [:]).first?.trust, [], "nothing to confirm")
+        XCTAssertEqual(sheet.trustedKeys, [], "though its filename is trusted")
+        XCTAssertEqual(sheet.runnable, [])
+    }
+
+    func test_a_kept_tweak_shared_with_another_app_offers_no_also_install() {
+        let stale = [F.target("Example iPhone", kind: "stale")]
+        let old = F.plan(Self.answered(store: nil, tweaks: [F.tweak("a.deb", also: ["bravo"], lookupFailed: false)],
+                                       targets: stale))
+        let found = F.plan(F.app("example", tweaks: [Self.tweakDown()], targets: stale, storeLookupFailed: false,
+                                 attached: Self.both))
+        let merged = AppUpdatesStore.merged(found, over: old)
+        XCTAssertEqual(merged.carriedTweaks, ["a.deb"], "premise")
+        let record = UpdatePlanRecord(quick: false, apps: [merged])
+        XCTAssertEqual(AppUpdatesStore.Confirmation(apps: ["example"], plan: record).runnable, ["example"],
+                       "premise: it runs, for its stale delivery")
+
+        XCTAssertEqual(AppUpdateText.affected(record), [], "no Also install")
+        XCTAssertEqual(AppUpdateText.confirmRows(record, names: [:]).first?.alsoUsed, [])
+    }
+
+    // MARK: This Mac's own reason, a kept tweak to confirm, and the rest (review Q3–Q5, small)
+
+    /// A hold, say, without the App Store's answer: its last version is
+    /// information, never a get, and raises no chip.
+    func test_a_local_reason_keeps_no_get_and_no_chip() {
+        let merged = AppUpdatesStore.merged(F.plan(Self.storeDown(skipped: "held at 1.0")), over: F.plan(Self.answered()))
+
+        XCTAssertFalse(merged.getsFromStore)
+        XCTAssertEqual(merged.store.skippedReason, "held at 1.0", "this Mac's reason, now")
+        XCTAssertEqual(merged.store.to, "2.0")
+        XCTAssertEqual(AppUpdateText.carriedLines(merged), [])
+        XCTAssertNil(AppUpdateText.indicator(plan: merged, delivery: nil))
+    }
+
+    /// "Your apps are up to date" said what Graft can't know.
+    func test_check_now_with_a_source_down_and_no_update_says_no_other_was_found() async throws {
+        let down = temporaryURL("canister-down")
+        let cli = try sourcesCLI(online: F.planLine([Self.answered(store: nil)]), down: F.planLine([Self.canisterDown()]),
+                                 downFile: down)
+        let (store, _) = try makeStore(cli)
+        await store.checkIfDue()
+        touch(down)
+        var said: [String] = []
+        store.announce = { said.append($0) }
+
+        await store.checkNow(apps: nil)
+        await store.checkNow(apps: ["example"])
+
+        XCTAssertEqual(said, ["Couldn't check canister.me. No other updates found.",
+                              "Couldn't check canister.me. No other updates found."])
+    }
+
+    func test_a_kept_tweak_to_confirm_alone_offers_nothing_to_confirm() throws {
+        let old = F.plan(F.app("example", tweaks: [Self.unverified], install: false, storeLookupFailed: false,
+                               attached: Self.both))
+        XCTAssertEqual(AppUpdateText.paneLine(old)?.headline, "Update available: 1 tweak to confirm", "premise")
+        let merged = AppUpdatesStore.merged(F.plan(Self.canisterDown()), over: old)
+        XCTAssertEqual(merged.carriedTweaks, ["a.deb"], "premise")
+
+        let line = try XCTUnwrap(AppUpdateText.paneLine(merged))
+
+        XCTAssertNil(line.headline, "nothing to confirm until canister.me answers")
+        XCTAssertNil(line.action)
+        XCTAssertEqual(line.notes, [
+            "a.deb 1.0 → 1.1 from repo.example.com: couldn't check canister.me now; you can confirm it once it answers",
+        ])
+        XCTAssertEqual(AppUpdateText.confirmRows(UpdatePlanRecord(quick: false, apps: [merged]), names: [:]), [],
+                       "and no row")
+    }
+
+    func test_beside_a_kept_app_store_change_a_kept_tweak_to_confirm_isnt_counted() throws {
+        let merged = AppUpdatesStore.merged(F.plan(Self.storeDown(tweaks: [Self.tweakDown()])),
+                                            over: F.plan(Self.answered(tweaks: [Self.unverified])))
+
+        let line = try XCTUnwrap(AppUpdateText.paneLine(merged))
+
+        XCTAssertEqual(line.headline, "Update available: App Store 2.0")
+        XCTAssertEqual(line.action, .button("Update & Install"))
+        XCTAssertEqual(line.notes, [
+            Self.carriedStoreLine,
+            "a.deb 1.0 → 1.1 from repo.example.com: couldn't check canister.me now; you can confirm it once it answers",
+        ])
+    }
+
+    /// A CLI that says `store.lookup_failed` and not `attached_tweaks` takes
+    /// 2.3.3's path, which keeps nothing half online: no note says it shows
+    /// what Graft knows, and the day's clock starts.
+    func test_a_plan_with_half_the_new_fields_names_no_source() async throws {
+        var half = Self.storeDown()
+        half["attached_tweaks"] = nil
+        let down = temporaryURL("half-new")
+        let cli = try sourcesCLI(online: F.planLine([Self.answered()]), down: F.planLine([half]), downFile: down)
+        let (store, _) = try makeStore(cli)
+        await store.checkIfDue()
+        touch(down)
+        clock.now += AppUpdatesStore.interval + 1
+        var said: [String] = []
+        store.announce = { said.append($0) }
+
+        await store.checkNow(apps: nil)
+
+        XCTAssertEqual(store.plans["example"]?.hasUpdate, false, "premise: 2.3.3's path kept nothing")
+        XCTAssertEqual(said, ["Your apps are up to date."])
+        await store.checkIfDue()
+        XCTAssertEqual(cli.argv().count, 2, "the day's clock started")
+        XCTAssertNil(AppUpdatesStore.Confirmation(apps: ["example"], plan: F.record([half])).sourceNote)
+    }
+
+    /// A run's row said "Updating tweaks" for a tweak it couldn't update.
+    func test_a_runs_row_doesnt_say_it_updates_a_kept_tweak() async throws {
+        let merged = AppUpdatesStore.merged(
+            F.plan(Self.canisterDown()), over: F.plan(Self.answered(store: nil, tweaks: [F.tweak("a.deb", lookupFailed: false)])))
+        XCTAssertEqual(merged.carriedTweaks, ["a.deb"], "premise")
+        let (store, _) = try makeStore(try fakeCLI(run: F.end(ok: true)))
+
+        XCTAssertTrue(store.start(apps: ["example"], withAffected: false,
+                                  plan: UpdatePlanRecord(quick: false, apps: [merged])))
+
+        XCTAssertEqual(store.progress?.rows.first?.updatesTweaks, false)
+        await eventually { store.lastFinished != nil }
     }
 
     func test_check_now_that_failed_says_why() async throws {
@@ -1304,7 +2229,57 @@ final class AppUpdatesStoreTests: XCTestCase {
                                                       liveContainer: phone.liveContainer),
                        "Open LiveContainer on Example iPhone to import it")
         XCTAssertEqual(store.progress?.unfinished, ["bravo"])
-        await eventually({ store.log.lines.contains { $0.text.contains("→ example: build") } }, "the live log")
+        await eventually({ store.log.lines.contains { $0.text.contains("→ Example+: Building") } }, "the live log, in the sidebar's name and plain words")
+    }
+
+    /// The run passes each build's own events through, its `build-start`
+    /// among them: once for the build, and again for each later device's
+    /// install. The update's step line before each has already said it in
+    /// plain words, so the log doesn't say it again in the CLI's: never "→
+    /// build start: example (livecontainer)", config.yaml's key and the raw
+    /// step, which the 2.4 screenshot round found on the second device.
+    func test_the_live_log_says_each_devices_build_once_in_plain_words() async throws {
+        let buildStart = #"{"type":"build-start","app":"example","bundle_id":"com.example.app","delivery":"livecontainer"}"#
+        let push = #"{"type":"stage","name":"lc-push","status":"start","transport":"usb"}"#
+        func buildEnd(_ elapsed: Double) -> String {
+            #"{"type":"build-end","app":"example","ok":true,"stopped":false,"error":null,"elapsed_seconds":\#(elapsed)}"#
+        }
+        let targets = [F.target("Example iPhone"), F.target("Example iPad", udid: F.pad)]
+        let lines = [
+            F.planLine([F.app("example", displayName: "Example+", to: "2.0", targets: targets)], quick: false),
+            F.step("example", "build", "start", "Example iPhone"),
+            buildStart,
+            F.step("example", "install", "start", udid: F.phone, device: "Example iPhone"),
+            push,
+            F.step("example", "install", "end", udid: F.phone, device: "Example iPhone"),
+            buildEnd(48.2),
+            F.step("example", "build", "end"),
+            F.step("example", "install", "start", udid: F.pad, device: "Example iPad"),
+            buildStart,
+            push,
+            buildEnd(6.1),
+            F.step("example", "install", "end", udid: F.pad, device: "Example iPad"),
+            F.appEnd("example", ok: true, done: ["build", "install"],
+                     targets: [F.targetEnd(ok: true), F.targetEnd(F.pad, device: "Example iPad", ok: true)]),
+            F.end(ok: true, updated: ["example"]),
+        ].joined(separator: "\n")
+        let (store, _) = try makeStore(try fakeCLI(run: lines))
+        let plan = F.record([F.app("example", displayName: "Example+", to: "2.0", targets: targets)])
+
+        store.start(apps: ["example"], withAffected: false, plan: plan)
+        await eventually { store.lastFinished != nil }
+
+        let texts = store.log.lines.map(\.text)
+        XCTAssertEqual(texts.filter { $0.hasPrefix("→") }, [
+            "→ Example+: Building for Example iPhone",
+            "→ Example+: Installing on Example iPhone",
+            "→ Sending to LiveContainer",
+            "→ Example+: Installing on Example iPad",
+            "→ Sending to LiveContainer",
+        ], "\(texts)")
+        XCTAssertFalse(texts.contains { $0.contains("build start") || $0.contains("example (") }, "\(texts)")
+        XCTAssertEqual(texts.filter { $0.hasPrefix("✓ done") }, ["✓ done in 48.2s", "✓ done in 6.1s"],
+                       "each build's end is still said")
     }
 
     /// The live log is its own object (`UpdateLog`), published in batches:

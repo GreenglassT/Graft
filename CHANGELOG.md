@@ -3,6 +3,157 @@
 What changed in each release of Graft, newest first. Each release's download
 is on [GitHub Releases](https://github.com/GreenglassT/Graft/releases).
 
+## 2.4 (2026-11-29)
+
+### Jailbreak dumping
+
+- Dumping from a jailbroken device is now set up and run from the app.
+  Settings › Jailbreak has a switch, Dump apps from a jailbroken device, off
+  by default, that puts the Decrypt card on each device's page.
+- A device that looks jailbroken gets the Decrypt card even with the switch
+  off, with Turn on dumping beside it. To tell, Graft only checks whether an
+  SSH server answers, when the device connects and when you open its page,
+  and never logs in for it.
+- The Decrypt card leads with one line: Ready, Ready to try, or what's in the
+  way and its fix. With no root password stored, Set root password… is right
+  under it. When the device refuses the stored one, the line says to set the
+  root password again, with the same button under it.
+- Set up… on the card lists what the device still needs: the root password,
+  OpenSSH, and frida-server 16.6.6, with commands to copy that download it,
+  check its SHA-256 and install it. Graft shows the commands and never runs
+  them.
+- After a dump, the Decrypt card can show the decrypted IPA in Finder or save
+  a copy anywhere (Save IPA…).
+- The card no longer has a Backend picker. Graft picks the dump tool, and
+  falls back to the other one on its own.
+- Graft.app now includes frida-ios-dump and frida 16.6.6, and reaches the
+  device's SSH over USB itself, so dumping needs nothing to install on the
+  Mac. Homebrew's `iproxy` is no longer used, and the frida-server commands
+  reach the device through `graft --usbmux-connect`, not libimobiledevice's
+  `inetcat`.
+- The source archive now includes frida 16.6.6's source, and the source of
+  each LGPL library built into frida's native module.
+- Graft never sends an SSH password you didn't enter. With no root password
+  stored and no key set, the decrypt check says so, and neither dump tool
+  that logs in is started. Earlier versions fell back to the jailbreak's
+  stock password.
+- The setup Graft is tested with is frida-server 16.6.6 on the device and
+  frida-ios-dump on the Mac. On frida-server 17, Graft tries bagbak 5: it
+  decrypts the main app, Graft copies the rest of the app over SSH, and the
+  extensions are left out. It didn't decrypt on the device we tested, so
+  the check calls it unproven rather than ready.
+- A dump no longer stops at the Apple Watch placeholder iOS keeps inside an
+  installed app with a Watch companion.
+- Clearer errors when the device no longer trusts this Mac, is locked, or
+  won't open the app (not installed, offloaded, or limited by Screen Time),
+  and when bagbak hands back a binary it didn't decrypt.
+- When frida-server isn't running on the device, the Decrypt card says so,
+  with the fix for a device that restarted (jailbreak it again) and for
+  frida-server alone stopping (restart it), in place of frida's own message,
+  cut off, and a fix for one jailbreak.
+- A dump cut short by the device being unplugged or locked says the
+  connection was lost and to reconnect it, in place of the end of
+  frida-ios-dump's traceback. Any other crash Graft can't name says
+  frida-ios-dump stopped with an error; Verbose shows what it printed.
+- A dump works with other iPhones or iPads plugged in: frida-ios-dump now
+  dumps the device you picked.
+- Without `--device`, the decrypt check and `--set-ssh-password` use the
+  device a dump would reach, and a password is never stored under a guess
+  when two devices are connected.
+- A Stop during a dump removes its temporary files, including the
+  decrypted app frida-ios-dump unpacks into the temporary folder. Each
+  dump now gets a folder of its own, so a failed one leaves nothing
+  there either, and two dumps on different devices no longer share one.
+
+### Changed
+
+- The build bar says "Sends to LiveContainer on iPhone 15 Pro" for a
+  LiveContainer app, which you then import in LiveContainer, and "Installs on
+  iPhone 15 Pro" for a Sideload app, in place of "Installs to … via …".
+- Messages in Settings, Builds and Repos say "Graft" rather than "graft" or
+  "the CLI", and the App Store sign-in's warnings no longer name the tools
+  behind it.
+- When the App Store doesn't answer, an app's Source IPA says "Couldn't check
+  the App Store: no internet connection, or the App Store didn't answer", in
+  place of the network library's error.
+- An app with an update shows an Update chip in the sidebar, in place of a
+  bare arrow.
+- The first-run screen for a free Apple ID lists the steps on the device as
+  two, under "If you haven't already, on your iPhone or iPad:", names
+  SideStore, AltStore, iloader and Impactor, and labels its links Open
+  SideStore, Open iloader and Open the LiveContainer guide. Return no longer
+  answers "Do you have a paid Apple Developer account?".
+- The paid setup's review says whether each device connected to the Mac is in
+  the provisioning profile, and how to make one that lists it. Settings ›
+  Preflight says "iPad Air isn't in this provisioning profile", with where to
+  add it, in place of a list of UDIDs.
+- Graft says Developer Mode is off before a build stops on it: on the bar
+  under the app's header, from its last reading of the device the build goes
+  to, and in a Developer Mode row in Settings › Preflight. The device's page
+  adds what to do when the switch isn't listed: press Build & Install once,
+  and Graft makes it appear.
+- Settings › Preflight counts a locked device and Developer Mode off as
+  Waiting, with an amber mark, not as Fail: nothing failed, and the row says
+  what to do on the device.
+- VoiceOver hears a build start, finish and fail, a device connect and
+  disconnect, the build bar's destination change, the update banner's news,
+  Check for Updates… starting, and Preflight Re-run's result.
+- Help › Check for Updates… shows "Checking for Graft updates…" at the bottom
+  of the window until it has an answer, where nothing showed for up to a
+  minute.
+- What's New fits its window to the release notes it shows, from a small
+  window up to most of the screen, and grows when you show earlier releases.
+  A window left tall by a long release no longer stays tall for a short one.
+- A build's notification names the app as the sidebar does, not by its name
+  in config.yaml, and the update log names each app that way and each step
+  in plain words: "Building", "Installing on iPad Air".
+- Settings › App Store says "a sign-in Graft can't read: sign in again" for a
+  sign-in another ipatool made, and the sign-in sheet explains it without
+  guessing at an older Graft.
+- Plainer words across the app: Add App's fields and lookup line, the attach
+  tweaks sheet, the App Store row ("you have 5.1", "not downloaded yet"),
+  Edit's toggles, each with a tooltip, Build options' Device ("Default
+  device"), the build bar's tooltips, the empty Devices section, LiveContainer
+  on a device's page, the device's header (its kind, with its model on the
+  tooltip), the Intel welcome, the account rows, a free Apple ID's App Store
+  Connect card, and a delivery Graft can't compare ("Build & Install again to
+  start fresh").
+- Offline, an update for a tweak whose repo's index is over a day old no
+  longer keeps the app's Update chip from the last check.
+  `graft --repo-packages` fetches the index again, and the update sheet says
+  the index is out of date when the app has other updates.
+
+### Fixed
+
+- When Graft reaches only one of the App Store and canister.me, an app keeps
+  the Update chip the other one gave it at the last check, while a device it
+  can go to is connected, and the update sheet says which one Graft couldn't
+  check. Earlier versions took the chip down.
+- An app's update line no longer makes the window grow to the screen's
+  height, with its top cut off, when it names a device that isn't connected
+  or says Developer Mode was off.
+- A tweak that canister.me answered with something Graft can't use says why:
+  `graft --update --plan` gives the reason after "couldn't be checked", and
+  the update sheet's row gives it too.
+- A device's page says "Not sent to this iPhone yet." (or iPad) for an app
+  sent to other devices but not to that one, where it said "Not sent to a
+  device yet.", which wasn't true.
+- A default device written into config.yaml in lowercase is the default
+  everywhere: Devices marks it, no longer lists it a second time as
+  unplugged, and keeps its name while it's unplugged.
+- When the Mac's disk fills up while a build is being signed, Graft says it's
+  out of disk space, as it does elsewhere, instead of showing the signing
+  tool's own message.
+- A Stop while Graft hands a build to PlayCover waits a moment for the
+  handoff to finish, so it no longer leaves a copy of the build in the temp
+  folder.
+- In Builds, the menu of a build that stopped because Developer Mode was off
+  says "Re-install… (not built: needs Developer Mode)" rather than "build
+  failed".
+- An app's page no longer brings back an earlier build's Turn on Developer
+  Mode card after you stop a build, or for a moment as a build or an update
+  ends.
+
 ## 2.3.3 (2026-11-28)
 
 ### Fixed

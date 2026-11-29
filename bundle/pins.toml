@@ -89,6 +89,20 @@ url = "https://github.com/asdfzxcvbn/pyzule-rw/archive/04a40f2aa65ec9cb36127f74d
 sha256 = "18ae976100c518c4b80ed485d13a4b515ca7bf5d47cc818df47efd12d5929b05"
 license = "Unlicense"
 
+# frida-ios-dump at 56e99b2, its last commit for frida 16: the next one
+# (cdaec46) rewrote it for frida 17. GitHub's archive of that commit, whose
+# hash pins it; the stage checks the archive is of that commit, and takes
+# only dump.py, dump.js and LICENSE from it, unchanged, each pinned by its
+# own SHA-256 too (graft_bundle.FRIDA_IOS_DUMP_FILES), into
+# Contents/Resources/frida-ios-dump/. Graft runs dump.py with its own
+# Python, whose frida (16.6.6) and scp and tqdm are in the runtime lock.
+# The same for both bundles: it's Python and JavaScript.
+[frida-ios-dump]
+version = "56e99b2138fc213fa759b3aeb9717a1fb4ec6a59"
+url = "https://github.com/AloneMonkey/frida-ios-dump/archive/56e99b2138fc213fa759b3aeb9717a1fb4ec6a59.tar.gz"
+sha256 = "a68b07f5cb2ccaeb6ac47fd87eccdc5ff55ad0e5bd2be746f4b2185052f9f539"
+license = "MIT"
+
 # ---- Built from source: cyan's helpers, in place of the prebuilt copies its
 # archive carries. Each is compiled for the bundle's architecture and macOS:
 # 14.0 for arm64, 13.0 for x86_64 (MACOS_MINS), outside any .app.
@@ -149,3 +163,125 @@ version = "CPython 3.13.18"
 url = "https://raw.githubusercontent.com/python/cpython/v3.13.18/Modules/_hacl/Hacl_Hash_SHA2.c"
 sha256 = "30638efb75c8b185bb09c3df6977e3f3c5d21a1e696218cf7ade6bc4d5201b31"
 license = "MIT"
+
+# ---- Source only: frida's native module. frida 16.6.6's wheel (in the
+# runtime lock) carries _frida.abi3.so prebuilt: frida-core and frida-gum,
+# with the libraries they need linked in statically, and the helper and
+# agent images frida injects with. frida's wxWindows Library Licence covers
+# frida's own code, but not the LGPL libraries in it, whose complete source
+# LGPL-2.1 §6 asks for. So the source archive carries frida's source at its
+# 16.6.6 tag (frida-python's is the sdist, sdists/frida-16.6.6.tar.gz, with
+# a copy of releng and releng's own two submodules), and each copyleft
+# library frida 16.6.6 builds for macOS and links into _frida, at the commit
+# its releng pins (releng/deps.toml, deps 20250114; frida-core's and
+# frida-gum's subprojects/*.wrap pin the same commits). Nothing is built from
+# these here. `source_of`: the package; the stage takes each one's license
+# files into Licenses/frida-sources/<pin>/.
+#
+# Which libraries: deps.toml's for macOS (each `when` holds there, and none
+# is a toolchain-only tool such as Vala or pkg-config) under a copyleft
+# license, each also seen in both wheels' _frida.abi3.so (in the module
+# itself, or in the helper and agent images it carries) by strings of its
+# own: GLib's `GLib-GObject`, GNU libiconv's `UCS-4-INTERNAL` (frida builds
+# its own libiconv into the images on Apple OSes, which link no system one),
+# glib-networking's `GTlsBackendOpenssl`, libnice's `NiceAgent`, libusb's
+# `org.libusb.device-hotplug`, libgee's `GeeArrayList`, JSON-GLib's
+# `JsonParser`, libsoup's `SoupMessage` and TinyCC's `__TINYC__`. deps.toml's
+# other macOS libraries are under permissive licenses.
+
+# frida's top level at the 16.6.6 tag (its ./configure and make run releng).
+[frida]
+version = "16.6.6"
+url = "https://github.com/frida/frida/archive/055e667aa7c8c51a53b133b498af1512e2f880e7.tar.gz"
+sha256 = "51a4c420224ae77bddc63721b4b689255b6fd0f09e860cb6e5b4d83b0aaf6387"
+license = "wxWindows Library Licence 3.1"
+source_of = "frida"
+
+# The three submodules 16.6.6 pins that _frida is built from, besides
+# frida-python (the sdist).
+[frida-core]
+version = "ba7d01f23234c20ef58fa87e8cf1ba35ec14d211"
+url = "https://github.com/frida/frida-core/archive/ba7d01f23234c20ef58fa87e8cf1ba35ec14d211.tar.gz"
+sha256 = "f85a84563f9b9d996316b0aa052dd394ad0fae6416308f09b310f327d04cafcd"
+license = "wxWindows Library Licence 3.1"
+source_of = "frida"
+
+[frida-gum]
+version = "752bf40177955badb661dd2c803ccdbd8a285ea4"
+url = "https://github.com/frida/frida-gum/archive/752bf40177955badb661dd2c803ccdbd8a285ea4.tar.gz"
+sha256 = "2d42ebedbea7c3dc354f746c78f1ec4c490c04fc74bdf69cccc1f95fc22e7f18"
+license = "wxWindows Library Licence 3.1"
+source_of = "frida"
+
+# frida's build system: it holds no license file of its own (LICENCE_FROM).
+[frida-releng]
+version = "f45bc3e00f463d86ac839ae91fec2e84b3044a4f"
+url = "https://github.com/frida/releng/archive/f45bc3e00f463d86ac839ae91fec2e84b3044a4f.tar.gz"
+sha256 = "5090d795441a2fc565c5a0fb1b9bfa8fbe779e578b9fd62dd0f8ddb8758fe00c"
+license = "not stated: it has no license file; frida's own is the wxWindows Library Licence 3.1"
+source_of = "frida"
+
+[glib]
+version = "8f43c78bc4f6a510c610c7738fdf23ecf99c6be8"
+url = "https://github.com/frida/glib/archive/8f43c78bc4f6a510c610c7738fdf23ecf99c6be8.tar.gz"
+sha256 = "62b28fa6ab0f05d1168c384ecce84008ce2e32b4887b2186dc1f1abe371e14d5"
+license = "LGPL-2.1-or-later"
+source_of = "frida"
+
+# GNU libiconv: the library is LGPL; its programs (GPL-3.0) aren't built in.
+[libiconv]
+version = "bbbf4561da4847bf95ce9458da76e072b77cabd1"
+url = "https://github.com/frida/libiconv/archive/bbbf4561da4847bf95ce9458da76e072b77cabd1.tar.gz"
+sha256 = "d3e01802feeef55c964d9e7e0431bddee879e1ef013e666d3d01c5227049aa09"
+license = "LGPL-2.1-or-later"
+source_of = "frida"
+
+[glib-networking]
+version = "af4b017028e695528951c749a7096e96359521d8"
+url = "https://github.com/frida/glib-networking/archive/af4b017028e695528951c749a7096e96359521d8.tar.gz"
+sha256 = "f7eaa902897af55224bd73dfc251325d9ae2104118ccaf089a87ed3a638415ee"
+license = "LGPL-2.1-or-later, with an exception for linking OpenSSL"
+source_of = "frida"
+
+[libnice]
+version = "e12567b0a16a0c2eb5dfe5e0782baba8496772ff"
+url = "https://github.com/frida/libnice/archive/e12567b0a16a0c2eb5dfe5e0782baba8496772ff.tar.gz"
+sha256 = "07afe69167330db1d4bab6a4c28220ccf7f3e09347fa41cbd6ab5e3cb27f5e8b"
+license = "MPL-1.1 OR LGPL-2.1-only"
+source_of = "frida"
+
+[libusb]
+version = "ffff4bdfe8faa38cecfad5aab106cae923502d55"
+url = "https://github.com/frida/libusb/archive/ffff4bdfe8faa38cecfad5aab106cae923502d55.tar.gz"
+sha256 = "0ef44b0ff83d42f35ffbf5ad9066222cc65725741ee787fc96b17b65b217c7d0"
+license = "LGPL-2.1-or-later"
+source_of = "frida"
+
+[libgee]
+version = "ad17ed847039469fcc2dc711ecfee2bbf7d2bf87"
+url = "https://github.com/frida/libgee/archive/ad17ed847039469fcc2dc711ecfee2bbf7d2bf87.tar.gz"
+sha256 = "59817deaa4db678727a3150cbdc14adebff78fa7011b42f7af7574e64598bfb5"
+license = "LGPL-2.1-or-later"
+source_of = "frida"
+
+[json-glib]
+version = "1f40dc373415b728efa8315af7f975bd5a4e2490"
+url = "https://github.com/frida/json-glib/archive/1f40dc373415b728efa8315af7f975bd5a4e2490.tar.gz"
+sha256 = "6e2e14252d912f28409eead074c398def4eb6de8254d0d7b2d37adada4020dd9"
+license = "LGPL-2.1-or-later"
+source_of = "frida"
+
+[libsoup]
+version = "80dc080951c9037aef51a40ffbe4508d3ce98d1b"
+url = "https://github.com/frida/libsoup/archive/80dc080951c9037aef51a40ffbe4508d3ce98d1b.tar.gz"
+sha256 = "788ba73187c4c97b6caf59e887f6943a9fa7963ce2d251acca6e8733321d4bdd"
+license = "LGPL-2.0-or-later"
+source_of = "frida"
+
+# frida-gum's CModule compiler, in the agent image.
+[tinycc]
+version = "722c253d8dece3bc9a46b6f510c6682329d838b7"
+url = "https://github.com/frida/tinycc/archive/722c253d8dece3bc9a46b6f510c6682329d838b7.tar.gz"
+sha256 = "7eae0cb3777c6be8ebed1c61d21a06f14d28dbc5e3f446870c7df3ff0b514269"
+license = "LGPL-2.0-or-later"
+source_of = "frida"

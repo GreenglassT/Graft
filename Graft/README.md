@@ -40,8 +40,9 @@ app from source.
 Xcode is for building the app. Running a release build needs neither Xcode
 nor its Command Line Tools, nor libimobiledevice: the CLI it drives reads
 binaries and installs apps itself, and the app carries PlayCover's stand-in
-framework prebuilt. Decrypting on a jailbroken device is the exception: it
-needs `iproxy` from libimobiledevice, and frida-ios-dump or bagbak. A Debug
+framework prebuilt. Decrypting on a jailbroken device needs nothing installed
+either: the app carries frida-ios-dump and frida, and reaches the device's
+SSH through usbmux itself (bagbak, a second dump tool, is optional). A Debug
 build runs a CLI from outside the app, which builds that stand-in on demand,
 with full Xcode's iOS SDK.
 

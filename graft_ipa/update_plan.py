@@ -107,8 +107,9 @@ STALE = "stale"
 @dataclass(frozen=True)
 class StoreAnswer:
     """The App Store's current version of one app, or why there is none.
-    `unreachable`: the lookup itself failed (offline, or Apple refused), as
-    against an answer that the store doesn't sell it."""
+    `unreachable`: the lookup couldn't be made now (offline, Apple's rate
+    limit, a 5xx: `_unreachable`), as against an answer, that the store
+    doesn't sell it or that refuses the request."""
 
     version: str | None
     error: str | None = None
@@ -160,7 +161,7 @@ def store_versions(apps: list[AppConfig], *, ask: Ask | None = None) -> dict[str
         for country in chains[app.name]:
             answer = answers[country]
             if isinstance(answer, ITunesError):
-                result = StoreAnswer(None, answer.message, unreachable=True)
+                result = StoreAnswer(None, answer.message, unreachable=_unreachable(answer))
                 break
             hit = answer.get(app.bundle_id)
             if hit is not None:
@@ -168,6 +169,20 @@ def store_versions(apps: list[AppConfig], *, ask: Ask | None = None) -> dict[str
                 break
         out[app.name] = result
     return out
+
+
+def _unreachable(error: ITunesError) -> bool:
+    """Whether the lookup that raised `error` couldn't be made now: no answer,
+    Apple's rate limit (`itunes.RATE_LIMIT_STATUSES`), or a 5xx. Any other
+    status, or a body that isn't the lookup's, is Apple's answer, the same
+    next time (2.4 F1): a mark kept over it would stand for good."""
+    if not isinstance(error, itunes.ITunesRequestError):
+        return False
+    if error.reason in (itunes.OFFLINE, itunes.RATE_LIMITED):
+        return True
+    status = error.status
+    return (error.reason == itunes.HTTP and status is not None
+            and (status in itunes.RATE_LIMIT_STATUSES or 500 <= status <= 599))
 
 
 @dataclass(frozen=True)
@@ -179,6 +194,11 @@ class StoreStep:
     from_version: str | None
     to_version: str | None
     skipped_reason: str | None
+    #: The lookup couldn't be made now (`StoreAnswer.unreachable`): offline,
+    #: Apple's rate limit, a 5xx. `LOOKUP_FAILED` alone doesn't say so, being also what a store
+    #: that answered "not sold" gives (2.4 F1): only this one is a "couldn't
+    #: check now" that the app may keep its last answer over.
+    lookup_failed: bool = False
 
     @property
     def planned(self) -> bool:
@@ -200,28 +220,41 @@ def store_step(cfg: Config, app: AppConfig, answer: StoreAnswer | None) -> Store
     if answer is None:
         return StoreStep(current, None, None)
     if answer.version is None:
-        return StoreStep(current, None, LOOKUP_FAILED)
+        # This Mac's own reasons first, answer or not (2.4 F1): a hold or a
+        # sign-in that changed since the last answer is said now, and only
+        # the App Store's part of the step is left for the app to keep.
+        local = _local_reason(cfg, app, current, None)
+        return StoreStep(current, None, local or LOOKUP_FAILED, lookup_failed=answer.unreachable)
     if current is not None and version_key(answer.version) <= version_key(current):
         return StoreStep(current, None, None)
+    return StoreStep(current, answer.version, _local_reason(cfg, app, current, answer.version))
+
+
+def _local_reason(cfg: Config, app: AppConfig, current: str | None, newer: str | None) -> str | None:
+    """Why this Mac won't get `app`'s newer version (`newer`, None when the
+    App Store didn't say), from what's here alone: held, Apple silicon, the
+    App Store's setup, a version the Apple ID was refused. A refusal is
+    forgotten once the App Store has something newer than what was refused,
+    so never without an answer."""
     held = appstore.held_version(app)
     if held is not None and current is None:
         build = appstore.held_build(cfg, app)
         which = f" (build {build.number} of {build.count})" if build else ""
-        return StoreStep(current, answer.version, HELD_MISSING.format(version=held, build=which))
+        return HELD_MISSING.format(version=held, build=which)
     if held is not None:
-        return StoreStep(current, answer.version, HELD.format(version=held))
+        return HELD.format(version=held)
     if appstore.store_requests_blocker() is not None:
-        return StoreStep(current, answer.version, NEEDS_APPLE_SILICON)
+        return NEEDS_APPLE_SILICON
     missing = appstore.setup_missing(cfg)
     if missing is not None:
-        return StoreStep(current, answer.version, missing)
+        return missing
     refused = update_refusals.refused_version(cfg.state_dir, app)
     if refused is not None:
-        if version_key(answer.version) > version_key(refused):
+        if newer is not None and version_key(newer) > version_key(refused):
             update_refusals.forget(cfg.state_dir, app.name)
         else:
-            return StoreStep(current, answer.version, REFUSED.format(version=refused))
-    return StoreStep(current, answer.version, None)
+            return REFUSED.format(version=refused)
+    return None
 
 
 @dataclass(frozen=True)
@@ -400,6 +433,11 @@ class AppPlan:
     #: made (`checks_failed`).
     answered: int = 0
     unanswered: int = 0
+    #: Every tweak the config attaches to it, in its order, each with what the
+    #: library's file says (`filename`, `package_id`, `version`): this Mac's
+    #: facts alone, never the network's, which `tweaks` (only those with
+    #: something to say) can't stand in for (2.4 F1).
+    attached_tweaks: list[dict[str, str | None]] = field(default_factory=list)
 
     @property
     def tweak_updates(self) -> list[TweakChange]:
@@ -530,7 +568,8 @@ def _asked_online(status: updates.TweakStatus,
     own answer that says whether it answered (`lookup_failed`), not whether
     the file is unchecked: a file with no record matched only by a stale
     repo index is unchecked though canister answered, and an app of Apple's
-    own using only that tweak read as offline on every check."""
+    own using only that tweak read as offline on every check. An answer that
+    can't be used (`lookup_error`, 2.4 F1) is canister answering too."""
     if not status.package_id or getattr(recorded, "kind", None) == tweak_sources.REPO:
         return None
     return not status.lookup_failed
@@ -566,8 +605,8 @@ def checks_failed(plans: list[AppPlan]) -> bool:
 
 def _order(cfg: Config, targets: list[TargetPlan]) -> list[TargetPlan]:
     """The default device first, then by name (spec §11.3)."""
-    default = cfg.default_device_udid or None
-    return sorted(targets, key=lambda t: (t.udid != default, t.label.casefold(), t.udid))
+    return sorted(targets, key=lambda t: (not cfg.is_default_device(t.udid), t.label.casefold(),
+                                          t.udid))
 
 
 def plan(
@@ -601,6 +640,7 @@ def plan(
         cfg.get_app(name)  # an unknown app is refused before anything is asked
     records = tweak_records(cfg)
     users = {r["filename"]: list(r.get("used_by") or []) for r in records}
+    by_key = {cfg.tweak_key(r["filename"]): r for r in records}
     statuses: dict[str, updates.TweakStatus] = {}
     facts: dict[str, AppDeliveries] = {}
 
@@ -662,6 +702,7 @@ def plan(
             no_target_reason=None if targets else _no_target_reason(app, found),
             answered=answered,
             unanswered=unanswered,
+            attached_tweaks=_attached(cfg, app, by_key),
         ))
 
     asked = [(cfg.get_app(p.app), t) for p in plans for t in p.targets if t.work]
@@ -693,6 +734,19 @@ def plan(
     return plans
 
 
+def _attached(cfg: Config, app: AppConfig, by_key: Mapping[Any, dict]) -> list[dict[str, str | None]]:
+    """`app`'s attached tweaks (`AppPlan.attached_tweaks`), each matched to its
+    library file as `used_by` is (`cfg.tweak_key`), so its `filename` is the
+    one `tweaks` names. One the library doesn't have keeps its config entry."""
+    out: list[dict[str, str | None]] = []
+    for entry in app.tweaks:
+        record = by_key.get(cfg.tweak_key(entry))
+        out.append({"filename": record["filename"] if record else entry,
+                    "package_id": (record or {}).get("package_id") or None,
+                    "version": (record or {}).get("version") or None})
+    return out
+
+
 def _no_target_reason(app: AppConfig, found: AppDeliveries) -> str:
     if found.unreadable:
         return LOG_UNREADABLE
@@ -714,14 +768,24 @@ def _app_payload(p: AppPlan) -> dict[str, Any]:
         "app": p.app,
         "display_name": p.display_name,
         "store": {"from": p.store.from_version, "to": p.store.to_version,
-                  "skipped_reason": p.store.skipped_reason},
+                  "skipped_reason": p.store.skipped_reason,
+                  # The lookup got no answer, as against "not sold", which
+                  # has the same `skipped_reason` (2.4 F1, AGENTS.md).
+                  "lookup_failed": p.store.lookup_failed},
         "tweaks": [
             {"filename": c.filename, "name": c.name, "from": c.from_version, "to": c.to_version,
              "unchecked": c.unchecked, "also_affects": list(c.also_affects),
              # Unchecked because canister.me couldn't be asked, not because a
-             # repo's index is old. Said for agents (AGENTS.md); the app reads
-             # only `checks_failed` (the per-source merge waits for 2.3.3).
+             # repo's index is old. Said for agents (AGENTS.md), and the app
+             # keeps canister's last answer over it (`AppUpdatesStore.merged`).
              "lookup_failed": c.status.lookup_failed,
+             # Unchecked because its repo's index is over a day old: no source
+             # failed, so there's no last answer to keep over it (2.4 F1).
+             "stale_index": c.status.stale_index,
+             # Unchecked because canister.me answered with something that
+             # can't be used (a repository it names is gone, an answer that
+             # can't be read): why, for the person. Never with `lookup_failed`.
+             "lookup_error": c.status.lookup_error,
              # Where it comes from, and whether it runs without the person's
              # OK: `verified`, or `confirmed` by `--trust-tweak` (2.3.1 A1).
              "source": c.source, "verified": c.verified,
@@ -744,6 +808,9 @@ def _app_payload(p: AppPlan) -> dict[str, Any]:
         "targets": [_target_payload(t) for t in p.targets],
         "nothing_to_do": p.nothing_to_do,
         "actionable": p.actionable,
+        # The config's tweaks and the library's versions: local facts, for
+        # the app's "nothing changed here" (2.4 F1, AGENTS.md).
+        "attached_tweaks": [dict(a) for a in p.attached_tweaks],
     }
 
 
@@ -779,7 +846,8 @@ def describe(p: AppPlan) -> str:
     for c in p.tweaks:
         label = c.name or c.filename
         if c.unchecked:
-            parts.append(f"{label} couldn't be checked")
+            why = f": {c.status.lookup_error}" if c.status.lookup_error else ""
+            parts.append(f"{label} couldn't be checked{why}")
         elif c.trust_changed:
             parts.append(f"{label} changed since you confirmed it: it's now {c.to_version} from "
                          f"{c.source}: --trust-tweak {c.confirm_key}, if you trust it")

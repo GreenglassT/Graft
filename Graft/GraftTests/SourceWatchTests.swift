@@ -237,11 +237,32 @@ final class SourceWatchTests: XCTestCase {
 @MainActor
 final class RebuildCoordinatorTests: XCTestCase {
 
+    /// Where a failed rebuild's log goes: a folder of this test's own, never
+    /// ~/Library/Logs/Graft. With the path built in, the tests below that
+    /// fail a rebuild with "boom" wrote it into the owner's real rebuild.log.
+    private lazy var logURL: URL = {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "rebuild_log_\(UUID().uuidString)")
+        try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        return dir.appending(path: "rebuild.log")
+    }()
+
     private func coordinator(
         installer: @escaping () async -> String? = { nil },
         relaunch: @escaping () -> Bool = { true }
     ) -> RebuildCoordinator {
-        RebuildCoordinator(runInstaller: installer, relaunch: relaunch)
+        RebuildCoordinator(runInstaller: installer, relaunch: relaunch, logURL: logURL)
+    }
+
+    /// Kept where the coordinator was told, and only there.
+    func test_a_failed_rebuild_keeps_its_log_where_it_was_told() async throws {
+        let sut = coordinator(installer: { "boom" })
+        sut.startIfStale(isStale: { true }, recentlyAttempted: { false }, recordAttempt: {}, clearAttempt: {})
+
+        let deadline = Date().addingTimeInterval(2)
+        while sut.logPath == nil, Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(sut.logPath, logURL.path)
+        XCTAssertEqual(try String(contentsOf: logURL, encoding: .utf8), "boom")
     }
 
     func test_a_fresh_build_shows_the_app_and_runs_nothing() {

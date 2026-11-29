@@ -70,8 +70,12 @@ real build first makes the switch appear in Settings › Privacy & Security ›
 Developer Mode, which iOS hides until a development app is installed: turn it
 on there, and confirm after the device restarts. The app's pane then shows
 a "Turn on Developer Mode" card that says where the switch is and to press
-Build & Install again. The device's page shows whether it's on. Ad hoc and
-enterprise profiles don't need it, nor do the apps
+Build & Install again. While one of your Sideload apps is signed with a
+development profile, each device's pane shows whether Developer Mode is on,
+Settings › Preflight has a row for each connected device, and the bar under
+an app's header says when it's off on the device the build goes to, from
+Graft's last reading.
+Ad hoc and enterprise profiles don't need it, nor do the apps
 you import into LiveContainer. A LiveContainer Graft installs does: it's signed
 with a development profile. Set Up LiveContainer… shows whether Developer Mode
 is on.
@@ -110,9 +114,12 @@ a failure, and adds no row to Builds.
 
 ### Which device a build goes to
 
-With nothing picked, a build goes to the default device when it's connected,
-else to the only other device connected. With several connected and none of
-them the default, the app pane's bar asks you to pick one, and Build & Install
+The bar under the app pane's header says where Build & Install sends the app:
+"Sends to LiveContainer on iPhone 15 Pro" for a LiveContainer app, which you
+then import in LiveContainer, or "Installs on iPhone 15 Pro" for a Sideload
+app. With nothing picked, a build goes to the default device when it's
+connected, else to the only other device connected. With several connected and
+none of them the default, the bar asks you to pick one, and Build & Install
 waits until you do. **Change** on the bar lists the connected devices, with
 their iOS version and, for a LiveContainer app, whether LiveContainer is on
 them. Picking one sends the next Build & Install there only ("Next Build &
@@ -192,14 +199,15 @@ something different from what was last delivered.
 On every delivery Graft records a SHA-256 over what determines the build: the
 source IPA's bundle id and version, each tweak's filename and contents, the
 cyan options and the delivery mode. Comparing that with what the config would
-produce now gives one of:
+produce now gives one of these. An app's pane shows the first column's words
+under **On device**, and `--delivery-state` the second's:
 
-| State | Means |
-|---|---|
-| `never` | Nothing has been delivered for this app. Its pane says "Not sent to a device yet." with no mark: every app starts here. |
-| `stale` | Something changed since the last delivery; the reasons say what (for example `some-tweak.deb rebuilt since delivery` or `app version changed: 1.2.3 → 1.3.0`). |
-| `current` | Matches the last delivery. |
-| `unknown` | Graft can't tell (for example a tweak file it can't read, or no staged IPA), and says so instead of guessing. |
+| On device | `--delivery-state` | Means |
+|---|---|---|
+| not yet | `never` | Nothing has been delivered for this app. Its pane says "Not sent to a device yet." with no mark: every app starts here. A device's page says "Not sent to this iPhone yet." (or iPad) for an app sent to other devices and not to that one. |
+| out of date | `stale` | Something changed since the last delivery; the reasons say what (for example `some-tweak.deb rebuilt since delivery` or `app version changed: 1.2.3 → 1.3.0`). The app list marks it with a dot. |
+| up to date | `current` | Matches the last delivery. |
+| unknown | `unknown` | Graft can't tell (for example a tweak file it can't read, or no staged IPA), and says so instead of guessing. |
 
 Tweak contents are hashed, not just names, because a tweak rebuilt from source
 keeps its filename. The source IPA is identified, not hashed.
@@ -215,8 +223,8 @@ Limits worth knowing:
   sideload apps alone.
 - A re-install of an archive that a recorded push shipped, byte for byte
   (usually the newest build), is compared like that push. Any other
-  re-installed archive reads `stale`, because what went into it wasn't
-  recorded.
+  re-installed archive reads out of date (`stale`), because what went into it
+  wasn't recorded.
 
 None of this blocks a build.
 
@@ -225,10 +233,10 @@ None of this blocks a build.
 Graft checks your apps for updates at launch and once a day while it's open:
 a newer version on the App Store, a newer build of a tweak an app uses, or a
 build that changed since it was last installed. An app with something to
-update shows an arrow mark in the sidebar, and its pane says what: "Update
+update shows an Update chip in the sidebar, and its pane says what: "Update
 available: App Store 1.2.0 · 1 tweak".
 
-![An app pane whose update line says Update available: App Store 4.2.0 · 1 tweak, installs on iPhone 15 Pro and iPad mini, with Update & Install. The sidebar has Update All (2) above the apps, and arrow marks on two of them.](img/update-line.png "An app with an update: the pane says what, and Update All is above the apps.")
+![An app pane whose update line says Update available: App Store 4.2.0 · 1 tweak, installs on iPhone 15 Pro and iPad mini, with Update & Install. The sidebar has Update All (2) above the apps, and an Update chip on two of them.](img/update-line.png "An app with an update: the pane says what, and Update All is above the apps.")
 
 - **Update & Install** (or **Update Tweaks & Install**, or **Install
   Update**) shows what will change, app by app, and each device it installs

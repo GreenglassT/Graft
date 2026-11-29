@@ -653,6 +653,7 @@ final class AppDetailLayoutTests: XCTestCase {
         let target: BuildTarget
         var pick: String? = nil
         var setUp: ((String) -> Void)? = nil
+        var developerModeOff: String? = nil
         var body: some View {
             NavigationSplitView {
                 List { Text("Bravo"); Text("Delta"); Text("Example+") }
@@ -660,7 +661,7 @@ final class AppDetailLayoutTests: XCTestCase {
             } detail: {
                 VStack(alignment: .leading, spacing: 0) {
                     BuildTargetBar(target: target, pick: pick, onSetUpLiveContainer: setUp,
-                                   onChange: {})
+                                   onChange: {}, developerModeOff: developerModeOff)
                     Spacer(minLength: 0)
                 }
             }
@@ -1433,6 +1434,17 @@ extension AppDetailLayoutTests {
                 because: "iPhone 15 Pro, your default, isn't connected"
             )),
             "the fallback",
+            width: Metrics.windowMinWidth, height: Metrics.windowMinHeight
+        )
+    }
+
+    /// Developer Mode off on the build's device (2.4): the sentence with a
+    /// line under it, as the paid offer of Sideload has.
+    func test_fits_with_developer_mode_off() {
+        assertHostFits(
+            BarHarness(target: .device(name: "iPhone 15 Pro", mode: "Sideload"),
+                       developerModeOff: "iPhone 15 Pro"),
+            "Developer Mode off",
             width: Metrics.windowMinWidth, height: Metrics.windowMinHeight
         )
     }

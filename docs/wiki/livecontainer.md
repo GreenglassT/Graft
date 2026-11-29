@@ -13,7 +13,7 @@ that guest apps keep their logins.
 A device's pane has a LiveContainer section. It lists what is installed and
 who manages it, on either account.
 
-![iPhone 15 Pro's pane: storage, battery, Developer Mode: On, its apps and their delivery state, the Decrypt card, and the LiveContainer section with LiveContainer 3.4.0, Set Up LiveContainer… and Clean up.](img/device-page.png "A device's pane, with its LiveContainer section at the bottom.")
+![iPhone 15 Pro's pane: storage, battery, LiveContainer installed, Developer Mode: On, its apps and their delivery state, and the LiveContainer section with LiveContainer 3.4.0, Set Up LiveContainer… and Clean up.](img/device-page.png "A device's pane, with its LiveContainer section at the bottom.")
 
 - **Set Up LiveContainer…** does the whole setup in one sheet. With a paid
   account, its **Set Up** button checks the device against your developer

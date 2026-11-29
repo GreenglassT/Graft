@@ -42,14 +42,12 @@ helps others find it.
 
 Graft.app carries everything it needs:
 - the `graft` CLI, with its own Python;
-- cyan, zsign, ldid, ipatool, UnfairPlay and the other helpers.
+- cyan, zsign, ldid, ipatool, UnfairPlay and the other helpers;
+- frida-ios-dump and frida 16.6.6, for dumping from a jailbroken device.
 
-You don't need Homebrew, pipx, Python, Go, Xcode or libimobiledevice. The
-one exception is decrypting on a jailbroken device, which still needs
-libimobiledevice's `iproxy` and tools you install yourself (see
-[Decrypt on a jailbroken device](#decrypt-on-a-jailbroken-device)).
-
-Coming from Graft 1.x? See [Upgrading from Graft 1.x](docs/upgrading.md).
+You don't need Homebrew, pipx, Python, Go, Xcode or libimobiledevice.
+There's nothing to install on the Mac, for dumping from a jailbroken device
+too (see [Decrypt on a jailbroken device](#decrypt-on-a-jailbroken-device)).
 
 ## Requirements
 
@@ -89,12 +87,12 @@ Coming from Graft 1.x? See [Upgrading from Graft 1.x](docs/upgrading.md).
 |---|---|
 | Build and push into LiveContainer | LiveContainer on the device. With a free Apple ID, install it with SideStore, AltStore, iloader or Impactor, which also refresh it every 7 days. |
 | Install an app as a normal app (Sideload) | A paid membership, its `.p12` and a profile that includes the device. |
-| Install or update LiveContainer from Graft | A paid membership and an App Store Connect API key. |
-| Make each app's provisioning profile automatically | A paid membership and an App Store Connect API key. |
+| Install or update LiveContainer from Graft | A paid membership and an App Store Connect API key, set up in Settings › App Store Connect. |
+| Make each app's provisioning profile automatically | A paid membership and an App Store Connect API key, set up in Settings › App Store Connect. |
 | Search the App Store | Nothing. No Apple ID is involved. |
 | Download from the App Store | A Mac with Apple silicon, and an Apple ID signed in in Graft. Any Apple ID works, free or paid; it's separate from the account above. The app must be one that Apple ID owns, or a free one Graft can get for it. |
 | Decrypt App Store downloads | A Mac with Apple silicon, and an iPhone or iPad app installed on it from the Mac App Store, with the same Apple ID, and opened once. Any free one will do. |
-| Decrypt on a jailbroken device | A jailbroken iPhone or iPad with frida-server 16.x and OpenSSH, plus tools you install yourself (see [Decrypt on a jailbroken device](#decrypt-on-a-jailbroken-device)). |
+| Decrypt on a jailbroken device | A jailbroken iPhone or iPad with OpenSSH and frida-server 16, connected by USB. Nothing to install on this Mac (see [Decrypt on a jailbroken device](#decrypt-on-a-jailbroken-device)). |
 | Run a build on this Mac | A Mac with Apple silicon, and [PlayCover](https://github.com/PlayCover/PlayCover/releases), a free app you install yourself. Graft doesn't include it. |
 
 ## Getting started
@@ -107,12 +105,12 @@ account?"
 **No, I have a free Apple ID.** That's all on the Mac. Graft lists the steps
 to do on the iPhone or iPad, with your free Apple ID:
 
-1. Install [SideStore](https://sidestore.io), or use
-   [iloader](https://github.com/nab138/iloader).
-2. Install LiveContainer
-   ([guide](https://livecontainer.github.io/docs/installation/lc_sidestore)).
-   The LiveContainer+SideStore build uses one app slot for both.
-3. In LiveContainer, open Settings and tap Import Certificate from SideStore, so
+1. Install LiveContainer with [SideStore](https://sidestore.io) or
+   [iloader](https://github.com/nab138/iloader), using your free Apple ID.
+   They refresh it every 7 days. LiveContainer's
+   [guide](https://livecontainer.github.io/docs/installation/lc_sidestore) has
+   the LiveContainer+SideStore build, which uses one app slot for both.
+2. In LiveContainer, open Settings and tap Import Certificate from SideStore, so
    it can sign the apps you import. iloader doesn't do this for you, and on
    iOS 26 every app fails its first launch with "JITLess mode is required since
    iOS 26" until it's done.
@@ -199,13 +197,11 @@ the 6-digit code if Apple asks for one (it doesn't always).
 - ipatool, which comes with Graft, keeps your sign-in, including your
   password, in your login Keychain, as it does when you use it on its own.
 - The first App Store action on a Mac (usually the first sign-in) downloads
-  ipatool's App Store components (about 320 MB, skipped if a 1.x ipatool
-  already downloaded them) and its Unicorn emulator, and can take several
-  minutes. Later ones take under a minute. See [What Graft downloads, and when](#what-graft-downloads-and-when).
-- If you signed in with your own ipatool under Graft 1, the sheet says so
-  first: signing in here removes that sign-in, and your own ipatool will need
-  to sign in again if you still use it in Terminal. See
-  [Upgrading from Graft 1.x](docs/upgrading.md#your-app-store-sign-in).
+  ipatool's App Store components (about 320 MB) and its Unicorn emulator, and
+  can take several minutes. Later ones take under a minute. See [What Graft downloads, and when](#what-graft-downloads-and-when).
+- If you signed in with your own ipatool, the sheet says so first: signing in
+  here removes that sign-in, and your own ipatool will need to sign in again if
+  you still use it in Terminal.
 
 While you're signed in, **Sign In Again…** sits beside **Sign Out**. Use it
 when Apple has ended the session: a get then says so, and names the button.
@@ -361,7 +357,7 @@ your Mac.
 | A newer Graft is out, unless Settings › Updates turns automatic updates off (then when you choose Update) | GitHub's release files (`github.com`), with nothing that identifies you or your Mac | The new `Graft.zip` (`Graft-Intel.zip` for the Intel build), about 150 MB, once |
 | A paid account with an App Store Connect key makes a profile, or a build signed with a profile Graft makes, or a LiveContainer install, targets a device missing from the saved list (Graft lists your registered devices; it never registers one) | Apple's App Store Connect API | Provisioning profiles |
 | You sign in, get an app or an older version of one, list an app's older versions, or get a free one | Apple's App Store, through the bundled ipatool | Your sign-in, the license, the IPA, the versions' numbers and dates |
-| The first App Store action on a Mac (usually the first sign-in) | PyPI (`files.pythonhosted.org`), and Apple's software CDN | ipatool's Unicorn emulator (a few MB) and its App Store components (about 320 MB, skipped if a 1.x ipatool already downloaded them), once |
+| The first App Store action on a Mac (usually the first sign-in) | PyPI (`files.pythonhosted.org`), and Apple's software CDN | ipatool's Unicorn emulator (a few MB) and its App Store components (about 320 MB), once |
 
 About that first App Store action:
 - Graft.app doesn't include Unicorn. The bundled ipatool downloads Unicorn
@@ -382,7 +378,7 @@ lists every host, when, and what is sent.
 Graft checks your apps for updates at launch and once a day while it's open:
 a newer version on the App Store, a newer build of a tweak an app uses, or a
 build that changed since it was last installed. An app with something to
-update shows an arrow mark in the sidebar, and its pane says what: "Update
+update shows an Update chip in the sidebar, and its pane says what: "Update
 available: App Store 1.2.0 · 1 tweak".
 - **Update & Install** (or **Update Tweaks & Install**, or **Install
   Update**) shows what will change, app by app, and each device it installs
@@ -457,7 +453,8 @@ Graft updates itself. Once a day while it's open (or when you choose Help ›
 Check for Updates…), it asks GitHub whether a newer version is out. If one is,
 it downloads it in the background, then shows **Restart to Update** in a banner
 at the bottom of the main window. If you don't restart, it installs the update
-when you quit Graft.
+when you quit Graft. While Check for Updates… asks, the banner says "Checking
+for Graft updates…".
 - Each download updates from its own zip: `Graft.zip` for Apple silicon,
   `Graft-Intel.zip` for the Intel build. A release without yours has no
   update for your Mac yet, and Graft never installs the other one.
@@ -481,7 +478,7 @@ when you quit Graft.
   restarts when you choose it. Its third, **Check my apps for updates**, is
   for your apps (see [Updating your apps](#updating-your-apps)).
 - Your config, apps and builds carry over, and so does your App Store
-  sign-in from 2.0 on. From 1.x, you sign in once.
+  sign-in.
 - The Terminal command points into the app, so it updates too.
 - Help › What's New… shows what changed in the latest release. It also opens
   by itself once, the first time a new version of Graft starts, on what's new
@@ -495,10 +492,6 @@ new `Graft.zip` (or `Graft-Intel.zip`) there and replace the `Graft.app` in
 `/Applications`. If an
 update can't be installed, Graft keeps the version you have, says so the next
 time it opens, and writes what happened to `~/Library/Logs/Graft/update.log`.
-
-From Graft 1.x, read [Upgrading from Graft 1.x](docs/upgrading.md) first:
-what happens to your config, your pipx `graft`, your Homebrew tools and your
-App Store sign-in, and how to go back to 1.1.
 
 ## Adding an app
 
@@ -530,10 +523,10 @@ from (`store_country` in config.yaml), and checks its updates, its icon and
 its price there. Edit App shows it under App Store and can change it.
 - An app added from a URL keeps the store the URL names
   (`apps.apple.com/gb/...`, or the older `itunes.apple.com/gb/...`).
-- An app with no store (one added in Graft 1.x, from a URL that names none, or
-  by hand) is looked up in the store of this Mac's region, then in the US
-  store, the one 1.x always asked. The first that sells it answers, and
-  nothing is written. When neither has it, the error names both stores.
+- An app with no store (from a URL that names none, or added by hand) is
+  looked up in the store of this Mac's region, then in the US store. The
+  first that sells it answers, and nothing is written. When neither has it, the
+  error names both stores.
 - A hand-written `store_country` that isn't an App Store is ignored, with a
   warning; `UK` is read as `GB`.
 
@@ -584,8 +577,12 @@ real build first makes the switch appear in Settings › Privacy & Security ›
 Developer Mode, which iOS hides until a development app is installed: turn it
 on there, and confirm after the device restarts. The app's pane then shows
 a "Turn on Developer Mode" card that says where the switch is and to press
-Build & Install again. The device's page shows whether it's on. Ad hoc and
-enterprise profiles don't need it, nor do the apps
+Build & Install again. While one of your Sideload apps is signed with a
+development profile, each device's pane shows whether Developer Mode is on,
+Settings › Preflight has a row for each connected device, and the bar under
+an app's header says when it's off on the device the build goes to, from
+Graft's last reading.
+Ad hoc and enterprise profiles don't need it, nor do the apps
 you import into LiveContainer. A LiveContainer Graft installs does: it's signed
 with a development profile. Set Up LiveContainer… shows whether Developer Mode
 is on.
@@ -683,9 +680,9 @@ Notes:
   - Clean up removes only the IPAs Graft's deliveries recorded and a
     certificate it recorded pushing, and retires those records, so a file you
     later put there under the same name is yours.
-  - An `AppleDevelopment.p12` with no record (one pushed by Graft 1.0, or your
-    own) is reported and left in place. Putting the certificate on the device
-    replaces it only when its bytes are your configured `.p12`.
+  - An `AppleDevelopment.p12` with no record (one you put there yourself) is
+    reported and left in place. Putting the certificate on the device replaces it
+    only when its bytes are your configured `.p12`.
   - A build whose IPA name (`<app>.ipa`) is already taken by a file that isn't
     Graft's stops instead of overwriting it. Rename or remove that file in the
     Files app, then build again. A re-push of Graft's own earlier delivery
@@ -711,28 +708,105 @@ refused if it isn't.
 ### Decrypt on a jailbroken device
 
 The device's Decrypt card dumps an installed app off your own jailbroken
-iPhone or iPad, and **Add as app** turns the dump into an app. This path needs
-tools Graft.app doesn't include, which you install yourself:
+iPhone or iPad, and **Add as app** turns the dump into an app.
 
-| Tool | Used for |
+| Where | What it needs |
 |---|---|
-| [frida](https://frida.re) 16.x on the device | Both backends. The device's frida-server must be 16.x, the major frida-ios-dump's virtualenv installs. Graft has no frida of its own: it asks frida-ios-dump's (`graft_ipa/frida_probe.py`), so until frida-ios-dump is set up, the decrypt check can't reach frida-server and says so. |
-| [frida-ios-dump](https://github.com/AloneMonkey/frida-ios-dump) | One backend. Clone it to `~/.local/share/graft/frida-ios-dump`, check out `56e99b2` (its last release for frida 16; the current one needs frida 17), and create a `.venv` there with `pip install 'frida==16.*' paramiko scp tqdm`, or set `GRAFT_FRIDA_IOS_DUMP`. The decrypt check prints these commands when it isn't set up. Needs OpenSSH on the device. |
-| [bagbak](https://github.com/ChiChou/bagbak) | The other backend. `npm install -g bagbak@4.0.3` for a 16.x frida-server. |
-| `iproxy`, from libimobiledevice | The SSH tunnel to the device. `brew install libimobiledevice`, or from MacPorts, `sudo port install libimobiledevice`. |
+| The device | A jailbreak, OpenSSH (from Sileo) and frida-server 16. The setup Graft is tested with is frida-server 16.6.6 on a rootless jailbreak. **Set up…** on the card gives the steps. |
+| This Mac | Nothing to install. Graft reaches the device's SSH itself, over USB, and Graft.app carries the rest: [frida-ios-dump](https://github.com/AloneMonkey/frida-ios-dump) and [frida](https://frida.re) 16.6.6. |
+| Optional | [bagbak](https://github.com/ChiChou/bagbak), a second dump tool, which needs Node: `npm install -g bagbak@4.0.3` for frida-server 16. Graft tries it only when it's installed, and it's unproven (see below). |
 
-The card checks what, if anything, is blocking a dump right now. On a device
-with no jailbreak it says so in one line, and **Dump** in the device's list of
-apps waits. Unless you choose a backend, Graft picks the one that can run,
-preferring frida-ios-dump:
+**The switch.** Turn on **Dump apps from a jailbroken device** in
+Settings › Jailbreak, and each device's page has the Decrypt card. It's off
+by default. With it off, the card still shows on a device that looks
+jailbroken, under the line "This iPhone looks jailbroken." and a **Turn on
+dumping** button. While the card is hidden, **Dump** in the device's list of
+apps waits, and says why.
 
-- **frida-ios-dump** attaches to the running app. Graft brings it to the
-  foreground first, launching it if needed. It copies the bundle over SSH:
-  store the device's root password with **Set root password…**, or set
-  `GRAFT_SSH_KEY` (and `GRAFT_SSH_USER` if it isn't `root`).
-- **bagbak** spawns the app itself. bagbak 4.x (the version that works with a
-  16.x frida-server) also copies the bundle over SSH, using the same stored
-  root password; it can't use `GRAFT_SSH_KEY`.
+To tell, Graft checks whether an SSH server answers on the device, which a
+stock iPhone or iPad doesn't have. It checks when the device connects (not
+again within 5 minutes of an answer) and each time you open its page. That
+check only reads the server's greeting: it never logs in and sends no
+password. It asks over USB, so for a device on Wi-Fi alone it can't, and
+only the switch shows the card.
+
+**The card.** Its first line says whether a dump can run: "Ready", "Ready
+to try" when the tool that would run hasn't been seen to dump against the
+device's frida-server, or what's in the way and its fix. The checks under
+it say the same in full, and **Re-check** asks again. With the card
+showing, opening the page also runs these checks, which log in to the
+device as root with the password you stored, or your key. On a device with
+no jailbreak, the card says so in one line instead, with **Show details**
+for the checks.
+
+The card's **Decrypt** button dumps the app on screen. **Dump** on a row of
+the device's apps dumps that app, opening it first.
+
+**The root password.** Graft copies the app off the device over SSH, so it
+needs the device's root password. **Set root password…** stores it in your
+login Keychain, for that device only. With none stored, the button is right
+under the card's first line. Graft never tries a password you didn't enter:
+with no root password stored and no key set, the check says so and nothing
+logs in. (Both dump tools would otherwise try the jailbreak's stock
+password.) To use an SSH key instead, set `GRAFT_SSH_KEY` (and
+`GRAFT_SSH_USER` if it isn't `root`).
+
+**Set up jailbreak dumping.** While nothing can dump, or the device runs
+another frida-server, **Set up…** under the card's first line opens a sheet
+that lists what the device still needs, each with what to do. **Check
+again** asks the device again; with nothing left, the sheet says "Nothing
+is missing." Graft shows the steps and never runs them. The sheet can list:
+
+- **Root password**, with **Set root password…**. Until one is stored, the
+  sheet can't give the frida-server steps: Graft logs in to read which
+  frida-server the device runs and which jailbreak it has. It checks again
+  once the password is saved.
+- **SSH login**, when nothing answers on the device: install OpenSSH from
+  Sileo, or, if it's installed, it has stopped, so respring or restart it.
+  It's here too when the stored password was refused, with **Set root
+  password…**.
+- **frida-server 16.6.6**, when the device runs another frida-server, or
+  none answers. The package comes from frida's
+  [GitHub release](https://github.com/frida/frida/releases/tag/16.6.6), and
+  Graft picks it for the jailbreak type it found:
+
+  | Jailbreak | Package | SHA-256 |
+  |---|---|---|
+  | Rootless | `frida_16.6.6_iphoneos-arm64.deb` | `2049b5a22f41997f253481788de0fc61d222de95b65383f1b321af9fb4b30a70` |
+  | Rootful (marked untested: never installed on a rootful device) | `frida_16.6.6_iphoneos-arm.deb` | `e0a58b8b050c895ddb76b09131917e7ecce9cbfa735e79370588952e308e8536` |
+
+  The sheet gives two commands to run in Terminal on this Mac, in order,
+  with **Copy**. The first downloads the package. The second checks it
+  against that SHA-256, and only if it matches, copies it to the device and
+  installs it as root, held with `apt-mark hold re.frida.server` so the
+  package manager leaves it. They reach the device over USB through Graft
+  itself (`graft --usbmux-connect`, as ssh's `ProxyCommand`), so there's
+  nothing to install, and ssh asks for the device's root password unless you
+  use a key.
+
+  If `dpkg -i` fails, frida-server is left unheld, and the old one is still
+  installed and running. Read dpkg's message (most often a broken apt state,
+  fixed by `apt-get -f install`), then run the second command again, or put
+  the hold back with `apt-mark hold re.frida.server`.
+- **frida reachable**, when frida-server doesn't answer, with its fix. A
+  device that no longer trusts this Mac shows up here: unlock it, unplug it
+  and plug it back in, and tap Trust.
+- **Dump tools**, while nothing can dump: why each tool can't run.
+
+**How a dump runs.** Graft picks the dump tool, and falls back to the other
+on its own:
+
+- **frida-ios-dump**, the one Graft is tested with, against frida-server
+  16.6.6. It attaches to the running app: Graft brings the app to the
+  foreground first, launching it if needed, then copies the bundle over SSH.
+- **bagbak**, optional and unproven, tried only when it's installed. bagbak
+  4.0.3 works with frida-server 16 and copies the bundle over SSH with the
+  stored root password; it can't use a key. It hasn't finished a dump on the
+  device we tested. On frida-server 17, which the bundled frida-ios-dump
+  doesn't speak, Graft tries bagbak 5: it decrypts the main app, Graft copies
+  the rest over SSH, and the extensions are left out. It didn't decrypt on
+  the device we tested. When bagbak is the tool that would run, the card
+  says "Ready to try", not "Ready".
 
 A dump is always of the whole app, which is what gets verified and staged. A
 dump that leaves app extensions encrypted (an extension built for a newer iOS
@@ -814,9 +888,12 @@ a failure, and adds no row to Builds.
 
 ### Which device a build goes to
 
-With nothing picked, a build goes to the default device when it's connected,
-else to the only other device connected. With several connected and none of
-them the default, the app pane's bar asks you to pick one, and Build & Install
+The bar under the app pane's header says where Build & Install sends the app:
+"Sends to LiveContainer on iPhone 15 Pro" for a LiveContainer app, which you
+then import in LiveContainer, or "Installs on iPhone 15 Pro" for a Sideload
+app. With nothing picked, a build goes to the default device when it's
+connected, else to the only other device connected. With several connected and
+none of them the default, the bar asks you to pick one, and Build & Install
 waits until you do. **Change** on the bar lists the connected devices, with
 their iOS version and, for a LiveContainer app, whether LiveContainer is on
 them. Picking one sends the next Build & Install there only ("Next Build &
@@ -860,8 +937,7 @@ cancels.
 A re-install goes out the way the archive was built: an unsigned LiveContainer
 archive is never installed as a top-level app, and a zsign-signed one is never
 pushed into LiveContainer. If the app's delivery mode has changed since,
-rebuild it. For a build recorded before Graft 1.1 noted the mode, the archive
-itself says (zsign's embedded profile).
+rebuild it.
 
 After each successful build, all but the newest `archive_keep` archives **per
 app version** go to the Trash (default 2; `0` keeps only the build just made).
@@ -894,14 +970,15 @@ something different from what was last delivered. On every delivery Graft
 records a SHA-256 over what determines the build: the source IPA's bundle id
 and version, each tweak's filename and contents, the cyan options and the
 delivery mode. Comparing that with what the config would produce now gives one
-of:
+of these. An app's pane shows the first column's words under **On device**, and
+`--delivery-state` the second's:
 
-| State | Means |
-|---|---|
-| `never` | Nothing has been delivered for this app. Its pane says "Not sent to a device yet." with no mark: every app starts here. |
-| `stale` | Something changed since the last delivery; the reasons say what (for example `some-tweak.deb rebuilt since delivery` or `app version changed: 1.2.3 → 1.3.0`). |
-| `current` | Matches the last delivery. |
-| `unknown` | Graft can't tell (for example a tweak file it can't read, or no staged IPA), and says so instead of guessing. |
+| On device | `--delivery-state` | Means |
+|---|---|---|
+| not yet | `never` | Nothing has been delivered for this app. Its pane says "Not sent to a device yet." with no mark: every app starts here. A device's page says "Not sent to this iPhone yet." (or iPad) for an app sent to other devices and not to that one. |
+| out of date | `stale` | Something changed since the last delivery; the reasons say what (for example `some-tweak.deb rebuilt since delivery` or `app version changed: 1.2.3 → 1.3.0`). The app list marks it with a dot. |
+| up to date | `current` | Matches the last delivery. |
+| unknown | `unknown` | Graft can't tell (for example a tweak file it can't read, or no staged IPA), and says so instead of guessing. |
 
 Tweak contents are hashed, not just names, because a tweak rebuilt from source
 keeps its filename. The source IPA is identified, not hashed.
@@ -917,8 +994,8 @@ Limits worth knowing:
   sideload apps alone.
 - A re-install of an archive that a recorded push shipped, byte for byte
   (usually the newest build), is compared like that push. Any other
-  re-installed archive reads `stale`, because what went into it wasn't
-  recorded.
+  re-installed archive reads out of date (`stale`), because what went into it
+  wasn't recorded.
 
 None of this blocks a build.
 
@@ -1110,7 +1187,7 @@ keep the config in a dotfiles repository and symlink it, add
 ├── repos/               # cached APT repository indexes
 └── tweak-rollback/      # previous versions kept when a tweak is updated
 
-~/.local/share/graft/    # tools you install for Graft (frida-ios-dump; UnfairPlay, for a pipx install)
+~/.local/share/graft/    # tools a pipx install of Graft uses (frida-ios-dump, UnfairPlay)
 ```
 
 These four `graft` directories are owner-only (0700): Graft creates them that
@@ -1141,20 +1218,22 @@ Graft](#removing-graft) lists everything.
 | `couldn't extract some-tweak.deb` | The download is probably an HTML error page; fetch it again. |
 | A guest app in LiveContainer doesn't remember its login | LiveContainer was signed with a wildcard profile's entitlements (for example by zsign). Reinstall it from Graft with a paid account. |
 | A dump from a jailbroken device times out | Check the device's Decrypt card. Usually the frida majors differ, SSH to the device is down, or the app couldn't be brought to the foreground. |
+| A device's page has no Decrypt card | Turn on Dump apps from a jailbroken device in Settings › Jailbreak. With it off, the card shows only on a device where an SSH server answers, which Graft checks over USB. |
 | `no LiveContainer found on the device` | LiveContainer isn't installed, or not under a bundle id starting `com.kdt.livecontainer`. With a free Apple ID, install it through SideStore or iloader; see [Set up your Apple account](#1-set-up-your-apple-account). With a paid account, Graft can install it too. |
 | `the device listed no apps at all, which is how a locked device answers` | The iPhone or iPad is locked, or hasn't been unlocked since it restarted. Unlock it, stay on the home screen, and try again. |
 | `... already has a Documents/<app>.ipa that Graft did not push` | LiveContainer's Documents already holds a file with the name the push uses, and neither a record nor its bytes say Graft put it there (it may be your own copy). Rename or remove it in the Files app (On My iPhone or On My iPad > LiveContainer), then build again. |
 | `lc_bundle_id ... is not installed` | The app is pinned to a LiveContainer that isn't on the device. Pick one in the LiveContainer picker in the app's Edit sheet, or Automatic to drop the pin. |
 | Settings › Preflight, or `graft --check`, says the device is "not connected" | No iPhone or iPad is connected. That's information, not a failure: a check installs nothing, so it needs no device. A build that installs still needs one: plug it in with a USB cable and trust this Mac. |
+| Settings › Preflight counts a row as Waiting | The device is locked, or Developer Mode is off on it: nothing failed, and the row says what to do on the device. Unlock it and keep it on the home screen, or turn on Developer Mode in Settings › Privacy & Security › Developer Mode; if it isn't listed there, press Build & Install once: Graft makes it appear. Then press Re-run. |
 | `couldn't reach usbmuxd` | macOS's service for talking to iPhones and iPads didn't answer. Reconnect the iPhone or iPad; if it persists, restart the Mac. |
 | `several devices are connected: pick one` | More than one iPhone or iPad is connected and none is the default device. Pick one with Change on the app's bar (it's for the next Build & Install only), pass `--device <UDID>` in Terminal, or set a default in Settings. |
 | `... isn't registered in your developer account` | The device isn't one of your Apple Developer account's devices, so no profile can include it. Add it at developer.apple.com (Certificates, Identifiers & Profiles › Devices), then build again. Graft never registers a device for you. |
 | `N LiveContainers are installed and Graft will not guess which to use` | There is no single primary: two LiveContainers installed by two Apple IDs, say, or a jailbreak's plain `com.kdt.livecontainer` next to an installer's `com.kdt.livecontainer.<TEAMID>`. Pin the app to one of the ids the error lists, in the LiveContainer picker in its Edit sheet. |
 | `... needs a paid Apple Developer Program membership` | The config has no `signing:` section, so it is set up for a free Apple ID, and the action needs a paid one. Use LiveContainer delivery, or, with a paid membership, Settings › Add a paid account…; it keeps your apps. |
-| Settings › App Store says "signed in by another ipatool (Graft 1's?): sign in again", or, with your own ipatool set in `config.yaml`, "a sign-in this ipatool can't read (another ipatool's?): sign in again" | Your sign-in was made by an ipatool this one can't read: with Graft's own, such as yours under Graft 1; with your own, Graft.app's or another. Press Sign In…. |
+| Settings › App Store says "a sign-in Graft can't read: sign in again", or, with your own ipatool set in `config.yaml`, "a sign-in this ipatool can't read (another ipatool's?): sign in again" | Your sign-in was made by an ipatool this one can't read: with Graft's own, one you use in Terminal, or another version of Graft's; with your own, Graft.app's or another. Press Sign In…. |
 | A decrypt fails as the wrong model or the wrong Apple ID | Decryption was set up with another Apple ID. Use the same Apple ID in Graft as in the Mac App Store, then press Set Up Again… in Settings › App Store. |
 | Set Up Decryption… or Set Up Again… says this Mac's App Store state isn't there, or stops with "canonical input has no SIDB state" | macOS sometimes clears the state UnfairPlay reads, even for an app you've already opened. Open the app you picked once (the sheet's Open button does it), then set up again. In Terminal, the setup script exits 69 for this. |
-| The first sign-in, or the first App Store action, fails with "Apple no longer serves the macOS 27.0.1 (26A434) restore image that ipatool 2.8.0 takes them from" | A known issue since 2.0. The bundled ipatool takes the App Store's frameworks from one macOS restore image, at a fixed Apple address, and checks every file it takes against its source's pins, so no other image can stand in. If Apple removes that file, a Mac that hasn't downloaded them yet can't get them; Apple's server then answers "403 Forbidden" (or "404 Not Found"), which the error's details show. A Mac whose ipatool already did (in `~/Library/Caches/ipatool`, a 1.x ipatool's included) isn't affected. Graft's update notice, or Help › Check for Updates…, says whether a later Graft is out (or look on [GitHub Releases](https://github.com/GreenglassT/Graft/releases)); a later Graft's ipatool will use an image Apple still serves. |
+| The first sign-in, or the first App Store action, fails with "Apple no longer serves the macOS 27.0.1 (26A434) restore image that ipatool 2.8.0 takes them from" | The bundled ipatool takes the App Store's frameworks from one macOS restore image, at a fixed Apple address, and checks every file it takes against its source's pins, so no other image can stand in. If Apple removes that file, a Mac that hasn't downloaded them yet can't get them; Apple's server then answers "403 Forbidden" (or "404 Not Found"), which the error's details show. A Mac whose ipatool already did (in `~/Library/Caches/ipatool`) isn't affected. Graft's update notice, or Help › Check for Updates…, says whether a later Graft is out (or look on [GitHub Releases](https://github.com/GreenglassT/Graft/releases)); a later Graft's ipatool will use an image Apple still serves. |
 | Settings › App Store says "couldn't tell… your login keychain is locked" | Unlock the login keychain in Keychain Access, then refresh. Until then Settings offers neither Sign In… nor Sign Out, Get latest from App Store and Get (free) refuse, and so do `graft --appstore-login` and `--appstore-logout` in Terminal. |
 | "Graft.app is damaged: part of it is missing." | A file inside the app is missing. Download Graft again and replace this copy. |
 
@@ -1186,7 +1265,7 @@ This is the whole list, by the name `--items` takes:
 | `config` | Your setup: `config.yaml`, the `.p12` and profile Graft copied in when you set it up, your App Store Connect key and the profiles made with it, and your tweaks. The files you picked during setup stay where they were. | `~/.config/graft` |
 | `cache` | Staged IPAs, archived builds and app icons, often several GB | `~/.cache/graft` |
 | `state` | Build history and logs, repository indexes, earlier versions of tweaks you updated, Graft's record of its App Store sign-in, the names of the iPhones and iPads Graft has seen, the PlayCover settings it keeps for your apps, which devices you stopped updating an app on, and which App Store versions your Apple ID was refused | `~/.local/state/graft` |
-| `data` | frida-ios-dump, and tools a pipx install of Graft uses | `~/.local/share/graft` |
+| `data` | Tools a pipx install of Graft uses: frida-ios-dump and UnfairPlay | `~/.local/share/graft` |
 | `legacy` | `tweak-build` folders from before the rename that Graft left beside its own, because both held files. Only when you name it. | `~/.config/tweak-build` and the like |
 | `appstore-signin` | Your App Store sign-in: three items in your login keychain (service `ipatool-auth.service`, accounts `account`, `anisette-v4` and `kbsync-v1`) and ipatool's session cookies. Off when another ipatool made the sign-in. | the keychain, and `~/.ipatool` (or `$XDG_STATE_HOME/ipatool`) |
 | `ipatool-cache` | ipatool's App Store components and its Unicorn emulator, about 320 MB | `~/Library/Caches/ipatool`, and `ipatool-*` folders in your temp folder |
@@ -1265,6 +1344,7 @@ you use yourself:
 | `zsign` | signing, for Sideload delivery (paid only) | `brew install zsign` |
 | [ipatool](https://github.com/majd/ipatool) 2.8.0 | App Store downloads | `graft --appstore-status` prints the commands that download the release for your Mac's processor and put it at `~/.local/bin/ipatool`. Use 2.8.0: 2.8.1 has a download bug, and Graft refuses it. |
 | [UnfairPlay](https://github.com/DrWhax/unfairplay) v0.4.0 | decrypting App Store downloads, on Apple silicon | A Go program, built from source to `~/.local/share/graft/unfairplay/unfairplay`. `graft --appstore-status` prints the clone, checkout and `go build` commands. |
+| [frida-ios-dump](https://github.com/AloneMonkey/frida-ios-dump) at `56e99b2`, its last commit for frida 16 | dumping from a jailbroken device | Cloned to `~/.local/share/graft/frida-ios-dump`, with a `.venv` there holding frida 16, paramiko, scp and tqdm. `graft --decrypt-check` prints the command that sets it up. |
 | Full Xcode, selected (`sudo xcode-select -s /Applications/Xcode.app/Contents/Developer`) | a PlayCover build whose tweak links an iOS private framework | The stand-in framework is compiled with Xcode's iOS SDK, which the Command Line Tools don't have. Only such a build needs it, and only at that step; `--check` doesn't look for it. |
 
 `graft --check` lists each missing tool with the command that installs it, and
@@ -1279,6 +1359,9 @@ Where each tool comes from:
 
 - **cyan and zsign:** Graft.app's own copy, then your PATH. config.yaml has no
   setting for either.
+- **frida-ios-dump:** `GRAFT_FRIDA_IOS_DUMP` when it's set, then Graft.app's
+  own copy, run with Graft.app's Python and its frida 16.6.6, then
+  `~/.local/share/graft/frida-ios-dump`.
 - **ipatool and UnfairPlay:** a path you set in config.yaml, then Graft.app's
   copy, then their usual install location, then your PATH (so a Homebrew
   ipatool is found too).
@@ -1291,11 +1374,11 @@ Where each tool comes from:
     the key to stop the note. A pipx `graft` reports the tool as missing at
     that path.
   - An `appstore.ipatool` of `~/.local/bin/ipatool`, or an
-    `appstore.unfairplay` of `~/.local/share/graft/unfairplay/unfairplay`, is
-    the 1.x default written out. It counts as not set, so Graft.app's copy
-    still comes first. `--appstore-status` says so for ipatool, and marks the
-    UnfairPlay that runs "(bundled)". To make your own ipatool win, put it
-    somewhere else and set the path.
+    `appstore.unfairplay` of `~/.local/share/graft/unfairplay/unfairplay`,
+    counts as not set, so Graft.app's copy still comes first.
+    `--appstore-status` says so for ipatool, and marks the UnfairPlay that
+    runs "(bundled)". To make your own ipatool win, put it somewhere else and
+    set the path.
   - Without `unfairplay_models:`, Graft uses UnfairPlay's own default:
     `UNFAIRPLAY_MODEL_DIR` if set, else
     `~/Library/Application Support/unfairplay/models`.
@@ -1458,11 +1541,13 @@ ad hoc signed Graft.app, has nothing to check root's UnfairPlay against, so
 
 ```bash
 graft --provide-ipa ~/Downloads/Example.ipa --app example
+graft --jailbreak-probe                     # whether the device looks jailbroken: an SSH banner read, no login
 graft --decrypt-check                       # what, if anything, is blocking a dump right now
 graft --decrypt com.example.app             # dump an installed app by bundle id
 graft --decrypt-frontmost                   # dump whatever app is on screen
 graft --decrypt com.example.app --decrypt-backend bagbak
 graft --set-ssh-password                    # the device's root SSH password, into the Keychain
+graft --usbmux-connect <UDID> 22            # ssh's ProxyCommand in the frida-server steps: stdin and stdout to that device port, over USB
 graft --staged-ipas                         # every staged IPA, and anything stripped from it
 graft --cached-ipa example                  # which IPA a build of "example" would use
 graft --delete-staged com.example.app_1.2.3.ipa
@@ -1674,7 +1759,7 @@ log as it is (JSON Lines, since only builds run with `--json` save one),
 |---|---|
 | the one named by `signing.cert_password_env` | `.p12` password: when set and not empty, used instead of the Keychain's |
 | `GRAFT_SSH_USER`, `GRAFT_SSH_PASS`, `GRAFT_SSH_KEY` | SSH to a jailbroken device, for a dump |
-| `GRAFT_FRIDA_IOS_DUMP` | where frida-ios-dump is cloned |
+| `GRAFT_FRIDA_IOS_DUMP` | a frida-ios-dump of your own to dump with instead of Graft.app's: a folder holding its `dump.py` and a `.venv` with frida 16 |
 | `UNFAIRPLAY_MODEL_DIR` | UnfairPlay's own: where its model lives |
 | `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME`, `XDG_DATA_HOME` | move Graft's directories |
 | `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` (and the lower-case forms) | send Graft's requests through a proxy |

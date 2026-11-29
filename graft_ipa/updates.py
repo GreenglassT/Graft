@@ -79,6 +79,12 @@ class Offer:
     #: A repo's cached index within `CACHE_MAX_AGE`. A stale one can still say
     #: where a file came from, never what's newest.
     fresh: bool = True
+    #: A canister repository its rows name that canister.me no longer has (a
+    #: delisted repository's 404): no address and nothing to download, and
+    #: never an answer, but its rows' `hashes` still say which files came
+    #: from it (2.4 F1). Only the file whose source it is answers from it
+    #: (`resolve`), so it doesn't spoil the package's other repositories.
+    gone: bool = False
 
 
 @dataclass(frozen=True)
@@ -112,14 +118,29 @@ class TweakStatus:
     package_id: str | None
     installed: str | None
     available: Availability | None
-    #: The lookup could not be performed at all — offline, or the service
-    #: refused. Distinct from `available is None`, which means it was asked and
-    #: nothing is published.
+    #: Its newest version isn't known. Distinct from `available is None`,
+    #: which means it was asked and nothing is published. Exactly one of three
+    #: causes says why (2.4 F1): `lookup_failed`, canister.me couldn't be
+    #: asked now; `stale_index`, the index that answers for it is past
+    #: `CACHE_MAX_AGE`; `lookup_error`, canister.me answered with something
+    #: that can't be used, or its source is a repository canister.me no
+    #: longer has.
     unchecked: bool = False
     #: Unchecked because canister.me couldn't be asked for it: the network's
     #: failure, as against a repo index past `CACHE_MAX_AGE`, which leaves a
     #: file unchecked though canister answered (or wasn't asked).
     lookup_failed: bool = False
+    #: Unchecked because the index that answers for it is past
+    #: `CACHE_MAX_AGE`: its age, which no network failure explains, and which
+    #: lasts until `--repo-packages` fetches it again (2.4 F1). Never with
+    #: `lookup_failed`.
+    stale_index: bool = False
+    #: Unchecked because canister.me answered for its package with something
+    #: that can't be used (`LookupUnusable`), or its source is a repository
+    #: canister.me no longer has (`Offer.gone`): what, for the person.
+    #: canister answered, and asking again soon gets the same, so it's never
+    #: `lookup_failed` (2.4 F1).
+    lookup_error: str | None = None
 
     @property
     def update_available(self) -> bool:
@@ -230,7 +251,65 @@ class LookupUnavailable(Exception):
     Collapsing the two is how a machine with no network reported every tweak as
     up to date: `outdated` was 0 because nothing could be looked up, and the
     pane said so in the same words it uses when it has checked and is sure.
+
+    Only "couldn't check right now": no answer at all, or one that says to try
+    again later (`_TRY_LATER`, a 5xx). What was known before still stands.
     """
+
+
+class LookupUnusable(Exception):
+    """canister.me answered for the package, and the answer can't be used: a
+    status that isn't "try again later", or a body that isn't its list of
+    builds. (A repository its rows name that's gone is no failure of the
+    package's: a `gone` offer, which only the file it's the source of
+    answers from.) Not `LookupUnavailable` (2.4 F1): asking again soon gets the
+    same, so it's no reason to keep an earlier answer, which would then
+    stand for as long as canister says it. `reason` says what, for the
+    person."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+#: `LookupUnusable`'s reasons (`TweakStatus.lookup_error`).
+REPOSITORY_GONE = "canister.me no longer has the repository {repository}"
+ANSWERED_STATUS = "canister.me answered HTTP {status}"
+UNUSABLE_ANSWER = "canister.me's answer for it couldn't be used"
+
+#: The statuses, besides a 5xx, that say to ask again later: a lookup that
+#: got one couldn't be made now, as one that got no answer.
+_TRY_LATER = frozenset({408, 429})
+
+
+def _failed(error: Exception) -> Exception:
+    """What `error`, from asking canister.me about a package or one of the
+    repositories its rows name, means for the check: no answer, or one that
+    says to try later, is `LookupUnavailable`; any other answer is
+    `LookupUnusable`. A repository's 404 isn't here: it's a `gone` offer. Only what's known to be "not now" is
+    `LookupUnavailable`: a mark kept over a definite answer would stand for
+    good, and one dropped over a passing failure comes back on the next
+    check."""
+    if isinstance(error, canister.CanisterUnreachable) or getattr(error, "challenge", False):
+        return LookupUnavailable(str(error))
+    # A parse error before a socket's: requests' JSONDecodeError (and its
+    # InvalidURL family) is an OSError as well as a ValueError, should one get
+    # past `canister._get` unwrapped.
+    if isinstance(error, ValueError):
+        return LookupUnusable(UNUSABLE_ANSWER)
+    if isinstance(error, OSError):
+        return LookupUnavailable(str(error))
+    status = getattr(error, "status", None)
+    if isinstance(status, int):
+        if status in _TRY_LATER or 500 <= status <= 599:
+            return LookupUnavailable(str(error))
+        # Only a JSON body is canister.me's own: anything else came from
+        # something between it and this Mac.
+        if not getattr(error, "json_body", True):
+            return LookupUnavailable(str(error))
+        return LookupUnusable(ANSWERED_STATUS.format(status=status))
+    # A 200 that isn't JSON, holds no rows, or isn't shaped as canister's.
+    return LookupUnusable(UNUSABLE_ANSWER)
 
 
 class _Repositories:
@@ -255,18 +334,25 @@ def canister_offers(package_id: str, repositories: _Repositories | None = None) 
     it indexes, ordered by repository id. None published is `[]`.
 
     A 404 is an ordinary answer — anything built from source is in no index —
-    and returns `[]`. Anything else (a timeout, DNS, a 503) raises
-    `LookupUnavailable`, because "we could not ask" is not "there is nothing".
+    and returns `[]`. No answer (a timeout, DNS), or one that says to try
+    again later (a 503), raises `LookupUnavailable`, because "we could not
+    ask" is not "there is nothing";
+    any other answer that can't be used (a body that can't be read) raises
+    `LookupUnusable` (`_failed`). A repository its rows name that 404s, one
+    canister.me no longer has, is a `gone` offer: the package's other
+    repositories still answer.
     """
     known = repositories if repositories is not None else _Repositories()
     try:
         rows = canister.get_packages(package_id)
     except canister.CanisterError as e:
-        if getattr(e, "status", None) == 404:
+        # A 404 by its status alone, whatever its body: how canister.me says
+        # it has no such package, the commonest answer there is.
+        if getattr(e, "status", None) == 404 and not getattr(e, "challenge", False):
             return []
-        raise LookupUnavailable(str(e)) from e
+        raise _failed(e) from e
     except Exception as e:
-        raise LookupUnavailable(str(e)) from e
+        raise _failed(e) from e
     by_repository: dict[str, list[canister.Package]] = {}
     for row in rows:
         if row.repository_id:
@@ -274,11 +360,16 @@ def canister_offers(package_id: str, repositories: _Repositories | None = None) 
     out: list[Offer] = []
     for repo_id in sorted(by_repository):
         mine = by_repository[repo_id]
+        hashes = frozenset(r.sha256.lower() for r in mine if r.sha256)
         try:
             repository = known.get(repo_id)
+        except canister.CanisterError as e:
+            if getattr(e, "status", None) != 404 or getattr(e, "challenge", False):
+                raise _failed(e) from e
+            out.append(Offer(Source(tweak_sources.CANISTER, repo_id, ""), None, (), hashes, gone=True))
+            continue
         except Exception as e:
-            raise LookupUnavailable(str(e)) from e
-        hashes = frozenset(r.sha256.lower() for r in mine if r.sha256)
+            raise _failed(e) from e
         usable = [r for r in mine if r.version and r.package_filename]
         version = max((r.version for r in usable), key=version_key) if usable else None
         # Best architecture first, then by URL and hash: builds of one
@@ -326,6 +417,11 @@ def _candidate_order(offers: list[Offer]) -> list[Offer]:
 class _Answer:
     available: Availability | None = None
     unchecked: bool = False
+    #: Unchecked by a stale index (`TweakStatus.stale_index`).
+    stale: bool = False
+    #: Unchecked because its source is a repository canister.me no longer
+    #: has (`TweakStatus.lookup_error`).
+    error: str | None = None
 
 
 def _from(offer: Offer | None, *, doubt: str | None = None, unknown: str | None = None) -> _Answer:
@@ -334,10 +430,15 @@ def _from(offer: Offer | None, *, doubt: str | None = None, unknown: str | None 
     if offer is None or offer.version is None:
         return _Answer()
     if not offer.fresh:
-        return _Answer(unchecked=True)
+        return _Answer(unchecked=True, stale=True)
     if unknown is not None:
         doubt = unknown.format(source=offer.source.label)
     return _Answer(_availability(offer, doubt=doubt))
+
+
+def _gone(offer: Offer) -> _Answer:
+    """A file whose source is `offer`, a repository canister.me no longer has."""
+    return _Answer(unchecked=True, error=REPOSITORY_GONE.format(repository=offer.source.id))
 
 
 def resolve(file_sha: str | None, recorded: Source | None, from_repos: list[Offer],
@@ -348,10 +449,16 @@ def resolve(file_sha: str | None, recorded: Source | None, from_repos: list[Offe
     when canister couldn't be asked. Only a recorded source can be verified:
     one inferred from the file's hash is shown, and waits for the person's
     confirmation, after which the update records it."""
+    gone = [o for o in from_canister or [] if o.gone]
+    live = [o for o in from_canister or [] if not o.gone]
     if recorded is not None:
         if recorded.kind == tweak_sources.CANISTER and from_canister is None:
             return _Answer(unchecked=True)
-        pool = from_repos if recorded.kind == tweak_sources.REPO else (from_canister or [])
+        if recorded.kind == tweak_sources.CANISTER:
+            lost = next((o for o in gone if o.source.id == recorded.id), None)
+            if lost is not None:
+                return _gone(lost)
+        pool = from_repos if recorded.kind == tweak_sources.REPO else live
         offer = next((o for o in pool if o.source.id == recorded.id), None)
         doubt = None
         if offer is not None and offer.source.location != recorded.location:
@@ -361,7 +468,16 @@ def resolve(file_sha: str | None, recorded: Source | None, from_repos: list[Offe
         return _from(offer, doubt=doubt)
     if from_canister is None:
         return _Answer(unchecked=True)
-    offers = _candidate_order(from_repos + from_canister)
+    if gone:
+        # Its source, by its bytes, is a repository that's gone, and nothing
+        # else lists them; or that's the only place listing the package.
+        mine = file_sha.lower() if file_sha else None
+        lost = [o for o in gone if mine and mine in o.hashes]
+        if lost and not any(mine in o.hashes for o in live + from_repos):
+            return _gone(lost[0])
+        if not live and not from_repos:
+            return _gone(gone[0])
+    offers = _candidate_order(from_repos + live)
     matches = [o for o in offers if file_sha and file_sha.lower() in o.hashes]
     locations: dict[str, Offer] = {}
     for offer in matches:
@@ -414,6 +530,8 @@ def statuses(cfg: Any, records: list[dict]) -> list[TweakStatus]:
         and getattr(files[record["filename"]][1], "kind", None) != tweak_sources.REPO
     ))
     from_canister: dict[str, list[Offer] | None] = {}
+    #: Why canister.me's answer for a package can't be used (`LookupUnusable`).
+    unusable: dict[str, str] = {}
     if wanted:
         repositories = _Repositories()
         with ThreadPoolExecutor(max_workers=min(8, len(wanted))) as pool:
@@ -423,19 +541,29 @@ def statuses(cfg: Any, records: list[dict]) -> list[TweakStatus]:
                     from_canister[pid] = future.result()
                 except LookupUnavailable:
                     from_canister[pid] = None
+                except LookupUnusable as e:
+                    # No answer to resolve from either, so unchecked, but
+                    # canister answered: `lookup_error`, not `lookup_failed`.
+                    from_canister[pid] = None
+                    unusable[pid] = e.reason
 
     out: list[TweakStatus] = []
     for record in records:
         package_id = record.get("package_id") or None
         answer = _Answer()
         failed = False
+        error: str | None = None
         if package_id:
             file_sha, recorded = files[record["filename"]]
             asked = from_canister.get(package_id, [])
             answer = resolve(file_sha, recorded, from_repos.get(package_id, []), asked)
             # Only for a file canister answers for: one recorded as a repo's
             # is its index's alone, whoever else shares its package id.
-            failed = asked is None and getattr(recorded, "kind", None) != tweak_sources.REPO
+            if asked is None and getattr(recorded, "kind", None) != tweak_sources.REPO:
+                error = unusable.get(package_id)
+                failed = error is None
+            else:
+                error = answer.error
         out.append(TweakStatus(
             filename=record["filename"],
             package_id=package_id,
@@ -443,6 +571,8 @@ def statuses(cfg: Any, records: list[dict]) -> list[TweakStatus]:
             available=answer.available,
             unchecked=answer.unchecked,
             lookup_failed=failed,
+            stale_index=answer.stale,
+            lookup_error=error,
         ))
     return out
 

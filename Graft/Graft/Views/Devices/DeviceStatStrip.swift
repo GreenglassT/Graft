@@ -41,6 +41,8 @@ struct DeviceStatStrip: View {
                 label: "LiveContainer",
                 value: Self.liveContainerValue(device.livecontainerBundleId)
             )
+            // The bundle id, for whoever needs it, off the page (2.4).
+            .help(device.livecontainerBundleId ?? "")
             MetaCell(label: "UDID", value: device.udid)
         }
     }
@@ -183,6 +185,8 @@ struct DeviceStatStrip: View {
     /// nil means the scan looked and found none, not "unknown" — so this says
     /// so, rather than falling back on the strip's dash.
     static func liveContainerValue(_ bundleId: String?) -> String {
-        bundleId ?? "not installed"
+        // "Installed", not its bundle id: com.kdt.livecontainer.ABCDE12345
+        // is jargon on the page, and the cell's tooltip carries it (2.4).
+        bundleId == nil ? "not installed" : "Installed"
     }
 }

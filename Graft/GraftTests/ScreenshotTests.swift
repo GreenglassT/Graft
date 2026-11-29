@@ -21,8 +21,11 @@ import XCTest
 ///   "Beyond the build"'s three share one size (`beyondSize`).
 /// - the others are named for, and go in, `docs/wiki/img/`.
 ///
-/// `docs/superpowers/notes/2.3.1-shots.md` lists every test, the files it
-/// writes, what each shows and the fixture behind it.
+/// `docs/superpowers/notes/2.3.1-shots.md` lists 2.3.1's tests, the files
+/// each writes, what each shows and the fixture behind it. 2.4's (`MARK:
+/// 2.4's`) add the Decrypt card and its setup sheet, the 2.3.3 queue's
+/// screens, and the half-online update marks (F1); the ones the docs don't
+/// use are for review.
 ///
 /// Everything on screen is placeholder data: apps `audio`, `clips`, `forum`,
 /// `photos` and `video` under `com.example.*`, the tweaks `example-tweak`,
@@ -92,6 +95,15 @@ final class ScreenshotTests: XCTestCase {
         let model: String
         var liveContainer = true
         var isDefault = false
+        var iosVersion = "26.1"
+        /// The last reading `--devices` carries (`developer_mode`), and the
+        /// one `--device-info` reads now; nil leaves the first out and reads On.
+        var developerMode: Bool? = nil
+        /// What `--jailbreak-probe` says of it: an SSH server answered, or
+        /// none did; nil answers nothing, as a probe that couldn't ask.
+        var jailbroken: Bool? = nil
+        /// Its `--decrypt-check` line, or nil for none.
+        var decryptCheck: String? = nil
     }
 
     private struct PlaceholderTweak {
@@ -133,6 +145,15 @@ final class ScreenshotTests: XCTestCase {
         var build: HeldRun? = nil
         /// What `graft --update` prints.
         var update: HeldRun? = nil
+        /// Settings › Jailbreak's switch (`DumpSetting`).
+        var dumpSwitch = false
+        /// `--check`'s rows, before its `preflight-end`; nil is none.
+        var checkRows: [String]? = nil
+        /// `--appstore-status`'s line, when not signed in and set up.
+        var appStoreStatus: String? = nil
+        /// `--check-update` waits for the test (`FakeCLI.release`), so Check
+        /// for Updates… is caught asking.
+        var holdsUpdateCheck = false
 
         func opening(_ name: String) -> Fixture {
             var copy = self
@@ -370,18 +391,19 @@ final class ScreenshotTests: XCTestCase {
     // MARK: The README's
 
     /// The main window on Photos, as `update-line.png` has it: iPhone 15 Pro
-    /// and iPad mini connected, Clips and Photos marked under Update All
-    /// (2), and Photos' update line with Update & Install.
+    /// and iPad mini connected, Update chips on Clips and Photos under Update
+    /// All (2), and Photos' update line with Update & Install.
     ///
-    /// 1100×706, about the smallest window where nothing is cut, with the
-    /// sidebar at its usual 260: Photos' header beside Build & Install, its
-    /// App Store line beside its two gets, every bundle id in the sidebar,
+    /// 1100×706, about the smallest window where nothing is cut: Photos'
+    /// header beside Build & Install, its App Store line beside its two gets,
     /// and the sidebar down to Settings (706 is the list's own height, two
     /// devices and Update All included). At 900 wide the header or the
-    /// sidebar's ids are cut, and the App Store line always is.
+    /// sidebar's ids are cut, and the App Store line always is. The sidebar
+    /// is dragged to 300 (2.4): beside an Update chip, the usual 260 cuts a
+    /// bundle id short in the middle.
     func test_main_window() async throws {
         let out = try Self.outputDirectory()
-        let session = try await openMain(Self.withUpdates, size: NSSize(width: 1100, height: 706))
+        let session = try await openMain(Self.withUpdates, size: NSSize(width: 1100, height: 706), sidebarWidth: 300)
         try write(Self.picture(ofWindow: session.window), "graft-main-window.png", to: out)
     }
 
@@ -479,7 +501,11 @@ final class ScreenshotTests: XCTestCase {
         try write(Self.cropped(open, to: NSRect(x: pane.minX, y: pane.minY, width: right - pane.minX,
                                                 height: menuRect.maxY + 24 - pane.minY), background: nil),
                   "device-bar-change.png", to: out)
-        let left = right - Self.beyondSize.width
+        // 6 pt left of where the menu's 24 pt margin puts it, so the pane's
+        // Edit… shows whole, its E's stem too (at 2 and 4 pt, only its arms
+        // and half the stem): the three "Beyond" crops share one size, and
+        // the menu's shadow still ends inside it.
+        let left = right - 6 - Self.beyondSize.width
         let top = Self.quietTop(in: open, xs: left...(pane.maxX - 4), preferred: pane.minY + 4, reach: 4,
                                 height: Self.beyondSize.height)
         try write(Self.cropped(open, to: NSRect(x: left, y: top, width: Self.beyondSize.width,
@@ -710,14 +736,663 @@ final class ScreenshotTests: XCTestCase {
 
     /// The pane's top `startHeight` points, the app's header first, moved
     /// a few points down where that keeps both edges off any text.
-    private func writePaneTop(_ picture: NSBitmapImageRep, of window: NSWindow, _ name: String) throws {
+    private func writePaneTop(
+        _ picture: NSBitmapImageRep, of window: NSWindow, _ name: String, height: CGFloat = startHeight
+    ) throws {
         let out = try Self.outputDirectory()
         let pane = try Self.paneRect(of: window)
-        let top = Self.quietTop(in: picture, xs: pane.minX...(pane.maxX - 4), preferred: pane.minY + 4, reach: 4,
-                                height: Self.startHeight)
-        try write(Self.cropped(picture, to: NSRect(x: pane.minX, y: top, width: pane.width,
-                                                   height: Self.startHeight)), name, to: out)
+        let xs = pane.minX...(pane.maxX - 4)
+        let top = Self.quietTop(in: picture, xs: xs, preferred: pane.minY + 4, reach: 4, height: height)
+        let crop = try Self.cropped(picture, to: NSRect(x: pane.minX, y: top, width: pane.width, height: height))
+        // No height keeps all five of "Start to finish" off their text: where
+        // the bottom edge would slice a line, the crop ends above it, the
+        // line's part below the last quiet row painted over with the pane.
+        func quiet(_ y: CGFloat) -> Bool {
+            let row = Int((y * Self.scale).rounded())
+            return Self.isQuiet(picture, row: row, xs: xs) && Self.isQuiet(picture, row: row - 1, xs: xs)
+        }
+        if !quiet(top + height), let end = stride(from: top + height - 1, to: top + height - 40, by: -0.5)
+            .first(where: quiet) {
+            print("ScreenshotTests: \(name) ends at \(end - top) pt, above a line its edge would cut")
+            try Self.paint(crop, below: end - top, like: Self.pixelColor(picture, at: NSPoint(x: pane.minX + 2, y: end)))
+        }
+        try write(crop, name, to: out)
     }
+
+    /// The color of `rep`'s pixel at `point` (points, from its top left).
+    private static func pixelColor(_ rep: NSBitmapImageRep, at point: NSPoint) throws -> NSColor {
+        try XCTUnwrap(rep.colorAt(x: Int(point.x * scale), y: Int(point.y * scale)), "no pixel at \(point)")
+    }
+
+    /// `rep` from `y` (points, from its top) down, painted `color`.
+    private static func paint(_ rep: NSBitmapImageRep, below y: CGFloat, like color: NSColor) throws {
+        let context = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: rep))
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = context
+        color.setFill()
+        NSRect(x: 0, y: 0, width: rep.size.width, height: rep.size.height - y).fill()
+        context.flushGraphics()
+    }
+
+    // MARK: 2.4's
+
+    /// The jailbroken iPhone of the Decrypt card's shots: iOS 16.5, a
+    /// rootless jailbreak, the default device. Not hex, as `phone`'s.
+    private static let jailbrokenPhone = PlaceholderDevice(
+        udid: "0000XXXX-XXXXXXXXXXXXXX03", name: "iPhone XS", model: "iPhone11,2", isDefault: true,
+        iosVersion: "16.5", jailbroken: true)
+
+    /// A rootful one, on frida-server 16.2.1: Set up jailbreak dumping's
+    /// untested deb.
+    private static let rootfulPhone = PlaceholderDevice(
+        udid: "0000XXXX-XXXXXXXXXXXXXX04", name: "iPhone 8", model: "iPhone10,1", isDefault: true,
+        iosVersion: "16.7.10", jailbroken: true, decryptCheck: decryptRootful)
+
+    /// `jailbrokenPhone`'s page, its `--decrypt-check` answering `decrypt`:
+    /// `delivered`'s Forum and Photos only, so the Decrypt card is in the
+    /// window. `switchOn`: Settings › Jailbreak's switch.
+    private static func jailbreak(_ decrypt: String, switchOn: Bool = true) -> Fixture {
+        var device = jailbrokenPhone
+        device.decryptCheck = decrypt
+        var fixture = Fixture(apps: delivered.apps.filter { ["forum", "photos"].contains($0.name) }, open: "forum",
+                              devices: [device], tweaks: libraryTweaks)
+        fixture.dumpSwitch = switchOn
+        return fixture
+    }
+
+    /// A device page, once its jailbreak probe and, when the card shows, its
+    /// decrypt check have answered.
+    private func devicePage(_ fixture: Fixture, _ device: PlaceholderDevice, checks: Bool) async throws -> Session {
+        let session = try await openMain(fixture, size: Self.wikiSize, selection: .device(device.udid))
+        try await waitFor("the jailbreak probe") { session.cli.ran(" --jailbreak-probe ") }
+        if checks {
+            try await waitFor("the decrypt check") { session.cli.ran(" --decrypt-check ") }
+        }
+        try await settle(session.window, seconds: 1.5)
+        return session
+    }
+
+    /// The Decrypt card on a jailbroken iPhone's page, Settings › Jailbreak
+    /// on: Ready (the wiki's), Ready to try (bagbak, unproven against
+    /// frida-server 17, with Set up…), and no root password stored (Set root
+    /// password… under the first line).
+    func test_decrypt_card() async throws {
+        let out = try Self.outputDirectory()
+        for (decrypt, name) in [(Self.decryptReady, "decrypt-card.png"),
+                                (Self.decryptTryOnly, "decrypt-card-try.png"),
+                                (Self.decryptNoPassword, "decrypt-card-no-password.png")] {
+            let session = try await devicePage(Self.jailbreak(decrypt), Self.jailbrokenPhone, checks: true)
+            try write(Self.scaled(Self.picture(ofWindow: session.window), width: 1600, height: 1040), name, to: out)
+        }
+    }
+
+    /// The switch off, on a device that looks jailbroken: "This iPhone looks
+    /// jailbroken." with Turn on dumping, over the card.
+    func test_decrypt_offer() async throws {
+        let out = try Self.outputDirectory()
+        let session = try await devicePage(Self.jailbreak(Self.decryptReady, switchOn: false), Self.jailbrokenPhone,
+                                           checks: true)
+        try write(Self.scaled(Self.picture(ofWindow: session.window), width: 1600, height: 1040),
+                  "decrypt-offer.png", to: out)
+    }
+
+    /// Set up jailbreak dumping: the rootless device on frida-server 17 (the
+    /// wiki's), and the rootful one, its deb marked untested.
+    func test_set_up_jailbreak_dumping() async throws {
+        let out = try Self.outputDirectory()
+        var rootless = Self.jailbrokenPhone
+        rootless.decryptCheck = Self.decryptTryOnly
+        for (device, name, height) in [(rootless, "set-up-jailbreak-dumping.png", 550.0),
+                                       (Self.rootfulPhone, "set-up-jailbreak-dumping-rootful.png", 520.0)] {
+            let cli = try fakeCLI(Fixture(apps: Self.delivered.apps, open: "forum", devices: [device]))
+            let defaults = try scratchDefaults()
+            let apps = DeviceAppsStore(runner: cli.runner, hold: TerminationHold(control: InertControl()))
+            await apps.checkReadiness(udid: device.udid)
+            XCTAssertNotNil(apps.readiness[device.udid], "premise: the check answered")
+            let record = try XCTUnwrap(Self.deviceRecords([device]).first)
+            let sheet = SetupJailbreakDumpingSheet(device: record, deviceApps: apps, onSetSSHPassword: {})
+                .modifier(AppChrome(defaults: defaults))
+            // As tall as its rows: the rows scroll, so the sheet has no
+            // height of its own to fit.
+            let window = Self.sheetWindow(sheet, width: 560, height: height)
+            try await settle(window, seconds: 1)
+            try write(Self.picture(ofSheet: window), name, to: out)
+        }
+    }
+
+    /// The Decrypt card after a dump of Forum that left one extension out:
+    /// the success line, and Add as app, Show in Finder and Save IPA… under
+    /// it. The card alone, on the pane's background. For review; the docs
+    /// don't use it.
+    func test_decrypt_card_dumped() async throws {
+        let out = try Self.outputDirectory()
+        let dir = FileManager.default.temporaryDirectory.appending(path: "screenshot_dump_\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        let ipa = dir.appending(path: "com.example.forum_12.3.1.ipa")
+        try Data("ipa".utf8).write(to: ipa)
+        let end = #"{"type":"decrypt-end","bundle_id":"com.example.forum","version":"12.3.1","path":"\#(ipa.path)","binaries":4,"stripped":["Payload/Forum.app/PlugIns/ForumWidgets.appex"]}"#
+        try (Self.decryptReady + "\n").write(to: dir.appending(path: "check.jsonl"), atomically: true, encoding: .utf8)
+        try (end + "\n").write(to: dir.appending(path: "end.jsonl"), atomically: true, encoding: .utf8)
+        let cli = try ScriptCLI("""
+            case " $* " in
+              *" --decrypt-check "*) /bin/cat '\(dir.path)/check.jsonl' ;;
+              *" --decrypt-frontmost "*) /bin/cat '\(dir.path)/end.jsonl' ;;
+            esac
+            exit 0
+            """, test: self)
+        let device = Self.jailbrokenPhone
+        let apps = DeviceAppsStore(runner: cli.runner, hold: TerminationHold(control: InertControl()))
+        await apps.checkReadiness(udid: device.udid)
+        XCTAssertNotNil(apps.readiness[device.udid], "premise: the check answered")
+        await apps.decryptFrontmost(device: device.udid)
+        XCTAssertEqual(apps.lastDecrypt?.path, ipa.path, "premise: the dump staged its IPA")
+        let staged = try JSONDecoder().decode(StagedIPARecord.self, from: Data(stagedIPAStreamLine(
+            bundleId: "com.example.forum", version: "12.3.1", displayName: "Forum", sizeBytes: 86_245_376
+        ).utf8))
+        let record = try XCTUnwrap(Self.deviceRecords([device]).first)
+        let card = DeviceDecryptSection(
+            device: record, deviceApps: apps, staged: ["com.example.forum": staged],
+            configuredByBundleId: [:], onAdd: { _ in }
+        )
+        .padding(Metrics.paneGutter)
+        .background(Palette.bg)
+        .modifier(AppChrome(defaults: try scratchDefaults()))
+        let window = Self.sheetWindow(card, width: 720)
+        try await settle(window, seconds: 1.5)
+        Self.fitHeight(window)
+        try await settle(window, seconds: 0.3)
+        try write(Self.picture(ofSheet: window), "decrypt-card-dumped.png", to: out)
+    }
+
+    /// Settings, whole, drawn in a window as tall as it is: Preflight with an
+    /// iPad that isn't in the profile and has Developer Mode off (Waiting),
+    /// the App Store row for a sign-in another ipatool made, and Jailbreak.
+    /// Then each of those three sections on its own, cut at the section
+    /// titles the accessibility tree places.
+    func test_settings() async throws {
+        let out = try Self.outputDirectory()
+        var fixture = Self.devicePage
+        var pad = Self.pad
+        pad.developerMode = false
+        fixture.devices = [pad]
+        fixture.checkRows = Self.preflightRows
+        fixture.appStoreStatus = Self.anotherIpatoolsSignIn
+        let cli = try fakeCLI(fixture)
+        let defaults = try scratchDefaults()
+        let settings = SettingsStore(runner: cli.runner)
+        settings.announce = { _ in }
+        _ = try await settings.loadSettings()
+        try await settings.runChecks()
+        let devices = DevicesStore(runner: cli.runner)
+        devices.announce = { _ in }
+        _ = try await devices.load()
+        let appStore = AppStoreStore(runner: cli.runner, shell: NoAdminShell())
+        let view = SettingsView(store: settings, devicesStore: devices, appStore: appStore, account: .paid)
+            .modifier(AppChrome(defaults: defaults))
+        // The wiki window's pane, and taller than all of Settings.
+        let window = Self.sheetWindow(view, width: 940, height: 2400)
+        try await waitFor("the App Store's status") { appStore.hasLoadedStatus }
+        try await settle(window, seconds: 1.5)
+        print("ScreenshotTests ran:\n" + cli.argv().joined(separator: "\n"))
+        let drawn = try Self.drawing(of: XCTUnwrap(window.contentView))
+        let end = Self.contentEnd(of: drawn)
+        try write(Self.cropped(drawn, to: NSRect(x: 0, y: 0, width: drawn.size.width, height: end)),
+                  "settings.png", to: out)
+
+        try AccessibilityTree.requireServed()
+        let nodes = try AccessibilityTree.nodes(in: window)
+        func top(_ title: String) throws -> CGFloat {
+            guard let node = nodes.first(where: {
+                (($0.value as? String) ?? $0.name).caseInsensitiveCompare(title) == .orderedSame
+            }) else {
+                throw NotReady(description: "no section titled \(title) among: "
+                               + nodes.compactMap { $0.value as? String }.joined(separator: " | "))
+            }
+            return try Self.axFrame(node, in: window).minY
+        }
+        let sections: [(String, String, String)] = [
+            ("Preflight", "Settings", "settings-preflight.png"),
+            ("App Store", JailbreakDumpingSection.sectionTitle, "settings-app-store.png"),
+            (JailbreakDumpingSection.sectionTitle, "Paths", "settings-jailbreak.png"),
+        ]
+        for (title, next, name) in sections {
+            let from = max(0, try top(title) - Metrics.paneGutter)
+            let to = try top(next) - 6
+            try write(Self.cropped(drawn, to: NSRect(x: 0, y: from, width: drawn.size.width, height: to - from)),
+                      name, to: out)
+        }
+    }
+
+    /// How far down `rep` anything is drawn, in points: below it, only the
+    /// background.
+    private static func contentEnd(of rep: NSBitmapImageRep) -> CGFloat {
+        var row = rep.pixelsHigh - 1
+        while row > 0, isQuiet(rep, row: row, xs: 0...(rep.size.width - 1)) { row -= 1 }
+        return min(rep.size.height, (CGFloat(row) / scale + Metrics.paneGutter).rounded(.up))
+    }
+
+    /// The build bar, under the app's header: "Sends to LiveContainer on
+    /// iPhone 15 Pro" (Clips), "Installs on iPhone 15 Pro" (Photos,
+    /// sideloaded), and Developer Mode off on that iPhone, said before the
+    /// build.
+    func test_build_bar() async throws {
+        let out = try Self.outputDirectory()
+        var off = Self.devicePage.opening("photos")
+        off.devices = off.devices.map { (device: PlaceholderDevice) -> PlaceholderDevice in
+            var copy = device
+            if copy.udid == Self.phone.udid { copy.developerMode = false }
+            return copy
+        }
+        for (fixture, name) in [(Self.delivered.opening("clips"), "bar-livecontainer.png"),
+                                (Self.devicePage.opening("photos"), "bar-sideload.png"),
+                                (off, "bar-developer-mode.png")] {
+            let session = try await openMain(fixture, size: Self.wikiSize)
+            try write(Self.scaled(Self.picture(ofWindow: session.window), width: 1600, height: 1040), name, to: out)
+        }
+    }
+
+    /// The sidebar: Update chips on Clips and Photos under Update All (2),
+    /// with two devices; then a new user's, with none connected.
+    func test_sidebar() async throws {
+        let out = try Self.outputDirectory()
+        for (fixture, name) in [(Self.withUpdates, "sidebar-update-chip.png"),
+                                (Self.newUser.opening("clips"), "sidebar-no-devices.png")] {
+            let session = try await openMain(fixture, size: Self.wikiSize)
+            let picture = try Self.picture(ofWindow: session.window)
+            let pane = try Self.paneRect(of: session.window)
+            try write(Self.cropped(picture, to: NSRect(x: 0, y: 0, width: pane.minX, height: picture.size.height),
+                                   background: nil), name, to: out)
+        }
+    }
+
+    /// The first run on a release build: Welcome on an Intel Mac, the
+    /// account question, a free Apple ID's done screen, and the paid
+    /// review, which says whether each connected device is in the profile.
+    func test_first_run() async throws {
+        let out = try Self.outputDirectory()
+        let dir = FileManager.default.temporaryDirectory.appending(path: "screenshot_init_\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        try (Self.freeInit + "\n").write(to: dir.appending(path: "free.jsonl"), atomically: true, encoding: .utf8)
+        try (Self.paidInit + "\n").write(to: dir.appending(path: "paid.jsonl"), atomically: true, encoding: .utf8)
+        // The paid review reads the .p12's password from stdin.
+        let script = try ScriptCLI("""
+        case " $* " in
+          *" --account free "*) /bin/cat '\(dir.path)/free.jsonl' ;;
+          *" --account paid "*) /bin/cat > /dev/null; /bin/cat '\(dir.path)/paid.jsonl' ;;
+        esac
+        """, test: self)
+        let defaults = try scratchDefaults()
+        func screen(_ store: AccountSetupStore, _ mac: MacSupport = .appleSilicon) -> NSWindow {
+            let view = SetupView(need: .config(path: "/tmp/example/config.yaml"), isChecking: false,
+                                 onCheckAgain: {}, accountSetup: store, isRelease: true)
+                .environment(\.macSupport, mac)
+                .modifier(AppChrome(defaults: defaults))
+            return Self.sheetWindow(view, width: 940, height: 600)
+        }
+        func shoot(_ window: NSWindow, _ name: String) async throws {
+            try await settle(window, seconds: 1)
+            let drawn = try Self.drawing(of: XCTUnwrap(window.contentView))
+            try write(Self.cropped(drawn, to: NSRect(x: 0, y: 0, width: drawn.size.width,
+                                                     height: Self.contentEnd(of: drawn))), name, to: out)
+        }
+
+        let intel = AccountSetupStore(runner: script.runner, hold: TerminationHold(control: InertControl()))
+        try await shoot(screen(intel, .intel), "first-run-intel-welcome.png")
+
+        let free = AccountSetupStore(runner: script.runner, hold: TerminationHold(control: InertControl()))
+        let freeWindow = screen(free)
+        free.begin()
+        try await shoot(freeWindow, "first-run-question.png")
+        await free.chooseFree()
+        guard case .done = free.step else { throw NotReady(description: "the free setup didn't finish: \(free.step)") }
+        try await shoot(freeWindow, "first-run-free-done.png")
+
+        let paid = AccountSetupStore(runner: script.runner, hold: TerminationHold(control: InertControl()))
+        let paidWindow = screen(paid)
+        paid.begin()
+        paid.choosePaid()
+        paid.form.p12Path = "/signing/development.p12"
+        paid.form.profilePath = "/signing/wildcard.mobileprovision"
+        await paid.review()
+        guard case .paidReview = paid.step else { throw NotReady(description: "no paid review: \(paid.step)") }
+        try await shoot(paidWindow, "first-run-paid-review.png")
+    }
+
+    /// Help › Check for Updates… while it asks: "Checking for Graft
+    /// updates…" at the bottom of the window.
+    func test_checking_for_graft_updates() async throws {
+        let out = try Self.outputDirectory()
+        var fixture = Self.delivered
+        fixture.holdsUpdateCheck = true
+        let session = try await openMain(fixture, size: Self.wikiSize, graftUpdates: true)
+        let cli = session.cli
+        addTeardownBlock { cli.release() }
+        let updates = try XCTUnwrap(session.updates)
+        let asking = Task { await updates.checkNow() }
+        try await waitFor("Check for Updates… asking") { updates.checkingByHand }
+        try await settle(session.window, seconds: 1)
+        try write(Self.scaled(Self.picture(ofWindow: session.window), width: 1600, height: 1040),
+                  "checking-for-updates.png", to: out)
+        // Down before the check answers: its answer is an alert on the window.
+        session.window.orderOut(nil)
+        session.window.contentViewController = nil
+        cli.release()
+        await asking.value
+    }
+
+    /// What's New on a short release (2.3.3, opened after an update from
+    /// 2.3.2), sized to it; then Show earlier releases pressed, every
+    /// release, the window grown.
+    func test_whats_new_short_and_earlier() async throws {
+        let out = try Self.outputDirectory()
+        let changelog = try XCTUnwrap(Changelog.bundled, "the test host carries no CHANGELOG.md")
+        let defaults = try scratchDefaults()
+        let store = WhatsNewStore()
+        store.show(.since(last: "2.3.2", current: "2.3.3"))
+        let view = WhatsNewView(changelog: changelog, store: store, open: { _ in })
+            .modifier(AppChrome(defaults: defaults))
+        let window = Self.plainWindow(view, size: NSSize(width: 680, height: 720), title: WhatsNew.windowTitle)
+        try await settle(window, seconds: 1.5)
+        try write(Self.picture(ofPlainWindow: window), "whats-new-short.png", to: out)
+        store.expand()
+        try await settle(window, seconds: 1.5)
+        // Down to where the short release ends and the one before it starts,
+        // so the picture shows the earlier releases, not the newest again.
+        try AccessibilityTree.requireServed()
+        let nodes = try AccessibilityTree.nodes(in: window)
+        let earlier = try XCTUnwrap(nodes.first { (($0.value as? String) ?? $0.name).hasPrefix("2.3.2 (") },
+                                    "no 2.3.2 heading among the release notes")
+        try Self.scroll(window, by: Self.axFrame(earlier, in: window).minY - 260)
+        try await settle(window, seconds: 0.5)
+        try write(Self.picture(ofPlainWindow: window), "whats-new-earlier-shown.png", to: out)
+    }
+
+    /// Add App's From App Store URL and Manual.
+    func test_add_app_url_and_manual() async throws {
+        let out = try Self.outputDirectory()
+        for (mode, name) in [(AddAppSheet.Mode.url, "add-app-url.png"), (.manual, "add-app-manual.png")] {
+            let cli = try fakeCLI(Self.marketing)
+            let defaults = try scratchDefaults()
+            let store = ConfigStore(runner: cli.runner, notify: { _ in })
+            let appStore = AppStoreStore(runner: cli.runner, shell: NoAdminShell())
+            let root = AddAppSheet(store: store, appStore: appStore, initialMode: mode)
+                .modifier(AppChrome(defaults: defaults))
+            let window = Self.sheetWindow(root, width: 480)
+            try await settle(window, seconds: 1)
+            Self.fitHeight(window)
+            try await settle(window, seconds: 0.5)
+            try write(Self.picture(ofSheet: window), name, to: out)
+        }
+    }
+
+    /// Attach Tweaks with nothing in the library.
+    func test_attach_tweaks_empty() async throws {
+        let out = try Self.outputDirectory()
+        var fixture = Self.journey(staged: true, tweaks: [])
+        fixture.tweaks = []
+        let cli = try fakeCLI(fixture)
+        let defaults = try scratchDefaults()
+        let config = ConfigStore(runner: cli.runner, notify: { _ in }, hold: TerminationHold(control: InertControl()))
+        let loaded = try await config.loadApps()
+        let photos = try XCTUnwrap(loaded.first { $0.name == "photos" })
+        let tweaks = TweaksStore(runner: cli.runner)
+        let sheet = AttachTweaksSheet(store: config, app: photos, tweaksStore: tweaks)
+            .modifier(AppChrome(defaults: defaults))
+        let window = Self.sheetWindow(sheet, width: 480, height: 520)
+        try await waitFor("the tweak library read") { cli.ran(" --tweaks ") }
+        try await settle(window, seconds: 1)
+        try write(Self.picture(ofSheet: window), "attach-tweaks-empty.png", to: out)
+    }
+
+    // MARK: 2.4's half-online update marks (F1)
+
+    /// `plan`, as a CLI that says which source it couldn't ask writes it:
+    /// `store.lookup_failed`, and each attached tweak in `attached_tweaks`.
+    private static func saying(_ plan: [String: Any], storeDown: Bool) -> [String: Any] {
+        var plan = plan
+        var store = plan["store"] as? [String: Any] ?? [:]
+        store["lookup_failed"] = storeDown
+        if storeDown, store["skipped_reason"] is NSNull { store["skipped_reason"] = CLIContract.Update.lookupFailed }
+        plan["store"] = store
+        let app = delivered.apps.first { $0.name == plan["app"] as? String }
+        plan["attached_tweaks"] = (app?.tweaks ?? []).map { file -> [String: Any] in
+            let tweak = libraryTweaks.first { $0.filename == file }
+            return ["filename": file, "package_id": tweak?.name.map { "com.example.\($0)" } as Any? ?? NSNull(),
+                    "version": tweak?.version as Any? ?? NSNull()]
+        }
+        return plan
+    }
+
+    /// Photos' plan: the App Store's 4.2.0 on both devices, unless it
+    /// couldn't be asked now, and `tweaks`.
+    private static func photosPlan(storeDown: Bool, tweaks: [[String: Any]] = [], store: String = "4.2.0")
+        -> [String: Any] {
+        let work = !storeDown || tweaks.contains { $0["to"] is String && !($0["unchecked"] as? Bool ?? false) }
+        return saying(F.app("photos", displayName: "Photos", from: "4.1.0", to: storeDown ? nil : store,
+                            tweaks: tweaks, install: work,
+                            targets: [phone, pad].map { F.target($0.name, udid: $0.udid, install: work) }),
+                      storeDown: storeDown)
+    }
+
+    /// Clips' plan: sample-tweak 2.0.0 → 2.1.0 on the iPhone, unless
+    /// canister.me couldn't be asked now.
+    private static func clipsPlan(storeDown: Bool, canisterDown: Bool, store: String? = nil,
+                                  tweak given: [String: Any]? = nil) -> [String: Any] {
+        let tweak = given ?? (canisterDown
+            ? F.tweak("sample-tweak.deb", name: "sample-tweak", from: "2.0.0", to: nil, unchecked: true,
+                      lookupFailed: true, staleIndex: false)
+            : F.tweak("sample-tweak.deb", name: "sample-tweak", from: "2.0.0", to: "2.1.0", lookupFailed: false,
+                      staleIndex: false))
+        let work = (!storeDown && store != nil) || (tweak["to"] is String && !(tweak["unchecked"] as? Bool ?? false))
+        return saying(F.app("clips", displayName: "Clips", from: "3.2.0", to: storeDown ? nil : store,
+                            tweaks: [tweak], install: work,
+                            targets: [F.target(phone.name, udid: phone.udid, install: work)]),
+                      storeDown: storeDown)
+    }
+
+    /// Every app of `delivered`, F1's way: Photos and Clips as given, the
+    /// others with nothing to do.
+    private static func f1Plans(storeDown: Bool, photos: [String: Any], clips: [String: Any]) -> [[String: Any]] {
+        delivered.apps.map { app -> [String: Any] in
+            switch app.name {
+            case "photos": return photos
+            case "clips": return clips
+            default: return saying(quietPlan(app, devices: [phone, pad]), storeDown: storeDown)
+            }
+        }
+    }
+
+    /// `--appstore-check`'s line for `name` while the App Store can't be asked,
+    /// as the CLI says it offline: no store version, and the request's error.
+    /// The pane's own check fails with the update check's.
+    private static func storeUnreachable(_ name: String) -> String? {
+        guard let app = delivered.apps.first(where: { $0.name == name }) else { return nil }
+        let cached = app.staged ? "\"\(app.version)\"" : "null"
+        return #"{"type":"appstore-version","app":"\#(app.name)","bundle_id":"\#(app.bundleId)","store_version":null,"cached_version":\#(cached),"update_available":false,"held_version":null,"setup_missing":null,"error":"iTunes lookup request failed: Failed to resolve 'itunes.apple.com'"}"#
+    }
+
+    /// The last online check: Photos' App Store 4.2.0 and Clips' sample-tweak.
+    private static let f1Online = f1Plans(storeDown: false, photos: photosPlan(storeDown: false),
+                                          clips: clipsPlan(storeDown: false, canisterDown: false))
+
+    /// `delivered` with F1's online check, on `open`.
+    private static func f1Fixture(_ open: String, full: [[String: Any]]? = nil,
+                                  online: [[String: Any]] = ScreenshotTests.f1Online) -> Fixture {
+        var fixture = delivered.opening(open)
+        fixture.plans = online
+        fixture.fullPlans = full
+        return fixture
+    }
+
+    /// The sidebar after the online check, then a check by hand with one
+    /// source down: Photos keeps the App Store's Update chip, or Clips keeps
+    /// sample-tweak's. The window is on the kept app, with the sidebar wide
+    /// enough for whole bundle ids beside the chips, and keeps its height;
+    /// then its pane, cut below the update line's note that says which
+    /// source it couldn't check.
+    func test_f1_kept_chips() async throws {
+        try AccessibilityTree.requireServed()
+        let out = try Self.outputDirectory()
+        let storeDown = Self.f1Plans(storeDown: true, photos: Self.photosPlan(storeDown: true),
+                                     clips: Self.clipsPlan(storeDown: true, canisterDown: false))
+        let canisterDown = Self.f1Plans(storeDown: false, photos: Self.photosPlan(storeDown: false),
+                                        clips: Self.clipsPlan(storeDown: false, canisterDown: true))
+        for (app, title, down, name) in [("photos", "Photos", storeDown, "f1-store-kept"),
+                                         ("clips", "Clips", canisterDown, "f1-tweak-kept")] {
+            var fixture = Self.f1Fixture(app)
+            // The App Store down: the pane's own check of it fails too.
+            if down.contains(where: { ($0["store"] as? [String: Any])?["lookup_failed"] as? Bool == true }) {
+                fixture.versionLine = Self.storeUnreachable(app)
+            }
+            // Both checks before the window opens, so it lays out with them.
+            func checks(_ cli: FakeCLI, _ appUpdates: AppUpdatesStore) async throws {
+                await appUpdates.checkNow()
+                try cli.answer("quick", [F.planLine(down, quick: true)])
+                await appUpdates.checkNow()
+            }
+            let session = try await openMain(fixture, size: Self.wikiSize, sidebarWidth: 300, before: checks)
+            let plan = try XCTUnwrap(session.appUpdates.plans[app])
+            XCTAssertTrue(plan.showsUpdateChip, "premise: \(app) keeps its chip")
+            XCTAssertFalse(plan.isActionable, "premise: only a kept answer")
+            let note = try XCTUnwrap(AppUpdateText.paneLine(plan, title: title)?.notes.first,
+                                     "\(app)'s line says which source it couldn't check")
+            try await settle(session.window, seconds: 1)
+            XCTAssertEqual(session.window.frame.height, Self.wikiSize.height, "the window keeps its height")
+            let picture = try Self.picture(ofWindow: session.window)
+            try write(Self.scaled(picture, width: 1600, height: 1040), name + "-chip.png", to: out)
+
+            let nodes = try AccessibilityTree.nodes(in: session.window)
+            let shown = try XCTUnwrap(nodes.first { ($0.value as? String) == note }, "the note, on the pane")
+            let below = try Self.axFrame(shown, in: session.window).maxY + Metrics.innerPadding
+            let pane = try Self.paneRect(of: session.window)
+            try write(Self.cropped(picture, to: NSRect(x: pane.minX, y: pane.minY, width: pane.width,
+                                                       height: (below - pane.minY).rounded())),
+                      name + "-pane-line.png", to: out)
+        }
+    }
+
+    /// The update sheet, F1's way, after the online check: `full`, the
+    /// confirmation's plan, for `apps`.
+    private func f1Sheet(_ apps: [String], full: [[String: Any]], online: [[String: Any]] = ScreenshotTests.f1Online,
+                         _ name: String) async throws {
+        let out = try Self.outputDirectory()
+        let (store, _, window) = try await updateSheet(Self.f1Fixture(apps[0], full: full, online: online))
+        store.announce = { _ in }
+        await store.checkNow()
+        store.openConfirmation(apps: apps)
+        try await waitFor("the confirmation's plan") { store.confirmation?.plan != nil }
+        Self.fitHeight(window)
+        try await settle(window, seconds: 1)
+        print("ScreenshotTests: \(name): note \(store.confirmation?.offlineNote ?? store.confirmation?.sourceNote ?? "none"), "
+              + "runs \(store.confirmation?.runnable ?? [])")
+        try write(Self.picture(ofSheet: window), name, to: out)
+    }
+
+    /// Its three notes: the App Store down (Photos, kept only: Done),
+    /// canister.me down (Clips, kept only: Done), and both.
+    func test_f1_sheet_notes() async throws {
+        try await f1Sheet(["photos"], full: [Self.photosPlan(storeDown: true)], "f1-sheet-store.png")
+        try await f1Sheet(["clips"], full: [Self.clipsPlan(storeDown: false, canisterDown: true)],
+                          "f1-sheet-canister.png")
+        try await f1Sheet(["photos", "clips"],
+                          full: [Self.photosPlan(storeDown: true), Self.clipsPlan(storeDown: true, canisterDown: true)],
+                          "f1-sheet-both.png")
+    }
+
+    /// The kept App Store change beside work of its own, example-tweak's
+    /// update, which runs: Update.
+    func test_f1_kept_beside_work() async throws {
+        let tweak = F.tweak("example-tweak.deb", name: "example-tweak", from: "1.0.0", to: "1.1.0",
+                            lookupFailed: false, staleIndex: false)
+        let online = Self.f1Plans(storeDown: false, photos: Self.photosPlan(storeDown: false, tweaks: [tweak]),
+                             clips: Self.clipsPlan(storeDown: false, canisterDown: false))
+        try await f1Sheet(["photos"], full: [Self.photosPlan(storeDown: true, tweaks: [tweak])], online: online,
+                          "f1-sheet-kept-beside-work.png")
+    }
+
+    /// Rows with a tweak canister.me answered unusably for, and one whose
+    /// repo index is over a day old.
+    func test_f1_unchecked_reasons() async throws {
+        let gone = F.tweak("example-tweak.deb", name: "example-tweak", from: "1.0.0", to: nil, unchecked: true,
+                           lookupFailed: false, staleIndex: false,
+                           lookupError: "canister.me no longer has the repository repo.example.com")
+        let stale = F.tweak("sample-tweak.deb", name: "sample-tweak", from: "2.0.0", to: nil, unchecked: true,
+                            lookupFailed: false, staleIndex: true)
+        let plans = Self.f1Plans(storeDown: false, photos: Self.photosPlan(storeDown: false, tweaks: [gone]),
+                            clips: Self.clipsPlan(storeDown: false, canisterDown: false, store: "3.3.0", tweak: stale))
+        let full = plans.filter { ["photos", "clips"].contains($0["app"] as? String) }
+        try await f1Sheet(["photos", "clips"], full: full, online: plans, "f1-sheet-unchecked-reasons.png")
+    }
+
+    /// Settings › Updates' Check for updates now, the App Store down: which
+    /// source it couldn't check, then what the merged plans show.
+    func test_f1_check_now() async throws {
+        let out = try Self.outputDirectory()
+        let (store, cli, _) = try await updateSheet(Self.f1Fixture("photos"))
+        store.announce = { _ in }
+        await store.checkNow()
+        try cli.answer("quick", [F.planLine(Self.f1Plans(storeDown: true, photos: Self.photosPlan(storeDown: true),
+                                                    clips: Self.clipsPlan(storeDown: true, canisterDown: false)),
+                                            quick: true)])
+        await store.checkNow()
+        print("ScreenshotTests: Check for updates now said: \(store.checkResult?.message ?? "nothing")")
+        let defaults = try scratchDefaults()
+        let toggle = AppUpdatesToggle(store: store)
+            .padding(.horizontal, Metrics.cardPadding).padding(.vertical, Metrics.innerPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .cardStyle()
+            .padding(Metrics.paneGutter)
+            .frame(width: 940)
+            .background(Palette.bg)
+            .modifier(AppChrome(defaults: defaults))
+        let window = Self.sheetWindow(toggle, width: 940)
+        try await settle(window, seconds: 1)
+        try write(Self.drawing(of: XCTUnwrap(window.contentView)), "f1-check-now.png", to: out)
+    }
+
+    // MARK: 2.4's placeholder answers
+
+    /// Settings › Preflight for a sideloaded app on iPad mini, which isn't
+    /// in the profile and has Developer Mode off: `--check`'s rows, in its
+    /// words (`preflight.py`).
+    private static let preflightRows: [String] = [
+        #"{"type":"preflight-check","name":"cyan","ok":true,"detail":"/Applications/Graft.app/Contents/Helpers/cyan (bundled)","source":"bundled"}"#,
+        #"{"type":"preflight-check","name":"zsign","ok":true,"detail":"/Applications/Graft.app/Contents/Helpers/zsign (bundled)","source":"bundled"}"#,
+        #"{"type":"preflight-check","name":"security","ok":true,"detail":"/usr/bin/security"}"#,
+        #"{"type":"preflight-check","name":"signing.cert (.p12)","ok":true,"detail":"/signing/development.p12"}"#,
+        #"{"type":"preflight-check","name":"signing.team_id","ok":true,"detail":"ABCDE12345"}"#,
+        #"{"type":"preflight-check","name":".p12 password","ok":true,"detail":"keychain entry present","action_key":"set-p12-password"}"#,
+        #"{"type":"preflight-check","name":"signing profile (.mobileprovision)","ok":true,"detail":"/signing/wildcard.mobileprovision"}"#,
+        #"{"type":"preflight-check","name":"profile expiry","ok":true,"detail":"2027-06-01T12:00:00+00:00 (expires in 6 months)"}"#,
+        #"{"type":"preflight-check","name":"connected ios device(s)","ok":true,"detail":"0000XXXX-XXXXXXXXXXXXXX02"}"#,
+        #"{"type":"preflight-check","name":"device in provisioning profile","ok":false,"detail":"iPad mini isn't in this provisioning profile","hint":"add it at developer.apple.com › Devices, make a new profile, then use Replace certificate and profile… in Settings"}"#,
+        #"{"type":"preflight-check","name":"Developer Mode","ok":false,"detail":"off on iPad mini","hint":"Turn on Developer Mode on your iPhone or iPad in Settings › Privacy & Security › Developer Mode, then restart it. If Developer Mode isn't listed there, press Build & Install once: Graft makes it appear.","action_key":"developer-mode"}"#,
+    ]
+
+    /// Graft.app's own ipatool, which can't read a sign-in another ipatool
+    /// made.
+    private static let anotherIpatoolsSignIn = #"{"type":"appstore-status","ipatool":{"path":"/ipatool","present":true,"version":"2.8.0","signed_in":null,"warning":null,"email":null,"legacy_signin":true,"source":"bundled"},"unfairplay":{"path":"/unfairplay","present":true,"version":"v0.4.0","enrolled":true,"model_dir":"/model"},"setup_commands":[]}"#
+
+    /// `graft --init --account free`'s answer, as the CLI gives it.
+    private static let freeInit = #"{"type":"init-result","account":"free","config":"/tmp/example/config.yaml","change":"created","dry_run":false,"summary":"Set up for a free Apple ID: Graft builds your apps and puts them into LiveContainer.","team_id":null,"profile_name":null,"certificate":null,"device_count":null,"devices":[],"expires":null,"pinned":[],"sideloads":[],"steps":["Install LiveContainer with SideStore (https://sidestore.io) or iloader (https://github.com/nab138/iloader), using your free Apple ID. They refresh it every 7 days. LiveContainer's guide (https://livecontainer.github.io/docs/installation/lc_sidestore) has the LiveContainer+SideStore build, which uses one app slot for both.","In LiveContainer, open Settings and tap Import Certificate from SideStore, so it can sign the apps you import. iloader doesn't do this for you, and on iOS 26 every app fails its first launch with \"JITLess mode is required since iOS 26\" until it's done."],"previous_team_id":null,"warnings":[],"connected":[]}"#
+
+    /// The paid setup's review: a profile listing two devices, iPhone 15
+    /// Pro among them and iPad mini, also connected, not.
+    private static let paidInit = #"{"type":"init-result","account":"paid","config":"/tmp/example/config.yaml","change":"created","dry_run":true,"summary":"Set up for team ABCDE12345.","team_id":"ABCDE12345","profile_name":"Example Wildcard","certificate":"Apple Development: Example Developer (ABCDE12345)","device_count":2,"devices":["0000XXXX-XXXXXXXXXXXXXX01","0000XXXX-XXXXXXXXXXXXXX05"],"expires":"2027-06-01T12:00:00Z","pinned":[],"sideloads":[],"steps":[],"previous_team_id":null,"warnings":[],"connected":[{"udid":"0000XXXX-XXXXXXXXXXXXXX01","name":"iPhone 15 Pro","in_profile":true},{"udid":"0000XXXX-XXXXXXXXXXXXXX02","name":"iPad mini","in_profile":false}]}"#
+
+    /// `graft --decrypt-check`'s answer in each state the shots show: from
+    /// `decrypt_ready.check` itself, with every call to the device stubbed.
+    /// Ready on frida-server 16.6.6, the app on screen; Ready to try with
+    /// bagbak 5 on frida-server 17, with the steps to 16.6.6; no root
+    /// password stored; and a rootful device on frida-server 16.2.1.
+    private static let decryptReady = #"{"type":"decrypt-check","device":"0000XXXX-XXXXXXXXXXXXXX03","device_name":"iPhone XS","ready":true,"can_dump_from_list":true,"recommended_backend":"frida-ios-dump","frontmost_bundle_id":"com.example.forum","frontmost_name":"Forum","checks":[{"key":"frida","label":"frida reachable","ok":true,"detail":"reachable, 112 processes","fix":null,"blocking":true,"reason":null},{"key":"ssh","label":"SSH login","ok":true,"detail":"SSH-2.0-OpenSSH_9.7, authenticated as root","fix":null,"blocking":true,"reason":null},{"key":"foreground","label":"App on screen","ok":true,"detail":"Forum (com.example.forum)","fix":null,"blocking":false,"reason":null}],"backends":[{"name":"frida-ios-dump","usable":true,"reason":null,"note":null,"proven":true},{"name":"bagbak","usable":false,"reason":"bagbak is not installed","note":null,"proven":true}],"summary":"Ready","jailbreak_type":"rootless","frida_server_setup":null}"#
+    private static let decryptTryOnly = #"{"type":"decrypt-check","device":"0000XXXX-XXXXXXXXXXXXXX03","device_name":"iPhone XS","ready":false,"can_dump_from_list":true,"recommended_backend":"bagbak","frontmost_bundle_id":null,"frontmost_name":null,"checks":[{"key":"frida","label":"frida reachable","ok":false,"detail":"frida-server's major version differs from ours (we have 16.6.6)","fix":"the device runs frida-server 17: dump it with bagbak 5.x","blocking":true,"reason":null},{"key":"ssh","label":"SSH login","ok":true,"detail":"SSH-2.0-OpenSSH_9.7, authenticated as root","fix":null,"blocking":true,"reason":null},{"key":"foreground","label":"App on screen","ok":false,"detail":"can't be read without frida (see the frida check)","fix":"nothing to fix: Graft opens the app itself when you dump it","blocking":false,"reason":null}],"backends":[{"name":"frida-ios-dump","usable":false,"reason":"the device runs frida-server 17, and the frida-ios-dump Graft sets up speaks only frida 16","note":null,"proven":true},{"name":"bagbak","usable":true,"reason":null,"note":"unproven against frida-server 17: it didn't dump on the device Graft was tested with. The proven setup is frida-server 16.6.6 with frida-ios-dump. frida-server answered in another major than frida-ios-dump's frida, so Graft couldn't check it further","proven":false}],"summary":"Ready to try with bagbak — unproven against frida-server 17","jailbreak_type":"rootless","frida_server_setup":{"deb":"frida_16.6.6_iphoneos-arm64.deb","sha256":"2049b5a22f41997f253481788de0fc61d222de95b65383f1b321af9fb4b30a70","tested":true,"steps":["curl -fLO https://github.com/frida/frida/releases/download/16.6.6/frida_16.6.6_iphoneos-arm64.deb","echo '2049b5a22f41997f253481788de0fc61d222de95b65383f1b321af9fb4b30a70  frida_16.6.6_iphoneos-arm64.deb' | shasum -a 256 -c - && scp -o 'ProxyCommand=graft --usbmux-connect 0000XXXX-XXXXXXXXXXXXXX03 22' frida_16.6.6_iphoneos-arm64.deb root@device:/var/tmp/ && ssh -o 'ProxyCommand=graft --usbmux-connect 0000XXXX-XXXXXXXXXXXXXX03 22' root@device 'apt-mark unhold re.frida.server; dpkg -i /var/tmp/frida_16.6.6_iphoneos-arm64.deb && apt-mark hold re.frida.server && launchctl unload /var/jb/Library/LaunchDaemons/re.frida.server.plist; launchctl load /var/jb/Library/LaunchDaemons/re.frida.server.plist'"]}}"#
+    private static let decryptNoPassword = #"{"type":"decrypt-check","device":"0000XXXX-XXXXXXXXXXXXXX03","device_name":"iPhone XS","ready":false,"can_dump_from_list":false,"recommended_backend":null,"frontmost_bundle_id":null,"frontmost_name":null,"checks":[{"key":"frida","label":"frida reachable","ok":true,"detail":"reachable, 112 processes","fix":null,"blocking":true,"reason":null},{"key":"ssh","label":"SSH login","ok":false,"detail":"SSH-2.0-OpenSSH_9.7, but no root password is stored for it","fix":"set the device's root password with Set root password…, or set GRAFT_SSH_KEY to a key file. Graft never tries a password you didn't enter","blocking":true,"reason":"no_password"},{"key":"foreground","label":"App on screen","ok":false,"detail":"nothing on screen","fix":"unlock the device and open the app you want to decrypt","blocking":true,"reason":null}],"backends":[{"name":"frida-ios-dump","usable":false,"reason":"it pulls the app over SSH, and no root password is stored for the device","note":null,"proven":true},{"name":"bagbak","usable":false,"reason":"bagbak is not installed","note":null,"proven":true}],"summary":"SSH-2.0-OpenSSH_9.7, but no root password is stored for it — no root password is stored: set it, or add a key","jailbreak_type":"rootless","frida_server_setup":null}"#
+    private static let decryptRootful = #"{"type":"decrypt-check","device":"0000XXXX-XXXXXXXXXXXXXX04","device_name":"iPhone 8","ready":false,"can_dump_from_list":true,"recommended_backend":"frida-ios-dump","frontmost_bundle_id":null,"frontmost_name":null,"checks":[{"key":"frida","label":"frida reachable","ok":true,"detail":"reachable, 98 processes","fix":null,"blocking":true,"reason":null},{"key":"ssh","label":"SSH login","ok":true,"detail":"SSH-2.0-OpenSSH_9.7, authenticated as root","fix":null,"blocking":true,"reason":null},{"key":"foreground","label":"App on screen","ok":false,"detail":"nothing on screen","fix":"nothing to fix: Graft opens the app itself when you dump it","blocking":false,"reason":null}],"backends":[{"name":"frida-ios-dump","usable":true,"reason":null,"note":null,"proven":true},{"name":"bagbak","usable":false,"reason":"bagbak is not installed","note":null,"proven":true}],"summary":"Ready","jailbreak_type":"rootful","frida_server_setup":{"deb":"frida_16.6.6_iphoneos-arm.deb","sha256":"e0a58b8b050c895ddb76b09131917e7ecce9cbfa735e79370588952e308e8536","tested":false,"steps":["curl -fLO https://github.com/frida/frida/releases/download/16.6.6/frida_16.6.6_iphoneos-arm.deb","echo 'e0a58b8b050c895ddb76b09131917e7ecce9cbfa735e79370588952e308e8536  frida_16.6.6_iphoneos-arm.deb' | shasum -a 256 -c - && scp -o 'ProxyCommand=graft --usbmux-connect 0000XXXX-XXXXXXXXXXXXXX04 22' frida_16.6.6_iphoneos-arm.deb root@device:/var/tmp/ && ssh -o 'ProxyCommand=graft --usbmux-connect 0000XXXX-XXXXXXXXXXXXXX04 22' root@device 'apt-mark unhold re.frida.server; dpkg -i /var/tmp/frida_16.6.6_iphoneos-arm.deb && apt-mark hold re.frida.server && launchctl unload /Library/LaunchDaemons/re.frida.server.plist; launchctl load /Library/LaunchDaemons/re.frida.server.plist'"]}}"#
+
 
     // MARK: Hosting the main window
 
@@ -727,22 +1402,38 @@ final class ScreenshotTests: XCTestCase {
         let cli: FakeCLI
         let config: ConfigStore
         let appUpdates: AppUpdatesStore
+        let updates: UpdateStore?
     }
 
     /// `ContentView` on `selection` (the fixture's open app by default), as
     /// `GraftApp` hosts it, with the update check on, once the pane has
-    /// everything it loads and the check has answered.
+    /// everything it loads and the check has answered. `graftUpdates`: with
+    /// Graft's own update check, as Help › Check for Updates… has it.
     private func openMain(
-        _ fixture: Fixture, size: NSSize, selection: SidebarItem? = nil
+        _ fixture: Fixture, size: NSSize, selection: SidebarItem? = nil, graftUpdates: Bool = false,
+        sidebarWidth: CGFloat? = nil, before: ((FakeCLI, AppUpdatesStore) async throws -> Void)? = nil
     ) async throws -> Session {
         let cli = try fakeCLI(fixture)
         let defaults = try scratchDefaults()
+        DumpSetting.set(fixture.dumpSwitch, defaults)
         let hold = TerminationHold(control: InertControl())
         let config = ConfigStore(runner: cli.runner, notify: { _ in }, hold: hold)
         let appUpdates = AppUpdatesStore(runner: cli.runner, config: config, defaults: defaults,
                                          now: Date.init, hold: hold)
+        appUpdates.announce = { _ in }
+        var updates: UpdateStore?
+        if graftUpdates {
+            let store = UpdateStore(runner: cli.runner, defaults: defaults, now: Date.init, appVersion: "2.4",
+                                    open: { _ in }, updateLog: cli.dir.appending(path: "update.log"))
+            store.announce = { _ in }
+            updates = store
+        }
+        // What the app has already done before the window opens: a check
+        // whose answer then lays out with the window, not after it.
+        try await before?(cli, appUpdates)
         let shown = selection ?? .app(fixture.open)
-        let root = ContentView(store: config, selection: shown, adminShell: NoAdminShell(), appUpdates: appUpdates)
+        let root = ContentView(store: config, selection: shown, adminShell: NoAdminShell(), updates: updates,
+                               appUpdates: appUpdates)
             .modifier(AppChrome(defaults: defaults))
             // The device poll runs only in the front window. This one draws as
             // the front window (`FrontWindow`) without the test host being
@@ -756,13 +1447,25 @@ final class ScreenshotTests: XCTestCase {
             try await waitFor("the app list") { config.apps.count == fixture.apps.count }
             try await waitFor("the pane's loads") { loads.allSatisfy(cli.ran) }
             try await waitFor("the update check") { appUpdates.plans.count == planned }
+            if let sidebarWidth { try Self.widenSidebar(of: window, to: sidebarWidth) }
             try await settle(window, seconds: 2)
         } catch {
             print("ScreenshotTests ran, before it stopped:\n" + cli.argv().joined(separator: "\n"))
             throw error
         }
         print("ScreenshotTests ran:\n" + cli.argv().joined(separator: "\n"))
-        return Session(window: window, cli: cli, config: config, appUpdates: appUpdates)
+        return Session(window: window, cli: cli, config: config, appUpdates: appUpdates, updates: updates)
+    }
+
+    /// The sidebar dragged to `width`, within the 220–360 its column allows:
+    /// wide enough for a bundle id beside an Update chip, which at the usual
+    /// 260 is cut short in the middle.
+    private static func widenSidebar(of window: NSWindow, to width: CGFloat) throws {
+        let frameView = try XCTUnwrap(window.contentView?.superview, "the window's frame view")
+        let split = try XCTUnwrap(descendants(of: frameView).compactMap { $0 as? NSSplitView }.first, "the split view")
+        split.setPosition(width, ofDividerAt: 0)
+        split.layoutSubtreeIfNeeded()
+        print("ScreenshotTests: the sidebar is \(split.arrangedSubviews.first?.frame.width ?? 0) wide")
     }
 
     /// The commands a pane runs as it opens, as they appear in the argv
@@ -858,6 +1561,13 @@ final class ScreenshotTests: XCTestCase {
         func release() {
             FileManager.default.createFile(atPath: dir.appending(path: "go").path, contents: Data())
         }
+
+        /// What the command answered from `name` says from now on: a plan
+        /// read again after a source went down, say.
+        func answer(_ name: String, _ lines: [String]) throws {
+            try lines.map { $0 + "\n" }.joined()
+                .write(to: dir.appending(path: "\(name).jsonl"), atomically: true, encoding: .utf8)
+        }
     }
 
     /// A `graft` that answers every command the shots run from a file of
@@ -895,6 +1605,13 @@ final class ScreenshotTests: XCTestCase {
                 ? #"*" --update "*) : ;;"#
                 : #"*" --update "*) \#(cat("update-first")); \#(held); \#(cat("update-rest")) ;;"#,
             #"*" --brief "*) \#(cat("brief")) ;;"#,
+            fixture.holdsUpdateCheck ? #"*" --check-update "*) \#(held) ;;"# : #"*" --check-update "*) : ;;"#,
+        ]
+        for device in fixture.devices {
+            cases.append(#"*" --jailbreak-probe "*" \#(device.udid) "*) \#(cat("probe-\(device.udid)")) ;;"#)
+            cases.append(#"*" --decrypt-check "*" \#(device.udid) "*) \#(cat("decrypt-\(device.udid)")) ;;"#)
+        }
+        cases += [
             #"*" --devices "*) \#(cat("devices")) ;;"#,
             #"*" --list "*) \#(cat("list")) ;;"#,
             #"*" --check "*) \#(cat("check")) ;;"#,
@@ -945,11 +1662,15 @@ final class ScreenshotTests: XCTestCase {
         for device in devices {
             files["lc-\(device.udid)"] = [liveContainerStatus(device)]
             files["info-\(device.udid)"] = [deviceInfo(device)]
+            files["probe-\(device.udid)"] = probeLine(device)
+            files["decrypt-\(device.udid)"] = device.decryptCheck.map { [$0] } ?? []
         }
 
         files["list"] = listLines(fixture.apps)
         files["states"] = fixture.apps.map(deliveryState)
-        files["check"] = [#"{"type":"preflight-end","ok_count":12,"fail_count":0,"account":"paid"}"#]
+        let rows = fixture.checkRows ?? []
+        func passed(_ row: String) -> Bool { row.contains(#""ok":true"#) }
+        files["check"] = rows + [#"{"type":"preflight-end","ok_count":\#(rows.filter(passed).count),"fail_count":\#(rows.filter { !passed($0) }.count),"account":"paid"}"#]
         files["artwork"] = fixture.apps.map {
             #"{"type":"artwork","bundle_id":"\#($0.bundleId)","path":"\#(icons)/\#($0.bundleId).png","source":"ipa","cached":false}"#
         }
@@ -978,7 +1699,7 @@ final class ScreenshotTests: XCTestCase {
 
         let defaultDevice = devices.first(where: \.isDefault).map { "\"\($0.udid)\"" } ?? "null"
         files["settings"] = [#"{"type":"settings","default_device_udid":\#(defaultDevice),"archive_keep":2,"signing_cert":"/signing/development.p12","signing_profile":"/signing/wildcard.mobileprovision","signing_team_id":"ABCDE12345","app_store_connect":{"key_id":"EXAMPLEKEY","issuer_id":"00000000-0000-0000-0000-000000000000","key_file":"/keys/AuthKey_EXAMPLEKEY.p8","key_file_exists":true}}"#]
-        files["status"] = [#"{"type":"appstore-status","ipatool":{"path":"/ipatool","present":true,"version":"2.8.0","signed_in":true,"warning":null,"email":"someone@example.com","legacy_signin":false,"source":"bundled"},"unfairplay":{"path":"/unfairplay","present":true,"version":"v0.4.0","enrolled":true,"model_dir":"/model"},"setup_commands":[]}"#]
+        files["status"] = fixture.appStoreStatus.map { [$0] } ?? [#"{"type":"appstore-status","ipatool":{"path":"/ipatool","present":true,"version":"2.8.0","signed_in":true,"warning":null,"email":"someone@example.com","legacy_signin":false,"source":"bundled"},"unfairplay":{"path":"/unfairplay","present":true,"version":"v0.4.0","enrolled":true,"model_dir":"/model"},"setup_commands":[]}"#]
         files["search"] = [
             searchResult(1, "photos", "Example Photos", price: "0", formatted: "Free", icon: "\(icons)/com.example.photos.png"),
             searchResult(2, "clips", "Example Clips", price: "0", formatted: "Free", icon: "\(icons)/com.example.clips.png", configuredAs: "clips"),
@@ -1048,7 +1769,17 @@ final class ScreenshotTests: XCTestCase {
 
     private static func deviceLine(_ device: PlaceholderDevice) -> String {
         let liveContainer = device.liveContainer ? #""com.example.livecontainer""# : "null"
-        return #"{"type":"device","udid":"\#(device.udid)","name":"\#(device.name)","model":"\#(device.model)","ios_version":"26.1","connection_type":"USB","livecontainer_bundle_id":\#(liveContainer),"livecontainer_known":true,"is_default":\#(device.isDefault)}"#
+        let developerMode = device.developerMode.map { #","developer_mode":\#($0)"# } ?? ""
+        return #"{"type":"device","udid":"\#(device.udid)","name":"\#(device.name)","model":"\#(device.model)","ios_version":"\#(device.iosVersion)","connection_type":"USB","livecontainer_bundle_id":\#(liveContainer),"livecontainer_known":true,"is_default":\#(device.isDefault)\#(developerMode)}"#
+    }
+
+    /// `--jailbreak-probe`'s answer for `device`, checked a moment ago, or
+    /// nothing when it has none.
+    private static func probeLine(_ device: PlaceholderDevice) -> [String] {
+        guard let jailbroken = device.jailbroken else { return [] }
+        let banner = jailbroken ? #""SSH-2.0-OpenSSH_9.7""# : "null"
+        let at = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-5))
+        return [#"{"type":"jailbreak-probe","device":"\#(device.udid)","ssh_banner":\#(banner),"jailbroken":\#(jailbroken),"reason":null,"checked_at":"\#(at)"}"#]
     }
 
     /// The devices as `--devices` describes them, for the views that take
@@ -1064,7 +1795,7 @@ final class ScreenshotTests: XCTestCase {
 
     private static func deviceInfo(_ device: PlaceholderDevice) -> String {
         let iPad = device.model.hasPrefix("iPad")
-        return #"{"type":"device-info","udid":"\#(device.udid)","reachable":true,"total_bytes":\#(iPad ? 128_000_000_000 : 256_000_000_000),"free_bytes":\#(iPad ? 40_265_318_400 : 91_728_093_184),"battery_percent":\#(iPad ? 64 : 82),"battery_charging":false,"developer_mode":true}"#
+        return #"{"type":"device-info","udid":"\#(device.udid)","reachable":true,"total_bytes":\#(iPad ? 128_000_000_000 : 256_000_000_000),"free_bytes":\#(iPad ? 40_265_318_400 : 91_728_093_184),"battery_percent":\#(iPad ? 64 : 82),"battery_charging":false,"developer_mode":\#(device.developerMode ?? true)}"#
     }
 
     /// LiveContainer as Graft installs it, or none.
@@ -1410,6 +2141,18 @@ final class ScreenshotTests: XCTestCase {
         let top = (window.frame.height - window.contentLayoutRect.maxY).rounded()
         let size = frameView.bounds.size
         return NSRect(x: side.maxX.rounded(), y: top, width: size.width - side.maxX.rounded(), height: size.height - top)
+    }
+
+    /// Scroll the window's tallest scroll view down by `points`.
+    private static func scroll(_ window: NSWindow, by points: CGFloat) throws {
+        let views = descendants(of: try XCTUnwrap(window.contentView))
+        let scroll = try XCTUnwrap(views.compactMap { $0 as? NSScrollView }.max { $0.frame.height < $1.frame.height },
+                                   "no scroll view")
+        let clip = scroll.contentView
+        let document = try XCTUnwrap(scroll.documentView, "the scroll view's document")
+        let y = document.isFlipped ? clip.bounds.minY + points : clip.bounds.minY - points
+        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: y))
+        scroll.reflectScrolledClipView(clip)
     }
 
     /// Scroll the window's tallest scroll view to its end.

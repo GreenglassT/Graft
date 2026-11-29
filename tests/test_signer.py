@@ -88,6 +88,28 @@ def test_wrong_password_hint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     assert "$TEST_P12_PASS" in exc.value.hint
 
 
+def test_zsign_s_full_disk_is_said_as_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """zsign is C: its words for ENOSPC are the system's sentence, without
+    Python's "[Errno 28]", and were shown raw. zsign writes only to this Mac
+    (the IPA it signs, its own temporary folder), so they're this Mac's
+    disk, said as `ipatool.explain` says ipatool's."""
+    from graft_ipa.errors import OUT_OF_SPACE, presented
+
+    cfg = make_cfg(tmp_path)
+    monkeypatch.setenv("TEST_P12_PASS", "supersecret")
+    fake = subprocess.CompletedProcess(
+        args=[], returncode=255, stdout=">>> Signing:\n",
+        stderr=">>> Archive failed: write: No space left on device\n",
+    )
+    with patch("subprocess.run", return_value=fake):
+        with pytest.raises(SigningError) as exc:
+            run_zsign(cfg, tmp_path / "in.ipa", tmp_path / "out.ipa")
+
+    assert (exc.value.message, exc.value.hint) == (OUT_OF_SPACE, None)
+    assert exc.value.exit_code == SigningError.exit_code
+    assert presented(exc.value) is exc.value
+
+
 # ---------------------------------------------------------------------------
 # --dry-run must not write to the Apple Developer Portal.
 #

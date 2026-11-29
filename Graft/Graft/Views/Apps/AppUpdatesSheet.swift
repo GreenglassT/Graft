@@ -120,7 +120,8 @@ private struct UpdateConfirmPane: View {
 
     var body: some View {
         Text("Update Apps").font(AppFont.title)
-        if let note = confirmation.offlineNote {
+        // Offline, or half online: which source Graft couldn't check now.
+        if let note = confirmation.offlineNote ?? confirmation.sourceNote {
             Text(note)
                 .font(AppFont.body)
                 .foregroundStyle(Palette.textMuted)
@@ -216,6 +217,12 @@ private struct UpdateConfirmRow: View {
             }
             ForEach(row.changes, id: \.self) { line in
                 Text(line).font(AppFont.monoSmall).foregroundStyle(Palette.text)
+            }
+            // Kept from the last check while its source couldn't be asked
+            // (2.4 F1): shown apart, as this update won't get it.
+            ForEach(row.carried, id: \.self) { line in
+                Text(line).font(AppFont.monoSmall).foregroundStyle(Palette.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             // A tweak update whose source isn't verified (2.3.1 A1): where it
             // comes from, why, and the person's OK, off until they give it.

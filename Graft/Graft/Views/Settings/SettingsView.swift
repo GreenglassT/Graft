@@ -48,6 +48,7 @@ struct SettingsView: View {
                 settingsSection
                 AppStoreConnectSection(store: store, account: account)
                 AppStoreSettingsSection(store: appStore)
+                JailbreakDumpingSection()
                 if CommandLineToolSection.isOffered {
                     CommandLineToolSection(context: .thisApp)
                 }
@@ -244,7 +245,7 @@ struct SettingsView: View {
                 summaryPill
                 Button {
                     Task {
-                        do { try await store.runChecks(askingShellAgain: true) }
+                        do { try await store.rerun() }
                         catch { store.lastError = error.localizedDescription }
                     }
                 } label: {
@@ -296,6 +297,9 @@ struct SettingsView: View {
             HStack(spacing: 10) {
                 pillFragment(count: store.okCount, color: Palette.success, label: "OK")
                 pillFragment(count: store.failCount, color: Palette.danger, label: "Fail")
+                if store.waitingCount > 0 {
+                    pillFragment(count: store.waitingCount, color: Palette.warn, label: "Waiting")
+                }
             }
             .font(AppFont.label)
             .foregroundStyle(Palette.textMuted)
@@ -583,11 +587,11 @@ struct SettingsView: View {
     static func versionLine(app: String?, cli: String?, hasSettings: Bool) -> String {
         let cliPart: String
         if let cli {
-            cliPart = "graft \(cli)"
+            cliPart = "command-line tool \(cli)"
         } else if hasSettings {
-            cliPart = "graft: this version doesn't say which it is"
+            cliPart = "command-line tool: this version doesn't say which it is"
         } else {
-            cliPart = "graft: shown once graft has read your config"
+            cliPart = "command-line tool: shown once Graft has read your settings"
         }
         guard let app else { return cliPart }
         return "Graft \(app) · \(cliPart)"
@@ -652,9 +656,9 @@ struct SettingsView: View {
                 // Not a guess at the defaults: a wrong path with a Reveal
                 // button is what this section used to be.
                 Text(store.settings == nil
-                     ? "Shown once graft has read your config."
-                     : "This version of graft doesn't report its paths. "
-                        + "Update it to see them here.")
+                     ? "Shown once Graft has read your settings."
+                     : "This version of Graft's command-line tool doesn't say where its folders are. "
+                        + "Update Graft to see them here.")
                     .font(AppFont.body)
                     .foregroundStyle(Palette.textDim)
                     .padding(.vertical, Metrics.cardPadding)
@@ -738,6 +742,15 @@ private struct PreflightRow: View {
                     .foregroundStyle(Palette.accent)
                     .padding(.top, 4)
                     .accessibilityLabel("Information")
+            } else if check.waitsForYou {
+                // Amber, not red: nothing failed. The device is locked, or a
+                // switch on it is off, and the hint says what to do.
+                Circle()
+                    .fill(Palette.warn)
+                    .frame(width: 9, height: 9)
+                    .padding(.top, 6)
+                    .accessibilityElement()
+                    .accessibilityLabel("Waiting for you")
             } else {
                 Circle()
                     .fill(check.ok ? Palette.success : Palette.danger)
@@ -811,7 +824,7 @@ private struct P12PasswordSheet: View {
             Marks.signingCertificate.label("Set .p12 password")
                 .font(AppFont.bodyMedium)
                 .foregroundStyle(Palette.text)
-            Text("Stored in the login keychain under service ‘graft’. Used by the signing pipeline whenever you build & install from this app.")
+            Text("Graft keeps it in your login keychain, under service ‘graft’, and uses it each time it signs a build.")
                 .font(AppFont.monoSmall)
                 .foregroundStyle(Palette.textMuted)
                 .fixedSize(horizontal: false, vertical: true)

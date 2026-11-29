@@ -74,6 +74,7 @@ struct DeviceHeader: View {
                     .font(AppFont.monoSmall)
                     .foregroundStyle(Palette.textDim)
                     .lineLimit(1)
+                    .help(Self.modelHelp(device))
             }
             Spacer(minLength: Metrics.controlGap)
             // Same reason as the chip: the button shares this row with a name
@@ -83,15 +84,19 @@ struct DeviceHeader: View {
         }
     }
 
-    /// `iPhone14,2 · iOS 16.3.1 · USB` — the product type rather than a
-    /// marketing name, because that is what the CLI reports and what every
-    /// other surface in this app (the silhouette's classification, the device
-    /// card, a bug report) is keyed by. Translating it to "iPhone 13 Pro" here
-    /// would mean maintaining a table that goes stale every September and
-    /// would be silently wrong for anything newer than the last update.
-    private var subtitle: String {
-        "\(device.model) · iOS \(device.iosVersion) · \(device.connectionType.rawValue)"
+    /// `iPhone · iOS 16.3.1 · USB` — the kind of device, with the product
+    /// type ("iPhone14,2") on the tooltip (`modelHelp`) for a bug report
+    /// (2.4): the identifier is jargon on the page. Not a marketing name
+    /// ("iPhone 13 Pro"), which would mean a table that goes stale every
+    /// September and is silently wrong for anything newer than its last
+    /// update.
+    private var subtitle: String { Self.subtitle(device) }
+
+    static func subtitle(_ device: DeviceRecord) -> String {
+        "\(device.kindName) · iOS \(device.iosVersion) · \(device.connectionType.rawValue)"
     }
+
+    static func modelHelp(_ device: DeviceRecord) -> String { "Model \(device.model)" }
 
     /// Filled with the app's tint rather than drawn like the connection pill
     /// beside it, because this one is a *claim about configuration* — the one

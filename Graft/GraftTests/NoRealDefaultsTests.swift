@@ -69,6 +69,8 @@ final class NoRealDefaultsTests: XCTestCase {
         // The quit question: an alert on screen, and the reply that quits
         // the app (`QuitGuard`, which `GraftAppDelegate` hands them to).
         "QuitAlert.present", "NSAlert(", "NSApp.reply(",
+        // Finder and the Save panel, for a dump's IPA (`StagedIPAFiles`).
+        "StagedIPAFiles.live", "NSSavePanel(",
     ]
 
     /// SwiftUI property wrappers that act on the real thing unless the view's
@@ -111,8 +113,27 @@ final class NoRealDefaultsTests: XCTestCase {
     ///   AddAppFreeAccount, AddAppSheetPrefill, DeviceDetailAddWiring). It
     ///   reaches nothing past this process's preferences, and is written only
     ///   once an add the CLI accepted has gone through.
+    /// - `JailbreakDumpingSection.on` (`DumpSetting.key`): Settings' switch
+    ///   for the Decrypt card, through the same seam. Written only when the
+    ///   switch is clicked, which no test does. The tests that render
+    ///   `SettingsView` (AccountSettings, FreeAccount, SettingsPaths,
+    ///   SettingsStore) read it from the test host's own preferences, under
+    ///   the Debug bundle id, never the release app's
+    ///   (`test_the_test_host_is_not_under_the_release_bundle_id`).
+    ///   `JailbreakDumpingTests` reads and writes the key through
+    ///   `DumpSetting`, on a throwaway suite, not through this wrapper.
+    /// - `DeviceDetailView.dumpSwitch`: the same key, read to show the card
+    ///   and written only by the offer's Turn on dumping, which no test
+    ///   presses. Every test that renders the page passes a suite of its own
+    ///   through `.defaultAppStorage`, removed when it ends:
+    ///   `DeviceDetailLayoutTests` with the switch on, so the card it
+    ///   measures is there, `DeviceVitalsPollTests` and
+    ///   `JailbreakDumpingPageTests` with it off, and `ScreenshotTests`'
+    ///   device page through its scratch suite.
     static let allowedWrappers: Set<String> = [
         "Views/Apps/AddAppSheet.swift:lastDelivery",
+        "Views/Settings/JailbreakDumpingSection.swift:on",
+        "Views/Devices/DeviceDetailView.swift:dumpSwitch",
     ]
 
     /// The composition point: the one file that names the real ones.
@@ -743,5 +764,150 @@ final class NoRealDefaultsTests: XCTestCase {
         private func closes(quotes: Int, hashes: Int) -> Bool {
             (0..<quotes).allSatisfy { at(i + $0) == "\"" } && (0..<hashes).allSatisfy { at(i + quotes + $0) == "#" }
         }
+    }
+}
+
+// MARK: - The owner's real files, before and after the run
+
+/// What the suite must leave as it found it, in the owner's own account: the
+/// real Graft's logs (`~/Library/Logs/Graft`) and the key names in the
+/// release build's preferences (`com.greenglasst.graft`). On 2.4's branch a
+/// test's "boom" turned up in the real `rebuild.log` (`RebuildCoordinator`
+/// wrote to a built-in path), and the release domain holds test-host window
+/// frames from before the Debug build had its own bundle id.
+///
+/// Only ever read: file names, sizes and dates, and the domain's key names,
+/// never a value. Nothing here writes, removes or tidies either.
+enum OwnerFiles {
+    /// The release build's preferences domain (`app_update.BUNDLE_ID`).
+    static let releaseDomain = "com.greenglasst.graft"
+
+    struct Snapshot: Equatable {
+        /// Each file under the log folder, by path inside it: its size and
+        /// modification date.
+        var logs: [String: String]
+        var releaseKeys: Set<String>
+    }
+
+    /// The owner's own home, whatever `HOME` a test set.
+    static var logsFolder: URL {
+        URL(fileURLWithPath: NSHomeDirectoryForUser(NSUserName()) ?? NSHomeDirectory())
+            .appending(path: "Library/Logs/Graft")
+    }
+
+    static func snapshot(
+        logs folder: URL = logsFolder,
+        keys: () -> [String] = { releaseKeys(of: releaseDomain) }
+    ) -> Snapshot {
+        var logs: [String: String] = [:]
+        let files = FileManager.default
+        for path in (try? files.subpathsOfDirectory(atPath: folder.path)) ?? [] {
+            let info = (try? files.attributesOfItem(atPath: folder.appending(path: path).path)) ?? [:]
+            let size = info[.type] as? FileAttributeType == .typeDirectory
+                ? "folder" : "\((info[.size] as? NSNumber)?.intValue ?? -1) bytes"
+            let date = (info[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+            logs[path] = "\(size), modified \(date)"
+        }
+        return Snapshot(logs: logs, releaseKeys: Set(keys()))
+    }
+
+    /// The key names `domain` holds for this user, through cfprefsd: what
+    /// the app reads, whether or not the plist on disk has caught up.
+    static func releaseKeys(of domain: String) -> [String] {
+        CFPreferencesCopyKeyList(domain as CFString, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+            as? [String] ?? []
+    }
+
+    /// What changed from `before` to `after`, one line each; empty when
+    /// nothing did. Key names are cut short: SwiftUI's frame keys spell out
+    /// a scene's whole view type.
+    static func changes(from before: Snapshot, to after: Snapshot) -> [String] {
+        var lines: [String] = []
+        for path in Set(before.logs.keys).union(after.logs.keys).sorted()
+        where before.logs[path] != after.logs[path] {
+            lines.append("~/Library/Logs/Graft/\(path): \(before.logs[path] ?? "absent") → \(after.logs[path] ?? "absent")")
+        }
+        for key in after.releaseKeys.subtracting(before.releaseKeys).sorted() {
+            lines.append("\(releaseDomain) gained \(key.prefix(120))")
+        }
+        for key in before.releaseKeys.subtracting(after.releaseKeys).sorted() {
+            lines.append("\(releaseDomain) lost \(key.prefix(120))")
+        }
+        return lines
+    }
+
+    /// Set as the test bundle loads, by its principal class.
+    static var installed = false
+    /// The owner's files as the run began.
+    static var before: Snapshot?
+    /// The first test after which they no longer matched `before`.
+    static var firstChangedAfter: String?
+}
+
+/// The test bundle's principal class (`INFOPLIST_KEY_NSPrincipalClass` in
+/// project.yml): XCTest makes one as the bundle loads, before any test runs,
+/// so `OwnerFiles.before` is the owner's files as the run found them. It
+/// checks again as each test ends, only to name the first test after which
+/// they changed; `ZZOwnerFilesUntouchedTests` is what fails.
+@objc(GraftTestsOwnerFiles)
+final class OwnerFilesGuard: NSObject, XCTestObservation {
+    override init() {
+        super.init()
+        XCTestObservationCenter.shared.addTestObserver(self)
+        OwnerFiles.installed = true
+    }
+
+    func testBundleWillStart(_ testBundle: Bundle) {
+        OwnerFiles.before = OwnerFiles.snapshot()
+    }
+
+    func testCaseDidFinish(_ testCase: XCTestCase) {
+        guard OwnerFiles.firstChangedAfter == nil, let before = OwnerFiles.before else { return }
+        if OwnerFiles.snapshot() != before { OwnerFiles.firstChangedAfter = testCase.name }
+    }
+}
+
+/// Last, by name: XCTest runs a bundle's classes in alphabetical order. Run
+/// on its own, it compares the files with themselves a moment earlier, and
+/// passes.
+final class ZZOwnerFilesUntouchedTests: XCTestCase {
+    func test_the_guard_noted_the_owners_files_before_any_test_ran() {
+        XCTAssertTrue(OwnerFiles.installed,
+                      "the test bundle's principal class (GraftTestsOwnerFiles) didn't load: see project.yml")
+        XCTAssertNotNil(OwnerFiles.before, "the guard never saw the bundle start")
+    }
+
+    /// If this fails, look at what the line names, and at the test after
+    /// which it changed. If the real Graft was open during the run, it may
+    /// have been the one: run again with it quit. Nothing is put back: the
+    /// owner decides.
+    func test_no_test_changed_the_owners_logs_or_release_preferences() throws {
+        let before = try XCTUnwrap(OwnerFiles.before)
+        let changes = OwnerFiles.changes(from: before, to: OwnerFiles.snapshot())
+        XCTAssertEqual(changes, [], """
+            The suite changed the owner's real files, first seen after \
+            \(OwnerFiles.firstChangedAfter ?? "an unknown test"):
+            \(changes.joined(separator: "\n"))
+            """)
+    }
+
+    /// The comparison itself, on a folder of this test's and made-up keys.
+    func test_a_changed_log_and_a_new_or_lost_key_are_each_named() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "owner_logs_\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try "a".write(to: folder.appending(path: "update.log"), atomically: true, encoding: .utf8)
+        let before = OwnerFiles.snapshot(logs: folder, keys: { ["kept", "lost"] })
+        XCTAssertEqual(OwnerFiles.changes(from: before, to: OwnerFiles.snapshot(logs: folder, keys: { ["lost", "kept"] })),
+                       [], "the same files and keys")
+
+        try "boom".write(to: folder.appending(path: "rebuild.log"), atomically: true, encoding: .utf8)
+        let after = OwnerFiles.snapshot(logs: folder, keys: { ["kept", "NSWindow Frame Example"] })
+        let changes = OwnerFiles.changes(from: before, to: after)
+
+        XCTAssertEqual(changes.count, 3, "\(changes)")
+        XCTAssertTrue(changes[0].hasPrefix("~/Library/Logs/Graft/rebuild.log: absent → 4 bytes"), changes[0])
+        XCTAssertEqual(changes[1], "com.greenglasst.graft gained NSWindow Frame Example")
+        XCTAssertEqual(changes[2], "com.greenglasst.graft lost lost")
     }
 }

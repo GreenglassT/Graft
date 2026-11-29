@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "graft-ipa"
-version = "2.3.3"
+version = "2.4"
 description = "Inject tweaks and install IPAs on iPhone and iPad: into LiveContainer with a free Apple ID, or signed with a paid Apple Developer account."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -64,10 +64,9 @@ dependencies = [
     # while this suite, which fakes pymobiledevice3, stayed green. Raise the
     # cap after running the suite against the new major.
     "pymobiledevice3>=10.4.0,<12",
-    # No frida: Graft's few frida questions (is the app running, what's on
-    # screen, launch it) are asked of frida-ios-dump's own virtualenv, which
-    # has frida 16 for its dump.py (graft_ipa/frida_probe.py). Graft.app would
-    # otherwise ship frida's native module, which statically links LGPL code.
+    # No frida here: a pipx install asks frida through frida-ios-dump's own
+    # virtualenv (graft_ipa/frida_probe.py). Graft.app carries it, with the
+    # `dump` extra below.
     # SSH, for the decrypt path. frida-ios-dump pulls the app bundle over it and
     # bagbak 4.x does too, but both reach it through their own interpreters — so
     # without this the CLI could *use* SSH and not *check* it, and the readiness
@@ -76,6 +75,21 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# What the frida-ios-dump Graft.app carries runs on: its dump.py imports
+# frida, paramiko, scp and tqdm, and Graft asks frida its own questions
+# (graft_ipa/frida_probe.py) with the same Python. scripts/lock-bundle locks
+# this extra into the bundle; a plain pipx install leaves it out.
+#
+# frida exactly 16.6.6, the release that has dumped on a real device against
+# frida-server 16.6.6 (graft_ipa/dump/compat.py, PROVEN_SERVER). frida's
+# majors don't talk to each other, and the pinned frida-ios-dump speaks only
+# 16. scp and tqdm: dump.py's `SCPClient(..., progress=, socket_timeout=)`
+# and `tqdm(unit_divisor=)`, both far older than these floors.
+dump = [
+    "frida==16.6.6",
+    "scp>=0.14",
+    "tqdm>=4.60",
+]
 dev = [
     "pytest>=8.0",
     "pytest-mock>=3.12",

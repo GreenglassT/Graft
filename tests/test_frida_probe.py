@@ -130,6 +130,8 @@ def test_no_frida_in_the_interpreter_is_an_answer_too(monkeypatch):
     ["launch", "com.example.app;touch x"], ["launch", "-com.example.app"], ["frontmost", "com.example.app"],
     ["processes", "--device"], ["processes", "--device", "-x"], ["processes", "--device", "a b"],
     ["processes", "--device", "U1", "--device", "U2"], ["devices", "--device", "U1"],
+    # frida's local device is this Mac: never asked (tests/test_frida_never_local.py).
+    ["processes", "--device", "local"], ["launch", "--device", "local", "com.example.app"],
 ])
 def test_anything_but_a_known_question_with_plain_arguments_is_refused(monkeypatch, argv):
     calls = _fake_frida(monkeypatch)
@@ -144,3 +146,26 @@ def test_the_probe_imports_only_the_standard_library_and_frida():
     names = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
     names |= {n.module.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
     assert names <= {"__future__", "json", "re", "sys", "frida"}, names
+
+
+def test_server_path_is_frida_server_s_own_path_from_the_process_list(monkeypatch):
+    """Read with the metadata scope, so frida-server's path comes back with no
+    login; it names the jailbreak's layout (`decrypt_ready.jailbreak_type_of`)."""
+    scopes = []
+
+    class Proc:
+        def __init__(self, name, path):
+            self.name, self.parameters = name, {"path": path}
+
+    class Device:
+        def enumerate_processes(self, scope=None):
+            scopes.append(scope)
+            return [Proc("launchd", "/sbin/launchd"), Proc("frida-server", "/var/jb/usr/sbin/frida-server")]
+
+    fake = types.ModuleType("frida")
+    fake.__version__ = "16.6.6"
+    fake.get_usb_device = lambda timeout: Device()
+    monkeypatch.setitem(sys.modules, "frida", fake)
+    assert _ask("server-path") == (0, {"ok": True, "result": "/var/jb/usr/sbin/frida-server",
+                                       "frida": "16.6.6"})
+    assert scopes == ["metadata"]

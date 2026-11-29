@@ -47,7 +47,7 @@ struct AppStoreSettingsSection: View {
     static func state(hasLoaded: Bool, status: AppStoreStatusRecord?, error: String?) -> State {
         if let status { return .loaded(status) }
         guard hasLoaded else { return .checking }
-        return .failed(error ?? "graft didn't report an App Store status")
+        return .failed(error ?? "Graft couldn't check the App Store sign-in. Press Refresh to try again.")
     }
 
     struct Row: Equatable {
@@ -84,13 +84,13 @@ struct AppStoreSettingsSection: View {
         if let message = ipa.unknownMessage, !message.isEmpty { return message }
         switch ipa.unknownReason {
         case CLIContract.UnknownSignIn.keychainNoAnswer?:
-            return "Your login keychain didn't answer when Graft checked it for ipatool's sign-in. Unlock it in Keychain Access, then Refresh."
+            return "Your login keychain didn't answer when Graft checked it for your App Store sign-in. Unlock it in Keychain Access, then press Refresh."
         case CLIContract.UnknownSignIn.noVerdict?:
-            return "ipatool didn't say whether it is signed in. Refresh, or run \(ipa.path) auth info in Terminal to see why."
+            return "Graft couldn't tell whether you're signed in to the App Store. Press Refresh to check again."
         case CLIContract.UnknownSignIn.graftIpatoolSignin?:
-            return "Graft.app's own ipatool holds this App Store sign-in, and the ipatool at \(ipa.path) can't read it without Keychain dialogs. Sign In\u{2026} gives that ipatool its own sign-in."
+            return "This App Store sign-in is Graft's own, and the ipatool you set at \(ipa.path) can't read it without Keychain dialogs. Sign In\u{2026} gives that ipatool a sign-in of its own."
         case let reason?:
-            return "Graft couldn't tell whether ipatool is signed in (\(reason))."
+            return "Graft couldn't tell whether you're signed in to the App Store (\(reason))."
         case nil:
             return nil
         }
@@ -107,7 +107,7 @@ struct AppStoreSettingsSection: View {
         case .stopped: return "Setting up decryption was stopped: nothing was changed."
         case let .timedOut(limit): return AppStoreEnrollSheet.timedOutLine(limitSeconds: limit)
         case let .noFairPlayState(appName):
-            return "Setting up decryption stopped before UnfairPlay ran: nothing was changed.\n"
+            return "Setting up decryption stopped before it began: nothing was changed.\n"
                 + AppStoreEnrollSheet.noStateAdvice(appName: appName)
         case let .failed(message):
             // The error first, after the colon, then the sheet's advice on a
@@ -118,17 +118,22 @@ struct AppStoreSettingsSection: View {
         }
     }
 
+    /// The sign-in row for a sign-in Graft.app's own ipatool can't read,
+    /// one another ipatool made: what's wrong, and the way on.
+    static let legacyLine = "a sign-in Graft can't read: sign in again"
+
     private static func account(_ ipa: AppStoreStatusRecord.IPATool) -> String {
-        // Only Graft.app's own ipatool guesses Graft 1, as the CLI's status
-        // line and the sign-in sheet do (`AppStoreSignInSheet.legacyText`):
-        // any other, or a CLI too old to name its source, can't read a
-        // sign-in another ipatool made, Graft 1's or not (delta audit try15,
-        // d15-app-1).
+        // Graft.app's own ipatool says what's wrong with the sign-in, as the
+        // CLI's status line and the sign-in sheet do
+        // (`AppStoreSignInSheet.legacyText`), naming no tool. Any other, or a
+        // CLI too old to name its source, can't read a sign-in another
+        // ipatool made, and its line names the ipatool you set (delta audit
+        // try15, d15-app-1).
         if ipa.legacySignin == true {
             guard ipa.source == CLIContract.ToolSource.bundled else {
                 return "a sign-in this ipatool can't read (another ipatool's?): sign in again"
             }
-            return "signed in by another ipatool (Graft 1's?): sign in again"
+            return legacyLine
         }
         switch ipa.signedIn {
         case true?: return ipa.email.map { "signed in as \($0)" } ?? "signed in"
@@ -533,8 +538,10 @@ struct AppStoreSettingsSection: View {
     /// The commands to run in Terminal, as the CLI wrote them. Lines starting
     /// `#` are instructions the CLI could not reduce to one command (fetch a
     /// release, build from source); they stay comments so the whole block is
-    /// safe to paste.
-    private struct SetupCommands: View {
+    /// safe to paste. Also the frida-server steps' block in "Set up jailbreak
+    /// dumping" (`SetupJailbreakDumpingSheet`), so the app's Terminal commands
+    /// look like one thing.
+    struct SetupCommands: View {
         let commands: [String]
 
         var body: some View {

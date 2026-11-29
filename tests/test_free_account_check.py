@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -170,8 +171,13 @@ def test_a_phone_that_lists_no_apps_at_all_is_asked_to_unlock(
     row = _rows(load_config(_free(tmp_path)), lambda udid: [])[preflight.LIVECONTAINER_CHECK_NAME]
 
     assert row.ok is False
-    assert row.detail == "UDID1: the device listed no apps at all, which is how a locked device answers"
-    assert "unlock" in row.hint and "graft --check" in row.hint
+    # By the name Graft last saw (here none, so the UDID), in plain words; and
+    # marked as waiting for the person, so the app doesn't call it a failure.
+    assert row.detail == "UDID1 is locked, so Graft couldn't see its apps"
+    assert row.action_key == preflight.WAITS_FOR_UNLOCK == "unlock-device"
+    assert "unlock" in row.hint and "check again" in row.hint
+    # Settings › Preflight shows it too, where there's no command to run.
+    assert "graft" not in row.hint
     assert "SideStore" not in row.hint
 
 
@@ -321,3 +327,78 @@ def test_every_app_event_carries_the_account(
     events = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.strip()]
     apps = [e for e in events if e["type"] == "app"]
     assert apps and all(e["account"] == account for e in apps)
+
+
+# --- Developer Mode, before the build (2.4) -----------------------------------
+
+
+def _paid_sideload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, needed: bool | None = True):
+    from graft_ipa import developer_mode
+
+    cfg = SimpleNamespace(
+        apps={"example": SimpleNamespace(delivery="sideload")}, state_dir=tmp_path / "state",
+    )
+    monkeypatch.setattr(developer_mode, "needed", lambda _cfg, _app: needed)
+    return cfg
+
+
+def test_developer_mode_off_is_a_row_that_waits_for_the_person(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Settings › Preflight says Developer Mode is off before a build stops on
+    it, with the switch's place and the line for a switch iOS hides; marked
+    as waiting, not failed."""
+    from graft_ipa import devices_seen
+
+    cfg = _paid_sideload(tmp_path, monkeypatch)
+    devices_seen.remember(cfg.state_dir, "UDID1", name="Example iPhone")
+    readings = {"UDID1": False, "UDID2": True, "UDID3": None}
+
+    rows = preflight.check_developer_mode(cfg, list(readings), read=readings.__getitem__)
+
+    assert [(r.name, r.ok, r.detail) for r in rows] == [
+        ("Developer Mode", False, "off on Example iPhone"),
+        ("Developer Mode", True, "on, on UDID2"),
+    ], "a device that can't say gets no row"
+    off = rows[0]
+    assert off.action_key == preflight.WAITS_FOR_DEVELOPER_MODE == "developer-mode"
+    assert "Settings › Privacy & Security › Developer Mode" in off.hint
+    assert off.hint.endswith(
+        "If Developer Mode isn't listed there, press Build & Install once: Graft makes it appear."
+    )
+
+
+def test_no_developer_mode_row_when_no_app_needs_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for needed in (False, None):
+        cfg = _paid_sideload(tmp_path, monkeypatch, needed=needed)
+        assert preflight.check_developer_mode(cfg, ["UDID1"], read=lambda _u: False) == []
+
+
+def test_only_check_reads_developer_mode_a_build_never_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A build's own refusal has the device show the switch first; a failing
+    row in its pre-flight would stop it before that."""
+    asked: list[bool] = []
+    monkeypatch.setattr(preflight, "check_developer_mode",
+                        lambda cfg, udids: asked.append(True) or [])
+    monkeypatch.setattr(preflight, "list_connected_devices", lambda: ["UDID1"])
+    monkeypatch.setattr(preflight, "check_tools", lambda tools: [])
+    monkeypatch.setattr(preflight, "check_signing_files", lambda cfg, app=None: [])
+    monkeypatch.setattr(preflight, "check_profile_contents", lambda cfg, app=None: [])
+    monkeypatch.setattr(preflight, "check_devices", lambda cfg, **kw: [])
+    cfg = SimpleNamespace()
+
+    preflight.run_all_checks(cfg, delivery="sideload")
+    assert asked == []
+    preflight.run_all_checks(cfg, deliveries=["sideload"], device_required=False, developer_mode=True)
+    assert asked == [True]
+
+
+def test_the_app_says_the_not_listed_line_in_the_clis_words() -> None:
+    """The device's page and Settings › Preflight say one sentence about a
+    switch iOS hasn't listed yet."""
+    swift = (Path(__file__).parents[1] / "Graft/Graft/Views/Devices/DeviceDeveloperModeRow.swift").read_text()
+    assert f'static let notListed = "{preflight.DEVELOPER_MODE_NOT_LISTED}"' in swift

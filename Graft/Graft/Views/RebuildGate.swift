@@ -47,15 +47,23 @@ final class RebuildCoordinator: ObservableObject {
     /// arrange the relaunch, in which case it must *not* have quit.
     /// Unpublished: a callback, which no view reads.
     var relaunch: () -> Bool
+    /// Where a failed rebuild's output is kept (`persist`):
+    /// `~/Library/Logs/Graft/rebuild.log`, which `GraftApp` names. A test's
+    /// own temporary folder in a test: a default here wrote a test's "boom"
+    /// into the owner's real log (2.4).
+    let logURL: URL
 
-    /// No defaults: the real installer and relaunch (`installFromRepo`,
-    /// `quitAndReopen`) are named in `GraftApp` only (`NoRealDefaultsTests`).
+    /// No defaults: the real installer, relaunch and log (`installFromRepo`,
+    /// `quitAndReopen`, `~/Library/Logs/Graft/rebuild.log`) are named in
+    /// `GraftApp` only (`NoRealDefaultsTests`).
     init(
         runInstaller: @escaping () async -> String?,
-        relaunch: @escaping () -> Bool
+        relaunch: @escaping () -> Bool,
+        logURL: URL
     ) {
         self.runInstaller = runInstaller
         self.relaunch = relaunch
+        self.logURL = logURL
     }
 
     /// Decide, at launch, whether to rebuild. Everything here is cheap enough
@@ -99,7 +107,7 @@ final class RebuildCoordinator: ObservableObject {
                 Run scripts/graft-install from a terminal to see what it is asking for.
                 """)
         case let .some(log?):
-            logPath = Self.persist(log: log)
+            logPath = Self.persist(log: log, to: logURL)
             phase = .failed(log: log)
         case .some(nil):
             // Cleared only on success, and before the relaunch that ends this
@@ -157,8 +165,7 @@ final class RebuildCoordinator: ObservableObject {
     /// `tb-launcher` at least wrote a log under `/tmp`; nothing
     /// replaced it until now.
     @discardableResult
-    static func persist(log: String) -> String? {
-        let url = URL.libraryDirectory.appending(path: "Logs/Graft/rebuild.log")
+    static func persist(log: String, to url: URL) -> String? {
         do {
             try FileManager.default.createDirectory(
                 at: url.deletingLastPathComponent(), withIntermediateDirectories: true

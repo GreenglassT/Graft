@@ -407,6 +407,15 @@ struct BuildTargetBar: View {
     /// writes that one key and leaves an edited draft alone
     /// (`SettingsStore.makeDefaultDevice`).
     let onChange: () -> Void
+    /// The device the next Build & Install goes to has Developer Mode off,
+    /// by Graft's last reading of it, and this app needs it
+    /// (`developerModeNote`): its name, for a line under the sentence. Nil
+    /// for no line.
+    var developerModeOff: String? = nil
+    /// Says the bar's new line to VoiceOver when its answer changes
+    /// (`announcement`): a device plugged in or picked moves the destination
+    /// with nothing else on screen saying so. A test listens.
+    var announce: (String) -> Void = { VoiceOverAnnouncement.thisMac.post($0) }
 
     /// Which phone a build started right now would be delivered to.
     ///
@@ -643,8 +652,13 @@ struct BuildTargetBar: View {
         return askEachTime
     }
 
-    /// The "· then …" for a default that isn't connected.
-    static let backToTheRules = "back to the default rules"
+    /// The "· then …" for a default that isn't connected: the next build
+    /// goes wherever nothing picked goes (`noPickLabel`).
+    static let backToTheRules = "back to the default device"
+
+    /// Build options' Device with nothing picked: one name for it, where
+    /// it was "Auto" there and "the default rules" on the bar.
+    static let noPickLabel = "Default device"
 
     var body: some View {
         HStack(spacing: Metrics.controlGap) {
@@ -654,8 +668,20 @@ struct BuildTargetBar: View {
                 .accessibilityHidden(true)
             // One element for VoiceOver: the split `Text`s are for truncation,
             // not for reading word by word.
-            sentence
-                .accessibilityElement(children: .combine)
+            VStack(alignment: .leading, spacing: 2) {
+                sentence
+                    .accessibilityElement(children: .combine)
+                if let developerModeOff {
+                    // Before the build, not when it stops on it (2.4): from
+                    // the last reading, so the tooltip has the whole of it.
+                    Text(Self.developerModeLine(name: developerModeOff))
+                        .font(AppFont.body)
+                        .foregroundStyle(Palette.warn)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .help(Self.developerModeHelp)
+                }
+            }
             // A pick is for one Build & Install, and says so: the ✕ takes it
             // back now (spec §5b). Mid-build too: the build already carries
             // its own `--device`, and the cleanup leaves a changed pick alone.
@@ -683,6 +709,9 @@ struct BuildTargetBar: View {
         // the first item in the scrolling column below it.
         .background(Palette.surface.opacity(0.5))
         .help(explanation)
+        .onChangeWithPrevious(of: target) { old, new in
+            if let line = Self.announcement(from: old, to: new) { announce(line) }
+        }
     }
 
     /// The one button a state offers beside the menu: for a device without
@@ -718,9 +747,43 @@ struct BuildTargetBar: View {
     /// at the minimum width (`AppDetailLayoutTests`).
     static let sideloadOffer = "Or switch this app to Sideload with Edit…"
 
+    /// The line under the sentence when the build's device has Developer
+    /// Mode off: short, because the bar is narrow; the tooltip says where
+    /// the switch is.
+    static func developerModeLine(name: String) -> String {
+        "Developer Mode is off on \(name): turn it on before installing"
+    }
+
+    static let developerModeHelp = DeviceDeveloperModeRow.turnOn + " " + DeviceDeveloperModeRow.notListed
+
+    /// The device whose Developer Mode the bar warns about, by name, or nil:
+    /// an app that needs it (`AppRecord.needsDeveloperMode`, a Sideload app
+    /// signed with a development profile), a bar that names where the build
+    /// goes, and that device's last reading off. Unknown is never off.
+    static func developerModeNote(
+        target: BuildTarget, devices: [DeviceRecord], pick: String?, needsDeveloperMode: Bool?
+    ) -> String? {
+        guard needsDeveloperMode == true else { return nil }
+        switch target {
+        case .device, .thisBuild, .fallback: break
+        default: return nil
+        }
+        guard let udid = currentTarget(devices: devices, pick: pick),
+              let device = devices.first(where: { $0.udid == udid }),
+              device.developerMode == false
+        else { return nil }
+        return device.name
+    }
+
     /// Set Up LiveContainer…'s tooltip. The bar doesn't know the account, and
     /// a free Apple ID's sheet installs nothing (SideStore or iloader does),
     /// so it promises no install and no certificate.
+    /// What Build & Install does on a device, in a tooltip's sentence: "sends
+    /// this app to LiveContainer on", or "installs this app on" (`lead`).
+    static func does(mode: String) -> String {
+        mode == DeliveryMode.livecontainer.displayName ? "sends this app to LiveContainer on" : "installs this app on"
+    }
+
     static func setUpHelp(kind: String) -> String {
         "Set up LiveContainer on this \(kind), in one sheet over this pane"
     }
@@ -799,6 +862,66 @@ struct BuildTargetBar: View {
         return devices.first
     }
 
+    /// What the bar says before the device's name, by what a build does
+    /// there: a LiveContainer build is sent into LiveContainer's Documents,
+    /// where the person imports it, so it "Sends to LiveContainer on"; only a
+    /// Sideload build "Installs on" the device. "Installs to … via
+    /// LiveContainer" promised an install that a LiveContainer build never
+    /// makes. `mode` is `DeliveryMode.displayName`, as the cases carry it.
+    static func lead(mode: String) -> String {
+        mode == DeliveryMode.livecontainer.displayName ? "Sends to LiveContainer on " : "Installs on "
+    }
+
+    /// The bar's sentence as one line of plain text: what VoiceOver is told
+    /// when it changes (`announcement`), and the words `sentence` lays out in
+    /// pieces.
+    static func line(for target: BuildTarget) -> String {
+        switch target {
+        case let .device(name, mode):
+            return lead(mode: mode) + name
+        case let .thisBuild(name, mode, then):
+            return "Next Build & Install: \(name) via \(mode) · then \(then)"
+        case let .fallback(name, mode, because):
+            return lead(mode: mode) + name + (because.map { " (\($0))" } ?? "")
+        case let .defaultMissing(name):
+            return "\(name), your default, isn't connected: pick a device."
+        case let .defaultUnreadable(name):
+            return BuildTarget.defaultUnreadableLine(name: name)
+        case let .liveContainerMissing(name, _, _, sideload):
+            return liveContainerMissingLine(name: name) + (sideload ? ". " + sideloadOffer : "")
+        case .noDefault:
+            return "Several devices are connected: pick one for Build & Install."
+        case .noDevice:
+            return BuildTarget.noDeviceLine
+        case let .overrideMissing(_, name):
+            return name.map { "\($0), picked for Build & Install, isn't connected: plug it in, or ✕." }
+                ?? "The device picked for Build & Install isn't connected: plug it in, or ✕."
+        case .overrideUnreadable:
+            return BuildTarget.overrideUnreadableLine
+        case let .unreadable(count):
+            return BuildTarget.unreadableLine(count: count)
+        case .scanning:
+            return DevicesStore.scanningLine
+        case .needsPaidAccount:
+            return BuildTarget.needsPaidAccountLine
+        case let .notDelivering(option, device):
+            let reason = option.suppressesDelivery ?? option.defaultLabel
+            if target.needsAttention, let clause = device.certainFailureClause {
+                return "\(reason), and \(clause)"
+            }
+            return "\(reason) — this build won't be sent to a device."
+        }
+    }
+
+    /// What VoiceOver is told when the bar's answer changes from `old` to
+    /// `new`: its new line, which the eye sees change. Nil for no change, and
+    /// for "Looking for devices…", which is only the wait before the answer
+    /// that is said.
+    static func announcement(from old: BuildTarget, to new: BuildTarget) -> String? {
+        guard old != new, new != .scanning else { return nil }
+        return line(for: new)
+    }
+
     /// The sentence, in the three shapes it comes in.
     ///
     /// Separate `Text` views inside an `HStack` rather than one concatenated
@@ -809,21 +932,21 @@ struct BuildTargetBar: View {
     /// uses to stop a build-options pill truncating the primary button. The
     /// name is the only unbounded string here (it is whatever the user typed
     /// into Settings on the phone), so it is the one that shrinks.
+    ///
+    /// The words are `line(for:)`'s, in pieces.
     @ViewBuilder
     private var sentence: some View {
         switch target {
         case let .device(name, mode):
             HStack(spacing: 0) {
-                Text("Installs to ")
+                Text(Self.lead(mode: mode))
                     .foregroundStyle(Palette.textMuted)
+                    .layoutPriority(1)
                 Text(name)
                     .foregroundStyle(Palette.text)
                     .fontWeight(.medium)
                     .truncationMode(.tail)
                     .layoutPriority(-1)
-                Text(" via \(mode)")
-                    .foregroundStyle(Palette.textMuted)
-                    .layoutPriority(1)
             }
             .font(AppFont.body)
             .lineLimit(1)
@@ -852,16 +975,14 @@ struct BuildTargetBar: View {
             .lineLimit(1)
         case let .fallback(name, mode, because):
             HStack(spacing: 0) {
-                Text("Installs to ")
+                Text(Self.lead(mode: mode))
                     .foregroundStyle(Palette.textMuted)
+                    .layoutPriority(1)
                 Text(name)
                     .foregroundStyle(Palette.text)
                     .fontWeight(.medium)
                     .truncationMode(.tail)
                     .layoutPriority(-1)
-                Text(" via \(mode)")
-                    .foregroundStyle(Palette.textMuted)
-                    .layoutPriority(1)
                 if let because {
                     Text(" (\(because))")
                         .foregroundStyle(Palette.textMuted)
@@ -871,10 +992,6 @@ struct BuildTargetBar: View {
             }
             .font(AppFont.body)
             .lineLimit(1)
-        case let .defaultMissing(name):
-            missing("\(name), your default, isn't connected: pick a device.")
-        case let .defaultUnreadable(name):
-            missing(BuildTarget.defaultUnreadableLine(name: name))
         case let .liveContainerMissing(name, _, _, sideload):
             // The button beside it says what to do (`action`), and on a paid
             // account the line under it says the other way.
@@ -890,50 +1007,27 @@ struct BuildTargetBar: View {
             } else {
                 missing(Self.liveContainerMissingLine(name: name))
             }
-        case .noDefault:
-            missing("Several devices are connected: pick one for Build & Install.")
-        case .noDevice:
-            // Muted, not amber (B4): `needsAttention` is false for it.
-            pending(BuildTarget.noDeviceLine)
-        case .overrideMissing:
-            // The udid stays in the tooltip. It is forty characters of
-            // hexadecimal on a single-row bar that must not truncate the
-            // Change control off its own right-hand edge, and it names the
-            // phone to nobody — the header's `device:` pill already carries it
-            // for anyone who wants to read it back.
-            if case let .overrideMissing(_, name) = target, let name {
-                missing("\(name), picked for Build & Install, isn't connected: plug it in, or ✕.")
-            } else {
-                missing("The device picked for Build & Install isn't connected: plug it in, or ✕.")
-            }
-        case .overrideUnreadable:
-            // Same reasoning as the case above: the udid stays in the tooltip.
-            missing(BuildTarget.overrideUnreadableLine)
-        case let .unreadable(count):
-            missing(BuildTarget.unreadableLine(count: count))
-        case .scanning:
-            // The sidebar's words, not a second set — see
-            // `DevicesStore.scanningLine`.
-            pending(DevicesStore.scanningLine)
-        case .needsPaidAccount:
-            missing(BuildTarget.needsPaidAccountLine)
-        case let .notDelivering(option, device):
-            // `??` cannot fire: `target(...)` only builds this case for an
-            // option whose `suppressesDelivery` is non-nil. `defaultLabel` is
-            // what a sixth suppressing option added without a phrase should
-            // print — a word rather than an empty space.
-            let reason = option.suppressesDelivery ?? option.defaultLabel
+        // Muted, not amber: `needsAttention` is false for these. `.noDevice`
+        // since B4; `.scanning` in the sidebar's words
+        // (`DevicesStore.scanningLine`).
+        case .noDevice, .scanning:
+            pending(Self.line(for: target))
+        case .notDelivering:
             // Gated on `needsAttention`, the same property `tint` and `symbol`
-            // read, rather than on the two facts it is made of — so the amber
-            // sentence, the amber color and the warning glyph are one decision
-            // taken once. `needsAttention` is true here only when the clause is
-            // non-nil, which is what makes the `else` below unreachable for a
-            // build that is going to fail.
-            if target.needsAttention, let clause = device.certainFailureClause {
-                missing("\(reason), and \(clause)")
+            // read, so the amber sentence, the amber color and the warning
+            // glyph are one decision taken once (`line(for:)` reads it too).
+            if target.needsAttention {
+                missing(Self.line(for: target))
             } else {
-                pending("\(reason) — this build won't be sent to a device.")
+                pending(Self.line(for: target))
             }
+        // The udid of `.overrideMissing` and `.overrideUnreadable` stays in
+        // the tooltip. It is forty characters of hexadecimal on a single-row
+        // bar that must not truncate the Change control off its own
+        // right-hand edge, and it names the phone to nobody.
+        case .defaultMissing, .defaultUnreadable, .noDefault, .overrideMissing,
+             .overrideUnreadable, .unreadable, .needsPaidAccount:
+            missing(Self.line(for: target))
         }
     }
 
@@ -1050,7 +1144,7 @@ struct BuildTargetBar: View {
     static func explanation(for target: BuildTarget) -> String {
         switch target {
         case let .device(name, mode):
-            return "Build & Install sends this app to \(name), your default device, via \(mode). "
+            return "Build & Install \(Self.does(mode: mode)) \(name), your default device. "
                 + "Change picks another device for one Build & Install."
         case let .thisBuild(name, mode, then):
             let after = then == askEachTime
@@ -1065,7 +1159,7 @@ struct BuildTargetBar: View {
                 + "it, for the retry. An update doesn't use the pick. The ✕ clears it now."
         case let .fallback(name, mode, because):
             return "\(name) is the only device connected\(because.map { " (\($0))" } ?? ""), so Build & "
-                + "Install sends this app there via \(mode). Change picks another device for one "
+                + "Install \(Self.does(mode: mode)) it. Change picks another device for one "
                 + "Build & Install, or makes this one the default."
         case let .defaultMissing(name):
             return "Settings' default device, \(name), isn't connected, and more than one other "
@@ -1098,34 +1192,27 @@ struct BuildTargetBar: View {
                 + "device. Plug that iPhone or iPad in, or clear the pick with ✕ to go back to "
                 + "the default rules."
         case let .overrideUnreadable(udid):
-            return "Build & Install is set to device \(udid), which is connected but could not "
-                + "be described by the CLI — usually an iPhone or iPad that is passcode-locked, "
-                + "or that has not been told to trust this Mac. This is not the same as its not "
-                + "being here: the build asks usbmuxd for the devices on the bus, which needs no "
-                + "lockdown handshake, so the build will very likely still resolve this device "
-                + "and may then fail at the install instead. Unlock it, or clear it with ✕."
+            return "Build & Install is set to a device that's connected but couldn't be read: "
+                + "usually it's locked, or hasn't been told to trust this Mac. The build still goes "
+                + "to it, and may then fail at the install. Unlock it and tap Trust, or clear the "
+                + "pick with ✕. (Its UDID is \(udid).)"
         case let .unreadable(count):
             // `pluralized` carries the whole noun phrase rather than leaving a
             // verb outside it: "2 devices is connected" is what the obvious
             // spelling produces.
-            return "\(pluralized(count, "connected device")) could not be described by "
-                + "the CLI — usually one that is passcode-locked, or that has not been "
-                + "told to trust this Mac. The scan exits 0 either way, so nothing else "
-                + "reports it. The Devices section has a row and a retry for each. A "
-                + "build may still reach it, because the installer enumerates over "
-                + "usbmux and usbmux can see a locked device — but this pane cannot say "
-                + "whose device it is, so it will not claim one."
+            return "\(pluralized(count, "connected device")) couldn't be read: usually because "
+                + "\(count == 1 ? "it's" : "they're") locked, or not yet told to trust this Mac. Unlock "
+                + "\(count == 1 ? "it" : "them") and tap Trust; the Devices section in the sidebar has a "
+                + "row and a retry for each. A build may still reach one, but Graft can't say which "
+                + "device it is, so the bar names none."
         case .needsPaidAccount:
-            return PaidOnly.sideloadApp + " This config has no signing: section, so it is "
-                + "set up for a free Apple ID, and Sideload signs the app with a paid "
-                + "account's certificate and profile: graft refuses every build of it, "
-                + "dry runs included. LiveContainer delivery signs nothing here; "
+            return PaidOnly.sideloadApp + " Graft is set up for a free Apple ID, and Sideload "
+                + "signs the app with a paid account's certificate and profile, so every build "
+                + "of it stops, dry runs included. With LiveContainer, Graft signs nothing: "
                 + "LiveContainer signs the app when you import it."
         case .scanning:
-            return "The first device scan has not finished — a full listing costs about "
-                + "a second per device in lockdown handshakes. Until it lands, an empty "
-                + "list is not an answer, and \"no device is connected\" would be a claim "
-                + "nothing has checked yet."
+            return "Graft is still looking for connected devices, which takes about a second "
+                + "for each. Until it's done, an empty list doesn't mean nothing is connected."
         case let .notDelivering(option, device):
             let reason = option.suppressesDelivery ?? option.defaultLabel
             let opening = "\(reason) is set under Build options, so this build makes the "

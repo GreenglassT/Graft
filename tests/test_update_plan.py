@@ -9,9 +9,11 @@ import pytest
 
 from graft_ipa import devices_seen, host, update_plan, update_refusals
 from graft_ipa.config import add_app, set_app_options
-from graft_ipa.errors import ConfigError
+from graft_ipa.errors import ConfigError, ITunesError
+from graft_ipa.itunes import lookup_by_bundle_ids as real_store_lookup
 from graft_ipa.update_plan import StoreAnswer
 from graft_ipa.update_readiness import FullProbe
+from graft_ipa.updates import canister_offers as real_canister_offers
 
 from .update_fakes import DEVELOPMENT, OTHER_PHONE, PHONE, REPO_URL, FakePhone, confirm_keys, deb, plan_of
 
@@ -173,6 +175,82 @@ def test_a_failed_lookup_is_couldnt_check(world) -> None:
     assert step.skipped_reason == update_plan.LOOKUP_FAILED and not step.planned
 
 
+def test_a_lookup_that_got_no_answer_says_lookup_failed(world) -> None:
+    """2.4 F1: the App Store couldn't be asked now. Its own flag, apart from
+    the skipped reason, which a store that answered "not sold" shares."""
+    step = _step(world, "example", StoreAnswer(None, "offline", unreachable=True))
+
+    assert (step.skipped_reason, step.lookup_failed) == (update_plan.LOOKUP_FAILED, True)
+
+
+def test_an_app_the_store_doesnt_sell_isnt_a_failed_lookup(world) -> None:
+    """The revert's first finding (59501a79): "couldn't check the App Store"
+    is also what an answer of "not sold" says, so an App Store mark kept on
+    it would stand forever. The reason stays as it was, for older apps; the
+    flag says the store answered."""
+    step = _step(world, "example",
+                 StoreAnswer(None, "no app found for bundle id com.example.app in the App Store"))
+
+    assert (step.skipped_reason, step.lookup_failed) == (update_plan.LOOKUP_FAILED, False)
+
+
+@pytest.mark.parametrize("why", ["held", "held-missing", "intel", "not-set-up", "signed-out", "refused"])
+@pytest.mark.parametrize("unreachable", [True, False], ids=["store-down", "not-sold"])
+def test_a_local_reason_is_said_whether_or_not_the_store_answered(world, monkeypatch, why, unreachable) -> None:
+    """2.4 F1: without an answer, the step said only "couldn't check the App
+    Store", so the app, keeping an old answer's `to` over it, kept the old
+    answer's reason too, though a hold or a sign-in is this Mac's and may
+    have changed since. The local reasons come first, answer or not."""
+    if why == "held":
+        set_app_options(world.cfg_path, "example", preferred_version="1.0")
+        reason = "held at 1.0"
+    elif why == "held-missing":
+        set_app_options(world.cfg_path, "example", preferred_version="1.5")
+        reason = "held at 1.5, which isn't downloaded: get it again from Get an older version…"
+    elif why == "intel":
+        monkeypatch.setattr(host, "apple_silicon_blocker", lambda: host.INTEL_MAC)
+        reason = update_plan.NEEDS_APPLE_SILICON
+    elif why == "not-set-up":
+        (world.tools.models / "enrollment.bin").unlink()
+        reason = update_plan.DECRYPTION_NOT_SET_UP
+    elif why == "signed-out":
+        _bundled_ipatool(monkeypatch)
+        reason = update_plan.NOT_SIGNED_IN
+    else:
+        update_refusals.remember(world.cfg.state_dir, world.cfg.get_app("example"), "2.0")
+        reason = "Your Apple ID doesn't have 2.0; get it in the App Store"
+
+    step = _step(world, "example", StoreAnswer(None, "offline", unreachable=unreachable))
+
+    assert (step.to_version, step.skipped_reason, step.lookup_failed) == (None, reason, unreachable)
+
+
+def test_a_refusal_isnt_forgotten_without_an_answer(world) -> None:
+    """Only a newer version than the refused one forgets it: no answer says
+    nothing newer."""
+    cfg = world.cfg
+    update_refusals.remember(cfg.state_dir, cfg.get_app("example"), "2.0")
+
+    _step(world, "example", StoreAnswer(None, "offline", unreachable=True))
+
+    assert update_refusals.refused_version(cfg.state_dir, cfg.get_app("example")) == "2.0"
+
+
+def test_a_held_app_with_the_store_down_says_it_s_held_in_the_plan(world) -> None:
+    set_app_options(world.cfg_path, "example", preferred_version="1.0")
+    world.lookup_error = "iTunes lookup request failed: offline"
+
+    store = plan_of(world, ["example"])["example"]["store"]
+
+    assert store == {"from": "1.0", "to": None, "skipped_reason": "held at 1.0", "lookup_failed": True}
+
+
+@pytest.mark.parametrize("answer", [StoreAnswer("2.0"), StoreAnswer("1.0"), None],
+                         ids=["newer", "same", "apples-own"])
+def test_a_store_that_answered_or_wasnt_asked_hasnt_failed(world, answer) -> None:
+    assert _step(world, "example", answer).lookup_failed is False
+
+
 def test_a_refused_version_is_said_instead_of_offered(world) -> None:
     cfg = world.cfg
     update_refusals.remember(cfg.state_dir, cfg.get_app("example"), "2.0")
@@ -207,7 +285,7 @@ def test_a_newer_app_store_version_plans_a_get_and_an_install(world) -> None:
 
     plan = plan_of(world, ["example"])["example"]
 
-    assert plan["store"] == {"from": "1.0", "to": "2.0", "skipped_reason": None}
+    assert plan["store"] == {"from": "1.0", "to": "2.0", "skipped_reason": None, "lookup_failed": False}
     assert plan["install"] is True and plan["nothing_to_do"] is False
     assert plan["actionable"] is True
     assert plan["readiness"] == "checked"
@@ -227,7 +305,8 @@ def test_a_newer_tweak_is_listed_with_its_versions(world) -> None:
     plan = plan_of(world, ["bravo"])["bravo"]
 
     assert plan["tweaks"] == [{"filename": "b-tweak.deb", "name": "B Tweak", "from": "2.0", "to": "2.1",
-                               "unchecked": False, "lookup_failed": False, "also_affects": [],
+                               "unchecked": False, "lookup_failed": False, "stale_index": False, "lookup_error": None,
+                               "also_affects": [],
                                "source": REPO_URL,
                                "verified": True, "unverified_reason": None, "confirmed": True,
                                "checksum": True,
@@ -243,11 +322,45 @@ def test_a_tweak_that_couldnt_be_checked_is_listed_and_left_alone(world) -> None
     plan = plan_of(world, ["bravo"])["bravo"]
 
     assert plan["tweaks"] == [{"filename": "b-tweak.deb", "name": "B Tweak", "from": "2.0", "to": None,
-                               "unchecked": True, "lookup_failed": True, "also_affects": [],
+                               "unchecked": True, "lookup_failed": True, "stale_index": False, "lookup_error": None,
+                               "also_affects": [],
                                "source": None,
                                "verified": False, "unverified_reason": None, "confirmed": False,
                                "checksum": None, "confirm_key": None, "trust_changed": False}]
     assert plan["install"] is False and plan["nothing_to_do"] is True
+
+
+BRAVO_ATTACHED = [{"filename": "a-tweak.deb", "package_id": "com.example.atweak", "version": "1.0"},
+                  {"filename": "b-tweak.deb", "package_id": "com.example.btweak", "version": "2.0"}]
+
+
+@pytest.mark.parametrize("network", ["online", "offline"])
+def test_each_app_lists_the_tweaks_attached_to_it_on_this_mac(world, network: str) -> None:
+    """2.4 F1: `tweaks` names only the tweaks with something to say, so a tweak
+    whose answer turned into nothing to say (an update withdrawn, an index
+    refreshed, a lookup error cleared) read as detached, and the app threw
+    away every answer it kept. `attached_tweaks` is the config's list and the
+    library's own versions, whatever the network said."""
+    if network == "offline":
+        _offline(world)
+
+    plan = plan_of(world, ["bravo"])["bravo"]
+
+    assert plan["attached_tweaks"] == BRAVO_ATTACHED
+    if network == "online":
+        assert plan["tweaks"] == [], "premise: nothing to say of either"
+    else:
+        assert {t["filename"]: t["from"] for t in plan["tweaks"]} == {
+            a["filename"]: a["version"] for a in BRAVO_ATTACHED}, "the same versions as `from`"
+
+
+def test_a_detached_tweak_leaves_the_list_and_a_missing_file_stays_in_it(world) -> None:
+    from graft_ipa.config import set_app_tweaks
+
+    set_app_tweaks(world.cfg_path, "bravo", ["b-tweak.deb", "gone.deb"])
+
+    assert plan_of(world, ["bravo"])["bravo"]["attached_tweaks"] == [
+        BRAVO_ATTACHED[1], {"filename": "gone.deb", "package_id": None, "version": None}]
 
 
 def test_a_library_file_no_app_uses_is_not_part_of_update(world) -> None:
@@ -406,6 +519,104 @@ def test_not_on_the_store_is_an_answer_too(world) -> None:
     assert _payload(world, ["example"])["checks_failed"] is False
 
 
+@pytest.mark.parametrize("why", ["unreachable", "not-sold"])
+def test_the_plan_says_whether_the_app_store_could_be_asked(world, why: str) -> None:
+    """2.4 F1: `store.lookup_failed`, the App Store's signal of its own. Both
+    say "couldn't check the App Store", as before; only a lookup that got no
+    answer is a failed one, which the app may keep the last answer over."""
+    if why == "unreachable":
+        world.lookup_error = "iTunes lookup request failed: offline"
+    else:
+        world.store.clear()
+
+    store = plan_of(world, ["example"])["example"]["store"]
+
+    assert store == {"from": "1.0", "to": None, "skipped_reason": update_plan.LOOKUP_FAILED,
+                     "lookup_failed": why == "unreachable"}
+
+
+def _store_error(status: int | None = None, reason: str = "http"):
+    from graft_ipa import itunes
+
+    return itunes.ITunesRequestError(f"iTunes lookup returned HTTP {status}", reason=reason, status=status)
+
+
+@pytest.mark.parametrize("error, unreachable", [
+    (_store_error(reason="offline"), True),
+    (_store_error(500), True), (_store_error(503), True),
+    (_store_error(429), True), (_store_error(403), True),
+    (_store_error(400), False), (_store_error(404), False),
+    (_store_error(410), False), (_store_error(414), False),
+    (_store_error(reason="malformed"), False),
+    (ITunesError("iTunes result for bundle ids com.example.app is missing results"), False),
+], ids=["offline", "500", "503", "429", "403", "400", "404", "410", "414", "malformed", "shape"])
+def test_only_no_answer_or_try_later_is_a_store_that_couldnt_be_asked(world, error, unreachable) -> None:
+    """2.4 F1: any ITunesError read as unreachable, so a mark kept over a
+    request Apple will refuse the same way every time (a URL too long, a bad
+    query, a body that isn't the lookup's) would stand for good. Only no
+    answer, Apple's rate limit (`itunes.RATE_LIMIT_STATUSES`) and a 5xx
+    couldn't be asked now; the rest is an answer, with the same reason."""
+    def ask(_bundle_ids, _country):
+        raise error
+
+    (answer,) = update_plan.store_versions([world.cfg.get_app("example")], ask=ask).values()
+
+    assert (answer.version, answer.unreachable) == (None, unreachable)
+    assert _step(world, "example", answer).skipped_reason == update_plan.LOOKUP_FAILED
+
+
+@pytest.mark.parametrize("source", ["canister", "app-store"])
+def test_a_captive_portal_s_tls_intercept_is_a_source_that_couldnt_be_asked(world, monkeypatch, source) -> None:
+    """Why a 200 whose body isn't JSON can be a definite answer: a captive
+    portal can't serve its page over HTTPS without a TLS error, which requests
+    raises as SSLError. So that must read as "couldn't be asked", never as an
+    answer, on both sources. Through each one's real client (`canister._get`,
+    `itunes._get_json`) in place of the update tests' stand-in, with
+    `requests.get` the portal."""
+    import requests
+
+    from graft_ipa import itunes, updates
+
+    if source == "canister":
+        monkeypatch.setattr(updates, "canister_offers", real_canister_offers)
+    else:
+        monkeypatch.setattr(itunes, "lookup_by_bundle_ids", real_store_lookup)
+    asked: list[str] = []
+
+    def intercepted(url, *_args, **_kwargs):
+        asked.append(url)
+        raise requests.exceptions.SSLError(
+            "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: Hostname mismatch")
+
+    monkeypatch.setattr(requests, "get", intercepted)
+
+    plan = plan_of(world, ["example"])["example"]
+
+    host_asked = "api.canister.me" if source == "canister" else "itunes.apple.com"
+    assert asked and all(host_asked in url for url in asked), "premise: the real client asked"
+    if source == "canister":
+        (tweak,) = plan["tweaks"]
+        assert (tweak["unchecked"], tweak["lookup_failed"], tweak["lookup_error"]) == (True, True, None)
+    else:
+        assert plan["store"] == {"from": "1.0", "to": None, "skipped_reason": update_plan.LOOKUP_FAILED,
+                                 "lookup_failed": True}
+
+
+def test_a_store_that_refused_the_request_is_an_answer_in_the_plan(world, monkeypatch) -> None:
+    from graft_ipa import itunes
+
+    def refused(_bundle_ids, *, country=None):
+        raise _store_error(400)
+
+    monkeypatch.setattr(itunes, "lookup_by_bundle_ids", refused)
+    world.unreachable |= {"com.example.atweak"}
+
+    payload = _payload(world, ["example"])
+
+    assert payload["apps"][0]["store"]["lookup_failed"] is False
+    assert payload["checks_failed"] is False, "Apple answered"
+
+
 REPO = "https://repo.example.com"
 
 
@@ -484,7 +695,21 @@ def test_a_stale_repo_index_under_a_tweak_canister_answered_for_is_no_failure(wo
     (tweak,) = payload["apps"][0]["tweaks"]
     assert world.latest_asked == ["com.example.atweak"], "premise: canister was asked, and answered"
     assert (tweak["unchecked"], tweak["lookup_failed"]) == (True, False), "premise: the stale index"
+    assert tweak["stale_index"] is True
     assert payload["checks_failed"] is False
+
+
+def test_a_tweak_unchecked_by_a_stale_index_says_so(world, monkeypatch) -> None:
+    """2.4 F1, the revert's second finding (59501a79): offline, comparing a
+    tweak whose repo index had passed 24 h dropped every mark. The plan says
+    which tweaks those are (`stale_index`), so the app leaves them out
+    rather than tell them by what's missing."""
+    _from_the_repo(world, monkeypatch, fresh=False)
+
+    tweaks = plan_of(world, ["bravo"])["bravo"]["tweaks"]
+
+    assert [(t["filename"], t["unchecked"], t["lookup_failed"], t["stale_index"]) for t in tweaks] == [
+        ("a-tweak.deb", True, False, True), ("b-tweak.deb", True, False, True)]
 
 
 def test_each_tweak_says_whether_canister_could_be_asked(world) -> None:
@@ -499,6 +724,46 @@ def test_each_tweak_says_whether_canister_could_be_asked(world) -> None:
     (tweak,) = payload["apps"][0]["tweaks"]
     assert (tweak["filename"], tweak["unchecked"], tweak["lookup_failed"]) == ("b-tweak.deb", True, True)
     assert payload["apps"][0]["store"]["skipped_reason"] is None
+
+
+GONE = "canister.me no longer has the repository oldrepo"
+
+
+def test_a_tweak_canister_answered_unusably_for_says_why_and_hasnt_failed(world) -> None:
+    """2.4 F1: a per-package canister.me error (a delisted repository's 404,
+    a parse error) read as "couldn't be asked", so its `lookup_failed` stood
+    on every check and would have held a mark forever. canister.me answered:
+    it's the tweak's own reason (`lookup_error`), and counts as an answer,
+    here with the App Store down too."""
+    world.lookup_error = "iTunes lookup request failed: offline"
+    world.unusable = {"com.example.atweak": GONE, "com.example.btweak": "canister.me answered HTTP 410"}
+
+    payload = _payload(world, ["bravo"])
+
+    tweaks = {t["filename"]: t for t in payload["apps"][0]["tweaks"]}
+    assert [(t["unchecked"], t["lookup_failed"], t["stale_index"], t["lookup_error"])
+            for t in (tweaks["a-tweak.deb"], tweaks["b-tweak.deb"])] == [
+        (True, False, False, GONE), (True, False, False, "canister.me answered HTTP 410")]
+    assert payload["apps"][0]["store"]["lookup_failed"] is True, "premise: the App Store didn't answer"
+    assert payload["checks_failed"] is False, "canister.me answered"
+
+
+@pytest.mark.parametrize("why", ["lookup_failed", "stale_index", "lookup_error"])
+def test_every_unchecked_tweak_says_exactly_one_why(world, monkeypatch, why: str) -> None:
+    """What the app reads to tell a source that couldn't be asked now from
+    one that answered: one reason each, never two, never none."""
+    if why == "lookup_failed":
+        world.unreachable.add("com.example.btweak")
+    elif why == "stale_index":
+        _from_the_repo(world, monkeypatch, fresh=False)
+    else:
+        world.unusable["com.example.btweak"] = GONE
+
+    (tweak,) = [t for t in plan_of(world, ["bravo"])["bravo"]["tweaks"] if t["filename"] == "b-tweak.deb"]
+
+    said = {"lookup_failed": tweak["lookup_failed"], "stale_index": tweak["stale_index"],
+            "lookup_error": tweak["lookup_error"] is not None}
+    assert tweak["unchecked"] and [k for k, v in said.items() if v] == [why]
 
 
 def test_a_plan_that_asks_nothing_online_hasnt_failed(world) -> None:
@@ -630,6 +895,19 @@ def test_a_newer_version_that_wont_be_got_says_why_not_up_to_date(world, monkeyp
         f"Example+: App Store has 2.0 ({reason})")
 
 
+def test_a_tweak_s_lookup_error_is_said_in_terminal(world) -> None:
+    world.unusable["com.example.btweak"] = GONE
+
+    assert update_plan.describe(_plans(world, ["bravo"])[0]) == (
+        f"bravo: B Tweak couldn't be checked: {GONE}")
+
+
+def test_a_tweak_that_couldnt_be_asked_is_said_as_before(world) -> None:
+    world.unreachable.add("com.example.btweak")
+
+    assert update_plan.describe(_plans(world, ["bravo"])[0]) == "bravo: B Tweak couldn't be checked"
+
+
 def test_up_to_date_is_said_only_when_it_is(world) -> None:
     assert update_plan.describe(_plans(world, ["example"])[0]) == "Example+: up to date"
 
@@ -684,6 +962,18 @@ def test_every_device_is_a_target_default_first_then_by_name(world) -> None:
     assert [t["device_name"] for t in plan_of(world, ["example"])["example"]["targets"]] == [
         "Example iPad", "Example iPhone"], "by name"
 
+
+
+def test_the_default_is_first_whatever_case_it_is_typed_in(world) -> None:
+    """By name the iPad comes first; the default, typed in lowercase, is still
+    the default."""
+    from graft_ipa.config import set_settings
+
+    _on_both(world)
+    world.store["com.example.app"] = "2.0"
+    set_settings(world.cfg_path, default_device_udid=PHONE.lower())
+
+    assert [t["udid"] for t in plan_of(world, ["example"])["example"]["targets"]] == [PHONE, OTHER_PHONE]
 
 def test_a_store_step_installs_on_every_target(world) -> None:
     _on_both(world)

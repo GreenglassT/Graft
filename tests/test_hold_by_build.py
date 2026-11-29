@@ -526,7 +526,9 @@ def test_a_recorded_reinstall_keeps_the_build_it_shipped(temp_config_env: Path, 
 import io  # noqa: E402
 import json  # noqa: E402
 
-from graft_ipa import decrypt_runner  # noqa: E402
+from graft_ipa.dump import result as dump_result  # noqa: E402
+from graft_ipa.dump.backends import frida_ios_dump  # noqa: E402
+from graft_ipa.dump.base import FRIDA, DecryptResult  # noqa: E402
 from graft_ipa.json_output import JsonEmitter  # noqa: E402
 
 
@@ -639,9 +641,11 @@ def test_a_hold_changed_during_the_provide_is_left_alone(
 
 def test_a_dump_of_the_held_version_holds_it_by_version(
     temp_config_env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """`--decrypt` names a bundle id, not an app: every app held by build at
-    the version it dumped lets go of the build."""
+    the version it dumped lets go of the build. Through `_dispatch_decrypt`,
+    the CLI's own wiring of `dump.flow`'s `on_staged`."""
     _held_by_build(temp_config_env)
     raw = yaml.safe_load(temp_config_env.read_text())
     raw["apps"]["other"] = {"bundle_id": "com.example.other", "preferred_version": "1.2.0",
@@ -651,21 +655,24 @@ def test_a_dump_of_the_held_version_holds_it_by_version(
     def dump(bundle_id, out_dir, **_k):
         ipa = make_ipa(Path(out_dir) / "dump.ipa", bundle_id=bundle_id, version="1.2.0",
                        encrypted=False, marker="dumped")
-        return decrypt_runner.DecryptResult(ipa_path=ipa, bundle_id=bundle_id, stdout="")
+        return DecryptResult(ipa_path=ipa, bundle_id=bundle_id, stdout="")
 
-    monkeypatch.setattr(decrypt_runner, "decrypt_app", dump)
-    monkeypatch.setattr(cli_mod, "verify_decrypted", lambda _d: [])
-    out = io.StringIO()
+    monkeypatch.setattr(frida_ios_dump, "run", dump)
+    monkeypatch.setattr(dump_result, "verify_decrypted", lambda _d: [])
 
-    cli_mod._do_decrypt(
-        load_config(temp_config_env), "com.example.app", device="U", backend=decrypt_runner.FRIDA,
-        emitter=JsonEmitter(stream=out),
+    cli_mod._dispatch_decrypt(
+        load_config(temp_config_env), "com.example.app", device="U", decrypt_backend=FRIDA,
+        strip_encrypted_extensions=None, verbose=False, json_mode=True,
     )
 
-    events = _events_of(out.getvalue())
-    assert [(e["app"], e["version"], e["version_id"]) for e in _events_of(out.getvalue(), "appstore-hold")] == [
+    text = capsys.readouterr().out
+    events = _events_of(text)
+    assert [(e["app"], e["version"], e["version_id"]) for e in _events_of(text, "appstore-hold")] == [
         ("example", "1.2.0", None),
     ]
+    # Said before the dump's own end, as when this lived in `cli._do_decrypt`.
+    kinds = [e["type"] for e in events]
+    assert kinds.index("appstore-hold") < kinds.index("decrypt-end")
     assert len(_warnings(events)) == 1
     assert _hold(temp_config_env) == ("1.2.0", None)
     other = load_config(temp_config_env).get_app("other")

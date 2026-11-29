@@ -17,15 +17,17 @@ import stat
 import zipfile
 from io import StringIO
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 import yaml
 from typer.testing import CliRunner
 
 from graft_ipa import cli as cli_mod
-from graft_ipa import decrypt_runner, ipa_inspect, provide_ipa
+from graft_ipa import ipa_inspect, provide_ipa
 from graft_ipa.config import load_config
+from graft_ipa.dump.backends import frida_ios_dump
+from graft_ipa.dump import result as dump_result
+from graft_ipa.dump.base import FRIDA, DecryptResult
 from tests.appstore_fakes import FakeTools, macho
 
 from .test_free_account_build import _build, free_config  # noqa: F401 — the fixture
@@ -191,14 +193,12 @@ def test_a_decrypt_dump_is_staged_without_its_licences(
 ) -> None:
     def dump(bundle_id, out_dir, **_k):
         ipa = account_ipa(Path(out_dir) / "dump.ipa", bundle_id=bundle_id)
-        return decrypt_runner.DecryptResult(ipa_path=ipa, bundle_id=bundle_id, stdout="")
+        return DecryptResult(ipa_path=ipa, bundle_id=bundle_id, stdout="")
 
-    monkeypatch.setattr(decrypt_runner, "decrypt_app", dump)
-    monkeypatch.setattr(cli_mod, "verify_decrypted", lambda _d: [])
+    monkeypatch.setattr(frida_ios_dump, "run", dump)
+    monkeypatch.setattr(dump_result, "verify_decrypted", lambda _d: [])
     cache = tmp_path / "cache"
-    cfg = SimpleNamespace(default_device_udid=None, apps={}, cache_dir=cache)
-    cli_mod._do_decrypt(cfg, "com.example.app", device="U",
-                        backend=decrypt_runner.FRIDA)
+    dump_result.dump_and_stage(cache, "com.example.app", udid="U", backend=FRIDA)
     (staged,) = cache.glob("*.ipa")
     assert_identifies_nobody(staged)
     assert stat.S_IMODE(staged.stat().st_mode) == 0o600

@@ -204,7 +204,7 @@ class TestExtensionsToStrip:
         return ipa_inspect.CryptidResult(binary=path, cryptids=[0] if decrypted else [1])
 
     def test_it_strips_the_extension_a_failed_binary_belongs_to(self, tmp_path: Path):
-        from graft_ipa.cli import _extensions_to_strip
+        from graft_ipa.dump.result import extensions_to_strip as _extensions_to_strip
 
         app = _tree(tmp_path)
         left = [self._res(app / "PlugIns" / "Share.appex" / "Share", False)]
@@ -213,7 +213,7 @@ class TestExtensionsToStrip:
     def test_a_nested_framework_takes_its_whole_extension(self, tmp_path: Path):
         """An extension missing only its inner framework is still broken, so the
         bundle goes rather than the one file."""
-        from graft_ipa.cli import _extensions_to_strip
+        from graft_ipa.dump.result import extensions_to_strip as _extensions_to_strip
 
         app = _tree(tmp_path)
         nested = app / "PlugIns" / "Widget.appex" / "Frameworks" / "Shared.framework" / "Shared"
@@ -225,7 +225,7 @@ class TestExtensionsToStrip:
         """The safety case. A main binary left encrypted is a failed dump, not
         the extension limit — stripping extensions would produce a signed,
         installable, broken app and hide the real failure."""
-        from graft_ipa.cli import _extensions_to_strip
+        from graft_ipa.dump.result import extensions_to_strip as _extensions_to_strip
 
         app = _tree(tmp_path)
         left = [
@@ -235,7 +235,7 @@ class TestExtensionsToStrip:
         assert _extensions_to_strip(left, tmp_path) == set()
 
     def test_it_refuses_when_an_app_framework_is_encrypted(self, tmp_path: Path):
-        from graft_ipa.cli import _extensions_to_strip
+        from graft_ipa.dump.result import extensions_to_strip as _extensions_to_strip
 
         app = _tree(tmp_path)
         left = [
@@ -245,7 +245,7 @@ class TestExtensionsToStrip:
         assert _extensions_to_strip(left, tmp_path) == set()
 
     def test_several_failed_extensions_all_go(self, tmp_path: Path):
-        from graft_ipa.cli import _extensions_to_strip
+        from graft_ipa.dump.result import extensions_to_strip as _extensions_to_strip
 
         app = _tree(tmp_path)
         left = [

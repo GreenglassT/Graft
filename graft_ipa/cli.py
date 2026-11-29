@@ -9,7 +9,6 @@ import functools
 import inspect
 import json
 import os
-import plistlib
 import re
 import secrets
 import shutil
@@ -43,7 +42,6 @@ from . import (
     canister,
     capabilities,
     deb,
-    decrypt_runner,
     developer_mode,
     device_apps,
     device_session,
@@ -65,6 +63,7 @@ from . import (
 from . import ipa_inspect as ipa_inspect_module
 from . import provide_ipa as provide_ipa_module
 from .build_log import BuildLog, _target_of, sha256_of
+from .child_env import child_env
 from .config import (
     ACCOUNT_FREE,
     DEFAULT_ARCHIVE_KEEP,
@@ -74,8 +73,8 @@ from .config import (
     _expand,
     _load_raw,
     add_app,
-    app_key,
     add_repo,
+    app_key,
     default_built_dir,
     default_cache_dir,
     default_config_path,
@@ -92,7 +91,6 @@ from .config import (
     set_settings,
     swapped_tweaks,
 )
-from .child_env import child_env
 from .cyan_runner import run_cyan
 from .data_dirs import (
     migrate_legacy_dirs,
@@ -109,6 +107,10 @@ from .delivery import (
     diff_delivery,
 )
 from .devices import BriefDevice, DeviceInfo, list_devices, list_devices_brief
+from .dump import backends as dump_backends
+from .dump import base as dump_base
+from .dump import flow as dump_flow
+from .dump import frida_client as dump_frida
 from .errors import (
     EXIT_BROKEN_PIPE,
     ConfigError,
@@ -116,7 +118,6 @@ from .errors import (
     DeviceNotRegisteredError,
     GraftError,
     NoDeviceConnectedError,
-    SeveralDevicesError,
     StagedIPAInUseError,
     Stopped,
     TweakInUseError,
@@ -124,7 +125,7 @@ from .errors import (
     presented,
 )
 from .init_flow import run_init
-from .installer import InstallError, Target, install, resolve_target, select_device
+from .installer import Target, install, resolve_target, select_device
 from .ipa_cache import (
     CachedIPA,
     _cache_candidates,
@@ -136,16 +137,9 @@ from .ipa_cache import (
 from .ipa_inspect import (
     IPAInfo,
     _sidecar_path,
-    appex_of,
     clear_stripped,
-    extension_importance,
-    extension_point,
     extract_ipa,
-    lost_capabilities,
-    mark_stripped,
-    normalize_exec_bits,
     read_info_plist,
-    repack_ipa,
     stripped_extensions,
     stripped_note,
     verify_decrypted,
@@ -391,7 +385,8 @@ def _do_check(cfg: Config, emitter: JsonEmitter | None = None) -> bool:
     # everyone (`preflight.deliveries_in_use`).
     results = (
         run_free_account_checks(cfg) if cfg.free_account
-        else run_all_checks(cfg, deliveries=deliveries_in_use(cfg), device_required=False)
+        else run_all_checks(cfg, deliveries=deliveries_in_use(cfg), device_required=False,
+                            developer_mode=True)
     )
     if emitter:
         for r in results:
@@ -1104,8 +1099,21 @@ def _planned_target(
     """
     target = resolve_target(cfg, app_cfg, explicit_udid=device)
     if target.reason:
-        _say_escalating(emitter, target.reason)
+        _say_decided(emitter, target.reason)
     return target
+
+
+def _say_decided(emitter: JsonEmitter | None, why: str) -> None:
+    """Narrate a choice made on the person's behalf (here, which device).
+
+    Said every time rather than under --verbose: a minute of silence followed
+    by a build going somewhere unexpected is how automatic behavior becomes
+    inexplicable behavior.
+    """
+    if emitter:
+        emitter.emit("log", source="graft", line=why)
+    else:
+        console.print(f"[yellow]→[/yellow] {escape(why)}")
 
 
 def _report_lc_choice(
@@ -2091,7 +2099,12 @@ def _do_devices(cfg: Config, *, emitter: JsonEmitter | None = None) -> None:
                 # config with no default has none, and a default naming an
                 # unplugged phone marks nothing. The GUI needs to tell those
                 # apart from "this one is it".
-                is_default=d.udid == cfg.default_device_udid,
+                is_default=cfg.is_default_device(d.udid),
+                # The last reading Graft has (`--device-info`, a build, an
+                # update's readiness), opening no session: the app's build
+                # bar says Developer Mode is off before a build stops on it.
+                # Null when Graft has none, or before iOS 16.
+                developer_mode=_last_developer_mode(cfg, d.udid),
             )
         for seen in elsewhere:
             emitter.emit("device-seen", **seen)
@@ -2100,6 +2113,16 @@ def _do_devices(cfg: Config, *, emitter: JsonEmitter | None = None) -> None:
         emitter.emit("devices-end", count=len(listing.devices), failed=len(listing.failures))
         return
     _print_devices(listing.devices)
+
+
+def _last_developer_mode(cfg: Config, udid: str) -> bool | None:
+    """`developer_mode.status`'s quick answer: the last reading in
+    devices-seen.json, or None. Best effort, as names are: a state folder
+    that can't be read costs the reading, never the listing."""
+    try:
+        return developer_mode.status(cfg.state_dir, udid, live=False)
+    except Exception:
+        return None
 
 
 def _remember_devices(
@@ -2146,15 +2169,17 @@ def _forget_strangers(cfg: Config, connected: set[str]) -> None:
 
 def _seen_elsewhere(cfg: Config, described: set[str]) -> list[dict[str, Any]]:
     """`device-seen` payloads: every remembered device not in `described`,
-    then the configured default when it's neither described nor remembered."""
+    then the configured default when it's neither described nor remembered.
+    The default matched whatever its case (`Config.is_default_device`): one
+    typed in lowercase is the phone usbmux spells in capitals, not another."""
     remembered = devices_seen.load(cfg.state_dir)
     default = cfg.default_device_udid
     out = [
         {"udid": udid, "name": facts.get("name"), "model": facts.get("model"),
-         "ios_version": facts.get("ios_version"), "is_default": udid == default}
+         "ios_version": facts.get("ios_version"), "is_default": cfg.is_default_device(udid)}
         for udid, facts in sorted(remembered.items()) if udid not in described
     ]
-    if default and default not in described and default not in remembered:
+    if default and not any(cfg.is_default_device(u) for u in (*described, *remembered)):
         out.append({"udid": default, "name": None, "model": None, "ios_version": None,
                     "is_default": True})
     return out
@@ -2515,8 +2540,9 @@ def _update_target_ids(cfg: Config, log: BuildLog | _UnreadableLog, name: str) -
     unrecorded = rows.get(None)
     if unrecorded is None:
         return targets, None, False
-    default = cfg.default_device_udid or None
-    if default is None or default not in devices_seen.load(cfg.state_dir):
+    # Under the spelling Graft saw it by, whatever case the config's is in.
+    default = next((u for u in devices_seen.load(cfg.state_dir) if cfg.is_default_device(u)), None)
+    if default is None:
         return targets, None, True
     targets[default] = max(targets.get(default, 0), unrecorded)
     return targets, default, False
@@ -3789,8 +3815,15 @@ def _handoff_copy(cfg: Config, archive: Path) -> Path:
     root = _handoff_root()
     now = time.time()
     for old in root.glob("graft-playcover-*"):
+        from stat import S_ISLNK
+
         try:
-            if now - old.stat().st_mtime > _HANDOFF_COPY_MAX_AGE:
+            # Its own age, by `lstat`: a symlink named like a copy is skipped,
+            # never followed, so nothing elsewhere is handed to `rmtree`.
+            info = old.lstat()
+            if S_ISLNK(info.st_mode):
+                continue
+            if now - info.st_mtime > _HANDOFF_COPY_MAX_AGE:
                 shutil.rmtree(old, ignore_errors=True)
         except OSError:
             continue
@@ -3923,23 +3956,24 @@ def _do_install_to_mac(
             # And the app's copy in PlayCover as it is, so the wait knows the
             # install by a file that changed, not by the wall clock.
             installed_before = playcover_handoff.install_stamp(_playcover_apps_dir(), info.bundle_id)
-            # The copy is PlayCover's from here: once `open` returned 0 it
-            # is, and a Stop before that's known (during `open`, or as it
-            # returns) can't tell, so it leaves the copy for a later
-            # handoff's sweep. Set only after the return, a Stop between the
-            # two removed the copy PlayCover was about to read. Only a failed
-            # `open`, or one that never started, takes it back.
-            handed = True
-            try:
+            # Whose the copy is, `open`'s exit status says: 0, and it's
+            # PlayCover's to read; anything else, or an `open` that never
+            # started, and it's Graft's to remove. So a Stop waits for that
+            # answer (`stop_deferral.held`), and `handed` is set from it
+            # before the Stop takes effect, as the block ends. Cut short, the
+            # answer was never known, and the copy was left in the temp
+            # folder until a later handoff's 24-hour sweep; and a Stop
+            # between the return and `handed` removed the copy PlayCover was
+            # about to read (2.3.2 F8). Held as a signal mask, which `open`
+            # inherits, so the app's Stop to Graft's children waits too. The
+            # app's SIGKILL, 10 s on, still ends an `open` that hangs.
+            with stop_deferral.held():
                 result = subprocess.run(
                     ["open", "-b", PLAYCOVER_BUNDLE_ID, str(target)],
                     capture_output=True, text=True, env=child_env(),
                 )
-            except OSError:
-                handed = False  # `open` never ran: PlayCover has nothing
-                raise
+                handed = result.returncode == 0
             if result.returncode != 0:
-                handed = False
                 # Named, not passed through. Measured — `open -b` on an unregistered
                 # bundle id says "LSCopyApplicationURLsForBundleIdentifier() failed
                 # while trying to determine the application with bundle identifier
@@ -4572,103 +4606,6 @@ def _emit_log_lines(emitter: JsonEmitter | None, source: str, text: str | None) 
             emitter.emit("log", source=source, line=line)
 
 
-def _extensions_to_strip(still_encrypted: list, extract_dir: Path) -> set[Path]:
-    """Which `.appex` bundles to remove, or an empty set meaning "do not strip".
-
-    Empty in two cases, and the second is the one that matters:
-
-      - nothing left encrypted is in an extension at all; there is nothing to
-        strip and the dump simply failed.
-      - *something* left encrypted is outside one. Then the app's own binary or
-        one of its frameworks is still encrypted, which is a failed dump rather
-        than the structural extension limit — and deleting extensions to make
-        the check pass would hand back an IPA that signs, installs, and does not
-        run. Refusing here is what keeps `--strip-encrypted-extensions` from
-        being a flag that turns a loud failure into a quiet one.
-
-    Whole bundles, not individual binaries: an extension missing its executable
-    is one iOS still tries to load. If any binary inside an `.appex` could not
-    be decrypted, that whole extension goes.
-    """
-    doomed: set[Path] = set()
-    for c in still_encrypted:
-        appex = appex_of(c.binary, extract_dir)
-        if appex is None:
-            return set()
-        doomed.add(appex)
-    return doomed
-
-
-def _still_encrypted_hint(
-    paths: list[str], backend: str, *, stripped_attempted: bool = False
-) -> str:
-    """What to actually do when a dump comes back with encrypted binaries.
-
-    The two backends fail this check for opposite reasons, and the advice for
-    one is harmful for the other — which the single hint this replaces got
-    wrong: it named bagbak whatever had run, and said "force-quit and retry".
-
-    Measured against SmartLife (11 extensions) on the real device:
-    frida-ios-dump returned 36 binaries with exactly 11 still encrypted, and
-    every one of them was a `PlugIns/*.appex`. That is structural, not a race.
-    `dump.js` decrypts what `Process.enumerateModulesSync()` reports — modules
-    loaded into the *host app's* process — and an app extension runs in its own
-    process, so it is never enumerated and is copied from disk untouched.
-    Retrying is therefore guaranteed to produce the identical result, and
-    force-quitting makes it strictly worse: with no live pid frida-ios-dump
-    spawns the app instead of attaching, which loses the main binary too.
-
-    bagbak's version of this failure *is* a race — it attaches to each
-    extension process, and iOS reaps short-lived ones mid-dump — so there the
-    retry advice is right.
-    """
-    extensions_only = paths and all(".appex/" in p for p in paths)
-    if stripped_attempted:
-        # Extensions were removed and something is *still* encrypted, so the
-        # leftovers are the app's own binaries — a failed dump, not the
-        # structural extension limit, and no amount of stripping fixes it.
-        return (
-            "these are outside any app extension, so stripping cannot help: the dump "
-            "itself came back incomplete. Keep the device unlocked and the app "
-            "foreground-active and retry."
-        )
-    if extensions_only and not stripped_attempted:
-        # Only reachable when the user asked to keep them: a dump drops
-        # undumpable extensions and stages the rest by default, so reaching here
-        # with every leftover inside an `.appex` means that trade was refused.
-        return (
-            "these are all app extensions, and you asked to keep them. Without "
-            "`--keep-encrypted-extensions` they are dropped and the rest is staged, "
-            "which is usually what you want for a tweaked build — the app keeps "
-            "working, minus its widgets and share sheet. "
-            + (
-                "frida-ios-dump cannot decrypt extensions at all (they run in their own "
-                "processes), so retrying will not change this."
-                if backend == decrypt_runner.FRIDA
-                else "bagbak can dump extensions, but not ones whose MinimumOSVersion is "
-                "newer than the device's iOS — those can't launch, so they can't be read."
-            )
-        )
-    if backend == decrypt_runner.FRIDA and extensions_only:
-        return (
-            "frida-ios-dump only decrypts what is loaded into the app's own process, "
-            "and app extensions run in their own — so it cannot dump them, and "
-            "retrying will not change that. Use `--decrypt-backend bagbak`, which "
-            "attaches to each extension process (and is why it is the flakier one)."
-        )
-    if backend == decrypt_runner.FRIDA:
-        return (
-            "frida-ios-dump decrypts only the modules loaded into the app's process. "
-            "Make sure the app is foreground-active and exercised enough to have "
-            "loaded these, or use `--decrypt-backend bagbak`."
-        )
-    return (
-        "the app was running while dumped, or bagbak couldn't decrypt an extension "
-        "— force-quit it on the device and retry; iOS reaps short-lived extension "
-        "processes mid-dump and some apps' extensions resist bagbak entirely"
-    )
-
-
 def _do_decrypt_check(cfg: Config, *, device: str | None, emitter: JsonEmitter | None) -> None:
     """Report whether a dump could run right now, and what is blocking it.
 
@@ -4679,11 +4616,15 @@ def _do_decrypt_check(cfg: Config, *, device: str | None, emitter: JsonEmitter |
     from . import decrypt_ready
     from . import devices as devices_mod
 
-    udid = device or cfg.default_device_udid
+    # The device a dump with no --device reaches (`dump.flow.device_for`, USB
+    # first), not the first one that could be *described*: a device that no
+    # longer trusts this Mac fails its lookup, and taking the first described
+    # one checked an iPad on Wi-Fi in place of the jailbroken iPhone on USB.
+    udid = dump_flow.device_for(device or cfg.default_device_udid)
     name = None
     try:
         for d in devices_mod.list_devices().devices:
-            if udid is None or d.udid == udid:
+            if udid is not None and d.udid.casefold() == udid.casefold():
                 udid, name = d.udid, d.name
                 break
     except Exception:
@@ -4706,9 +4647,25 @@ def _do_decrypt_check(cfg: Config, *, device: str | None, emitter: JsonEmitter |
                 for c in report.checks
             ],
             backends=[
-                {"name": b.name, "usable": b.usable, "reason": b.reason, "note": b.note}
+                {"name": b.name, "usable": b.usable, "reason": b.reason, "note": b.note,
+                 "proven": b.proven}
                 for b in report.backends
             ],
+            # One line for the card: "Ready", or the first thing in the way and
+            # its fix (`Readiness.summary`). Added after the fields above, which
+            # keep their meaning.
+            summary=report.summary,
+            # rootless, rootful or null, from frida-server's own path; and the
+            # steps to the proven frida-server when the device runs another
+            # (`compat.frida_server_setup`), for the person to run: Graft shows
+            # them and doesn't run them.
+            jailbreak_type=report.jailbreak_type,
+            frida_server_setup=(None if report.frida_server_setup is None else {
+                "deb": report.frida_server_setup.deb.filename,
+                "sha256": report.frida_server_setup.deb.sha256,
+                "tested": report.frida_server_setup.deb.tested,
+                "steps": list(report.frida_server_setup.steps),
+            }),
         )
         return
 
@@ -4717,14 +4674,31 @@ def _do_decrypt_check(cfg: Config, *, device: str | None, emitter: JsonEmitter |
         mark = ("[green]OK[/green]  " if c.ok
                 else ("[red]FAIL[/red]" if c.blocking else "[yellow]note[/yellow]"))
         console.print(f"  {mark} {escape(c.label)}: {escape(c.detail)}")
-        if c.fix:
-            console.print(f"        [dim]{escape(c.fix)}[/dim]")
+        # Terminal's own wording where it needs a command (`Check.cli_fix`).
+        if c.cli_fix or c.fix:
+            console.print(f"        [dim]{escape(c.cli_fix or c.fix)}[/dim]")
+        # A tool's own words, for whoever is debugging (`Check.debug`): never
+        # in the event, which the app shows.
+        if c.debug:
+            console.print(f"        [dim]{escape(c.debug)}[/dim]")
     for b in report.backends:
         mark = "[green]OK[/green]  " if b.usable else "[yellow]no[/yellow]  "
         console.print(f"  {mark} {escape(b.name)}"
                       + (f" [dim]— {escape(b.reason)}[/dim]" if b.reason else ""))
         if b.note:
             console.print(f"        [dim]{escape(b.note)}[/dim]")
+    setup = report.frida_server_setup
+    if setup is not None:
+        console.print(f"[bold]Steps to frida-server 16.6.6 ({escape(report.jailbreak_type or '?')}): "
+                      "Graft doesn't run them[/bold]")
+        console.print("  [dim]Run these on this Mac, in order. They install software as root "
+                      "on the device.[/dim]")
+        if not setup.deb.tested:
+            console.print(f"  [yellow]note[/yellow] {escape(setup.deb.filename)} is untested "
+                          "on a real device")
+        for step in setup.steps:
+            # Whole, on a line of its own, so it copies as it runs.
+            console.print(f"    {step}", markup=False, highlight=False, soft_wrap=True)
     if report.ready:
         console.print(
             f"[green]✓[/green] ready — `--decrypt-frontmost` will dump "
@@ -4735,12 +4709,44 @@ def _do_decrypt_check(cfg: Config, *, device: str | None, emitter: JsonEmitter |
         # "fix the FAIL lines" here was wrong twice over — there were none, and
         # it implied the feature was unavailable when any app could still be
         # dumped by letting the backend launch it.
-        console.print(
-            "[yellow]![/yellow] no app on screen — open one to dump it by attaching, "
-            "or name an app and it will be launched for you"
-        )
+        frida_ok = all(c.ok for c in report.checks if c.key == "frida")
+        if not frida_ok:
+            # The screen is read through frida, so it is unknown, not empty.
+            said = ("the app on screen can't be read without frida (see the frida line) — "
+                    "name the app, and it will be launched for you")
+        elif dump_base.FRIDA in report.usable_backends:
+            said = ("no app on screen — open one to dump it by attaching, "
+                    "or name an app and it will be launched for you")
+        else:
+            said = ("no app on screen — open one for `--decrypt-frontmost` to pick, "
+                    "or name an app; it will be launched for you")
+        console.print(f"[yellow]![/yellow] {escape(said)}")
     else:
-        console.print("[yellow]![/yellow] not ready — fix the FAIL lines above")
+        console.print(f"[yellow]![/yellow] not ready — {escape(report.summary)}")
+
+
+def _do_jailbreak_probe(cfg: Config, *, device: str | None, emitter: JsonEmitter | None) -> None:
+    """Whether the device looks jailbroken: its SSH banner, read only. For the
+    app's Decrypt card, on connect and on opening the page (spec 2.4 §3.1)."""
+    from . import decrypt_ready
+
+    udid = dump_flow.device_for(device or cfg.default_device_udid)
+    found = decrypt_ready.probe(udid)
+    at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if emitter:
+        # `jailbroken` is null when Graft couldn't ask, and `reason` says why:
+        # unknown, not "not jailbroken".
+        emitter.emit("jailbreak-probe", device=udid, ssh_banner=found.ssh_banner,
+                     jailbroken=found.jailbroken, reason=found.reason, checked_at=at)
+        return
+    said = {
+        True: "looks jailbroken (SSH answers)",
+        False: "no SSH server answered",
+    }.get(found.jailbroken) or (
+        "couldn't ask: the tunnel to the device didn't come up "
+        "(it's reached over USB through usbmuxd: connect it with a cable, or replug it)"
+    )
+    console.print(f"{escape(udid or 'no device')}: {escape(said)}")
 
 
 def _do_set_ssh_password(cfg: Config, *, device: str | None) -> None:
@@ -4760,16 +4766,25 @@ def _do_set_ssh_password(cfg: Config, *, device: str | None) -> None:
 
     udid = device or cfg.default_device_udid
     if not udid:
-        found = devices_mod.list_devices().devices
-        if len(found) == 1:
-            udid = found[0].udid
-        elif not found:
+        # Every connected device, from usbmux alone: one that fails its lookup
+        # (it no longer trusts this Mac) is still connected, and counting only
+        # the described ones stored a phone's password under the iPad beside it.
+        connected = devices_mod.list_devices_brief()
+        if len(connected) == 1:
+            udid = connected[0].udid
+        elif not connected:
             raise _fatal(GraftError(
                 "no device connected",
                 hint="plug the iPhone or iPad in (or pass --device <udid>)",
             ))
         else:
-            names = ", ".join(f"{d.name} ({d.udid})" for d in found)
+            try:
+                named = {d.udid: d.name for d in devices_mod.list_devices().devices}
+            except Exception:
+                named = {}
+            names = ", ".join(
+                f"{named[d.udid]} ({d.udid})" if d.udid in named else d.udid for d in connected
+            )
             raise _fatal(GraftError(
                 "several devices are connected, so which one this password belongs "
                 "to is ambiguous",
@@ -5407,6 +5422,41 @@ def _verb_decrypt_check(
     *, cfg: Config, device: str | None, json_mode: bool, **_: Any
 ) -> None:
     _do_decrypt_check(cfg, device=device, emitter=JsonEmitter() if json_mode else None)
+
+
+def _verb_usbmux_connect(*, usbmux_connect: tuple[str, int], **_: Any) -> None:
+    """`--usbmux-connect UDID PORT`: this process's stdin and stdout, relayed
+    to PORT on the device UDID through usbmux (`tunnel.relay`), until either
+    side closes. ssh's ProxyCommand in the frida-server steps
+    (`compat.frida_server_setup`), where it replaced libimobiledevice's
+    inetcat: nothing to install.
+
+    Its stdout is the SSH stream, so everything it says goes to stderr, and
+    a refusal is said before anything is relayed: no UDID (it never picks
+    "the first device"), one no connected device has, one that more than one
+    answers to, or a port outside 1-65535.
+    """
+    from .dump import tunnel
+
+    udid, port = usbmux_connect
+    udid = udid.strip()
+    if not udid:
+        raise _fatal(ConfigError(
+            "--usbmux-connect needs the device's UDID",
+            hint="as `graft --devices` lists it; it never picks a device for you",
+        ))
+    if not 1 <= port <= 65535:
+        raise _fatal(ConfigError(f"--usbmux-connect takes a port from 1 to 65535, not {port}"))
+    try:
+        tunnel.relay(udid, port)
+    except dump_base.DecryptError as e:
+        # Always Terminal's: ssh's ProxyCommand, in the person's own window.
+        _in_terminals_words(e)
+        raise
+
+
+def _verb_jailbreak_probe(*, cfg: Config, device: str | None, json_mode: bool, **_: Any) -> None:
+    _do_jailbreak_probe(cfg, device=device, emitter=JsonEmitter() if json_mode else None)
 
 
 def _verb_set_ssh_password(*, cfg: Config, device: str | None, **_: Any) -> None:
@@ -6918,464 +6968,6 @@ def _print_data_removal(found: Any, outcomes: list[Any], *, dry_run: bool) -> No
         )
 
 
-def _do_decrypt(
-    cfg: Config, bundle_id: str, *, device: str | None, backend: str,
-    strip_encrypted_extensions: bool = False, strip_extensions_forced: bool = False,
-    verbose: bool = False, emitter: JsonEmitter | None = None,
-) -> None:
-    """Dump a decrypted IPA off the device and stage it for the pipeline.
-
-    Three steps, and the middle one is the point: dump with bagbak, *verify the
-    result is actually cryptid 0*, then stage it under the canonical name. A
-    dump that silently isn't decrypted would sail through here and be flagged
-    only by a warning at stage 2.5 of the next build, long after the cause — so the check
-    the build does is done here too, at the moment there is someone to tell.
-    """
-    if emitter:
-        emitter.emit("decrypt-start", bundle_id=bundle_id)
-
-    # No mode to take: the whole app is the only dump that can be staged, so
-    # `--decrypt-mode` refuses anything else before this runs
-    # (`_require_whole_app_mode`) and `decrypt_runner` fixes `all` itself.
-    udid = device or cfg.default_device_udid
-    with tempfile.TemporaryDirectory(prefix="graft-decrypt-") as tmp:
-        dump_dir = Path(tmp) / "dump"
-        if not emitter:
-            console.print(f"→ dumping [cyan]{escape(bundle_id)}[/cyan] with {backend}…")
-        # Verbose puts the backend's own narration in front of the user as it
-        # arrives. Worth having because these tools are the opaque part: a dump
-        # that has pulled 200 files and a dump that is wedged look identical
-        # from outside, and until now the only difference the user saw was how
-        # long they waited before a timeout.
-        def on_line(line: str) -> None:
-            if not verbose:
-                return
-            if emitter:
-                emitter.emit("log", source=backend, line=line)
-            else:
-                console.print(f"[dim]{escape(line)}[/dim]")
-
-        result = decrypt_runner.decrypt_app(
-            bundle_id, dump_dir, udid=udid, backend=backend, on_line=on_line,
-        )
-
-        # Its own Info.plist, so the staged name matches the version dumped and
-        # not whatever the caller believed was installed.
-        info = read_info_plist(result.ipa_path)
-        if info.bundle_id != bundle_id:
-            raise decrypt_runner.DecryptError(
-                f"dumped {info.bundle_id}, expected {bundle_id}",
-                hint="the app id on the device does not match what was requested",
-            )
-
-        extract_dir = Path(tmp) / "verify"
-        extract_ipa(result.ipa_path, extract_dir)
-        # Before anything repacks: whatever the backend produced is now on disk,
-        # and this is the one moment both the extracted tree and the archive it
-        # came from are in hand.
-        unexecutable = normalize_exec_bits(extract_dir)
-        cryptid = verify_decrypted(extract_dir)
-        # `not is_decrypted`, exactly as stage 2.5 does: a binary with no
-        # LC_ENCRYPTION_INFO (a framework) has an empty cryptid list and is
-        # fine, so testing `!= 0` per value would be wrong where the build's own
-        # check is right.
-        still_encrypted = [c for c in cryptid if not c.is_decrypted]
-        stripped: list[str] = []
-        # Kept beside `stripped` rather than inside the branch below, so the
-        # write at the end of the `with` block — not the end of this
-        # function, which still has the warning and the emit to get through —
-        # can read them unconditionally.
-        lost: list[str] = []
-        importance: dict[str, str] = {}
-        if still_encrypted and strip_encrypted_extensions:
-            # Remove whole `.appex` bundles, not just the offending binary: an
-            # extension missing its executable is a bundle iOS will still try
-            # to load and fail on, which is worse than not shipping it.
-            #
-            # Only when *every* leftover is inside one. A main binary or a
-            # framework left encrypted is a different problem — the dump went
-            # wrong rather than hitting a structural limit — and deleting an
-            # app's own framework to make a check pass would produce a signed,
-            # installable, broken app.
-            doomed = _extensions_to_strip(still_encrypted, extract_dir)
-            lost = lost_capabilities(doomed)
-            # Read here, beside `lost_capabilities` above, rather than in the
-            # delete loop below — so the ordering constraint is impossible to
-            # violate by editing, since nothing has been deleted yet at this
-            # point in the function. Both `lost_capabilities` and
-            # `extension_importance` open each appex's own Info.plist; once
-            # `shutil.rmtree` has run, that open *raises* — but `extension_point`
-            # swallows it (`except (OSError, ValueError): return None`) and
-            # `extension_importance` maps the resulting `None` to `"essential"`,
-            # the loudest tier, the one the GUI leads with. So the cost of
-            # reading a line too late is a silently wrong answer rather than a
-            # crash — and that is what this placement rules out rather than
-            # merely warns against.
-            importance = {
-                str(a.relative_to(extract_dir)): extension_importance(a)
-                for a in sorted(doomed)
-            }
-            essential = sorted(
-                a for a in doomed
-                if importance[str(a.relative_to(extract_dir))] == "essential"
-            )
-            if essential and not strip_extensions_forced:
-                # Refusing beats succeeding here. Removing one of these does not
-                # trim the app, it empties it: the sweep that found this left a
-                # 0.1 MB content blocker and a 0.7 MB VPN app, each reported as decrypted,
-                # each destined to install and do nothing — and to be blamed on
-                # whatever tweak was injected. Neither backend can decrypt them,
-                # so this is the end of the line rather than a rung.
-                names = [a.name for a in essential]
-                raise decrypt_runner.StillEncryptedError(
-                    f"{bundle_id} cannot be decrypted without losing what it is for: "
-                    f"{', '.join(names)}",
-                    hint=(
-                        "these are not widgets — the app is a shell without them "
-                        f"({', '.join(sorted({extension_point(a) or 'unknown' for a in essential}))}). "
-                        "No backend can decrypt an extension that cannot be launched on "
-                        "demand, so retrying will not help. `--strip-encrypted-extensions` "
-                        "removes them anyway if a partial app is still useful to you."
-                    ),
-                    paths=[str(a.relative_to(extract_dir)) for a in essential],
-                    extensions_only=True,
-                )
-            if doomed:
-                for appex in sorted(doomed):
-                    stripped.append(str(appex.relative_to(extract_dir)))
-                    shutil.rmtree(appex)
-                # Re-verified rather than assumed: the point of removing them is
-                # that what remains is clean, and the only honest way to say so
-                # is to look again.
-                cryptid = verify_decrypted(extract_dir)
-                still_encrypted = [c for c in cryptid if not c.is_decrypted]
-                result = decrypt_runner.DecryptResult(
-                    ipa_path=repack_ipa(extract_dir, Path(tmp) / "stripped.ipa"),
-                    bundle_id=result.bundle_id,
-                    stdout=result.stdout,
-                )
-
-        if still_encrypted:
-            rel = [str(c.binary.relative_to(extract_dir)) for c in still_encrypted]
-            # When every leftover is an extension the paths add nothing — the
-            # answer is "strip them", not "which ones". Naming them anyway cost
-            # the *hint* its place: the GUI's banner shortens from the middle at
-            # 150 characters, so eleven paths ate the file list and the opening
-            # of the sentence that says what to do, leaving one that began
-            # mid-word. Short message, intact advice.
-            extensions_only = rel and all(".appex/" in p for p in rel)
-            if extensions_only:
-                summary = (
-                    f"{len(still_encrypted)} of {len(cryptid)} binaries are still "
-                    f"encrypted — all of them app extensions"
-                )
-            else:
-                shown = ", ".join(rel[:3])
-                if len(rel) > 3:
-                    shown += f", … (+{len(rel) - 3} more)"
-                summary = (
-                    f"{len(still_encrypted)} of {len(cryptid)} binaries are still "
-                    f"encrypted after the dump: {shown}"
-                )
-            raise decrypt_runner.StillEncryptedError(
-                summary,
-                hint=_still_encrypted_hint(rel, backend, stripped_attempted=bool(stripped)),
-                paths=rel,
-                extensions_only=bool(extensions_only),
-            )
-
-        if unexecutable and not stripped:
-            # The strip path already repacks from this tree, so this is only for
-            # a dump that was otherwise fine. Paid only when something actually
-            # needed fixing — a clean dump is staged as the backend produced it.
-            result = decrypt_runner.DecryptResult(
-                ipa_path=repack_ipa(extract_dir, Path(tmp) / "normalized.ipa"),
-                bundle_id=result.bundle_id,
-                stdout=result.stdout,
-            )
-
-        cfg.cache_dir.mkdir(parents=True, exist_ok=True)
-        final = cfg.cache_dir / f"{info.bundle_id}_{info.version}.ipa"
-        # Staged like a drop or a get, not moved: a dump copies the bundle off
-        # the device with its `SC_Info/` licenses in it, and `stage` is what
-        # leaves those (and any iTunesMetadata.plist) behind, owner-only.
-        provide_ipa_module.stage(result.ipa_path, final)
-        # A stripped dump lands under the same canonical name a complete one
-        # does, and nothing inside it reads differently — so the fact is
-        # recorded beside it, or every later build silently reuses an app
-        # missing its extensions while reporting an ordinary cache hit.
-        #
-        # Cleared as deliberately as it is written. `stage` replaces the
-        # IPA but not the note beside it, so a *complete* re-dump of the same
-        # version inherited the previous run's sidecar and every later build
-        # warned about extensions that were sitting right there — the one
-        # warning that exists to tell the truth about a partial app, lying, until
-        # someone deleted a file they were never told about.
-        if stripped:
-            mark_stripped(final, stripped, lost=lost, importance=importance)
-        else:
-            clear_stripped(final)
-
-    # Staged under the plain name, which a hold by build never uses: every app
-    # of this bundle id held by build at this version holds by version now.
-    for name, app_cfg in cfg.apps.items():
-        if app_cfg.bundle_id == info.bundle_id:
-            appstore.let_go_of_the_build(
-                cfg, name, info.version, emitter=emitter, warn=lambda message: _warn(emitter, message),
-            )
-
-    if stripped:
-        # Said plainly and every time: this IPA is missing functionality the
-        # installed app has, and a user who forgets that will file the missing
-        # widget as a bug against the tweak.
-        #
-        # Before the early return below, not after it. `_warn` used to be called
-        # past that `return`, where `emitter` is provably None — so a --json run
-        # never received the sentence naming what stopped working, and the pane
-        # was left with filenames, which is the wrong unit for "password autofill
-        # will not work".
-        plural = len(stripped) > 1
-        _warn(
-            emitter,
-            f"removed {len(stripped)} app {'extensions' if plural else 'extension'} "
-            f"that could not be decrypted — the built app will not have "
-            f"{'them' if plural else 'it'}: " + ", ".join(stripped)
-            + (
-                # The filenames say which bundles went; this says what the user
-                # will notice. Autofill silently stops being offered, where a
-                # missing widget is visibly missing.
-                f". {' and '.join(lost)} will not work"
-                if lost else ""
-            )
-            + (
-                # frida-ios-dump can *never* read an extension: it decrypts the
-                # modules loaded into the app's own process, and an extension
-                # runs in its own. bagbak attaches to each extension instead,
-                # and it demonstrably works — this cache holds Example, Bravo
-                # and Delta dumped on this phone with every extension at
-                # cryptid 0, including the widgets and notification-service
-                # extensions.
-                #
-                # What changed is the pairing. Those dumps were taken while the
-                # device ran frida-server 17.x with a bagbak 5.x; the installed
-                # bagbak 4.x, pinned to match the 16.x server that
-                # frida-ios-dump's 2021 agent needs, hangs after downloading the
-                # bundle. So the honest advice names the trade rather than a
-                # flag that will time out.
-                ". frida-ios-dump can never read an extension — they run in "
-                "their own processes. bagbak can, but not the 4.x pinned here: "
-                "extensions came back whole on a device under frida-server "
-                "17.x with bagbak 5.x, which is the pairing to restore if you "
-                "need them (at the cost of frida-ios-dump). A pre-decrypted IPA "
-                "via `--provide-ipa` is the other route"
-                if stripped else ""
-            ),
-        )
-
-    if emitter:
-        emitter.emit(
-            "decrypt-end", bundle_id=bundle_id, version=info.version,
-            path=str(final), binaries=len(cryptid), stripped=stripped,
-        )
-        return
-    size_mb = final.stat().st_size / 1_000_000  # see _human_bytes on why 1000
-    console.print(
-        f"[green]✓[/green] {escape(info.bundle_id)} v{escape(info.version)} "
-        f"decrypted ({len(cryptid)} binaries, cryptid 0) — {size_mb:.1f} MB"
-    )
-    console.print(f"[dim]  staged at {escape(str(final))} — build the app to use it[/dim]")
-
-
-def _decrypt_backend_for(bundle_id: str, udid: str | None) -> str:
-    """Which backend to open with — asked, not decided here.
-
-    The readiness probe already ranks the backends that can actually *run*:
-    frida-ios-dump first, since it attaches to the live process, which is the
-    only reliable way to decrypt a main binary — and it pulls the bundle over
-    SSH, so on a phone whose sshd has stopped the probe rules it out.
-
-    This function used to rank the *installed* ones instead, which was a third
-    copy of a rule that already existed twice. The copies then disagreed exactly
-    where it hurt: with SSH down the pane labeled every row "will be launched
-    and dumped with bagbak" and the dump ran frida-ios-dump anyway, spending
-    twenty seconds to fail with advice about installing an OpenSSH the phone
-    already had. Asking costs about two seconds against a dump measured in tens.
-
-    Falls back to what is installed when the probe cannot answer at all — a
-    dead frida-server, say. The dump's own error says that better than a
-    refusal here would.
-    """
-    from . import decrypt_ready
-
-    try:
-        recommended = decrypt_ready.check(udid).recommended_backend
-    except Exception:
-        # A preference query, not a precondition: anything that stops the probe
-        # answering is something the dump is about to report properly.
-        recommended = None
-    return recommended or decrypt_runner.preferred_backend() or decrypt_runner.FRIDA
-
-
-def _other_backend(backend: str) -> str:
-    return decrypt_runner.BAGBAK if backend == decrypt_runner.FRIDA else decrypt_runner.FRIDA
-
-
-def _next_rung(
-    error: decrypt_runner.DecryptError, backend: str, tried: set[str], *, pinned: bool,
-) -> tuple[str, str] | None:
-    """What to try next after `error`, or None to give up and report it.
-
-    One question, because the dump itself answers the other. Leftovers inside
-    `.appex` bundles are structural — frida-ios-dump can never decrypt an
-    extension (own process, copied from disk) and bagbak cannot launch one built
-    for a newer iOS than the phone runs — so `_do_decrypt` drops them from the
-    tree it already extracted and stages the rest. There is nothing left for a
-    second attempt to discover, and asking for one cost a whole extra dump: an
-    Alpha that took 1m35 took 50 seconds once this stopped re-dumping to strip.
-
-    What is worth another attempt is the opposite case. An encrypted *main
-    binary*, or a dump that failed outright, says the run came back incomplete
-    rather than hitting a limit — and the other tool genuinely may succeed.
-    """
-    if isinstance(error, decrypt_runner.AppWillNotRunError):
-        # Nothing to escalate to: the app never ran, and the other backend
-        # launches it exactly the same way.
-        return None
-
-    still = error if isinstance(error, decrypt_runner.StillEncryptedError) else None
-    if still and still.extensions_only:
-        # Already stripped if stripping was allowed; still here means it was
-        # forbidden, or `_extensions_to_strip` refused. Either way, done.
-        return None
-
-    other = _other_backend(backend)
-    # A named backend is an answer, not a hint: quietly dumping with the other
-    # one would produce an IPA the user did not ask for and could not explain.
-    if not pinned and other not in tried and other in decrypt_runner.available_backends():
-        reason = (
-            "the main binary came back still encrypted"
-            if still
-            else "that backend could not complete the dump"
-        )
-        return other, f"{reason} — trying {other}"
-    return None
-
-
-def _lock_key(udid: str | None) -> str:
-    """The filename the one-dump-per-device lock lives under.
-
-    Resolved rather than defaulted. `udid or "default"` let the same phone be
-    locked under two names — a terminal with no configured default took
-    `default.lock` while the GUI, which always sends `--device`, took
-    `<udid>.lock` — so both dumps ran and reproduced exactly the collision the
-    lock exists to prevent. `select_device(None)` names the phone a dump with no
-    `--device` will actually reach, which is the same one.
-
-    `unnamed` only when nothing is connected, and a dump with no device is about
-    to fail for a better-explained reason than this.
-    """
-    if udid:
-        return udid
-    try:
-        return select_device(None)[0] or "unnamed"
-    except InstallError:
-        return "unnamed"
-
-
-def _decrypt_escalating(
-    cfg: Config, bundle_id: str, *, device: str | None,
-    backend: str | None, strip: bool | None,
-    verbose: bool, emitter: JsonEmitter | None,
-) -> None:
-    """Dump `bundle_id`, changing tack automatically until it is as decrypted as it gets.
-
-    One command instead of a conversation. Before this, a dump that came back
-    partly encrypted ended in an error naming the flag or the backend to try
-    next, and the user re-ran it by hand — twice over for the common case of
-    "wrong tool, then extensions in the way". Every one of those decisions is
-    mechanical, so the CLI makes them.
-
-    `strip` only has to say *no*. Dropping extensions that no tool can decrypt is
-    what "as decrypted as it can get" means for an app that has one, and it
-    happens inside the dump that found them, from the tree already extracted.
-    `False` is for the user who would rather have nothing than a partial app.
-    The result is always marked and always reported, so this never quietly
-    becomes "less app than you asked for".
-    """
-    udid = device or cfg.default_device_udid
-    # Keyed on the *resolved* device. `udid or "default"` let the same phone be
-    # locked under two names — a terminal with no configured default took
-    # `default.lock` while the GUI, which always sends `--device`, took
-    # `<udid>.lock` — so both dumps ran and reproduced exactly the collision the
-    # lock exists to prevent. With no device resolvable there is one implicit
-    # phone, and one lock for it.
-    with decrypt_runner.device_dump_lock(
-        cfg.cache_dir / ".locks" / f"{_lock_key(udid)}.lock", udid
-    ):
-        _decrypt_climbing(
-            cfg, bundle_id, udid=udid, backend=backend, strip=strip,
-            verbose=verbose, emitter=emitter,
-        )
-
-
-def _decrypt_climbing(
-    cfg: Config, bundle_id: str, *, udid: str | None,
-    backend: str | None, strip: bool | None, verbose: bool,
-    emitter: JsonEmitter | None,
-) -> None:
-    """The ladder itself, with the device already claimed."""
-    pinned = backend is not None
-    current = backend or _decrypt_backend_for(bundle_id, udid)
-    # Only `False` means "never": a dump that can be completed by dropping
-    # extensions no tool can read is completed, and says so loudly. Explicitly
-    # asking to strip and leaving it to us are the same request — the difference
-    # was one that only showed up as an extra minute of dumping.
-    strip_now = strip is not False
-    tried: set[str] = set()
-
-    # Bounded because every rung costs a real dump — a minute or more each. Two
-    # is the longest useful path now that dropping undumpable extensions happens
-    # inside a dump rather than as another one: open, and switch tools once.
-    for _ in range(2):
-        tried.add(current)
-        try:
-            _do_decrypt(
-                cfg, bundle_id, device=udid, backend=current,
-                strip_encrypted_extensions=strip_now,
-                # `True` is a user who typed the flag; the default is not one,
-                # and the difference is exactly who gets to decide that an app
-                # is worth having without the thing it exists to do.
-                strip_extensions_forced=strip is True,
-                verbose=verbose, emitter=emitter,
-            )
-            return
-        except decrypt_runner.DecryptError as e:
-            nxt = _next_rung(e, current, tried, pinned=pinned)
-            if nxt is None:
-                raise
-            current, why = nxt
-            _say_escalating(emitter, why)
-    raise decrypt_runner.DecryptError(
-        f"gave up dumping {bundle_id} after 2 attempts",
-        hint="the transcript above says what each attempt hit; --verbose shows the "
-        "backend's own output",
-    )
-
-
-def _say_escalating(emitter: JsonEmitter | None, why: str) -> None:
-    """Narrate a change of tack.
-
-    Emitted unconditionally rather than under --verbose: this is the CLI
-    deciding something on the user's behalf, and a minute of silence followed by
-    a different tool's output is exactly how automatic behavior becomes
-    inexplicable behavior.
-    """
-    if emitter:
-        emitter.emit("log", source="graft", line=why)
-    else:
-        console.print(f"[yellow]→[/yellow] {escape(why)}")
-
-
 def _require_whole_app_mode(decrypt_mode: str | None) -> None:
     """Refuse every `--decrypt-mode` but `all`, the only dump a decrypt verb can stage.
 
@@ -7388,7 +6980,7 @@ def _require_whole_app_mode(decrypt_mode: str | None) -> None:
     nothing.
 
     The flag stays, accepting `all`, so scripts that pass it keep working. Its
-    value goes no further: with one mode left, `decrypt_runner` fixes `all`
+    value goes no further: with one mode left, the bagbak backend fixes `all`
     where the bagbak argv is built, and nothing in between carries a mode.
     """
     if decrypt_mode is None or decrypt_mode == "all":
@@ -7399,23 +6991,74 @@ def _require_whole_app_mode(decrypt_mode: str | None) -> None:
     )
 
 
+def _require_known_backend(decrypt_backend: str | None) -> None:
+    """Refuse a `--decrypt-backend` that names no backend, before the device
+    is asked anything. Anything but frida-ios-dump used to run bagbak."""
+    if decrypt_backend is None or decrypt_backend in dump_backends.NAMES:
+        return
+    raise ConfigError(
+        f"--decrypt-backend {decrypt_backend} is not a backend: use frida-ios-dump or bagbak"
+    )
+
+
 def _dispatch_decrypt(
     cfg: Config, bundle_id: str, *, device: str | None,
     decrypt_backend: str | None, strip_encrypted_extensions: bool | None,
     verbose: bool, json_mode: bool,
 ) -> None:
-    """The shared tail of both decrypt verbs: pick the backend, then dump.
+    """The shared tail of both decrypt verbs: one dump flow (`dump.flow`).
 
     `--decrypt` (bundle typed) and `--decrypt-frontmost` (bundle read off the
-    foreground app) end identically — default the backend and hand to
-    `_do_decrypt`, which verifies cryptid 0 and stages the result. One place, so
-    a new `_do_decrypt` argument can't land on one verb and not the other.
+    foreground app) end identically, so a new argument can't land on one verb
+    and not the other.
     """
-    _decrypt_escalating(
-        cfg, bundle_id, device=device,
-        backend=decrypt_backend, strip=strip_encrypted_extensions,
-        verbose=verbose,
-        emitter=JsonEmitter() if json_mode else None,
+    emitter = JsonEmitter() if json_mode else None
+
+    def let_go_of_held_builds(dumped_bundle_id: str, version: str) -> None:
+        # Staged under the plain name, which a hold by build never uses: every
+        # app of this bundle id held by build at this version holds by version now.
+        for name, app_cfg in cfg.apps.items():
+            if app_cfg.bundle_id == dumped_bundle_id:
+                appstore.let_go_of_the_build(
+                    cfg, name, version, emitter=emitter, warn=lambda message: _warn(emitter, message),
+                )
+
+    from . import lc_manage
+
+    # A Stop (SIGTERM, the app's) as `Stopped`, not the default death, so the
+    # dump's temporary directory goes with it: it holds the app copied off the
+    # device for bagbak 5.x, which can be gigabytes, and the backend's child
+    # is terminated on the way out (`base.run_streaming`).
+    with lc_manage.exit_on_termination():
+        try:
+            dump_flow.dump(
+                # Resolved here and passed on, so the backends are pointed at the
+                # same device the readiness check examined (`device_for`).
+                cfg.cache_dir, bundle_id, udid=dump_flow.device_for(device or cfg.default_device_udid),
+                backend=decrypt_backend, strip=strip_encrypted_extensions,
+                talk=_dump_narration(emitter, verbose=verbose), on_staged=let_go_of_held_builds,
+            )
+        except dump_base.DecryptError as e:
+            # The app runs a dump with --json and shows the hint as printed:
+            # the button. Terminal's own run gets the command (`cli_hint`).
+            if not json_mode:
+                _in_terminals_words(e)
+            raise
+
+
+def _in_terminals_words(e: dump_base.DecryptError) -> None:
+    """`e`'s hint as Terminal says it, the command where the app has a button
+    (`DecryptError.cli_hint`), when it has one."""
+    if e.cli_hint:
+        e.hint = e.cli_hint
+
+
+def _dump_narration(emitter: JsonEmitter | None, *, verbose: bool) -> dump_base.Narration:
+    """How a dump talks from the CLI: the event stream, or this console, and
+    warnings through `_warn` like every other warning here."""
+    return dump_base.Narration(
+        emitter=emitter, console=console, verbose=verbose,
+        warn=lambda message: _warn(emitter, message),
     )
 
 
@@ -7427,6 +7070,7 @@ def _verb_decrypt(
     if not decrypt:
         raise _fatal(ConfigError("--decrypt requires a bundle id"))
     _require_whole_app_mode(decrypt_mode)
+    _require_known_backend(decrypt_backend)
     _dispatch_decrypt(
         cfg, decrypt, device=device,
         decrypt_backend=decrypt_backend,
@@ -7444,16 +7088,17 @@ def _verb_decrypt_frontmost(
 
     The reliable dump needs the target foreground-active, and the app the user
     just opened is exactly that. Asking the device what's frontmost, rather than
-    taking a bundle id, both removes a step and closes the gap `app_is_running`
+    taking a bundle id, both removes a step and closes the gap a pid check
     can't see: a suspended background app that would pass a pid check and then
     fail the attach. From here it is the ordinary decrypt — same verify, same
     staging — on the id the device reported.
     """
     _require_whole_app_mode(decrypt_mode)
-    udid = device or cfg.default_device_udid
-    bundle = decrypt_runner.frontmost_app(udid)
+    _require_known_backend(decrypt_backend)
+    udid = dump_flow.device_for(device or cfg.default_device_udid)
+    bundle = dump_frida.frontmost_app(udid)
     if not bundle:
-        raise _fatal(decrypt_runner.DecryptError(
+        raise _fatal(dump_base.DecryptError(
             "no app is in the foreground on the device",
             hint="open the app you want to decrypt on the device and leave it on "
             "screen, then retry — this dumps whatever is frontmost",
@@ -8255,6 +7900,12 @@ _VERBS: tuple[_Verb | _StrayFlagGate | _DryRunGate | _ModifierGate, ...] = (
     _ModifierGate(),
     _Verb("--describe", "describe", _verb_describe, needs=_Needs.NOTHING, migrates=False),
     _Verb("--version", "version", _verb_version, needs=_Needs.NOTHING, migrates=False),
+    # ssh's ProxyCommand: a relay to one device port, run by ssh with its
+    # stdout as the SSH stream. About no files of the user's, like the two
+    # above, so it moves none and loads no config, and is said nothing about
+    # before it runs.
+    _Verb("--usbmux-connect", "usbmux_connect", _verb_usbmux_connect,
+          needs=_Needs.NOTHING, migrates=False),
     # About the program, not the user's files, like the two above: no config
     # (the app checks before setup is done) and no migration. Above the
     # stray-flag gate, whose config load it must not need, so its
@@ -8273,6 +7924,7 @@ _VERBS: tuple[_Verb | _StrayFlagGate | _DryRunGate | _ModifierGate, ...] = (
     _Verb("--set-p12-password", "set_p12_password", _verb_set_p12_password),
     _Verb("--set-ssh-password", "set_ssh_password", _verb_set_ssh_password),
     _Verb("--decrypt-check", "decrypt_check", _verb_decrypt_check),
+    _Verb("--jailbreak-probe", "jailbreak_probe", _verb_jailbreak_probe),
     _Verb("--list", "list_apps", _verb_list_apps),
     _Verb("--tweaks", "list_tweaks", _verb_list_tweaks),
     _Verb("--tweak-updates", "tweak_updates", _verb_tweak_updates),
@@ -8653,6 +8305,8 @@ def main(
     set_p12_password: bool = typer.Option(False, "--set-p12-password", help="Prompt for the .p12 password and store it in the macOS Keychain."),
     set_ssh_password: bool = typer.Option(False, "--set-ssh-password", help="Prompt for the device's root SSH password and store it in the macOS Keychain (needed by the frida-ios-dump decrypt backend, and by bagbak 4.x, which also pulls over SSH)."),
     decrypt_check: bool = typer.Option(False, "--decrypt-check", help="Report whether the device can decrypt an app right now, and what is blocking it."),
+    jailbreak_probe: bool = typer.Option(False, "--jailbreak-probe", help="Say whether the device looks jailbroken: whether an SSH server answers on it, read only, with no login."),
+    usbmux_connect: tuple[str, int] | None = typer.Option(None, "--usbmux-connect", metavar="UDID PORT", help="Relay stdin and stdout to PORT on the device UDID, over USB through usbmux, until either side closes: ssh's ProxyCommand in the frida-server steps --decrypt-check prints. Reads and writes that one device port only, and writes nothing else to stdout."),
     version: bool = typer.Option(False, "--version", help="Print version and exit."),
     check_update: bool = typer.Option(False, "--check-update", help="Ask GitHub whether a newer Graft is published: one request, with a generic User-Agent and nothing that identifies you or this Mac. Downloads nothing. Graft.app runs it once a day while open, unless Settings › Updates turns that off."),
     remove_data: bool = typer.Option(False, "--remove-data", help="List everything Graft keeps outside Graft.app, with sizes: its folders, the App Store sign-in, the decryption model, its passwords in the keychain, the graft link, the update log. Removes nothing unless --items names what to remove."),

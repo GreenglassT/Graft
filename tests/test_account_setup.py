@@ -10,8 +10,10 @@ import re
 import signal
 import stat
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -510,6 +512,44 @@ def test_a_dry_run_checks_everything_and_writes_nothing(
     assert seen == ["profile", "certificate", "config"]
     _nothing_written(cfg_path, fake_keychain)
     assert not cfg_path.parent.exists()
+
+
+def test_the_review_says_whether_each_connected_device_is_in_the_profile(
+    cfg_path: Path, tmp_path: Path, fake_keychain: FakeSecurity, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The review screen says "iPad Air isn't in this profile" before the
+    setup, not at the first install: each device usbmux sees, by the name
+    Graft last saw it give, matched as pre-flight matches it."""
+    from graft_ipa import devices, devices_seen
+
+    ident = make_identity(tmp_path)
+    listed = SimpleNamespace(udid=UDIDS[0].upper())
+    stranger = SimpleNamespace(udid="00008030-0000000000000009")
+    monkeypatch.setattr(devices, "list_devices_brief", lambda: [listed, stranger])
+    devices_seen.remember(config.default_state_dir(), stranger.udid, name="Example iPad")
+
+    result = _paid(cfg_path, ident, dry_run=True)
+
+    assert result.fields()["connected"] == [
+        {"udid": listed.udid, "name": None, "in_profile": True},
+        {"udid": stranger.udid, "name": "Example iPad", "in_profile": False},
+    ]
+    _nothing_written(cfg_path, fake_keychain)
+
+
+def test_the_review_says_nothing_of_devices_it_couldnt_ask_about(tmp_path: Path) -> None:
+    """usbmux unreachable, or a profile that lists no devices: no claim."""
+    ident = account_setup.SigningIdentity(
+        team_id="ABCDE12345", profile_name="Example", devices=(UDIDS[0],), expires=None,
+        certificate=None, certificate_listed=False, p12_bytes=b"", profile_bytes=b"",
+    )
+
+    def unreachable() -> list[str]:
+        raise OSError("no usbmuxd")
+
+    assert account_setup.connected_devices(ident, tmp_path, listed=unreachable) == ()
+    no_list = replace(ident, devices=())
+    assert account_setup.connected_devices(no_list, tmp_path, listed=lambda: [UDIDS[0]]) == ()
 
 
 # --- a team ID off a profile is checked before it is stored ------------------------

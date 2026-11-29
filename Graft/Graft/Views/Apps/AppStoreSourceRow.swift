@@ -130,11 +130,11 @@ struct AppStoreSourceRow: View {
             return "Couldn't check the App Store: \(record.error ?? "no answer")"
         }
         guard let cached = record.cachedVersion else {
-            return "App Store \(store) · nothing cached"
+            return "App Store \(store) · not downloaded yet"
         }
         return record.updateAvailable
-            ? "App Store \(store) · cached \(cached) — update available"
-            : "App Store \(store) · cached \(cached) — up to date"
+            ? "App Store \(store) · you have \(cached) — update available"
+            : "App Store \(store) · you have \(cached) — up to date"
     }
 
     /// The line for a held app: the version its builds use, and the newest

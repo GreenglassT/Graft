@@ -40,11 +40,11 @@ struct AppStoreConnectSection: View {
     static let parseErrorLine = "Shown once config.yaml parses again (see above)."
 
     static func status(of settings: SettingsRecord?) -> Status {
-        guard let settings else { return .unknown("Shown once graft has read your config.") }
+        guard let settings else { return .unknown("Shown once Graft has read your settings.") }
         if settings.parseError != nil { return .unknown(parseErrorLine) }
         guard settings.reportsAppStoreConnect else {
-            return .unknown("This version of graft doesn't report its App Store Connect key. "
-                + "Update it to set one here.")
+            return .unknown("This version of Graft can't show the App Store Connect key. "
+                + "Update Graft to set one here.")
         }
         guard let key = settings.appStoreConnect else { return .notSet }
         return .set(key)
@@ -81,6 +81,14 @@ struct AppStoreConnectSection: View {
 
     static let notSetLine = "Not set up. With a key, Graft can make an app's provisioning "
         + "profile for you."
+    /// On a free Apple ID, which can't make a profile (2.4): "with a key,
+    /// Graft can" promised what it can't do there. The line under the form
+    /// says why (`PaidOnly.appStoreConnect`).
+    static let notSetLineFree = "Not needed with a free Apple ID."
+
+    static func notSetLine(account: AccountMode?) -> String {
+        account.isFree ? notSetLineFree : notSetLine
+    }
     static let removeTitle = "Remove the App Store Connect key?"
     static let removeMessage = "Graft stops making provisioning profiles. Apps set to make "
         + "theirs automatically won't build until you add a key again. The .p8 file stays "
@@ -206,7 +214,7 @@ struct AppStoreConnectSection: View {
                 .font(AppFont.body)
                 .foregroundStyle(Palette.textDim)
         case .notSet:
-            Text(Self.notSetLine)
+            Text(Self.notSetLine(account: account))
                 .font(AppFont.body)
                 .foregroundStyle(Palette.textDim)
                 .fixedSize(horizontal: false, vertical: true)

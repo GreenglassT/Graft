@@ -1,5 +1,8 @@
 import SwiftUI
 
+/// How the device page shows the Decrypt card (`DeviceDetailView.decryptCard`).
+enum DecryptCardShown: Equatable { case hidden, shown, shownWithOffer }
+
 /// One connected phone, as a place of its own.
 ///
 /// This pane is composition and loading only: the header, the stat strip, your
@@ -264,6 +267,11 @@ struct DeviceDetailView: View {
     /// pressed because they wanted a query.
     @State private var lastVitalsReading: VitalsReading?
 
+    /// Settings' "Dump apps from a jailbroken device" (`DumpSetting`), which
+    /// shows the Decrypt card on every device's page. Set here too, by the
+    /// offer a device that looks jailbroken gets (`decryptCard`).
+    @AppStorage(DumpSetting.key) private var dumpSwitch = false
+
     /// Written out rather than left to the memberwise one, which `@State
     /// private var sshPasswordFor` makes `private` and so unusable from
     /// `ContentView`. Every parameter is a store this pane is handed; none is
@@ -350,49 +358,71 @@ struct DeviceDetailView: View {
                     // phone rather than a description of it, and the pane reads
                     // top-down from what the phone *is* to what can be done to
                     // it.
-                    DeviceDecryptSection(
-                        device: device,
-                        deviceApps: deviceApps,
-                        staged: staged.byBundleId,
-                        configuredByBundleId: configuredByBundleId,
-                        onAdd: { record in
-                            // installedVersion: nil — not because this pane
-                            // necessarily lacks a listing. `deviceApps.apps`
-                            // survives a phone switch the same as `staged`
-                            // does, so if "List apps" was ever pressed here
-                            // the installed version is sitting right there.
-                            // Nil is still right, for the same reason the
-                            // sibling `onAdd` below hands
-                            // `InstalledAppsSection` `app.version` rather
-                            // than `record.version`: a frontmost dump
-                            // necessarily stages what is installed *right
-                            // now*, so any disagreement with
-                            // `deviceApps.apps[device.udid]` is that listing
-                            // being stale — refreshed only by a manual "List
-                            // apps" press, never re-run after a dump — not
-                            // the phone actually running an older version.
-                            // Printing it would make `Prefill.versionLine`
-                            // assert "This phone runs 1.0; the staged dump
-                            // is 2.0" — a false statement about the phone at
-                            // the moment it is made. nil omits the line
-                            // rather than asserting something false. This
-                            // route also never needed a listing to reach
-                            // this point at all (see this card's own file
-                            // doc), so skipping one here keeps that true all
-                            // the way to the sheet.
-                            // installedName: nil for the same reason
-                            // installedVersion is above — this route stages
-                            // what a frontmost dump just found on the phone,
-                            // with no `--device-apps` listing behind it to
-                            // have a name from at all. `record.displayName`
-                            // (the IPA's own plist) is what `AddAppSheet`
-                            // falls back to, "Unknown" included.
-                            addingApp = AddAppSheet.Prefill(
-                                staged: record, installedVersion: nil, installedName: nil
-                            )
-                        },
-                        onSetSSHPassword: { sshPasswordFor = device }
+                    //
+                    // Behind the switch, or on a device that looks jailbroken
+                    // with an offer to turn it on (spec 2.4 §3.1). Hidden, it
+                    // asks the device nothing: its readiness check logs in.
+                    let card = Self.decryptCard(
+                        switchOn: dumpSwitch, sighting: deviceApps.sightings[device.udid]
                     )
+                    if card == .shownWithOffer {
+                        HStack(alignment: .firstTextBaseline, spacing: Metrics.controlGap) {
+                            Text(Self.offerLine(kind: device.kindName))
+                                .font(AppFont.monoSmall)
+                                .foregroundStyle(Palette.textDim)
+                                .lineLimit(1)
+                            Button(Self.offerButton) { dumpSwitch = true }
+                                .controlSize(.small)
+                                .fixedSize()
+                                .help(Self.offerHelp)
+                            Spacer(minLength: 0)
+                        }
+                    }
+                    if card != .hidden {
+                        DeviceDecryptSection(
+                            device: device,
+                            deviceApps: deviceApps,
+                            staged: staged.byBundleId,
+                            configuredByBundleId: configuredByBundleId,
+                            onAdd: { record in
+                                // installedVersion: nil — not because this pane
+                                // necessarily lacks a listing. `deviceApps.apps`
+                                // survives a phone switch the same as `staged`
+                                // does, so if "List apps" was ever pressed here
+                                // the installed version is sitting right there.
+                                // Nil is still right, for the same reason the
+                                // sibling `onAdd` below hands
+                                // `InstalledAppsSection` `app.version` rather
+                                // than `record.version`: a frontmost dump
+                                // necessarily stages what is installed *right
+                                // now*, so any disagreement with
+                                // `deviceApps.apps[device.udid]` is that listing
+                                // being stale — refreshed only by a manual "List
+                                // apps" press, never re-run after a dump — not
+                                // the phone actually running an older version.
+                                // Printing it would make `Prefill.versionLine`
+                                // assert "This phone runs 1.0; the staged dump
+                                // is 2.0" — a false statement about the phone at
+                                // the moment it is made. nil omits the line
+                                // rather than asserting something false. This
+                                // route also never needed a listing to reach
+                                // this point at all (see this card's own file
+                                // doc), so skipping one here keeps that true all
+                                // the way to the sheet.
+                                // installedName: nil for the same reason
+                                // installedVersion is above — this route stages
+                                // what a frontmost dump just found on the phone,
+                                // with no `--device-apps` listing behind it to
+                                // have a name from at all. `record.displayName`
+                                // (the IPA's own plist) is what `AddAppSheet`
+                                // falls back to, "Unknown" included.
+                                addingApp = AddAppSheet.Prefill(
+                                    staged: record, installedVersion: nil, installedName: nil
+                                )
+                            },
+                            onSetSSHPassword: { sshPasswordFor = device }
+                        )
+                    }
                     // Last on the pane: what's configured, then what can be
                     // decrypted, then everything else on the phone — top-down
                     // from the narrowest question to the broadest one.
@@ -409,6 +439,7 @@ struct DeviceDetailView: View {
                         // live. Unkeyed on purpose — there is one dump.
                         dumpingBundleId: deviceApps.decrypting,
                         isDumping: deviceApps.isDumping,
+                        dumpOff: card == .hidden ? Self.dumpOffLine : nil,
                         onDump: { app in
                             Task {
                                 await deviceApps.decrypt(
@@ -421,16 +452,14 @@ struct DeviceDetailView: View {
                                     // decide, which aimed dumps at the delivery
                                     // target rather than the jailbroken phone.
                                     device: device.udid,
-                                    // The defaults, deliberately, rather than a
-                                    // second copy of the card's two controls
-                                    // over the same piece of state. `.automatic`
+                                    // The default, deliberately, rather than a
+                                    // second copy of the card's checkbox over
+                                    // the same piece of state. `.automatic`
                                     // drops only what no tool can decrypt and
-                                    // names what went; a nil backend lets the
-                                    // CLI choose *and* escalate, where naming
-                                    // one pins it and turns the retry off. The
-                                    // card above is where either is overridden.
-                                    extensions: .automatic,
-                                    backend: nil
+                                    // names what went; the card above is where
+                                    // it is overridden. No backend: the CLI
+                                    // chooses and falls back (spec 2.4 §3.2).
+                                    extensions: .automatic
                                 )
                             }
                         },
@@ -516,12 +545,10 @@ struct DeviceDetailView: View {
         // connect to this sheet.
         .sheet(item: $sshPasswordFor) { device in
             SSHPasswordSheet(device: device) { password in
-                do {
-                    try await store.setSSHPassword(udid: device.udid, password: password)
-                } catch {
-                    store.lastError = error.localizedDescription
-                }
-                sshPasswordFor = nil
+                await Self.saveSSHPassword(
+                    password, udid: device.udid, devices: store, deviceApps: deviceApps,
+                    close: { sshPasswordFor = nil }
+                )
             }
         }
         // "Add as app" from a staged row, prefilled so nothing already known
@@ -637,6 +664,9 @@ struct DeviceDetailView: View {
             // Starting it concurrently means it finishes on its own ~0.25s,
             // independent of whatever the phone does.
             async let stagedLoad: Void = staged.load()
+            // Is it jailbroken? Asked again as the page opens (spec 2.4
+            // §3.1), beside the rest: an SSH banner read, with no login.
+            async let jailbreak: Void = deviceApps.detectJailbreak(udid: device.udid)
             await vitals
             // Stamped here, not only in the poll, and this is what makes the
             // poll's clock mean "how old is the reading on screen" rather than
@@ -648,6 +678,7 @@ struct DeviceDetailView: View {
             lastVitalsReading = VitalsReading(udid: device.udid, at: Date())
             await states
             await stagedLoad
+            await jailbreak
         }
         // The vitals poll: the battery reading, kept from going stale under a
         // pane somebody is looking at.
@@ -730,6 +761,45 @@ struct DeviceDetailView: View {
             }
         }
     }
+
+    /// Whether the page shows the Decrypt card (spec 2.4 §3.1): always with
+    /// the switch on; with it off, only on a device that looks jailbroken,
+    /// and then with an offer to turn the switch on. Unknown (no sighting)
+    /// and "no SSH server answered" both hide it: the switch shows it anyway.
+    static func decryptCard(switchOn: Bool, sighting: JailbreakSighting?) -> DecryptCardShown {
+        if switchOn { return .shown }
+        return sighting?.jailbroken == true ? .shownWithOffer : .hidden
+    }
+
+    /// Set root password…'s Save: store it, close the sheet, then ask the
+    /// device again. The card's readiness answer is the one that asked for a
+    /// password, and says so until something checks again. A failed save
+    /// lands on `devices.lastError`, the banner this page draws, and asks
+    /// nothing.
+    @MainActor
+    static func saveSSHPassword(
+        _ password: String, udid: String, devices: DevicesStore, deviceApps: DeviceAppsStore,
+        close: () -> Void
+    ) async {
+        do {
+            try await devices.setSSHPassword(udid: udid, password: password)
+        } catch {
+            devices.lastError = error.localizedDescription
+            close()
+            return
+        }
+        close()
+        await deviceApps.checkReadiness(udid: udid)
+    }
+
+    static func offerLine(kind: String) -> String { "This \(kind) looks jailbroken." }
+    static let offerButton = "Turn on dumping"
+    /// Where the offer's switch lives, by the section's title: the switch's
+    /// own label is no place in Settings.
+    static let offerHelp = "Turns on dumping in Settings › \(JailbreakDumpingSection.sectionTitle)"
+    /// What the installed-apps list's Dump says while the card is hidden.
+    static let dumpOffLine = "Dumping is off for this device. Turn it on in Settings › "
+        + "\(JailbreakDumpingSection.sectionTitle)."
 
     /// The pair the vitals poll restarts on.
     ///

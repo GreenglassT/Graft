@@ -110,6 +110,28 @@ final class BuildsViewTests: XCTestCase {
         )
     }
 
+    /// A build that stopped because Developer Mode was off (`stoppedAtNextStep`,
+    /// 2.3.2 D1) is the person's step, not a failure: the row menu said
+    /// "Re-install… (build failed)" beside a Status of "Needs Developer
+    /// Mode". Nothing was built, so there's still nothing to re-install. Any
+    /// other failure keeps its words, and its first line in the Status column.
+    func test_a_developer_mode_stop_is_not_called_a_failed_build() throws {
+        let stopped = try record(target: "device", success: false, ipaPath: nil,
+                                 error: "Developer Mode is off on Example iPhone\n  hint: Turn it on",
+                                 nextStep: CLIContract.NextStep.developerMode)
+        let failed = try record(target: "device", success: false, ipaPath: nil,
+                                error: "cyan failed\n  hint: check the tweak")
+
+        XCTAssertTrue(stopped.stoppedAtNextStep, "premise")
+        XCTAssertEqual(BuildsView.installItem(for: stopped, refusal: nil),
+                       .init(title: "Re-install… (not built: needs Developer Mode)", enabled: false))
+        XCTAssertEqual(BuildsView.installItem(for: failed, refusal: nil),
+                       .init(title: "Re-install… (build failed)", enabled: false))
+        XCTAssertEqual(BuildsView.status(for: stopped), .nextStep, "neutral, not the red row")
+        XCTAssertEqual(BuildsView.status(for: failed), .failed("cyan failed"))
+        XCTAssertEqual(BuildsView.status(for: try record(target: "device")), .built)
+    }
+
     // MARK: -
 
     /// A `BuildRecord` as `--builds --json` actually emits one.
@@ -121,15 +143,19 @@ final class BuildsViewTests: XCTestCase {
     /// this app does, and setting it would stop those explicit raw values
     /// matching.
     private func record(
-        target: String, success: Bool = true, ipaPath: String? = "/cache/built/y.ipa"
+        target: String, success: Bool = true, ipaPath: String? = "/cache/built/y.ipa",
+        error: String? = nil, nextStep: String? = nil
     ) throws -> BuildRecord {
-        let path = ipaPath.map { "\"\($0)\"" } ?? "null"
+        func literal(_ value: String?) throws -> String {
+            guard let value else { return "null" }
+            return String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
+        }
         let json = """
         {"type":"build-record","id":1,"timestamp":"2026-08-18T12:00:00Z",\
         "app":"example","bundle_id":"com.example.app","version":"21.16.2",\
-        "tweaks":[],"ipa_path":\(path),"ipa_sha256":null,"log_path":null,\
+        "tweaks":[],"ipa_path":\(try literal(ipaPath)),"ipa_sha256":null,"log_path":null,\
         "signing_team":null,"udid":null,"target":"\(target)",\
-        "success":\(success),"error":null}
+        "success":\(success),"error":\(try literal(error)),"next_step":\(try literal(nextStep))}
         """
         return try XCTUnwrap(
             json.buildEvents().compactMap { event -> BuildRecord? in
@@ -612,5 +638,53 @@ final class ReinstallConfirmationTests: XCTestCase {
         await eventually({ pane.box.window.attachedSheet == nil }, "OK didn't close it")
         settle(pane.box, seconds: 0.3)
         XCTAssertEqual(pane.reinstalls, [])
+    }
+}
+
+/// The re-install sheet's pill, event by event and at the end of the run.
+///
+/// Its switch ended in `default: break`, which dropped `.nextStep`: a
+/// re-install that stopped at the person's step (Developer Mode off) would
+/// have stayed "Running…" until the CLI exited 1, then turned red as an
+/// unexplained failure. No `--reinstall-build` stops there today; every case
+/// is named now, so the next one added is a compile error, not ignored.
+@MainActor
+final class ReinstallSheetStateTests: XCTestCase {
+    private let running = BuildState.running(stage: CLIContract.Stage.sideloadInstall)
+
+    func test_a_step_for_the_person_ends_the_run_neutral() throws {
+        let step = try XCTUnwrap(BuildNextStep(kind: CLIContract.NextStep.developerMode,
+                                               said: "Developer Mode is off on Example iPhone"))
+        XCTAssertEqual(ReinstallSheet.state(after: .nextStep(step, elapsed: 1.0), from: running), .idle,
+                       "not running any more, and not a failure")
+
+        let end = try BuildEvent.decode(line: #"{"type":"build-end","app":"example","ok":false,"stopped":false,"elapsed_seconds":1.0,"error":"Developer Mode is off on Example iPhone","next_step":"developer-mode"}"#)
+        XCTAssertEqual(ReinstallSheet.ending(events: [end], exitCode: 1), .nextStep,
+                       "the CLI exits 1 for it: not the unexplained failure")
+    }
+
+    func test_every_other_event_moves_the_pill_as_before() {
+        XCTAssertEqual(ReinstallSheet.state(after: .stage(name: "sign", status: "start"), from: .idle),
+                       .running(stage: "sign"))
+        XCTAssertEqual(ReinstallSheet.state(after: .stage(name: "sign", status: "end"), from: running), running)
+        XCTAssertEqual(ReinstallSheet.state(after: .finished(ok: true, error: nil, elapsed: 1.0), from: running), .ok)
+        XCTAssertEqual(ReinstallSheet.state(after: .finished(ok: false, error: "no device", elapsed: 1.0), from: running),
+                       .failed(message: "no device"))
+        XCTAssertEqual(ReinstallSheet.state(after: .finished(ok: false, error: nil, elapsed: nil), from: running),
+                       .failed(message: "failed"))
+        XCTAssertEqual(ReinstallSheet.state(after: .stopped(elapsed: 1.0), from: running), .cancelled)
+        XCTAssertEqual(ReinstallSheet.state(after: .log(source: "graft", line: "pushing"), from: running), running,
+                       "transcript only")
+        XCTAssertEqual(ReinstallSheet.state(after: .start(app: "example", delivery: .sideload), from: running), running)
+    }
+
+    func test_the_end_of_the_run_reads_the_exit_after_the_events() throws {
+        let stopped = try BuildEvent.decode(line: #"{"type":"build-end","app":"example","ok":false,"stopped":true,"error":null}"#)
+        let failed = try BuildEvent.decode(line: #"{"type":"build-end","app":"example","ok":false,"stopped":false,"error":"no device"}"#)
+        XCTAssertEqual(ReinstallSheet.ending(events: [stopped], exitCode: 143), .stopped)
+        XCTAssertEqual(ReinstallSheet.ending(events: [failed], exitCode: 1), .unexplained,
+                       "`report(unexplained:)` keeps a `build-end`'s own failure")
+        XCTAssertEqual(ReinstallSheet.ending(events: [], exitCode: 8), .unexplained, "raised before build-start")
+        XCTAssertEqual(ReinstallSheet.ending(events: [], exitCode: 0), .asStreamed)
     }
 }

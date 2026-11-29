@@ -35,7 +35,7 @@ struct AccountSetupView: View {
     static let questionTitle = "Do you have a paid Apple Developer account?"
     static let questionBody = "With a paid Apple Developer Program membership, Graft signs "
         + "and installs apps itself. With a free Apple ID, Graft delivers apps into "
-        + "LiveContainer, which SideStore or iloader keeps installed for you."
+        + "LiveContainer, which SideStore, AltStore, iloader or Impactor keeps installed for you."
     static let freeLabel = "No, I have a free Apple ID"
     static let paidLabel = "Yes"
     /// What VoiceOver's Buttons rotor reads for `paidLabel`, which on its own
@@ -54,7 +54,7 @@ struct AccountSetupView: View {
     static let warningsTitle = "Worth knowing"
     static let finishLabel = "Start using Graft"
     static let doneLabel = "Done"
-    static let freeStepsIntro = "To finish, on your iPhone or iPad:"
+    static let freeStepsIntro = "If you haven't already, on your iPhone or iPad:"
 
     var body: some View {
         VStack(alignment: .leading, spacing: Metrics.sectionGap) {
@@ -110,9 +110,10 @@ struct AccountSetupView: View {
             title(Self.questionTitle)
             prose(Self.questionBody)
             HStack(spacing: Metrics.controlGap) {
+                // Neither is the default: Return mustn't answer which
+                // account this is.
                 Button(Self.freeLabel) { Task { await store.chooseFree() } }
                 Button(Self.paidLabel) { store.choosePaid() }
-                    .keyboardShortcut(.defaultAction)
                     .accessibilityLabel(Self.paidAccessibilityLabel)
                 if store.isRunning {
                     ProgressView().controlSize(.small)
@@ -174,6 +175,16 @@ struct AccountSetupView: View {
             row("Expires") { value(Self.expiryLine(result)) }
             row("Devices") { value(Self.devicesLine(result)) }
             deviceList(result.devices)
+            // Whether the device on the cable is one of them, said here rather
+            // than at its first install (2.4).
+            ForEach(Self.connectedLines(result), id: \.self) { line in
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    (line.inProfile ? Symbols.ok : Symbols.attention).image(size: 11)
+                        .foregroundStyle(line.inProfile ? Palette.success : Palette.warn)
+                        .accessibilityHidden(true)
+                    prose(line.text)
+                }
+            }
             warnings(result.notes)
             HStack(spacing: Metrics.controlGap) {
                 // While the setup writes there is nothing to cancel or go back
@@ -276,6 +287,28 @@ struct AccountSetupView: View {
         let count = result.deviceCount ?? result.devices.count
         return count == 0 ? "None listed" : "Covers " + pluralized(count, "device")
     }
+
+    /// One line per device connected during the review: whether this
+    /// profile lists it, and for one it doesn't, how to make one that does.
+    struct ConnectedLine: Hashable {
+        let text: String
+        let inProfile: Bool
+    }
+
+    static func connectedLines(_ result: InitResultRecord) -> [ConnectedLine] {
+        result.connectedNow.map { device in
+            let name = device.name.flatMap { $0.isEmpty ? nil : $0 } ?? "The device connected to this Mac"
+            return device.inProfile
+                ? ConnectedLine(text: "\(name) is in this provisioning profile.", inProfile: true)
+                : ConnectedLine(text: "\(name) isn't in this provisioning profile. " + notInProfileFix, inProfile: false)
+        }
+    }
+
+    /// What to do about a connected device the profile doesn't list, from
+    /// this screen: as pre-flight says it (`preflight.NOT_IN_PROFILE_HINT`),
+    /// with Back in place of Settings' Replace certificate and profile….
+    static let notInProfileFix = "Add it at developer.apple.com › Devices, make a new profile, then "
+        + "go Back and choose that profile."
 
     static func expiryLine(_ result: InitResultRecord) -> String {
         guard let date = result.expiryDate else { return "Not stated" }
@@ -380,7 +413,7 @@ struct FreeStepRow: View {
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                 ForEach(FreeSetupStep.links(in: text), id: \.self) { url in
-                    Link("Open \(url.host ?? url.absoluteString)", destination: url)
+                    Link(FreeSetupStep.linkLabel(for: url), destination: url)
                         .font(AppFont.label)
                 }
             }

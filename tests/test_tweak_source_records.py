@@ -330,6 +330,77 @@ def test_without_hard_links_the_same_file_is_reused(tmp_path: Path, monkeypatch)
     assert sorted(p.name for p in library.iterdir()) == [there.name]
 
 
+
+# --- the copy's claim on its name (2.3.3 queue: the placeholder race) -------------
+
+
+def _link_fails_only_for(downloaded: Path):
+    """`os.link` that refuses `downloaded` as on another volume, and links
+    anything else: the download is elsewhere, the library takes hard links."""
+    import errno
+    import os
+
+    real = os.link
+
+    def link(src, dst, *a, **k):
+        if Path(src) == downloaded:
+            raise OSError(errno.EXDEV, os.strerror(errno.EXDEV))
+        return real(src, dst, *a, **k)
+
+    return link
+
+
+def test_a_copy_into_a_library_with_hard_links_claims_its_name_in_one_step(tmp_path: Path, monkeypatch):
+    """The copy was given its name by an empty exclusive-create placeholder,
+    then renamed over it: for those milliseconds another writer of the same
+    user could put a file there, which the rename then replaced. Where the
+    library takes hard links, the finished copy is linked to its name, which
+    fails rather than replace anything, and no placeholder is made."""
+    import os
+
+    library = tmp_path / "tweaks"
+    work = write_deb(tmp_path / "elsewhere" / "x.deb", "com.example.atweak", "1.1")
+    body = work.read_bytes()
+    dest = library / "com.example.atweak_1.1.deb"
+    monkeypatch.setattr(tweak_sources.os, "link", _link_fails_only_for(work))
+    real_open = os.open
+    claims: list[str] = []
+
+    def watched_open(path, flags, *a, **k):
+        if Path(path) == dest and flags & os.O_EXCL:
+            claims.append(str(path))
+        return real_open(path, flags, *a, **k)
+
+    monkeypatch.setattr(tweak_sources.os, "open", watched_open)
+
+    assert tweak_sources.place(work, library, package_id="com.example.atweak", version="1.1") == dest
+
+    assert claims == [], "an empty placeholder was claimed"
+    assert dest.read_bytes() == body and not work.exists()
+    assert sorted(p.name for p in library.iterdir()) == [dest.name], "nothing left behind"
+
+
+def test_a_file_that_appears_just_before_the_link_is_never_replaced(tmp_path: Path, monkeypatch):
+    library = tmp_path / "tweaks"
+    library.mkdir()
+    work = write_deb(tmp_path / "elsewhere" / "x.deb", "com.example.atweak", "1.1")
+    dest = library / "com.example.atweak_1.1.deb"
+    theirs = write_deb(tmp_path / "theirs.deb", "com.example.atweak", "1.1", salt="theirs").read_bytes()
+    link = _link_fails_only_for(work)
+
+    def racing_link(src, dst, *a, **k):
+        if Path(dst) == dest and Path(src) != work:
+            dest.write_bytes(theirs)
+        return link(src, dst, *a, **k)
+
+    monkeypatch.setattr(tweak_sources.os, "link", racing_link)
+
+    with pytest.raises(TweakFileError, match="already in your tweaks library"):
+        tweak_sources.place(work, library, package_id="com.example.atweak", version="1.1")
+
+    assert dest.read_bytes() == theirs
+    assert sorted(p.name for p in library.iterdir()) == [dest.name], "nothing left behind"
+
 # --- what a killed copy into place leaves (2.3.2 S1) ----------------------------
 
 

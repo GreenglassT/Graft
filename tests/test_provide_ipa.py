@@ -91,8 +91,8 @@ def test_provide_copies_to_canonical_filename(tmp_path: Path) -> None:
 
 
 def test_provide_clears_a_stale_stripped_sidecar(tmp_path: Path) -> None:
-    """`_do_decrypt` clears the sidecar beside a fresh dump for exactly this
-    reason (`cli.py`'s own comment: "`shutil.move` replaces the IPA but not
+    """`dump.result` clears the sidecar beside a fresh dump for exactly this
+    reason (its own comment: "`shutil.move` replaces the IPA but not
     the note beside it") — `provide()`'s `os.replace` has the identical gap.
     Stage a dump with `--strip-encrypted-extensions` (a `.stripped.json`
     sidecar beside the canonical `{bundle_id}_{version}.ipa`), then

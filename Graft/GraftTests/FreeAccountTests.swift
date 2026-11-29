@@ -555,6 +555,9 @@ final class FreeAccountViewTests: XCTestCase {
     func test_the_app_store_connect_key_is_locked_on_a_free_account() async throws {
         let nodes = try await settingsPane(account: .free, reportsKey: true)
         XCTAssertTrue(texts(nodes).contains(PaidOnly.appStoreConnect), "\(texts(nodes))")
+        // No "with a key, Graft can…": a free Apple ID can't (2.4).
+        XCTAssertTrue(texts(nodes).contains(AppStoreConnectSection.notSetLineFree), "\(texts(nodes))")
+        XCTAssertFalse(texts(nodes).contains(AppStoreConnectSection.notSetLine), "\(texts(nodes))")
         let fields = nodes.filter { $0.role == kAXTextFieldRole }
         XCTAssertEqual(fields.count, 5, "three signing fields, Key ID and Issuer ID")
         XCTAssertTrue(fields.allSatisfy { $0.enabled == false }, "\(fields.map(\.enabled))")
@@ -594,7 +597,7 @@ final class FreeAccountViewTests: XCTestCase {
     /// The CLI's version, from the `--settings` read the pane already makes.
     func test_settings_shows_the_cli_version() async throws {
         let nodes = try await settingsPane(account: .paid, reportsKey: true)
-        XCTAssertTrue(texts(nodes).contains { $0.hasSuffix("graft 1.1.0") }, "\(texts(nodes))")
+        XCTAssertTrue(texts(nodes).contains { $0.hasSuffix("command-line tool 1.1.0") }, "\(texts(nodes))")
     }
 
     func test_settings_shows_the_account_and_edits_signing_on_a_paid_account() async throws {

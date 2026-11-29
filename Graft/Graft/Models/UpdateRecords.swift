@@ -9,7 +9,8 @@ struct UpdatePlanRecord: Decodable, Equatable {
     /// It asked the App Store and canister.me and neither answered, as when
     /// offline (`update_plan.checks_failed`): every app reads up to date and
     /// isn't known to be, so `AppUpdatesStore` keeps what it showed. False
-    /// from a CLI too old to say.
+    /// from a CLI too old to say. When only one didn't answer, each app's
+    /// plan says which (`storeCouldntBeAsked`, `tweaksCouldntBeAsked`).
     var checksFailed = false
     let apps: [UpdatePlanApp]
 }
@@ -59,6 +60,17 @@ struct UpdatePlanApp: Decodable, Equatable, Identifiable {
     /// name. A device the person stopped updating on is left out.
     let targets: [Target]
     let nothingToDo: Bool
+    /// Every tweak the config attaches (`attached_tweaks`, 2.4 F1), from the
+    /// config and the library's files, never the network: the local fact
+    /// `AppUpdatesStore.sameLocalFacts` compares, where `tweaks` names only
+    /// the tweaks with something to say. Nil from a CLI too old to send it.
+    var attachedTweaks: [AttachedTweak]? = nil
+    /// The App Store's answer is the last plan's: it couldn't be asked now
+    /// (`AppUpdatesStore.merged`). False on every plan the CLI wrote.
+    var carriedStore = false
+    /// The tweaks, by filename, whose answer is the last plan's: canister.me
+    /// couldn't be asked for them now. Empty on every plan the CLI wrote.
+    var carriedTweaks: Set<String> = []
 
     var id: String { app }
 
@@ -68,10 +80,29 @@ struct UpdatePlanApp: Decodable, Equatable, Identifiable {
         let from: String?
         let to: String?
         let skippedReason: String?
+        /// The lookup couldn't be made now: offline, Apple's rate limit or a
+        /// server error (2.4 F1). False when it answered, "not sold"
+        /// included, whose `skippedReason` is the same "couldn't check the
+        /// App Store". Nil from a CLI too old to say.
+        var lookupFailed: Bool? = nil
 
         enum CodingKeys: String, CodingKey {
             case from, to
             case skippedReason = "skipped_reason"
+            case lookupFailed = "lookup_failed"
+        }
+    }
+
+    /// One tweak the config attaches (`attached_tweaks`): its library file,
+    /// package id and version. `filename` is always set by this CLI.
+    struct AttachedTweak: Decodable, Equatable {
+        let filename: String?
+        let packageId: String?
+        let version: String?
+
+        enum CodingKeys: String, CodingKey {
+            case filename, version
+            case packageId = "package_id"
         }
     }
 
@@ -107,6 +138,15 @@ struct UpdatePlanApp: Decodable, Equatable, Identifiable {
         /// its line says "no checksum", confirmed or not. Nil when there's
         /// nothing to download, and from a CLI before 2.3.2.
         var checksum: Bool? = nil
+        /// Why an unchecked one is (2.4 F1), exactly one of three from this
+        /// CLI. `lookupFailed`: canister.me couldn't be asked for it now, so
+        /// what it said last time may stand (`AppUpdatesStore.merged`); nil
+        /// from a CLI too old to say. `staleIndex`: its repo's index is over
+        /// a day old. `lookupError`: canister.me answered with something
+        /// that can't be used, and why.
+        var lookupFailed: Bool? = nil
+        var staleIndex = false
+        var lookupError: String? = nil
 
         var id: String { filename }
 
@@ -123,6 +163,9 @@ struct UpdatePlanApp: Decodable, Equatable, Identifiable {
             case confirmKey = "confirm_key"
             case trustChanged = "trust_changed"
             case checksum
+            case lookupFailed = "lookup_failed"
+            case staleIndex = "stale_index"
+            case lookupError = "lookup_error"
         }
     }
 
@@ -179,7 +222,20 @@ struct UpdatePlanApp: Decodable, Equatable, Identifiable {
         case blockedReason = "blocked_reason"
         case readinessNote = "readiness_note"
         case nothingToDo = "nothing_to_do"
+        case attachedTweaks = "attached_tweaks"
     }
+
+    /// The plan says which source couldn't be asked (2.4 F1): this CLI
+    /// writes `store.lookup_failed` and `attached_tweaks` for every app. A
+    /// plan from an older one is merged only when `checksFailed`, as 2.3.3.
+    var saysWhichSourceFailed: Bool { store.lookupFailed != nil && attachedTweaks != nil }
+    /// The App Store couldn't be asked now. Never read from `skippedReason`,
+    /// which "not sold" shares.
+    var storeCouldntBeAsked: Bool { store.lookupFailed == true }
+    /// The tweaks, by filename, canister.me couldn't be asked for now. Never
+    /// read from `unchecked`, which a stale index and an unusable answer
+    /// share.
+    var tweaksCouldntBeAsked: [String] { tweaks.filter { $0.lookupFailed == true }.map(\.filename) }
 
     /// A get from the App Store is planned.
     var getsFromStore: Bool { store.to != nil && store.skippedReason == nil }
@@ -189,10 +245,18 @@ struct UpdatePlanApp: Decodable, Equatable, Identifiable {
     /// The tweaks with a newer build from a source that isn't verified, which
     /// the confirmation asks about ("Trust this source"), off until asked.
     var unconfirmedTweaks: [TweakChange] { tweaks.filter(\.awaitsConfirmation) }
+    /// What a run can update: `tweakUpdates` and `unconfirmedTweaks` less
+    /// the answers kept from the last plan (`carriedTweaks`). A run makes
+    /// its own plan, and can't get from a source that's down.
+    var runnableTweakUpdates: [TweakChange] { tweakUpdates.filter { !carriedTweaks.contains($0.filename) } }
+    var runnableUnconfirmedTweaks: [TweakChange] {
+        unconfirmedTweaks.filter { !carriedTweaks.contains($0.filename) }
+    }
     /// A tweak update waits for the person's OK: shown on the pane and in
     /// the confirmation, but not on its own an update (no mark, not in
-    /// Update All).
-    var needsConfirmation: Bool { !unconfirmedTweaks.isEmpty }
+    /// Update All). One kept from the last check isn't (2.4 F1): there's
+    /// nothing to confirm until canister.me answers (`runnableUnconfirmedTweaks`).
+    var needsConfirmation: Bool { !runnableUnconfirmedTweaks.isEmpty }
     /// The get or a tweak update changes the build, so every device needs
     /// the install.
     var changesBuild: Bool { getsFromStore || !tweakUpdates.isEmpty }
@@ -218,6 +282,20 @@ struct UpdatePlanApp: Decodable, Equatable, Identifiable {
     /// runs. Work waiting for a device (spec §11.3, devices that are gone)
     /// and an install only offered (§11.1) aren't.
     var isActionable: Bool { actionable && (changesBuild || !installTargets.isEmpty) }
+    /// A change kept from the last check that changes the build (2.4 F1):
+    /// the App Store's get, or a tweak update, its source down now.
+    var keepsBuildChange: Bool {
+        (carriedStore && getsFromStore) || tweakUpdates.contains { carriedTweaks.contains($0.filename) }
+    }
+    /// The sidebar's Update chip, and the pane's button: `isActionable`, or a
+    /// kept change with a device connected now that nothing blocks, which is
+    /// what the CLI would say were the kept answer its own (2.4 F1). An app
+    /// whose devices are all unplugged gets none, as online (spec §11.3).
+    /// Never what Update All counts or a run runs: those read `isActionable`,
+    /// which a kept change never makes true (`AppUpdatesStore.merged`).
+    var showsUpdateChip: Bool {
+        isActionable || (keepsBuildChange && targets.contains { $0.connected == true && $0.blockedReason == nil })
+    }
 }
 
 extension UpdatePlanApp {
@@ -227,7 +305,8 @@ extension UpdatePlanApp {
         UpdatePlanApp(app: app, displayName: displayName, store: store, tweaks: tweaks, install: install,
                       installSkippedReason: installSkippedReason, manualInstall: manualInstall,
                       blockedReason: blockedReason, readiness: readiness, readinessNote: readinessNote,
-                      actionable: actionable, targets: targets.filter { $0.udid != udid }, nothingToDo: nothingToDo)
+                      actionable: actionable, targets: targets.filter { $0.udid != udid }, nothingToDo: nothingToDo,
+                      attachedTweaks: attachedTweaks, carriedStore: carriedStore, carriedTweaks: carriedTweaks)
     }
 }
 
@@ -270,6 +349,10 @@ extension UpdatePlanApp.TweakChange {
         trustChanged = try c.decodeIfPresent(Bool.self, forKey: .trustChanged) ?? false
         // Absent from a CLI before 2.3.2: nothing said, either way.
         checksum = try c.decodeIfPresent(Bool.self, forKey: .checksum)
+        // Absent from a CLI before 2.4: which source failed isn't said.
+        lookupFailed = try c.decodeIfPresent(Bool.self, forKey: .lookupFailed)
+        staleIndex = try c.decodeIfPresent(Bool.self, forKey: .staleIndex) ?? false
+        lookupError = try c.decodeIfPresent(String.self, forKey: .lookupError)
     }
 }
 

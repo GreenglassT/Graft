@@ -75,6 +75,19 @@ def bundled_tools_dir() -> Path | None:
     return _bundled_tools_dir_for(sys.executable)
 
 
+def graft_launcher() -> str:
+    """The `graft` a command Graft prints for a shell should run: this CLI's
+    own launcher, by its absolute path. Inside Graft.app that's
+    `Contents/Helpers/graft` (beside `bundled_tools_dir`), not whatever
+    `graft` is on PATH; otherwise the `graft` on PATH (a pipx install), and
+    plain `graft` when there is none."""
+    helpers = bundled_tools_dir()
+    if helpers is not None and executable(helpers.parent / "graft"):
+        return str(helpers.parent / "graft")
+    found = which("graft")
+    return str(Path(found).absolute()) if found else "graft"
+
+
 def resolve(name: str, *, configured: Path | None = None, default: Path | None = None) -> Resolved:
     bundled = bundled_tools_dir()
     has_bundled = bundled is not None and executable(bundled / name)

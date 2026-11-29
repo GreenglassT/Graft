@@ -560,7 +560,7 @@ def test_a_digest_from_a_future_format_is_unknown_not_stale(temp_config_env: Pat
     assert state.reasons == []
     # An unknown the user can act on: with no reasons to show, the summary is
     # the whole message, so it has to carry the way out.
-    assert "Push again" in state.summary
+    assert "Build & Install again" in state.summary and "baseline" not in state.summary
 
 
 def test_an_unmounted_tweaks_dir_blocks_comparison_rather_than_lying(
@@ -754,7 +754,7 @@ def test_a_malformed_delivery_record_is_unknown_rather_than_an_exception(
     state = diff_delivery(current, malformed)
 
     assert state.kind == "unknown"
-    assert "Push again" in state.summary
+    assert "Build & Install again" in state.summary and "baseline" not in state.summary
 
 
 def test_a_changed_cyan_option_is_named(temp_config_env: Path) -> None:

@@ -154,7 +154,7 @@ def _env_problem(call: ast.Call) -> str | None:
     whole environment) and `env=dict(os.environ)` (a copy of it, secrets and
     all) passed the scan: the two mutants that survived. Now `env=` must be
     built by `child_env` — `child_env(...)`, or an expression whose only way
-    to an environment goes through it, like `_run_streaming`'s
+    to an environment goes through it, like `run_streaming`'s
     `child_env() if env is None else env` — and must not touch `os.environ`.
     `**kwargs` could carry an `env` the scan cannot see, so with one the
     explicit `env=` is required (Python then refuses a second one at run time).
@@ -202,8 +202,9 @@ def _env_problems_in(source: str, filename: str) -> list[str]:
 def _subprocess_calls_without_child_env() -> list[str]:
     return [
         problem
-        for path in sorted(PACKAGE.glob("*.py"))
-        for problem in _env_problems_in(path.read_text(), path.name)
+        # Recursive: the jailbroken dump's subprocesses live in graft_ipa/dump/.
+        for path in sorted(PACKAGE.rglob("*.py"))
+        for problem in _env_problems_in(path.read_text(), str(path.relative_to(PACKAGE)))
     ]
 
 
@@ -391,10 +392,10 @@ def test_the_keychain_tool_gets_no_secrets(monkeypatch: pytest.MonkeyPatch, secr
 def test_bagbak_gets_ssh_password_and_nothing_else_secret(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, secrets_set
 ) -> None:
-    from graft_ipa import decrypt_runner
+    from graft_ipa.dump.backends import bagbak
 
-    monkeypatch.setattr(decrypt_runner, "bagbak_available", lambda: "/opt/fake/bagbak")
-    monkeypatch.setattr(decrypt_runner, "bagbak_major", lambda: 4)
+    monkeypatch.setattr(bagbak, "installed", lambda: "/opt/fake/bagbak")
+    monkeypatch.setattr(bagbak, "major", lambda: 4)
     seen: dict = {}
 
     def fake_streaming(cmd, *, cwd=None, env=None, on_line=None):
@@ -402,36 +403,11 @@ def test_bagbak_gets_ssh_password_and_nothing_else_secret(
         (Path(cwd) / "app.ipa").write_bytes(b"PK\x03\x04")
         return 0, ""
 
-    monkeypatch.setattr(decrypt_runner, "_run_streaming", fake_streaming)
-    decrypt_runner.decrypt_app("com.example.app", tmp_path / "dump", udid="UDID-EXAMPLE")
+    monkeypatch.setattr(bagbak, "run_streaming", fake_streaming)
+    bagbak.run("com.example.app", tmp_path / "dump", udid="UDID-EXAMPLE")
     _assert_clean(seen["env"], given=frozenset({"SSH_PASSWORD"}))
     # Deliberately, under bagbak's own name: 4.x pulls over SSH.
     assert seen["env"]["SSH_PASSWORD"] == SSH_SECRET
-
-
-def test_iproxy_gets_no_secrets(monkeypatch: pytest.MonkeyPatch, secrets_set) -> None:
-    from graft_ipa import decrypt_runner
-
-    seen: dict = {}
-
-    class FakePopen:
-        def __init__(self, cmd, **kwargs):
-            seen["env"] = kwargs.get("env")
-
-        def poll(self):
-            return 1
-
-        def terminate(self):
-            pass
-
-        def wait(self, timeout=None):
-            return 0
-
-    monkeypatch.setattr(decrypt_runner.shutil, "which", lambda name: "/opt/fake/iproxy")
-    monkeypatch.setattr(decrypt_runner.subprocess, "Popen", FakePopen)
-    monkeypatch.setattr(decrypt_runner, "_wait_for_port", lambda port: False)
-    decrypt_runner._with_tunnel("UDID-EXAMPLE", lambda port: True)
-    _assert_clean(seen["env"])
 
 
 def _assert_private(where: Path) -> None:
@@ -665,19 +641,21 @@ def _npm_prefix_bagbak(monkeypatch, tmp_path) -> tuple[Path, Path]:
 
 
 def test_bagbak_s_version_is_read_with_the_user_s_node_on_its_path(monkeypatch, tmp_path):
-    from graft_ipa import decrypt_runner
+    from graft_ipa.dump.backends import bagbak
 
-    bagbak, _ = _npm_prefix_bagbak(monkeypatch, tmp_path)
-    monkeypatch.setattr(decrypt_runner.bagbak_major, "__defaults__", ({},))
-    assert decrypt_runner.bagbak_available() == str(bagbak)
-    assert decrypt_runner.bagbak_major() == 4, "exit 127 from env, and 5.x's argv for a 4.x bagbak"
+    exe, _ = _npm_prefix_bagbak(monkeypatch, tmp_path)
+    monkeypatch.setattr(bagbak.major, "__defaults__", ({},))
+    assert bagbak.installed() == str(exe)
+    assert bagbak.major() == 4, "exit 127 from env, and 5.x's argv for a 4.x bagbak"
 
 
 def test_a_bagbak_dump_has_the_user_s_node_on_its_path(monkeypatch, tmp_path):
-    from graft_ipa import decrypt_runner
+    from graft_ipa.dump.backends import bagbak
 
-    bagbak, node_bin = _npm_prefix_bagbak(monkeypatch, tmp_path)
-    monkeypatch.setattr(decrypt_runner, "bagbak_major", lambda: 4)
+    exe, node_bin = _npm_prefix_bagbak(monkeypatch, tmp_path)
+    monkeypatch.setattr(bagbak, "major", lambda: 4)
+    # 4.x logs in, so the owner has entered a password (Graft sends no default).
+    monkeypatch.setenv("GRAFT_SSH_PASS", "entered-by-the-owner")
     seen: dict = {}
 
     def fake_streaming(cmd, *, cwd=None, env=None, on_line=None):
@@ -685,8 +663,8 @@ def test_a_bagbak_dump_has_the_user_s_node_on_its_path(monkeypatch, tmp_path):
         (Path(cwd) / "app.ipa").write_bytes(b"PK\x03\x04")
         return 0, ""
 
-    monkeypatch.setattr(decrypt_runner, "_run_streaming", fake_streaming)
-    decrypt_runner.decrypt_app("com.example.app", tmp_path / "dump", udid="UDID-EXAMPLE")
+    monkeypatch.setattr(bagbak, "run_streaming", fake_streaming)
+    bagbak.run("com.example.app", tmp_path / "dump", udid="UDID-EXAMPLE")
     path = seen["env"]["PATH"].split(":")
-    assert str(bagbak.parent) in path and str(node_bin) in path
+    assert str(exe.parent) in path and str(node_bin) in path
     assert path.index(str(node_bin)) < path.index("/usr/bin")

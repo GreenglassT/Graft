@@ -291,7 +291,7 @@ EXIT_CODES: dict[int, str] = {
     8: "InstallError",
     EXIT_CANISTER: "CanisterError (canister.py)",
     EXIT_PORTAL: "PortalError (apple_portal.py)",
-    EXIT_DECRYPT: "DecryptError (decrypt_runner.py)",
+    EXIT_DECRYPT: "DecryptError (dump/base.py)",
     12: "RepoError",
     13: "ITunesError",
     14: "IPAValidationError",

@@ -20,6 +20,28 @@ final class SettingsStoreTests: XCTestCase {
         XCTAssertFalse(store.isRunning)
     }
 
+    /// A locked device and Developer Mode off wait for the person (2.4):
+    /// counted as Waiting, not Fail. Re-run says the result to VoiceOver; a
+    /// scan nobody asked for says nothing.
+    @MainActor
+    func test_a_row_that_waits_for_you_is_not_a_failure_and_rerun_says_the_result() async throws {
+        let cli = try ScriptCLI(#"""
+        printf '%s\n' '{"type":"preflight-check","name":"cyan","ok":true,"detail":"/opt/homebrew/bin/cyan","hint":null}' '{"type":"preflight-check","name":"zsign","ok":false,"detail":"not found","hint":"brew install zsign"}' '{"type":"preflight-check","name":"LiveContainer on device","ok":false,"detail":"Example iPhone is locked","hint":"unlock the device and keep it on the home screen, then check again","action_key":"unlock-device"}' '{"type":"preflight-check","name":"Developer Mode","ok":false,"detail":"off on Example iPhone","hint":"Turn on Developer Mode","action_key":"developer-mode"}' '{"type":"preflight-end","ok_count":1,"fail_count":3}'
+        exit 3
+        """#, test: self)
+        let store = SettingsStore(runner: cli.runner)
+        var said: [String] = []
+        store.announce = { said.append($0) }
+
+        try await store.runChecks()
+        XCTAssertEqual(said, [], "a scan nobody asked for says nothing")
+        XCTAssertEqual(store.checks.map(\.waitsForYou), [false, false, true, true])
+        XCTAssertEqual([store.okCount, store.failCount, store.waitingCount], [1, 1, 2])
+
+        try await store.rerun()
+        XCTAssertEqual(said, ["Preflight: 1 OK, 1 Fail, 2 Waiting."])
+    }
+
     /// Whole-diff review, app-1: Preflight's Re-run, pressed, asks the login
     /// shell for its PATH again before the scan, so a tool installed into a
     /// folder just added to it is found; every other scan uses the answer
@@ -815,13 +837,13 @@ extension SettingsStoreTests {
 
     func test_the_version_line_names_both_halves() {
         XCTAssertEqual(SettingsView.versionLine(app: "1.2", cli: "1.1.0", hasSettings: true),
-                       "Graft 1.2 · graft 1.1.0")
+                       "Graft 1.2 · command-line tool 1.1.0")
         XCTAssertEqual(SettingsView.versionLine(app: "1.2", cli: nil, hasSettings: false),
-                       "Graft 1.2 · graft: shown once graft has read your config")
+                       "Graft 1.2 · command-line tool: shown once Graft has read your settings")
         XCTAssertEqual(SettingsView.versionLine(app: "1.2", cli: nil, hasSettings: true),
-                       "Graft 1.2 · graft: this version doesn't say which it is")
+                       "Graft 1.2 · command-line tool: this version doesn't say which it is")
         XCTAssertEqual(SettingsView.versionLine(app: nil, cli: "1.1.0", hasSettings: true),
-                       "graft 1.1.0")
+                       "command-line tool 1.1.0")
     }
 
     /// The pane's Save and test: nothing to send until all three are there.

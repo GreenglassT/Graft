@@ -139,16 +139,17 @@ Before removing your own ipatool, read
 [Your App Store sign-in](#your-app-store-sign-in): it's what holds your 1.x
 sign-in.
 
-**What 2.0 still uses, if you use it:** decrypting on a jailbroken device
-still needs tools you install yourself.
-- `iproxy`, from libimobiledevice (`brew install libimobiledevice`), for the
-  SSH tunnel to the device. So if you dump apps from a jailbroken device, keep
-  libimobiledevice.
-- frida-ios-dump, with its own virtualenv and frida 16, and bagbak, as in 1.x.
-  The 2.0 CLI has no frida of its own; it asks frida-ios-dump's. So if you
-  used only bagbak, set frida-ios-dump up too: without it, Decrypt the app on
-  screen (`--decrypt-frontmost`) doesn't work, and the decrypt check can't
-  reach frida-server.
+**What Graft still uses, if you use it:**
+- Nothing on this Mac for decrypting on a jailbroken device, since 2.4:
+  Graft.app carries frida-ios-dump (at `56e99b2`) and frida 16.6.6, runs them
+  with its own Python, and reaches the device's SSH over USB itself, so
+  libimobiledevice isn't needed for it either. When `GRAFT_FRIDA_IOS_DUMP` is
+  set, the copy it names is used instead. Keep your frida-ios-dump clone
+  (`~/.local/share/graft/frida-ios-dump`) only if you keep a pipx `graft`,
+  which still uses it (see
+  [Decrypt on a jailbroken device](../README.md#decrypt-on-a-jailbroken-device)).
+- bagbak, a second dump tool, is optional, as in 1.x. Graft tries it only when
+  it's installed.
 - PlayCover, to run builds on this Mac.
 
 ## Your App Store sign-in

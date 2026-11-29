@@ -119,7 +119,7 @@ keep the config in a dotfiles repository and symlink it, add
 ├── repos/               # cached APT repository indexes
 └── tweak-rollback/      # previous versions kept when a tweak is updated
 
-~/.local/share/graft/    # tools you install for Graft (frida-ios-dump; UnfairPlay, for a pipx install)
+~/.local/share/graft/    # tools a pipx install of Graft uses (frida-ios-dump, UnfairPlay)
 ```
 
 These four `graft` directories are owner-only (0700): Graft creates them that

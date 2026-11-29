@@ -33,7 +33,8 @@ struct GraftApp: App {
 
     @StateObject private var rebuild = RebuildCoordinator(
         runInstaller: RebuildCoordinator.installFromRepo,
-        relaunch: RebuildCoordinator.quitAndReopen
+        relaunch: RebuildCoordinator.quitAndReopen,
+        logURL: URL.libraryDirectory.appending(path: "Logs/Graft/rebuild.log")
     )
     /// Its runner is the app's CLI on an Intel Mac as on Apple silicon
     /// (`runnerChoice`): the Intel download runs its own bundled CLI exactly
@@ -152,7 +153,10 @@ struct GraftApp: App {
                             playCover: PlayCover(
                                 lookup: { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) },
                                 openURL: { NSWorkspace.shared.open($0) }
-                            )
+                            ),
+                            // The Decrypt card's Show in Finder and Save
+                            // IPA…: Finder, and the Save panel in Downloads.
+                            stagedIPAFiles: .live
                         )
                         // A quit installs a checked update on the way out
                         // (`UpdateStore.handOver`). Here, not in the
@@ -251,10 +255,7 @@ struct GraftApp: App {
             CommandGroup(after: .help) {
                 // Says what it found in the window's alert (`UpdateStore.answerAlert`).
                 // Not where this copy can't run, which runs no CLI at all.
-                Button("Check for Updates…") {
-                    Task { await updates.checkNow() }
-                }
-                .disabled(!support.runsApp)
+                CheckForUpdatesCommand(updates: updates, runsApp: support.runsApp)
                 WhatsNewCommand(store: whatsNew)
                 Button("Licenses") {
                     if let folder = BundledLicenses.installed { NSWorkspace.shared.open(folder) }
@@ -280,7 +281,9 @@ struct GraftApp: App {
             WhatsNewView(changelog: Changelog.bundled, store: whatsNew, open: { NSWorkspace.shared.open($0) })
                 .preferredColorScheme(.dark)
         }
-        .defaultSize(width: 680, height: 720)
+        // A size to open at; the window then fits its text
+        // (`WhatsNewWindowFitter`).
+        .defaultSize(width: WhatsNewView.windowWidth, height: 480)
     }
 }
 
@@ -618,5 +621,23 @@ struct TestHostWindow: View {
     var body: some View {
         Text(Self.text)
             .frame(minWidth: 320, minHeight: 120)
+    }
+}
+
+/// Help › Check for Updates…. A view of its own, so the menu item follows
+/// the store: it waits while a check by hand runs, and the banner says Graft
+/// is checking (`UpdateStore.checkingByHand`).
+struct CheckForUpdatesCommand: View {
+    @ObservedObject var updates: UpdateStore
+    /// Not where this copy can't run, which runs no CLI at all.
+    let runsApp: Bool
+
+    static let title = "Check for Updates…"
+
+    var body: some View {
+        Button(Self.title) {
+            Task { await updates.checkNow() }
+        }
+        .disabled(!runsApp || updates.checkingByHand)
     }
 }

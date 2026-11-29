@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from . import install_hints, mobileprovision
+from . import devices_seen, install_hints, mobileprovision
 from . import tools as resolver
 from .config import DELIVERIES, AppConfig, Config, paid_upgrade
 from .cyan_runner import CYAN_INSTALL_COMMAND
@@ -444,6 +444,25 @@ def usbmux_problem() -> str | None:
     return None
 
 
+#: What to do about a device the profile that signs the app doesn't list:
+#: where it's added, and where the app takes the new profile.
+NOT_IN_PROFILE_HINT = (
+    "add it at developer.apple.com › Devices, make a new profile, then use Replace "
+    "certificate and profile… in Settings"
+)
+
+
+def not_in_profile(cfg: Config, udids: Iterable[str]) -> str:
+    """"iPad Air isn't in this provisioning profile": each device by the name
+    Graft last saw it give (`devices_seen.label`), else by its UDID."""
+    names = [devices_seen.label(cfg.state_dir, u) for u in udids]
+    if not names:
+        return "no connected device is in this provisioning profile"
+    if len(names) == 1:
+        return f"{names[0]} isn't in this provisioning profile"
+    return f"none of {', '.join(names[:-1])} or {names[-1]} is in this provisioning profile"
+
+
 def check_devices(
     cfg: Config,
     *,
@@ -547,17 +566,11 @@ def check_devices(
             judged = [target] if target else udids
             matches = [u for u in judged if u.lower() in listed]
             ok = bool(matches)
-            detail = (
-                ", ".join(matches)
-                if matches
-                else f"this build's device {target} isn't in it; provisioned={provisioned}"
-                if target
-                else f"connected={udids} provisioned={provisioned}"
-            )
-            hint = (
-                "add this device's UDID in the Apple Developer portal and "
-                "regenerate the profile"
-            )
+            # Named as Graft last saw each device, not as `provisioned=[…]`:
+            # Settings › Preflight shows this row, and a list of forty-character
+            # UDIDs says nothing a person can act on.
+            detail = ", ".join(matches) if matches else not_in_profile(cfg, judged)
+            hint = NOT_IN_PROFILE_HINT
             if not ok and plan.created_on_demand:
                 # Same self-healing rule as the expiry row, with one extra
                 # condition: stage 4 re-provisions for the UDIDs the config
@@ -615,6 +628,7 @@ def run_all_checks(
     deliveries: Iterable[str] | None = None,
     device_required: bool = True,
     target: str | None = None,
+    developer_mode: bool = False,
 ) -> list[CheckResult]:
     """Pre-flight checks scoped to what this build actually needs.
 
@@ -641,6 +655,10 @@ def run_all_checks(
 
     `target` is the device a build will install on (`installer.resolve_target`):
     the profile check counts it as one stage 4 provisions for.
+
+    `developer_mode` is `--check`'s: a row for Developer Mode on each
+    connected device, when an app needs it (`check_developer_mode`). Never a
+    build's, which reads it itself and has the device show the switch.
     """
     modes = [delivery] if deliveries is None else list(deliveries)
     sideloads = "sideload" in modes
@@ -655,6 +673,8 @@ def run_all_checks(
     if will_install:
         results.extend(check_devices(cfg, check_profile=sideloads, app=app,
                                      required=device_required, target=target))
+    if developer_mode and sideloads:
+        results.extend(check_developer_mode(cfg, list_connected_devices()))
     return results
 
 
@@ -667,6 +687,68 @@ def run_export_checks() -> list[CheckResult]:
     can't fail for want of them.
     """
     return check_tools(["cyan"])
+
+
+#: The `action_key` of a row that waits for the person to do something on
+#: the device, not for a fix: a locked device (`check_livecontainer`), and
+#: Developer Mode off (`check_developer_mode`). Settings › Preflight shows
+#: them as waiting, not failed. `--check` still fails on them: a build would.
+WAITS_FOR_UNLOCK = "unlock-device"
+WAITS_FOR_DEVELOPER_MODE = "developer-mode"
+DEVELOPER_MODE_CHECK_NAME = "Developer Mode"
+
+#: The line the device's page says too (`DeviceDeveloperModeRow.notListed`):
+#: iOS hides the switch until a development app is installed, and a build
+#: that's refused for it has the device show it.
+DEVELOPER_MODE_NOT_LISTED = (
+    "If Developer Mode isn't listed there, press Build & Install once: Graft makes it appear."
+)
+
+
+def check_developer_mode(
+    cfg: Config,
+    udids: list[str],
+    *,
+    read: Callable[[str], bool | None] | None = None,
+) -> list[CheckResult]:
+    """Developer Mode on each connected device, read now, when an app of this
+    config needs it (`developer_mode.needed`: a Sideload app signed with a
+    development profile). Before the build that would stop on it, so
+    Settings › Preflight says so, as the device's page does.
+
+    For `--check` only: a build's own refusal (`developer_mode.require_on`)
+    has the device show the switch first, and a failing row here would stop
+    the build before it could. A device that can't be read (before iOS 16,
+    not trusting this Mac) gets no row: "don't know" never stops anything.
+
+    `read` defaults to `developer_mode.status(…, live=True)`, which also
+    remembers the answer for the build bar.
+    """
+    from . import developer_mode
+
+    if not udids or not any(developer_mode.needed(cfg, a) is True for a in cfg.apps.values()):
+        return []
+    if read is None:
+        def read(udid: str) -> bool | None:
+            return developer_mode.status(cfg.state_dir, udid, live=True)
+    results = []
+    for udid in udids:
+        try:
+            on = read(udid)
+        except Exception:
+            on = None
+        if on is None:
+            continue
+        name = devices_seen.label(cfg.state_dir, udid)
+        if on:
+            results.append(CheckResult(name=DEVELOPER_MODE_CHECK_NAME, ok=True, detail=f"on, on {name}"))
+            continue
+        results.append(CheckResult(
+            name=DEVELOPER_MODE_CHECK_NAME, ok=False, detail=f"off on {name}",
+            hint=f"{developer_mode.turn_on()} {DEVELOPER_MODE_NOT_LISTED}",
+            action_key=WAITS_FOR_DEVELOPER_MODE,
+        ))
+    return results
 
 
 ACCOUNT_CHECK_NAME = "account"
@@ -719,7 +801,7 @@ def check_livecontainer(
         return []
     if installed_apps is None:
         installed_apps = _installed_bundle_ids
-    targets = [cfg.default_device_udid] if cfg.default_device_udid in udids else udids
+    targets = [u for u in udids if cfg.is_default_device(u)] or udids
     pins = {a.lc_bundle_id for a in cfg.apps.values() if a.delivery == "livecontainer"}
     results = []
     for udid in targets:
@@ -734,11 +816,14 @@ def check_livecontainer(
         if not installed:
             # A locked phone lists nothing at all, not even system apps: that
             # is no answer, not "no LiveContainer here" (the build reads the
-            # same evidence the same way, `lc_runner._ListedNoApps`).
+            # same evidence the same way, `lc_runner._ListedNoApps`). Nothing
+            # failed, either: the person unlocks it (`WAITS_FOR_UNLOCK`).
             results.append(CheckResult(
                 name=LIVECONTAINER_CHECK_NAME, ok=False,
-                detail=f"{udid}: the device listed no apps at all, which is how a locked device answers",
-                hint="unlock the device, keep it on the home screen, and run `graft --check` again",
+                detail=f"{devices_seen.label(cfg.state_dir, udid)} is locked, so Graft couldn't "
+                "see its apps",
+                hint="unlock the device and keep it on the home screen, then check again",
+                action_key=WAITS_FOR_UNLOCK,
             ))
             continue
         chosen: set[str] = set()

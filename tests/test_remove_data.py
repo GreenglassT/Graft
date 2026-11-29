@@ -162,6 +162,16 @@ def test_the_state_item_names_what_updates_and_playcover_remember(security: Fake
         "your Apple ID was refused.")
 
 
+def test_the_data_item_says_its_frida_ios_dump_is_a_pipx_install_s(security: FakeSecurity) -> None:
+    """Graft.app carries its own frida-ios-dump, so removing this folder
+    doesn't take it from the app; only a pipx install's lives here."""
+    detail = _item(_survey(), "data").detail
+
+    assert "pipx" in detail and "frida-ios-dump" in detail
+    assert detail.index("pipx") < detail.index("frida-ios-dump"), detail
+    assert detail.endswith("Graft.app carries its own."), detail
+
+
 def test_the_rename_links_go_with_their_folders(security: FakeSecurity) -> None:
     folder = _write(data_dirs.cache_dir() / "f", 1).parent
     link = data_dirs.xdg_cache_home() / data_dirs.LEGACY_DIRNAME

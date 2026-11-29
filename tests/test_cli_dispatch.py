@@ -478,6 +478,9 @@ def test_the_verbs_that_need_nothing_are_the_ones_that_have_to() -> None:
         # The self-update: the app downloads and installs a newer Graft
         # whether or not setup is done, as it checks for one.
         "--download-update", "--install-update",
+        # ssh's ProxyCommand (the frida-server steps): a byte relay to one
+        # device port, which reads no config and must say nothing on stdout.
+        "--usbmux-connect",
     }
 
 

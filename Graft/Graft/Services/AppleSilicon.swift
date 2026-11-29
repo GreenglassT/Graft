@@ -190,16 +190,16 @@ struct MacSupport: Equatable, Sendable {
     /// what to use instead.
     var firstRunLine: String? {
         guard !appleSiliconFeatures else { return nil }
-        let instead = "Graft works with a decrypted IPA you already have, or one dumped from "
-            + "your own jailbroken iPhone or iPad."
+        let instead = "Use a decrypted IPA you already have, or dump one from your own "
+            + "jailbroken iPhone or iPad."
         let download = opensAppleSiliconDownload
             ? "the Apple silicon download (Graft.zip)"
             : "the Apple silicon download (Graft.zip) and macOS 14 or later"
         return appleSiliconMac
-            ? "This is the Intel build, so setup skips getting apps from the App Store, which "
+            ? "This is the Intel build of Graft, which can't get apps from the App Store: that "
                 + "needs \(download). " + instead
-            : "Setup skips getting apps from the App Store: decrypting them needs a Mac with "
-                + "Apple silicon. " + instead
+            : "On this Mac, Graft can't get apps from the App Store: decrypting them needs a "
+                + "Mac with Apple silicon. " + instead
     }
 
     static let needsAppleSilicon = "Needs a Mac with Apple silicon"

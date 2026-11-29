@@ -681,7 +681,7 @@ final class AppStoreVersionsTests: XCTestCase {
         XCTAssertEqual(Row.versionLine(Self.version(store: nil, cached: "1.2.0", held: "1.2.0")),
                        "Held at 1.2.0 · couldn't check the App Store: offline")
         XCTAssertEqual(Row.versionLine(Self.version(store: "1.4.0", cached: "1.2.0", held: nil, update: true)),
-                       "App Store 1.4.0 · cached 1.2.0 — update available")
+                       "App Store 1.4.0 · you have 1.2.0 — update available")
     }
 
     /// Spec §6: a hold by build says which build, in the sheet's own words

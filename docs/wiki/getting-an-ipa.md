@@ -41,28 +41,109 @@ UnfairPlay on the way in if decryption is set up, and refused if it isn't.
 ### Decrypt on a jailbroken device
 
 The device's Decrypt card dumps an installed app off your own jailbroken
-iPhone or iPad, and **Add as app** turns the dump into an app. This path needs
-tools Graft.app doesn't include, which you install yourself:
+iPhone or iPad, and **Add as app** turns the dump into an app.
 
-| Tool | Used for |
+| Where | What it needs |
 |---|---|
-| [frida](https://frida.re) 16.x on the device | Both backends. The device's frida-server must be 16.x, the major frida-ios-dump's virtualenv installs. Graft has no frida of its own: it asks frida-ios-dump's (`graft_ipa/frida_probe.py`), so until frida-ios-dump is set up, the decrypt check can't reach frida-server and says so. |
-| [frida-ios-dump](https://github.com/AloneMonkey/frida-ios-dump) | One backend. Clone it to `~/.local/share/graft/frida-ios-dump`, check out `56e99b2` (its last release for frida 16; the current one needs frida 17), and create a `.venv` there with `pip install 'frida==16.*' paramiko scp tqdm`, or set `GRAFT_FRIDA_IOS_DUMP`. The decrypt check prints these commands when it isn't set up. Needs OpenSSH on the device. |
-| [bagbak](https://github.com/ChiChou/bagbak) | The other backend. `npm install -g bagbak@4.0.3` for a 16.x frida-server. |
-| `iproxy`, from libimobiledevice | The SSH tunnel to the device. `brew install libimobiledevice`, or from MacPorts, `sudo port install libimobiledevice`. |
+| The device | A jailbreak, OpenSSH (from Sileo) and frida-server 16. The setup Graft is tested with is frida-server 16.6.6 on a rootless jailbreak. **Set up…** on the card gives the steps. |
+| This Mac | Nothing to install. Graft reaches the device's SSH itself, over USB, and Graft.app carries the rest: [frida-ios-dump](https://github.com/AloneMonkey/frida-ios-dump) and [frida](https://frida.re) 16.6.6. |
+| Optional | [bagbak](https://github.com/ChiChou/bagbak), a second dump tool, which needs Node: `npm install -g bagbak@4.0.3` for frida-server 16. Graft tries it only when it's installed, and it's unproven (see below). |
 
-The card checks what, if anything, is blocking a dump right now. On a device
-with no jailbreak it says so in one line, and **Dump** in the device's list of
-apps waits. Unless you choose a backend, Graft picks the one that can run,
-preferring frida-ios-dump:
+**The switch.** Turn on **Dump apps from a jailbroken device** in
+Settings › Jailbreak, and each device's page has the Decrypt card. It's off
+by default. With it off, the card still shows on a device that looks
+jailbroken, under the line "This iPhone looks jailbroken." and a **Turn on
+dumping** button. While the card is hidden, **Dump** in the device's list of
+apps waits, and says why.
 
-- **frida-ios-dump** attaches to the running app. Graft brings it to the
-  foreground first, launching it if needed. It copies the bundle over SSH:
-  store the device's root password with **Set root password…**, or set
-  `GRAFT_SSH_KEY` (and `GRAFT_SSH_USER` if it isn't `root`).
-- **bagbak** spawns the app itself. bagbak 4.x (the version that works with a
-  16.x frida-server) also copies the bundle over SSH, using the same stored
-  root password; it can't use `GRAFT_SSH_KEY`.
+To tell, Graft checks whether an SSH server answers on the device, which a
+stock iPhone or iPad doesn't have. It checks when the device connects (not
+again within 5 minutes of an answer) and each time you open its page. That
+check only reads the server's greeting: it never logs in and sends no
+password. It asks over USB, so for a device on Wi-Fi alone it can't, and
+only the switch shows the card.
+
+**The card.** Its first line says whether a dump can run: "Ready", "Ready
+to try" when the tool that would run hasn't been seen to dump against the
+device's frida-server, or what's in the way and its fix. The checks under
+it say the same in full, and **Re-check** asks again. With the card
+showing, opening the page also runs these checks, which log in to the
+device as root with the password you stored, or your key. On a device with
+no jailbreak, the card says so in one line instead, with **Show details**
+for the checks.
+
+![A jailbroken iPhone XS's page with the Decrypt card: Ready, then frida reachable, SSH login and App on screen checked, and Decrypt Forum.](img/decrypt-card.png "The Decrypt card on a jailbroken device's page.")
+
+The card's **Decrypt** button dumps the app on screen. **Dump** on a row of
+the device's apps dumps that app, opening it first.
+
+**The root password.** Graft copies the app off the device over SSH, so it
+needs the device's root password. **Set root password…** stores it in your
+login Keychain, for that device only. With none stored, the button is right
+under the card's first line. Graft never tries a password you didn't enter:
+with no root password stored and no key set, the check says so and nothing
+logs in. (Both dump tools would otherwise try the jailbreak's stock
+password.) To use an SSH key instead, set `GRAFT_SSH_KEY` (and
+`GRAFT_SSH_USER` if it isn't `root`).
+
+**Set up jailbreak dumping.** While nothing can dump, or the device runs
+another frida-server, **Set up…** under the card's first line opens a sheet
+that lists what the device still needs, each with what to do. **Check
+again** asks the device again; with nothing left, the sheet says "Nothing
+is missing." Graft shows the steps and never runs them. The sheet can list:
+
+- **Root password**, with **Set root password…**. Until one is stored, the
+  sheet can't give the frida-server steps: Graft logs in to read which
+  frida-server the device runs and which jailbreak it has. It checks again
+  once the password is saved.
+- **SSH login**, when nothing answers on the device: install OpenSSH from
+  Sileo, or, if it's installed, it has stopped, so respring or restart it.
+  It's here too when the stored password was refused, with **Set root
+  password…**.
+- **frida-server 16.6.6**, when the device runs another frida-server, or
+  none answers. The package comes from frida's
+  [GitHub release](https://github.com/frida/frida/releases/tag/16.6.6), and
+  Graft picks it for the jailbreak type it found:
+
+  | Jailbreak | Package | SHA-256 |
+  |---|---|---|
+  | Rootless | `frida_16.6.6_iphoneos-arm64.deb` | `2049b5a22f41997f253481788de0fc61d222de95b65383f1b321af9fb4b30a70` |
+  | Rootful (marked untested: never installed on a rootful device) | `frida_16.6.6_iphoneos-arm.deb` | `e0a58b8b050c895ddb76b09131917e7ecce9cbfa735e79370588952e308e8536` |
+
+  The sheet gives two commands to run in Terminal on this Mac, in order,
+  with **Copy**. The first downloads the package. The second checks it
+  against that SHA-256, and only if it matches, copies it to the device and
+  installs it as root, held with `apt-mark hold re.frida.server` so the
+  package manager leaves it. They reach the device over USB through Graft
+  itself (`graft --usbmux-connect`, as ssh's `ProxyCommand`), so there's
+  nothing to install, and ssh asks for the device's root password unless you
+  use a key.
+
+  If `dpkg -i` fails, frida-server is left unheld, and the old one is still
+  installed and running. Read dpkg's message (most often a broken apt state,
+  fixed by `apt-get -f install`), then run the second command again, or put
+  the hold back with `apt-mark hold re.frida.server`.
+- **frida reachable**, when frida-server doesn't answer, with its fix. A
+  device that no longer trusts this Mac shows up here: unlock it, unplug it
+  and plug it back in, and tap Trust.
+- **Dump tools**, while nothing can dump: why each tool can't run.
+
+![The Set up jailbreak dumping sheet for an iPhone on frida-server 17: frida-server 16.6.6, the rootless package's SHA-256, the two commands with Copy, and frida reachable.](img/set-up-jailbreak-dumping.png "Set up jailbreak dumping, with the frida-server commands to copy.")
+
+**How a dump runs.** Graft picks the dump tool, and falls back to the other
+on its own:
+
+- **frida-ios-dump**, the one Graft is tested with, against frida-server
+  16.6.6. It attaches to the running app: Graft brings the app to the
+  foreground first, launching it if needed, then copies the bundle over SSH.
+- **bagbak**, optional and unproven, tried only when it's installed. bagbak
+  4.0.3 works with frida-server 16 and copies the bundle over SSH with the
+  stored root password; it can't use a key. It hasn't finished a dump on the
+  device we tested. On frida-server 17, which the bundled frida-ios-dump
+  doesn't speak, Graft tries bagbak 5: it decrypts the main app, Graft copies
+  the rest over SSH, and the extensions are left out. It didn't decrypt on
+  the device we tested. When bagbak is the tool that would run, the card
+  says "Ready to try", not "Ready".
 
 A dump is always of the whole app, which is what gets verified and staged. A
 dump that leaves app extensions encrypted (an extension built for a newer iOS

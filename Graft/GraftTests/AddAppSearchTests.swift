@@ -352,7 +352,11 @@ final class AddAppSearchTests: XCTestCase {
         XCTAssertEqual(AppStoreSearchForm.price(paid), "$4.99")
         let note = try XCTUnwrap(AppStoreSearchForm.ownershipNote(paid))
         XCTAssertTrue(note.hasPrefix("$4.99 on the App Store."), note)
-        XCTAssertTrue(note.contains("Graft can only download apps this Apple ID already owns"), note)
+        XCTAssertTrue(note.contains("Graft can only download apps the Apple ID you sign in with "
+                                    + "(Settings › App Store) already owns"), note)
+        // Where this Mac can't get apps from the App Store, buying it first
+        // gets nothing: the note doesn't say to (2.4).
+        XCTAssertEqual(AppStoreSearchForm.ownershipNote(paid, appStoreGets: false), "$4.99 on the App Store.")
     }
 
     func test_a_free_result_has_no_ownership_note() {

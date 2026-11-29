@@ -22,6 +22,8 @@ struct AppStoreSearchForm: View {
     @Binding var term: String
     @Binding var picked: AppStoreSearchPick?
     var onSubmit: () -> Void = {}
+    /// Whether this Mac can get apps from the App Store (`ownershipNote`).
+    @Environment(\.macSupport) private var mac
 
     // MARK: Copy
 
@@ -70,16 +72,25 @@ struct AppStoreSearchForm: View {
         }
     }
     /// Sub-project 4's hook is `.free` (see `AppStoreSearchResult.Acquisition`).
-    static func ownershipNote(_ result: AppStoreSearchResult) -> String? {
+    ///
+    /// Which Apple ID: the one signed in under Settings › App Store (2.4).
+    /// `appStoreGets` is false where this Mac can't get apps from the App
+    /// Store at all (Intel): there, buying it first gets nothing, so the
+    /// note doesn't say to.
+    static func ownershipNote(_ result: AppStoreSearchResult, appStoreGets: Bool = true) -> String? {
         switch result.acquisition {
         case .free:
             return nil
+        case let .paid(price) where !appStoreGets:
+            return "\(price) on the App Store."
         case let .paid(price):
-            return "\(price) on the App Store. Graft can only download apps this Apple ID "
-                + "already owns, so buy it in the App Store first."
+            return "\(price) on the App Store. Graft can only download apps the Apple ID you sign "
+                + "in with (Settings › App Store) already owns, so buy it in the App Store first."
+        case .unknown where !appStoreGets:
+            return "The App Store didn't say what this app costs."
         case .unknown:
             return "The App Store didn't say what this app costs. Graft can only download "
-                + "apps this Apple ID already owns."
+                + "apps the Apple ID you sign in with (Settings › App Store) already owns."
         }
     }
     static func alreadyAdded(_ name: String) -> String { "Already added as “\(name)”." }
@@ -231,7 +242,7 @@ struct AppStoreSearchForm: View {
             }
             if result.isApplesOwn {
                 line(Self.applesOwn, color: Palette.warn)
-            } else if let note = Self.ownershipNote(result) {
+            } else if let note = Self.ownershipNote(result, appStoreGets: mac.unavailableLine == nil) {
                 line(note, color: Palette.warn)
             }
         }

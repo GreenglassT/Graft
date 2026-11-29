@@ -339,13 +339,15 @@ LIVECONTAINER_SETUP_URL = "https://livecontainer.github.io/docs/installation/lc_
 #: What installs LiveContainer with a free Apple ID and refreshes it every 7 days.
 FREE_INSTALLERS = "SideStore, AltStore, iloader or Impactor"
 
-#: What a free Apple ID sets up outside Graft, in order: the installer,
-#: LiveContainer, and the step that lets it sign guest apps; then Graft.
+#: What a free Apple ID sets up outside Graft, in order: LiveContainer, with
+#: the installer that keeps it signed, and the step that lets it sign guest
+#: apps; then Graft. The installer and LiveContainer are one step: the
+#: installer is how LiveContainer goes on.
 FREE_SETUP_STEPS = (
-    f"Install SideStore ({SIDESTORE_URL}), or use iloader ({ILOADER_URL}), with "
-    "your free Apple ID. It installs LiveContainer and refreshes it every 7 days.",
-    f"Install LiveContainer: {LIVECONTAINER_SETUP_URL} (the LiveContainer+SideStore "
-    "build uses one app slot for both).",
+    f"Install LiveContainer with SideStore ({SIDESTORE_URL}) or iloader "
+    f"({ILOADER_URL}), using your free Apple ID. They refresh it every 7 days. "
+    f"LiveContainer's guide ({LIVECONTAINER_SETUP_URL}) has the "
+    "LiveContainer+SideStore build, which uses one app slot for both.",
     # iOS 26 made this the step nothing works without, and iloader skips it
     # although its README says otherwise: every app LiveContainer opens fails
     # its first launch until it is done.
@@ -936,6 +938,17 @@ class Config:
             return None
         team = self.signing.team_id.strip()
         return team if team and team != TEAM_ID_PLACEHOLDER else None
+
+    def is_default_device(self, udid: str | None) -> bool:
+        """Whether `udid` is the configured default, however either is
+        cased: usbmux spells a UDID in capitals, and one typed into
+        config.yaml or given to `--default-device` may not be. Every
+        comparison with the default asks this, as `installer.resolve_target`
+        matches it."""
+        default = self.default_device_udid
+        if not default or not udid:
+            return False
+        return udid.casefold() == default.casefold()
 
     def require_paid_account(self, what: str) -> SigningConfig:
         """The signing section, or the free-mode refusal naming `what`."""

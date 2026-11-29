@@ -23,8 +23,11 @@ import pytest
 import yaml
 
 from graft_ipa import cli as cli_mod
-from graft_ipa import config, decrypt_ready, decrypt_runner, lc_runner
+from graft_ipa import config, decrypt_ready, lc_runner
 from graft_ipa.config import AppConfig, CyanOptions, load_config
+from graft_ipa.dump import frida_venv
+from graft_ipa.dump.backends import bagbak, frida_ios_dump
+from graft_ipa.dump.base import FRIDA, DecryptError
 from graft_ipa.errors import ConfigError
 from graft_ipa.lc_manage import refuse_legacy_build
 
@@ -156,18 +159,18 @@ def test_skip_install_help_does_not_promise_signing() -> None:
 
 
 def test_the_bagbak_hint_pins_the_major_that_speaks_frida_16(monkeypatch, tmp_path) -> None:
-    monkeypatch.setattr(decrypt_runner, "bagbak_available", lambda: None)
+    monkeypatch.setattr(bagbak, "installed", lambda: None)
 
-    with pytest.raises(decrypt_runner.DecryptError) as exc:
-        decrypt_runner.decrypt_app("com.example.app", tmp_path / "dump", udid="UDID1")
+    with pytest.raises(DecryptError) as exc:
+        bagbak.run("com.example.app", tmp_path / "dump", udid="UDID1")
 
-    assert decrypt_runner.BAGBAK_INSTALL == "npm install -g bagbak@4.0.3"
-    assert decrypt_runner.BAGBAK_INSTALL in exc.value.hint
+    assert bagbak.INSTALL == "npm install -g bagbak@4.0.3"
+    assert bagbak.INSTALL in exc.value.hint
 
 
 def test_no_unpinned_bagbak_install_is_left_anywhere() -> None:
     package = Path(cli_mod.__file__).parent
-    for source in package.glob("*.py"):
+    for source in package.rglob("*.py"):
         text = source.read_text()
         assert "npm install -g bagbak " not in text and "npm install -g bagbak\"" not in text, (
             source.name
@@ -201,21 +204,21 @@ def test_the_paid_only_refusal_fits_the_banner(what: str, config_path: Path | No
 
 
 def test_the_frida_ios_dump_command_is_only_a_command() -> None:
-    command = decrypt_runner.frida_ios_dump_setup_command()
+    command = frida_venv.setup_command()
 
     assert "GRAFT_FRIDA_IOS_DUMP" not in command and " — " not in command
     assert command.startswith("git clone ")
     # The full hint keeps the alternative, for a person reading stderr.
-    hint = decrypt_runner.frida_ios_dump_setup_hint()
+    hint = frida_venv.setup_hint()
     assert hint.startswith(command) and "GRAFT_FRIDA_IOS_DUMP" in hint
 
 
 def test_the_backend_note_is_the_command_and_the_reason_has_the_prose(monkeypatch) -> None:
-    monkeypatch.setattr(decrypt_runner, "frida_ios_dump_available", lambda: None)
-    monkeypatch.setattr(decrypt_runner, "bagbak_available", lambda: None)
+    monkeypatch.setattr(frida_ios_dump, "installed", lambda: None)
+    monkeypatch.setattr(bagbak, "installed", lambda: None)
 
     frida = next(b for b in decrypt_ready._backends(True, True, "16.5.9")
-                 if b.name == decrypt_runner.FRIDA)
+                 if b.name == FRIDA)
 
-    assert frida.note == decrypt_runner.frida_ios_dump_setup_command()
+    assert frida.note == frida_venv.setup_command()
     assert "GRAFT_FRIDA_IOS_DUMP" in frida.reason

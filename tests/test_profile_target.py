@@ -334,9 +334,42 @@ def test_a_hand_made_profile_is_judged_by_the_build_s_device_alone(
         return next(r for r in results if r.name == "device in provisioning profile")
 
     assert row(IPAD).ok is False
-    assert IPAD in row(IPAD).detail and PHONE not in row(IPAD).detail.split("provisioned=")[0]
+    assert IPAD in row(IPAD).detail and PHONE not in row(IPAD).detail
     assert row(PHONE).ok is True
     assert row(None).ok is True, "no target: any connected device in the profile"
+
+
+def test_a_device_not_in_the_profile_is_named_in_plain_words(
+    temp_config_env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Settings › Preflight shows this row: the device by the name Graft last
+    saw, and where to add it and take the new profile, not
+    `provisioned=[…]`'s list of UDIDs."""
+    cfg = load_config(temp_config_env)
+    profile = tmp_path / "hand-made.mobileprovision"
+    profile.write_bytes(b"x")
+    plan = SimpleNamespace(path=profile, created_on_demand=False)
+    monkeypatch.setattr(preflight, "planned_profile", lambda cfg, app: plan)
+    monkeypatch.setattr(preflight, "parse_mobileprovision", lambda path: {})
+    monkeypatch.setattr(preflight.mobileprovision, "provisioned_devices", lambda data: [PHONE])
+    devices_seen.remember(cfg.state_dir, IPAD, name="Example iPad")
+
+    def row(target: str | None, udids: list[str]):
+        results = preflight.check_devices(cfg, check_profile=True, udids=udids, target=target)
+        return next(r for r in results if r.name == "device in provisioning profile")
+
+    named = row(IPAD, [PHONE, IPAD])
+    assert named.detail == "Example iPad isn't in this provisioning profile"
+    assert named.hint == (
+        "add it at developer.apple.com › Devices, make a new profile, then use Replace "
+        "certificate and profile… in Settings"
+    )
+    assert "provisioned=" not in named.detail and PHONE not in named.detail
+    unnamed = "00008030-0000000000000009"
+    assert row(None, [unnamed]).detail == f"{unnamed} isn't in this provisioning profile"
+    assert row(None, [unnamed, IPAD]).detail == (
+        f"none of {unnamed} or Example iPad is in this provisioning profile"
+    )
 
 
 # --- when App Store Connect is asked, and said to be -----------------------------

@@ -11,12 +11,12 @@ account?"
 **No, I have a free Apple ID.** That's all on the Mac. Graft lists the steps
 to do on the iPhone or iPad, with your free Apple ID:
 
-1. Install [SideStore](https://sidestore.io), or use
-   [iloader](https://github.com/nab138/iloader).
-2. Install LiveContainer
-   ([guide](https://livecontainer.github.io/docs/installation/lc_sidestore)).
-   The LiveContainer+SideStore build uses one app slot for both.
-3. In LiveContainer, open Settings and tap Import Certificate from SideStore, so
+1. Install LiveContainer with [SideStore](https://sidestore.io) or
+   [iloader](https://github.com/nab138/iloader), using your free Apple ID.
+   They refresh it every 7 days. LiveContainer's
+   [guide](https://livecontainer.github.io/docs/installation/lc_sidestore) has
+   the LiveContainer+SideStore build, which uses one app slot for both.
+2. In LiveContainer, open Settings and tap Import Certificate from SideStore, so
    it can sign the apps you import. iloader doesn't do this for you, and on
    iOS 26 every app fails its first launch with "JITLess mode is required since
    iOS 26" until it's done.

@@ -40,7 +40,10 @@ Follow these even when a command's hint suggests something else.
    `--appstore-get`, `--appstore-versions`, `--appstore-claim` and `--update`
    without `--plan` read the App Store sign-in from the login keychain. On a
    paid account, `--check`, builds, `--update` without `--plan` and
-   `--lc-install` read the `.p12` password there. If macOS shows a dialog,
+   `--lc-install` read the `.p12` password there. `--decrypt-check`,
+   `--decrypt` and `--decrypt-frontmost` read a device's root SSH password
+   there, and log in to that device as root with it (or with the key
+   `GRAFT_SSH_KEY` names). If macOS shows a dialog,
    stop and say which command caused it. Never answer or dismiss it for the
    person, and don't run `security` yourself.
 7. **Device commands change the person's real phone or tablet.** Say which
@@ -56,6 +59,9 @@ Follow these even when a command's hint suggests something else.
    installs the other apps that share an updated tweak: name them, and their
    devices, in the same question.
    `--install-to-mac` installs on this Mac, under PlayCover: ask first too.
+   Never run the `steps` in `--decrypt-check`'s `frida_server_setup`
+   yourself, even with a yes: they install software as root on the person's
+   device. Show them to the person, who runs them.
 8. **Ask before removing anything:** `--remove-app`, `--detach-tweak`,
    `--delete-tweak`, `--delete-staged`, `--remove-repo` and `--prune-builds`.
    `--drop-update-target` too: it changes no device and reads no keychain,
@@ -125,7 +131,7 @@ as a tweak's package id, and `<UDID>` for a device.
 ```bash
 graft --check --json      # preflight-check rows, then preflight-end {ok_count, fail_count, account}
 graft --list --json       # account {account: "free" or "paid"}, then app and delivery-state per app
-graft --devices --json    # device {udid, name, model, is_default, livecontainer_bundle_id, livecontainer_known}, device-seen for ones not connected, then devices-end
+graft --devices --json    # device {udid, name, model, is_default, livecontainer_bundle_id, livecontainer_known, developer_mode}, device-seen for ones not connected, then devices-end
 ```
 
 A failing `preflight-check` row carries a `hint`. A row with `info: true`
@@ -208,6 +214,60 @@ graft --provide-ipa ~/Downloads/Example.ipa --app example --json   # ipa-provide
   id. Tell the person; a `--version-id` get of that build holds it by build
   again.
 
+From a jailbroken iPhone or iPad, before a `--decrypt` (rule 7):
+
+```bash
+graft --jailbreak-probe --json   # jailbreak-probe
+graft --decrypt-check --json     # decrypt-check
+```
+
+- `jailbreak-probe` {device, ssh_banner, jailbroken, reason, checked_at}
+  says whether an SSH server answers on the device, which a stock iPhone or
+  iPad doesn't have. It's read only, with no login and no password.
+  - `jailbroken`: true when an SSH server answered, false when the device
+    was reached and none did (or it refused port 22), and null when Graft
+    couldn't ask. Null means unknown, not "not jailbroken".
+  - `reason`: why Graft couldn't ask, when `jailbroken` is null: `no_tunnel`
+    (no connection to the device through usbmux: it isn't connected over
+    USB, or usbmuxd didn't answer). It's null otherwise.
+  - `ssh_banner`: the server's identification line, which starts with
+    `SSH-`; null when none answered.
+  - `checked_at` is UTC, ending in `Z`.
+- `decrypt-check` says whether a dump could run now, and what's in the way.
+  It changes nothing on the device, but it isn't read only: it logs in to
+  the device as root over SSH, with the root password stored in the login
+  keychain or the key `GRAFT_SSH_KEY` names, so rule 6 applies.
+  - `summary`: one line of at most 150 characters, "Ready" or what's in the
+    way and a short fix.
+  - `checks[]` {key, label, ok, detail, fix, blocking, reason}. `reason` is
+    set only on the `ssh` check when it fails: `no_server`,
+    `login_rejected` (the stored root password was refused),
+    `key_rejected` (the key `GRAFT_SSH_KEY` names was refused; its fix is
+    the key, not a password) or `no_password`. It's null when the check
+    passes.
+  - `backends[]` {name, usable, reason, note, proven}. `proven` is false
+    only when the device's frida-server major is known and that pair hasn't
+    dumped an app on a real device.
+  - `jailbreak_type`: `rootless`, `rootful` or null. It comes from
+    frida-server's own path when frida can name it; otherwise from the SSH
+    login the check already makes, with the stored root password or the key
+    (`/var/jb` present means rootless). It's null when neither could say,
+    as when no password or key was entered.
+  - `frida_server_setup`: {deb, sha256, tested, steps[]} when
+    `jailbreak_type` is known and the device is known not to run the
+    frida-server that has dumped (16.6.6): its version, read over SSH, is
+    another one, or its version couldn't be read and no frida-server answered
+    at all (none is installed, or it has stopped). It's null otherwise,
+    including when frida-server answered and only its exact version couldn't
+    be read. `steps` are shell lines for the person to run; Graft doesn't run
+    them, and you never do (rule 7). `tested` is false for a deb never
+    installed on a real device.
+  - The steps reach the device with `graft --usbmux-connect <UDID> 22` as
+    ssh's ProxyCommand. It relays its stdin and stdout to that one port on
+    that one device, over USB through usbmux, until either side closes, and
+    reads and writes nothing else: no file, no keychain, no other port or
+    device. ssh runs it; you have no reason to.
+
 ### 3. Find and fetch tweaks
 
 ```bash
@@ -281,7 +341,9 @@ developer.apple.com. Graft never registers a device.
   a dry run doesn't. Only the person can turn it on (Settings › Privacy &
   Security › Developer Mode, then confirm after the device restarts).
   `graft --device-info --json` reports it as `developer_mode`: true, false,
-  or null before iOS 16 or when it couldn't be read. `--list` says which apps
+  or null before iOS 16 or when it couldn't be read. `--devices` carries the
+  last reading as `developer_mode` without asking the device, and `--check`
+  has a Developer Mode row for each connected device when an app needs it. `--list` says which apps
   need it, as `needs_developer_mode` on each `app`.
 - `--skip-install` builds without touching the device.
 - `graft example --export-ipa <path>.ipa --json` builds as far as injecting
@@ -327,25 +389,41 @@ graft --update example --json         # after a yes: its tweaks, the App Store g
 graft --drop-update-target example --device <UDID> --json   # after a yes: stop updating it on a device that's gone
 ```
 
-- `update-plan` has one entry per app: `store` {from, to, skipped_reason}
-  (a get is planned when `to` is set and `skipped_reason` isn't), `tweaks`
-  (each with `from`, `to`, `unchecked`, `lookup_failed`, `also_affects`,
-  `source`, `verified`, `unverified_reason`, `confirmed`, `confirm_key`,
+- `update-plan` has one entry per app: `store` {from, to, skipped_reason,
+  lookup_failed} (a get is planned when `to` is set and `skipped_reason`
+  isn't), `tweaks`
+  (each with `from`, `to`, `unchecked`, `lookup_failed`, `stale_index`,
+  `lookup_error`, `also_affects`, `source`, `verified`, `unverified_reason`,
+  `confirmed`, `confirm_key`,
   `trust_changed` and `checksum`: true when its source lists a SHA-256 for
   the download, false when it lists none, so a confirmation binds only its
   URL, and null when there's nothing to download), `needs_confirmation`,
   `install`, `install_skipped_reason`, `manual_install`, `targets`,
-  `blocked_reason`, `readiness_note`, `nothing_to_do` and `actionable`
-  (there's something to do now, on a device that can take it). Ask with the
+  `blocked_reason`, `readiness_note`, `nothing_to_do`, `actionable`
+  (there's something to do now, on a device that can take it) and
+  `attached_tweaks` (every tweak attached to the app, {filename,
+  package_id, version}, from the config and the library's files: `tweaks`
+  lists only those with something to say). Ask with the
   plan in hand (rule 7). The plan's `checks_failed` is true when it asked the
   App Store and canister.me and neither answered, as when offline: every app
   then looks up to date, and isn't known to be. Say so, and ask again later.
-  When only one didn't answer, `checks_failed` is false. A tweak's
-  `lookup_failed` is true when canister.me couldn't be asked for it (a tweak
-  `unchecked` without it has a repo index that's out of date).
+  When only one didn't answer, `checks_failed` is false. An `unchecked`
+  tweak says why, with exactly one of these: `lookup_failed` is true when
+  canister.me couldn't be asked for it now (no answer, "try again later",
+  or a page from something in between, such as a Cloudflare challenge);
+  `stale_index` is true when its repo's index is over a day old
+  (`--repo-packages` fetches it again); `lookup_error` is set when
+  canister.me answered with something that can't be used, and says what,
+  such as "canister.me no longer has the repository …". Asking again soon
+  changes only the first.
   `store.skipped_reason` "couldn't check the App Store" means the lookup
-  failed or the App Store doesn't list the app. Neither part is known to be
-  up to date.
+  failed or the App Store doesn't list the app; `store.lookup_failed` is
+  true only when it couldn't be asked now (no answer, as when offline,
+  Apple's rate limit, or a server error), not when Apple refused the
+  request. Without an answer, `skipped_reason` is this Mac's own reason
+  when there is one (a hold, the App Store's setup, a refused version),
+  and "couldn't check the App Store" only otherwise. Neither part is known
+  to be up to date.
 - A tweak's newer build comes only from its own `source`. One that isn't
   `verified` is `confirmed` only when the plan was made with `--trust-tweak`
   and its `confirm_key`; until then it isn't part of the update, and the app

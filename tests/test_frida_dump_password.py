@@ -10,6 +10,7 @@ argv, which never holds it.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import subprocess
 import sys
@@ -17,7 +18,8 @@ from pathlib import Path
 
 import pytest
 
-from graft_ipa import decrypt_runner
+from graft_ipa.dump import frida_venv, launch, tunnel
+from graft_ipa.dump.backends import frida_ios_dump
 
 SECRET = "the-devices-root-password"
 
@@ -28,25 +30,20 @@ def clone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     py.parent.mkdir(parents=True)
     py.write_text("x")
     (tmp_path / "dump.py").write_text("x")
-    monkeypatch.setattr(decrypt_runner, "FRIDA_DUMP_HOME", tmp_path)
+    monkeypatch.setattr(frida_venv, "FIXED_HOME", tmp_path)
     return tmp_path
 
 
-class _Tunnel:
-    def __init__(self, *_a, **_k): pass
-    def poll(self): return None
-    def terminate(self): pass
-    def wait(self, timeout=None): return 0
-    def kill(self): pass
+@contextlib.contextmanager
+def _forward_once(_udid):
+    yield 40000
 
 
 def _dump(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict:
-    """A real `_dump_frida_ios_dump` up to the point it starts dump.py."""
-    monkeypatch.setattr(decrypt_runner.shutil, "which", lambda _: "/usr/bin/iproxy")
-    monkeypatch.setattr(decrypt_runner, "ensure_frontmost",
-                        lambda *_a, **_k: decrypt_runner.LAUNCH_OK)
-    monkeypatch.setattr(decrypt_runner.subprocess, "Popen", _Tunnel)
-    monkeypatch.setattr(decrypt_runner, "_wait_for_port", lambda _p, **_k: True)
+    """A real frida-ios-dump run, up to the point it starts dump.py."""
+    monkeypatch.setattr(launch, "ensure_frontmost",
+                        lambda *_a, **_k: launch.LAUNCH_OK)
+    monkeypatch.setattr(tunnel, "forward_once", _forward_once)
     seen: dict = {}
 
     def streaming(cmd, *, cwd=None, env=None, on_line=None):
@@ -55,9 +52,8 @@ def _dump(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict:
         (tmp_path / "out" / "com.example.app.ipa").write_bytes(b"PK")
         return 0, ""
 
-    monkeypatch.setattr(decrypt_runner, "_run_streaming", streaming)
-    decrypt_runner.decrypt_app("com.example.app", tmp_path / "out", udid="UDID-EXAMPLE",
-                               backend=decrypt_runner.FRIDA)
+    monkeypatch.setattr(frida_ios_dump, "run_streaming", streaming)
+    frida_ios_dump.run("com.example.app", tmp_path / "out", udid="UDID-EXAMPLE")
     return seen
 
 
@@ -75,7 +71,7 @@ def test_it_reaches_dump_py_through_its_own_variable_only(
 ) -> None:
     monkeypatch.setenv("GRAFT_SSH_PASS", SECRET)
     seen = _dump(monkeypatch, tmp_path)
-    assert seen["env"][decrypt_runner.FRIDA_DUMP_PASSWORD_ENV] == SECRET
+    assert seen["env"][frida_ios_dump.PASSWORD_ENV] == SECRET
     assert "GRAFT_SSH_PASS" not in seen["env"]
 
 
@@ -86,18 +82,18 @@ def test_a_key_sends_no_password_at_all(
     monkeypatch.setenv("GRAFT_SSH_KEY", "/home/someone/.ssh/id_ed25519")
     seen = _dump(monkeypatch, tmp_path)
     assert "-K" in seen["cmd"]
-    assert decrypt_runner.FRIDA_DUMP_PASSWORD_ENV not in seen["env"]
+    assert frida_ios_dump.PASSWORD_ENV not in seen["env"]
     assert SECRET not in seen["env"].values()
 
 
 def test_a_dry_run_does_not_print_the_password(
-    clone: Path, monkeypatch: pytest.MonkeyPatch, fake_iproxy: Path,
+    clone: Path, monkeypatch: pytest.MonkeyPatch, no_tunnel_opened: None,
 ) -> None:
     monkeypatch.setenv("GRAFT_SSH_PASS", SECRET)
-    out = decrypt_runner.decrypt_app("com.example.app", clone / "out", udid="UDID-EXAMPLE",
-                                     backend=decrypt_runner.FRIDA, dry_run=True).stdout
+    out = frida_ios_dump.run("com.example.app", clone / "out", udid="UDID-EXAMPLE",
+                             dry_run=True).stdout
     assert SECRET not in out
-    assert decrypt_runner.FRIDA_DUMP_PASSWORD_ENV in out
+    assert frida_ios_dump.PASSWORD_ENV in out
 
 
 _FAKE_DUMP = """
@@ -114,21 +110,54 @@ print(json.dumps({
 def test_the_launcher_hands_dump_py_the_password_in_process(tmp_path: Path) -> None:
     """Against a real interpreter: what dump.py sees, against what `ps` sees."""
     fake = tmp_path / "dump.py"
-    fake.write_text(_FAKE_DUMP % decrypt_runner.FRIDA_DUMP_PASSWORD_ENV)
-    argv = [sys.executable, "-c", decrypt_runner.FRIDA_DUMP_LAUNCHER, str(fake),
+    fake.write_text(_FAKE_DUMP % frida_ios_dump.PASSWORD_ENV)
+    argv = [sys.executable, "-c", frida_ios_dump.LAUNCHER, str(fake),
             "-o", "out.ipa", "-u", "root", "com.example.app"]
     proc = subprocess.run(
         argv, capture_output=True, text=True, cwd=tmp_path,
-        env={"PATH": "/usr/bin:/bin", decrypt_runner.FRIDA_DUMP_PASSWORD_ENV: SECRET},
+        env={"PATH": "/usr/bin:/bin", frida_ios_dump.PASSWORD_ENV: SECRET},
     )
     assert proc.returncode == 0, proc.stderr
     seen = json.loads(proc.stdout)
-    # dump.py parses -P from its own sys.argv, run as a script...
+    # dump.py parses the password from its own sys.argv, run as a script...
     assert seen["argv"][0] == str(fake)
-    assert seen["argv"][seen["argv"].index("-P") + 1] == SECRET
+    assert f"--password={SECRET}" in seen["argv"]
     assert seen["argv"][-1] == "com.example.app"
     assert seen["name"] == "__main__" and seen["file"] == str(fake)
     # ...and nothing it starts inherits the variable.
     assert seen["env_has_password"] is False
     # The exec argv, which is what `ps` reports, never held it.
     assert not [arg for arg in argv if SECRET in arg]
+
+
+#: dump.py's own parser at the pinned commit (56e99b2), line for line.
+_PINNED_PARSER = """
+import argparse, json, sys
+parser = argparse.ArgumentParser(description='frida-ios-dump (by AloneMonkey v2.0)')
+parser.add_argument('-l', '--list', dest='list_applications', action='store_true', help='List the installed apps')
+parser.add_argument('-o', '--output', dest='output_ipa', help='Specify name of the decrypted IPA')
+parser.add_argument('-H', '--host', dest='ssh_host', help='Specify SSH hostname')
+parser.add_argument('-p', '--port', dest='ssh_port', help='Specify SSH port')
+parser.add_argument('-u', '--user', dest='ssh_user', help='Specify SSH username')
+parser.add_argument('-P', '--password', dest='ssh_password', help='Specify SSH password')
+parser.add_argument('-K', '--key_filename', dest='ssh_key_filename', help='Specify SSH private key file path')
+parser.add_argument('target', nargs='?', help='Bundle identifier or display name of the target app')
+args = parser.parse_args()
+print(json.dumps({"password": args.ssh_password, "target": args.target}))
+"""
+
+
+@pytest.mark.parametrize("password", [SECRET, "-starts-with-a-dash", "--looks-like-an-option", "a=b c"])
+def test_dump_py_s_own_parser_reads_any_password(tmp_path: Path, password: str) -> None:
+    """`-P <password>` breaks argparse for a password starting with `-`
+    ("expected one argument"); `--password=<password>` can't be misread."""
+    fake = tmp_path / "dump.py"
+    fake.write_text(_PINNED_PARSER)
+    proc = subprocess.run(
+        [sys.executable, "-c", frida_ios_dump.LAUNCHER, str(fake),
+         "-o", "out.ipa", "-H", "localhost", "-p", "2222", "-u", "root", "--", "com.example.app"],
+        capture_output=True, text=True, cwd=tmp_path,
+        env={"PATH": "/usr/bin:/bin", frida_ios_dump.PASSWORD_ENV: password},
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout) == {"password": password, "target": "com.example.app"}

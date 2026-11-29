@@ -36,21 +36,21 @@ final class AppStoreSourceRowTests: XCTestCase {
     func test_an_update() {
         XCTAssertEqual(
             AppStoreSourceRow.versionLine(record(store: "21.46.3", cached: "21.40.0", update: true)),
-            "App Store 21.46.3 · cached 21.40.0 — update available"
+            "App Store 21.46.3 · you have 21.40.0 — update available"
         )
     }
 
     func test_up_to_date() {
         XCTAssertEqual(
             AppStoreSourceRow.versionLine(record(store: "21.46.3", cached: "21.46.3", update: false)),
-            "App Store 21.46.3 · cached 21.46.3 — up to date"
+            "App Store 21.46.3 · you have 21.46.3 — up to date"
         )
     }
 
     func test_nothing_cached() {
         XCTAssertEqual(
             AppStoreSourceRow.versionLine(record(store: "21.46.3", cached: nil, update: true)),
-            "App Store 21.46.3 · nothing cached"
+            "App Store 21.46.3 · not downloaded yet"
         )
     }
 

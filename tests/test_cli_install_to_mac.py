@@ -852,6 +852,39 @@ class TestReachingABuiltIPA:
         assert not stale.exists()
         assert fresh.exists(), "PlayCover may not have read a recent one yet"
 
+    def test_a_symlink_named_like_a_handoff_copy_is_never_swept(
+        self, tmp_path: Path, _handoffs: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The sweep read each entry's age through `stat`, which follows a
+        symlink: one named like a handoff folder, pointing at an old folder
+        elsewhere, was handed to `rmtree`, and only `rmtree`'s own refusal of a
+        symlink kept that folder. It's skipped by its own `lstat` now."""
+        import os
+        import shutil
+        import time
+
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "keep.txt").write_text("x")
+        link = _handoffs / "graft-playcover-link"
+        link.symlink_to(elsewhere, target_is_directory=True)
+        long_ago = time.time() - 2 * 24 * 3600
+        os.utime(elsewhere, (long_ago, long_ago))
+        os.utime(link, (long_ago, long_ago), follow_symlinks=False)
+        swept: list[Path] = []
+        real = shutil.rmtree
+
+        def recorded(path, *args, **kwargs):
+            swept.append(Path(path))
+            return real(path, *args, **kwargs)
+
+        monkeypatch.setattr(shutil, "rmtree", recorded)
+
+        self._hand_over(tmp_path, _ipa(tmp_path / "built"))
+
+        assert link.is_symlink() and (elsewhere / "keep.txt").exists(), "neither is deleted"
+        assert link not in swept, "never handed to rmtree"
+
     # A failed handoff leaves no copy (the 2.3.1 review's T2-B4): the private
     # copy is a whole IPA in the temp folder, and nobody was handed it.
 
@@ -951,25 +984,86 @@ class TestReachingABuiltIPA:
         run.assert_not_called()
         assert list(_handoffs.iterdir()) == []
 
-    def test_a_stop_as_open_returns_0_leaves_the_copy_for_playcover(
-        self, tmp_path: Path, _handoffs: Path
-    ) -> None:
-        """2.3.2 F8: a Stop between `open` returning 0 and the handoff being
-        marked as made removed the copy PlayCover was about to read. Once
-        `open` has run, the copy is PlayCover's."""
+    # A Stop during `open` (2.4): cut short, nothing said whether PlayCover
+    # had been handed the copy, so it stayed in the temp folder until a later
+    # handoff's 24-hour sweep. The Stop waits for `open`'s answer, and its
+    # exit status says whose the copy is.
+
+    def _stop_during_open(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, returncode: int | None
+    ) -> list[bool]:
+        """The app's Stop, a real SIGTERM, arrives while `open` runs, which
+        then exits `returncode`, or never starts (None: an OSError from the
+        spawn). Says whether `open` got to answer."""
+        import os
+        import signal
+
+        from graft_ipa import host
         from graft_ipa.errors import Stopped
 
-        class Returned:
-            stdout = stderr = ""
+        monkeypatch.setattr(host, "apple_silicon_blocker", lambda: None)
+        answered: list[bool] = []
 
-            @property
-            def returncode(self) -> int:
-                raise Stopped(15)  # the Stop lands as the exit status is read
+        def opening(argv, **_):
+            os.kill(os.getpid(), signal.SIGTERM)
+            answered.append(True)  # only once the Stop waits for `open`
+            if returncode is None:
+                raise OSError(7, "Argument list too long")
+            return SimpleNamespace(returncode=returncode, stdout="",
+                                   stderr=OPEN_MISSING_BUNDLE_STDERR if returncode else "")
 
-        self._fails(tmp_path, opened=lambda argv, **_: Returned(), expect=Stopped)
+        self._fails(tmp_path, opened=opening, expect=Stopped)
+        return answered
 
+    def test_a_stop_during_an_open_that_fails_leaves_no_copy(
+        self, tmp_path: Path, _handoffs: Path, monkeypatch: pytest.MonkeyPatch, stop_safety_net
+    ) -> None:
+        answered = self._stop_during_open(tmp_path, monkeypatch, returncode=1)
+        assert answered == [True], "the Stop cut `open` short, so nothing said what it did"
+        assert list(_handoffs.iterdir()) == [], "nobody was handed the copy"
+
+    def test_a_stop_during_an_open_that_never_started_leaves_no_copy(
+        self, tmp_path: Path, _handoffs: Path, monkeypatch: pytest.MonkeyPatch, stop_safety_net
+    ) -> None:
+        answered = self._stop_during_open(tmp_path, monkeypatch, returncode=None)
+        assert answered == [True]
+        assert list(_handoffs.iterdir()) == [], "nobody was handed the copy"
+
+    def test_a_stop_during_an_open_that_answers_0_leaves_the_copy_for_playcover(
+        self, tmp_path: Path, _handoffs: Path, monkeypatch: pytest.MonkeyPatch, stop_safety_net
+    ) -> None:
+        """2.3.2 F8 too: a Stop as `open` returned 0 removed the copy
+        PlayCover was about to read. Once `open` says 0, the copy is
+        PlayCover's, and nothing here removes it."""
+        answered = self._stop_during_open(tmp_path, monkeypatch, returncode=0)
+        assert answered == [True]
         (left,) = _handoffs.iterdir()
         assert [p.suffix for p in left.iterdir()] == [".ipa"], "the copy PlayCover was handed"
+
+    def test_open_runs_with_the_stop_held_and_the_mask_comes_back(
+        self, tmp_path: Path, _handoffs: Path
+    ) -> None:
+        """Held as a signal mask, which `open` inherits: the app's Stop also
+        signals Graft's children (`CLIRunner`), and an `open` killed by it
+        would leave the same question unanswered."""
+        import signal
+
+        blocked: list[set[int]] = []
+
+        def opening(argv, **_):
+            blocked.append(set(signal.pthread_sigmask(signal.SIG_BLOCK, [])))
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        before = set(signal.pthread_sigmask(signal.SIG_BLOCK, []))
+        path = _ipa(tmp_path / "built")
+        cache = tmp_path / "cache"
+        cache.mkdir(parents=True, exist_ok=True)
+        with patch.object(cli_mod.subprocess, "run", side_effect=opening):
+            cli_mod._do_install_to_mac(_cfg(cache, path.parent), filename=path.name, emitter=None)
+
+        (during,) = blocked
+        assert {signal.SIGTERM, signal.SIGHUP, signal.SIGINT} <= during, during
+        assert set(signal.pthread_sigmask(signal.SIG_BLOCK, [])) == before, "the Stop is held only for `open`"
 
     def test_the_copy_handed_over_stays_for_playcover(self, tmp_path: Path, _handoffs: Path) -> None:
         """`open` returns before PlayCover reads it: only a later handoff's

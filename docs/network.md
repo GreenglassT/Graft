@@ -70,7 +70,8 @@ Over USB or the local network, never the internet.
 | What | Contacted by | When | What's sent |
 |---|---|---|---|
 | Your iPhone or iPad, through macOS's usbmuxd | CLI: device features (pymobiledevice3) | Whenever a device feature runs: listing, installing, pushing into LiveContainer, reading apps and icons. `--update --plan --quick` asks usbmuxd which devices are connected and nothing more. | Commands and files for the device |
-| A jailbroken device, over SSH and frida | CLI: `--decrypt`, `--decrypt-frontmost`, `--decrypt-check` (SSH through a local `iproxy` port forward, frida over USB) | When you dump an app, or the Decrypt card checks the device | Commands to the device, and the **device's SSH password**, sent only to the device |
+| A device that may be jailbroken, its SSH port | CLI: `--jailbreak-probe` (through macOS's usbmuxd, over USB, with no local port) | When a device connects (not again within 5 minutes of an answer), and when you open its page | Nothing: it reads the SSH server's greeting, if one answers, and closes. No login, no password. |
+| A jailbroken device, over SSH and frida | CLI: `--decrypt`, `--decrypt-frontmost`, `--decrypt-check` (SSH through macOS's usbmuxd, over USB: Graft's own logins with no local port, frida-ios-dump's through a port on 127.0.0.1 open for that one dump; frida over USB), and `--usbmux-connect`, which ssh runs for the frida-server commands you copy | When you dump an app, or the Decrypt card checks the device | Commands to the device, and the **device's SSH password**, sent only to the device |
 
 ## The bundled tools
 
@@ -83,7 +84,7 @@ Over USB or the local network, never the internet.
   - InstallationProxy, AFC, HouseArrest and SpringBoardServices.
 
   The library's own network code isn't on any path Graft calls: personalization (TSS to `gs.apple.com`), developer disk image downloads, restore, activation and tunnels. Graft never mounts a developer image.
-- **frida:** not bundled. Graft asks frida-ios-dump's own frida (`graft_ipa/frida_probe.py`) about local and USB devices only. Graft never uses remote frida.
+- **frida 16.6.6 and frida-ios-dump:** for dumping from a jailbroken device. Graft asks frida (`graft_ipa/frida_probe.py`) about a USB device only, never frida's local device (this Mac), and never uses remote frida.
 - **Python and the other packages:** nothing connects on import, and nothing checks for updates.
 
 ## The app itself

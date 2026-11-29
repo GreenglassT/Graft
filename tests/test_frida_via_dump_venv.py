@@ -1,6 +1,6 @@
 """Graft's frida questions go to frida-ios-dump's virtualenv (review #3).
 
-Graft.app has no frida. `decrypt_runner` asks frida through
+Graft.app has no frida. `dump.frida_client` asks frida through
 `graft_ipa/frida_probe.py`, run by frida-ios-dump's own `.venv/bin/python`.
 These tests stand in for that interpreter with a script that records its
 argv and answers each question with canned JSON, so they check both ends of
@@ -18,7 +18,10 @@ from pathlib import Path
 
 import pytest
 
-from graft_ipa import decrypt_ready, decrypt_runner
+from graft_ipa import decrypt_ready
+from graft_ipa.dump import frida_client, frida_venv, launch
+from graft_ipa.dump.backends import bagbak, frida_ios_dump
+from graft_ipa.dump.base import BAGBAK, FRIDA, DecryptError
 
 UDID = "00008160-0000000000C0FFEE"
 OTHER = "00008030-001234567890802E"
@@ -58,12 +61,12 @@ def _dump_venv(tmp_path: Path, monkeypatch, answers: dict) -> Path:
         "sys.exit(0 if reply.get('ok') else 1)\n")
     python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$0.py" "$@"\n')
     python.chmod(0o755)
-    monkeypatch.setattr(decrypt_runner, "FRIDA_DUMP_HOME", home)
+    monkeypatch.setattr(frida_venv, "FIXED_HOME", home)
     return log
 
 
 def _asked(log: Path) -> list[list[str]]:
-    probe = str(decrypt_runner.FRIDA_PROBE)
+    probe = str(frida_client.FRIDA_PROBE)
     rows = [json.loads(line) for line in log.read_text().splitlines()]
     assert all(r[:2] == ["-I", probe] for r in rows), rows
     return [r[2:] for r in rows]
@@ -73,96 +76,108 @@ def _asked(log: Path) -> list[list[str]]:
 
 def test_frida_questions_run_the_probe_with_the_dump_venvs_python(tmp_path, monkeypatch):
     log = _dump_venv(tmp_path, monkeypatch, ANSWERS)
-    assert decrypt_runner.frontmost_app(UDID) == "com.example.front"
-    assert decrypt_runner.app_is_running("com.example.front", None) is True
-    assert decrypt_runner.app_is_running("com.example.idle", UDID) is False, "pid 0 is not running"
-    assert decrypt_runner._app_pid("com.example.front", UDID) == 42
-    assert decrypt_runner._pid_alive(42, UDID) is True and decrypt_runner._pid_alive(9, UDID) is False
-    device = decrypt_runner._frida_device(decrypt_runner._import_frida("launch the app to dump it"), UDID)
+    assert frida_client.frontmost_app(UDID) == "com.example.front"
+    assert launch.app_pid("com.example.front", UDID) == 42
+    assert launch.app_pid("com.example.idle", UDID) is None, "pid 0 is not running"
+    assert launch.pid_alive(42, UDID) is True and launch.pid_alive(9, UDID) is False
+    device = frida_client.frida_device(frida_client.import_frida("launch the app to dump it"), UDID)
     pid = device.spawn(["com.example.app"])
     device.resume(pid)
     assert pid == 77
     assert _asked(log) == [
-        ["frontmost", "--device", UDID], ["applications"], ["applications", "--device", UDID],
-        ["applications", "--device", UDID], ["processes", "--device", UDID], ["processes", "--device", UDID],
+        ["frontmost", "--device", UDID],
+        ["applications", "--device", UDID], ["applications", "--device", UDID],
+        ["processes", "--device", UDID], ["processes", "--device", UDID],
         ["launch", "--device", UDID, "com.example.app"]], "launch spawns and resumes: one probe, no resume"
 
 
-def test_the_wrong_device_guard_reads_the_dump_venvs_device_list(tmp_path, monkeypatch):
+def test_the_device_check_reads_the_dump_venvs_device_list(tmp_path, monkeypatch):
+    """Both USB devices are seen, the second as well as the first; the Mac
+    itself, frida's local device, is never one of them."""
     log = _dump_venv(tmp_path, monkeypatch, ANSWERS)
-    with pytest.raises(decrypt_runner.DecryptError, match="iPad"):
-        decrypt_runner._refuse_if_frida_dump_would_target_another_device(UDID)
-    decrypt_runner._refuse_if_frida_dump_would_target_another_device(OTHER)
-    assert _asked(log) == [["devices"], ["devices"]]
+    frida_ios_dump.refuse_unless_frida_sees(UDID)
+    frida_ios_dump.refuse_unless_frida_sees(OTHER)
+    with pytest.raises(DecryptError, match="frida doesn't see local"):
+        frida_ios_dump.refuse_unless_frida_sees("local")
+    assert _asked(log) == [["devices"], ["devices"], ["devices"]]
 
 
 def test_the_readiness_probe_counts_processes_through_the_dump_venv(tmp_path, monkeypatch):
     _dump_venv(tmp_path, monkeypatch, ANSWERS)
-    monkeypatch.setattr(decrypt_ready, "_server_version", lambda udid: "16.7.19")
-    assert decrypt_ready._check_frida(UDID) == (True, "reachable, 2 processes", "16.7.19")
+    monkeypatch.setattr(frida_client, "ssh_read", lambda udid: frida_client.SSHRead("16.7.19", "rootless"))
+    assert decrypt_ready._check_frida(UDID) == decrypt_ready.FridaCheck(
+        True, "reachable, 2 processes", server_version="16.7.19", jailbreak_type="rootless")
     assert decrypt_ready._frontmost(UDID) == ("com.example.front", "Front")
 
 
-def test_a_frida_major_mismatch_names_the_dump_venvs_frida_and_its_pip(tmp_path, monkeypatch):
+def test_frida_server_s_path_is_asked_of_the_dump_venv_and_none_when_it_fails(tmp_path, monkeypatch):
+    path = "/var/jb/usr/sbin/frida-server"
+    log = _dump_venv(tmp_path, monkeypatch, {
+        **ANSWERS, "server-path": {"ok": True, "frida": "16.7.19", "result": path}})
+    assert frida_client.server_path(UDID) == path
+    assert _asked(log) == [["server-path", "--device", UDID]]
+    _dump_venv(tmp_path / "again", monkeypatch, ANSWERS)  # no answer to it: frida failed
+    assert frida_client.server_path(UDID) is None
+
+
+def test_a_frida_major_mismatch_names_the_dump_venvs_frida(tmp_path, monkeypatch):
+    """What to install is the table's for the phone's major (test_dump_compat.py)."""
     answers = {**ANSWERS, "processes": {"ok": False, "frida": "16.7.19", "error":
                                         "unable to communicate with remote frida-server; please ensure "
                                         "that major versions match"}}
     _dump_venv(tmp_path, monkeypatch, answers)
-    ok, detail, fix = decrypt_ready._check_frida(UDID)
-    assert not ok and "we have 16.7.19" in detail
-    assert str(tmp_path / "frida-ios-dump" / ".venv" / "bin" / "pip") in fix and "'frida==16.*'" in fix
+    found = decrypt_ready._check_frida(UDID)
+    assert not found.ok and "we have 16.7.19" in found.detail
+    assert found.refused_ours == "16.7.19"
 
 
 def test_an_unreachable_device_is_frida_servers_problem_not_the_probes(tmp_path, monkeypatch):
     answers = {**ANSWERS, "frontmost": {"ok": False, "frida": "16.7.19", "error": "unable to connect"}}
     _dump_venv(tmp_path, monkeypatch, answers)
-    with pytest.raises(decrypt_runner.DecryptError, match="couldn't reach frida-server"):
-        decrypt_runner.frontmost_app(UDID)
+    with pytest.raises(DecryptError, match="couldn't reach frida-server"):
+        frida_client.frontmost_app(UDID)
 
 
 def test_a_probe_that_prints_no_answer_is_an_error_with_its_output(tmp_path, monkeypatch):
     _dump_venv(tmp_path, monkeypatch, {})
     (tmp_path / "frida-ios-dump" / ".venv" / "bin" / "python.py").write_text(
         "import sys\nprint('Traceback: frida exploded', file=sys.stderr)\nsys.exit(1)\n")
-    frida = decrypt_runner._import_frida("read the foreground app")
-    with pytest.raises(decrypt_runner.FridaProbeError, match="frida exploded"):
+    frida = frida_client.import_frida("read the foreground app")
+    with pytest.raises(frida_client.FridaProbeError, match="frida exploded"):
         frida.enumerate_devices()
 
 
 # ---------------------------------------------------- (b) no frida-ios-dump
 
 def _no_dump_venv(tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(decrypt_runner, "FRIDA_DUMP_HOME", tmp_path / "no-frida-ios-dump")
+    monkeypatch.setattr(frida_venv, "FIXED_HOME", tmp_path / "no-frida-ios-dump")
 
 
 def test_without_frida_ios_dump_a_frida_question_says_what_to_set_up(tmp_path, monkeypatch):
     _no_dump_venv(tmp_path, monkeypatch)
-    with pytest.raises(decrypt_runner.DecryptError) as e:
-        decrypt_runner.frontmost_app(UDID)
+    with pytest.raises(DecryptError) as e:
+        frida_client.frontmost_app(UDID)
     assert e.value.message == "the frida module is needed to read the foreground app"
-    assert decrypt_runner.frida_ios_dump_setup_command() in e.value.hint
-    assert decrypt_runner.app_is_running.__name__  # the others fail the same way:
-    for call in (lambda: decrypt_runner.app_is_running("com.example.app", UDID),
-                 lambda: decrypt_runner.ensure_frontmost("com.example.app", UDID)):
-        with pytest.raises(decrypt_runner.DecryptError, match="the frida module is needed"):
-            call()
-    assert decrypt_runner._app_pid("com.example.app", UDID) is None
-    assert decrypt_runner._pid_alive(42, UDID) is True, "can't tell, so not reported dead"
-    decrypt_runner._refuse_if_frida_dump_would_target_another_device(UDID)  # no guard, no error
+    assert frida_venv.setup_command() in e.value.hint
+    with pytest.raises(DecryptError, match="the frida module is needed"):
+        launch.ensure_frontmost("com.example.app", UDID)
+    assert launch.app_pid("com.example.app", UDID) is None
+    assert launch.pid_alive(42, UDID) is True, "can't tell, so not reported dead"
+    frida_ios_dump.refuse_unless_frida_sees(UDID)  # no frida to ask: the dump says so
 
 
 def test_without_frida_ios_dump_the_readiness_card_lists_what_is_missing(tmp_path, monkeypatch):
     _no_dump_venv(tmp_path, monkeypatch)
-    monkeypatch.setattr(decrypt_runner, "bagbak_available", lambda: None)
+    monkeypatch.setattr(bagbak, "installed", lambda: None)
     monkeypatch.setattr(decrypt_ready, "_check_ssh", lambda udid: (True, "SSH-2.0-OpenSSH", None, None))
     report = decrypt_ready.check(UDID)  # never raises
     frida_row = next(c for c in report.checks if c.key == "frida")
     assert not frida_row.ok and frida_row.detail == "the frida module is needed to check the jailbreak"
-    assert decrypt_runner.frida_ios_dump_setup_command() in frida_row.fix
+    assert frida_venv.setup_command() in frida_row.fix
     rows = {b.name: b for b in report.backends}
-    assert not rows[decrypt_runner.FRIDA].usable
-    assert rows[decrypt_runner.FRIDA].note == decrypt_runner.frida_ios_dump_setup_command()
-    assert not rows[decrypt_runner.BAGBAK].usable and rows[decrypt_runner.BAGBAK].reason == "bagbak is not installed"
+    assert not rows[FRIDA].usable
+    assert rows[FRIDA].note == frida_venv.setup_command()
+    assert not rows[BAGBAK].usable and rows[BAGBAK].reason == "bagbak is not installed"
     assert report.recommended_backend is None and not report.can_dump_from_list
 
 
@@ -172,25 +187,25 @@ def _fake_bagbak(tmp_path, monkeypatch) -> Path:
     """A bagbak that writes an IPA, and the only one on PATH: the dump runs
     `bagbak` by name, and this Mac may have the real one (which would reach
     for a device)."""
-    bagbak = tmp_path / "bin" / "bagbak"
-    bagbak.parent.mkdir()
-    bagbak.write_text('#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done\n'
-                      'printf "PK" > "$out/com.example.app.ipa"\n')
-    bagbak.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{bagbak.parent}:/usr/bin:/bin:/usr/sbin:/sbin")
-    monkeypatch.setattr(decrypt_runner, "bagbak_available", lambda: str(bagbak))
-    monkeypatch.setattr(decrypt_runner, "bagbak_major", lambda: 4)
+    exe = tmp_path / "bin" / "bagbak"
+    exe.parent.mkdir()
+    exe.write_text('#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done\n'
+                   'printf "PK" > "$out/com.example.app.ipa"\n')
+    exe.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{exe.parent}:/usr/bin:/bin:/usr/sbin:/sbin")
+    monkeypatch.setattr(bagbak, "installed", lambda: str(exe))
+    monkeypatch.setattr(bagbak, "major", lambda: 4)
     monkeypatch.setenv("GRAFT_SSH_PASS", "not-a-real-password")
-    return bagbak
+    return exe
 
 
 def test_bagbak_still_dumps_without_frida_ios_dump(tmp_path, monkeypatch):
     """bagbak brings its own frida (Node's); it never used Graft's."""
     _no_dump_venv(tmp_path, monkeypatch)
-    bagbak = _fake_bagbak(tmp_path, monkeypatch)
+    exe = _fake_bagbak(tmp_path, monkeypatch)
     out = tmp_path / "out"
-    result = decrypt_runner.decrypt_app("com.example.app", out, udid=UDID, backend=decrypt_runner.BAGBAK)
-    assert result.ipa_path == out / "com.example.app.ipa" and bagbak.is_file()
+    result = bagbak.run("com.example.app", out, udid=UDID)
+    assert result.ipa_path == out / "com.example.app.ipa" and exe.is_file()
 
 
 def test_without_frida_ios_dump_bagbak_is_usable_but_unverified(tmp_path, monkeypatch):
@@ -199,14 +214,15 @@ def test_without_frida_ios_dump_bagbak_is_usable_but_unverified(tmp_path, monkey
     _no_dump_venv(tmp_path, monkeypatch)
     _fake_bagbak(tmp_path, monkeypatch)
     monkeypatch.setattr(decrypt_ready, "_check_ssh", lambda udid: (True, "SSH-2.0-OpenSSH", None, None))
-    monkeypatch.setattr(decrypt_ready, "_bagbak_frida_version", lambda: "16.7.19")
+    monkeypatch.setattr(bagbak, "bundled_frida_version", lambda: "16.7.19")
     report = decrypt_ready.check(UDID)
     rows = {b.name: b for b in report.backends}
-    bag = rows[decrypt_runner.BAGBAK]
-    assert bag.usable and bag.note == decrypt_ready.FRIDA_SERVER_UNCHECKED
-    assert "frida-server not checked" in bag.note and "frida-ios-dump" in bag.note
-    assert report.recommended_backend == decrypt_runner.BAGBAK and report.can_dump_from_list
-    assert not rows[decrypt_runner.FRIDA].usable
+    bag = rows[BAGBAK]
+    assert bag.usable and bag.note == bagbak.FRIDA_SERVER_UNCHECKED
+    # This Mac's, not the phone's, in words the card can show.
+    assert "frida-server not checked" in bag.note and "this Mac" in bag.note
+    assert report.recommended_backend == BAGBAK and report.can_dump_from_list
+    assert not rows[FRIDA].usable
 
 
 def test_bagbak_unverified_still_needs_what_it_can_be_checked_for(tmp_path, monkeypatch):
@@ -214,8 +230,8 @@ def test_bagbak_unverified_still_needs_what_it_can_be_checked_for(tmp_path, monk
     _no_dump_venv(tmp_path, monkeypatch)
     _fake_bagbak(tmp_path, monkeypatch)
     monkeypatch.setattr(decrypt_ready, "_check_ssh", lambda udid: (False, "no SSH server answered", "fix", "x"))
-    monkeypatch.setattr(decrypt_runner, "mode_is_supported", lambda major=None: False)
-    bag = {b.name: b for b in decrypt_ready.check(UDID).backends}[decrypt_runner.BAGBAK]
+    monkeypatch.setattr(bagbak, "logs_in_itself", lambda *_a: True)
+    bag = {b.name: b for b in decrypt_ready.check(UDID).backends}[BAGBAK]
     assert not bag.usable and "SSH" in bag.reason
 
 
@@ -235,10 +251,10 @@ def test_in_graft_app_bagbak_runs_with_its_own_folder_on_path(tmp_path, monkeypa
     helpers.mkdir(parents=True)
     monkeypatch.setattr(tools, "bundled_tools_dir", lambda: helpers)
     monkeypatch.setenv("PATH", f"{bindir}:/usr/bin:/bin")
-    monkeypatch.setattr(decrypt_runner, "bagbak_major", lambda: 4)
+    monkeypatch.setattr(bagbak, "major", lambda: 4)
     monkeypatch.setenv("GRAFT_SSH_PASS", "not-a-real-password")
     out = tmp_path / "out"
-    result = decrypt_runner.decrypt_app("com.example.app", out, udid=UDID, backend=decrypt_runner.BAGBAK)
+    result = bagbak.run("com.example.app", out, udid=UDID)
     assert result.ipa_path == out / "com.example.app.ipa"
 
 
@@ -262,29 +278,61 @@ def test_a_broken_frida_in_the_dump_venv_is_said_as_that_not_as_the_phone(tmp_pa
     advice for a healthy phone, and the one thing to fix was this Mac's
     virtualenv (the whole-diff review's cli-10). 1.1 said so at the import."""
     _broken_frida(tmp_path, monkeypatch)
-    with pytest.raises(decrypt_runner.DecryptError) as e:
-        decrypt_runner.frontmost_app(UDID)
+    with pytest.raises(DecryptError) as e:
+        frida_client.frontmost_app(UDID)
     assert "can't import frida" in e.value.message and "couldn't reach" not in e.value.message
     assert _pip(tmp_path) in (e.value.hint or "") and "'frida==16.*'" in e.value.hint
     assert "Dopamine" not in e.value.hint
 
 
-def test_a_broken_frida_isnt_an_app_that_isnt_running(tmp_path, monkeypatch):
-    _broken_frida(tmp_path, monkeypatch)
-    with pytest.raises(decrypt_runner.DecryptError, match="can't import frida"):
-        decrypt_runner.app_is_running("com.example.front", UDID)
-
-
 def test_the_readiness_card_says_a_broken_frida_is_this_mac_s(tmp_path, monkeypatch):
     _broken_frida(tmp_path, monkeypatch)
-    ok, detail, fix = decrypt_ready._check_frida(UDID)
-    assert not ok and "can't import frida" in detail
-    assert fix is not None and _pip(tmp_path) in fix and "Dopamine" not in fix
+    found = decrypt_ready._check_frida(UDID)
+    assert not found.ok and "can't import frida" in found.detail
+    assert found.fix is not None and _pip(tmp_path) in found.fix and "Dopamine" not in found.fix
 
 
 def test_a_probe_failing_on_the_device_still_points_at_the_phone(tmp_path, monkeypatch):
     """The other side of it: frida imported (its version is in the reply)."""
     answers = {**ANSWERS, "processes": {"ok": False, "frida": "16.7.19", "error": "unable to connect"}}
     _dump_venv(tmp_path, monkeypatch, answers)
-    ok, detail, fix = decrypt_ready._check_frida(UDID)
-    assert not ok and fix is None and "not reachable" in detail
+    found = decrypt_ready._check_frida(UDID)
+    assert not found.ok and found.fix is None
+    # Said plainly; frida's words are kept for Terminal's report (`Check.debug`).
+    assert found.detail == "frida-server isn't running on the device"
+    assert found.said == "unable to connect"
+
+
+# ------------------------- Graft's own probe failing is this Mac's, not the phone's
+
+
+@pytest.mark.parametrize("how", ["no answer", "timed out"])
+def test_a_probe_that_fails_here_leaves_bagbak_to_try(tmp_path, monkeypatch, how):
+    """frida-ios-dump's Python that can't load its frida (dyld), or doesn't
+    answer in time, says nothing about the phone: bagbak brings its own frida
+    and stays usable, unverified, rather than refused with "open the Dopamine
+    app"."""
+    from graft_ipa.dump import flow
+
+    _dump_venv(tmp_path, monkeypatch, ANSWERS)
+    python = tmp_path / "frida-ios-dump" / ".venv" / "bin" / "python.py"
+    if how == "no answer":
+        python.write_text("import sys\nprint('dyld[4242]: Library not loaded: @rpath/libexample.dylib',"
+                          " file=sys.stderr)\nsys.exit(1)\n")
+    else:
+        python.write_text("import time\ntime.sleep(5)\n")
+        monkeypatch.setattr(frida_client, "QUESTION_TIMEOUT", 0.5)
+    found = decrypt_ready._check_frida(UDID)
+    assert not found.ok and found.this_mac and "not reachable" not in found.detail
+
+    _fake_bagbak(tmp_path, monkeypatch)
+    monkeypatch.setattr(decrypt_ready, "_check_ssh", lambda udid: (True, "SSH-2.0-OpenSSH", None, None))
+    monkeypatch.setattr(bagbak, "bundled_frida_version", lambda: "16.7.19")
+    monkeypatch.setattr(decrypt_ready, "_check_frida", lambda _u: found)
+    report = decrypt_ready.check(UDID)
+    rows = {b.name: b for b in report.backends}
+    assert rows[BAGBAK].usable and rows[BAGBAK].note == bagbak.FRIDA_SERVER_UNCHECKED
+    assert "not reachable" not in (rows[FRIDA].reason or "")
+    frida_row = next(c for c in report.checks if c.key == "frida")
+    assert "Dopamine" not in (frida_row.fix or "")
+    assert flow.plan(UDID) == [BAGBAK]

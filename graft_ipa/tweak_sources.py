@@ -316,11 +316,17 @@ def _copy_into_place(downloaded: Path, dest: Path) -> None:
     """`downloaded`'s bytes at `dest`, never over a file this didn't make.
 
     Copied into a fresh dotfile beside `dest` (so `--tweaks` never lists it
-    half-written), then `dest`'s name is claimed with an exclusive-create
-    placeholder, and the copy renamed over that placeholder, its own. A file
-    already at `dest` with the same bytes is reused; with other bytes,
-    refused. Nothing is left behind either way, short of a SIGKILL, which
-    leaves the copy or the empty placeholder for `sweep_leftovers`.
+    half-written), then linked to `dest`'s name, which fails rather than
+    replace a file there: the copy is on the library's own volume, so this
+    works wherever the library takes hard links (a download on another
+    volume is why `place` copies). Where it doesn't (exFAT, some SMB
+    shares), `dest`'s name is claimed with an exclusive-create placeholder,
+    and the copy renamed over that placeholder, its own; for the
+    milliseconds between the two, another writer of the same user could put
+    a file there, which the rename would replace. A file already at `dest`
+    with the same bytes is reused; with other bytes, refused. Nothing is
+    left behind either way, short of a SIGKILL, which leaves the copy or the
+    empty placeholder for `sweep_leftovers`.
     """
     fd, name = tempfile.mkstemp(prefix=f".{dest.name}.", suffix=".partial", dir=dest.parent)
     copy = Path(name)
@@ -330,6 +336,15 @@ def _copy_into_place(downloaded: Path, dest: Path) -> None:
             out.flush()
             os.fsync(out.fileno())
         os.chmod(copy, 0o644)
+        try:
+            os.link(copy, dest)
+            return
+        except FileExistsError:
+            if _same_file(dest, copy):
+                return
+            raise _taken(dest.name) from None
+        except OSError:
+            pass  # no hard links on this volume: the placeholder, then the rename
         try:
             claim = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
         except FileExistsError:

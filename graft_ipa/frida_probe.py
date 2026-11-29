@@ -1,12 +1,12 @@
 """Graft's questions to frida, asked by frida-ios-dump's own Python.
 
-Graft.app bundles no frida (review part 2 #3: its native module statically
-links LGPL code whose source the download would have to carry). The one
-place frida is needed at all is the jailbroken-device dump, whose tools the
-user installs, and frida-ios-dump's virtualenv already has frida 16 for its
-own `dump.py`. So `decrypt_runner` runs this file with that virtualenv's
-interpreter, once per question:
+The one place frida is needed at all is the jailbroken-device dump, and the
+Python that runs frida-ios-dump's `dump.py` has frida 16 for it: Graft.app's
+own, for the frida-ios-dump the app carries, or the virtualenv of one set up
+elsewhere (`dump.frida_venv`). The CLI never imports frida itself, so
+`dump.frida_client` runs this file with that interpreter, once per question:
 
+    <Graft.app>/Contents/Resources/GraftPython/bin/python3.13 -I -B frida_probe.py QUESTION ...
     <frida-ios-dump>/.venv/bin/python -I frida_probe.py QUESTION [--device UDID] [BUNDLE_ID]
 
     version                     frida's version
@@ -14,10 +14,13 @@ interpreter, once per question:
     processes                   the device's processes: pid, name
     applications                its installed apps: identifier, name, pid (0 if not running)
     frontmost                   the app on screen, or null
+    server-path                 frida-server's own path, from the process list, or null
     launch BUNDLE_ID            spawn the app and resume it: its pid
 
-Without `--device` the question goes to the USB device. Every argument is
-checked against a plain pattern and nothing goes through a shell. The answer
+Without `--device` the question goes to the USB device. `--device local`,
+frida's own name for this Mac, is refused: Graft asks only a USB device, by
+its UDID (tests/test_frida_never_local.py). Every argument is checked
+against a plain pattern and nothing goes through a shell. The answer
 is one line of JSON on stdout:
 
     {"ok": true, "result": ..., "frida": "16.7.19"}
@@ -34,11 +37,15 @@ import json
 import re
 import sys
 
-QUESTIONS = ("version", "devices", "processes", "applications", "frontmost", "launch")
+QUESTIONS = ("version", "devices", "processes", "applications", "frontmost", "server-path", "launch")
 #: Questions about one device, and the one that takes a bundle id.
-_ON_A_DEVICE = ("processes", "applications", "frontmost", "launch")
+_ON_A_DEVICE = ("processes", "applications", "frontmost", "server-path", "launch")
 _DEVICE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}")
 _BUNDLE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,254}")
+#: frida's id for its local device, the Mac this runs on. Its paths inject
+#: into the Mac's own processes, and in Graft.app would meet the hardened
+#: runtime; a phone is never called this.
+LOCAL_DEVICE_ID = "local"
 #: How long frida waits for the device to answer.
 TIMEOUT = 10
 
@@ -55,6 +62,8 @@ def parse(argv: list[str]) -> tuple[str, str | None, str | None]:
             raise ValueError(f"{question} takes no --device")
         if len(rest) < 2 or not _DEVICE_ID.fullmatch(rest[1]):
             raise ValueError("--device needs a device id")
+        if rest[1] == LOCAL_DEVICE_ID:
+            raise ValueError("--device local is frida's local device, this Mac: Graft asks only a USB device")
         device, rest = rest[1], rest[2:]
     if question == "launch":
         if len(rest) != 1 or not _BUNDLE_ID.fullmatch(rest[0]):
@@ -78,6 +87,11 @@ def answer(frida, question: str, device_id: str | None, bundle_id: str | None):
     if question == "frontmost":
         app = device.get_frontmost_application()
         return None if app is None else {"identifier": app.identifier, "name": app.name, "pid": app.pid}
+    if question == "server-path":
+        for p in device.enumerate_processes(scope="metadata"):
+            if p.name == "frida-server":
+                return p.parameters.get("path")
+        return None
     pid = device.spawn([bundle_id])
     device.resume(pid)
     return {"pid": pid}

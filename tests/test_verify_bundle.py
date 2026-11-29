@@ -1732,3 +1732,46 @@ def test_the_arch_is_given_before_the_app_or_zip(tmp_path, monkeypatch, argv, wa
     monkeypatch.setattr(vb, "verify_zip", lambda target, report, work, arch: seen.append(("zip", arch)))
     code = vb.main(argv)
     assert (seen == [want]) if want else (code == 2 and seen == [])
+
+
+def _probe_reply(stdout: str, code: int = 0) -> subprocess.CompletedProcess:
+    return subprocess.CompletedProcess(["python3.13", "frida_probe.py", "version"], code, stdout, "")
+
+
+@pytest.mark.parametrize("stdout, code, wrong", [
+    ('{"ok": true, "result": "16.6.6", "frida": "16.6.6"}\n', 0, None),
+    ('{"ok": true, "result": "16.7.19", "frida": "16.7.19"}\n', 0, "frida 16.7.19, not 16.6.6"),
+    ('{"ok": false, "error": "frida can\'t be imported here: dlopen", "frida": null}\n', 1, "dlopen"),
+    ('{"ok": true, "result": "16.6.6", "frida": "16.6.6"}\n', 1, "didn't answer (exit 1)"),
+    ("", -9, "exit -9, with no one-line JSON answer"),
+    ("dyld: Library not loaded\n", 0, "no one-line JSON answer"),
+    ('{"ok": true, "result": "16.6.6", "frida": "16.6.6"}\n{"ok": true}\n', 0, "no one-line JSON answer"),
+])
+def test_the_bundled_frida_must_load_and_be_the_locked_version(stdout, code, wrong):
+    """2.4: frida_probe.py's `version`, run by the app's own Python, is the
+    check that frida's native module loads in the signed app at all (a
+    code-signing kill is an exit with no answer) and is the locked one."""
+    got = vb.frida_probe_problems(_probe_reply(stdout, code), "16.6.6")
+    assert got == [] if wrong is None else (len(got) == 1 and wrong in got[0]), got
+
+
+def test_the_apps_frida_ios_dump_must_be_exactly_the_files_pinned(tmp_path):
+    import hashlib
+
+    folder = tmp_path / "frida-ios-dump"
+    folder.mkdir()
+    texts = {"dump.py": b"# dump.py", "dump.js": b"// dump.js", "LICENSE": b"MIT"}
+    pinned = {name: hashlib.sha256(data).hexdigest() for name, data in texts.items()}
+    for name, data in texts.items():
+        (folder / name).write_bytes(data)
+        (folder / name).chmod(0o644)
+    assert vb.frida_ios_dump_problems(folder, pinned) == []
+    (folder / "dump.js").write_bytes(b"// another dump.js")
+    (folder / "dump.py").chmod(0o755)
+    (folder / "__pycache__").mkdir()
+    (folder / "LICENSE").unlink()
+    got = vb.frida_ios_dump_problems(folder, pinned)
+    assert got == ["__pycache__ is not one of the files pinned", "dump.py is executable",
+                   f"dump.js's SHA-256 is {hashlib.sha256(b'// another dump.js').hexdigest()}, "
+                   f"not the pinned {pinned['dump.js']}", "LICENSE is missing"], got
+    assert vb.frida_ios_dump_problems(tmp_path / "absent", pinned) == ["absent/ is missing"]

@@ -72,7 +72,7 @@ def _literals(tree: ast.AST) -> list[tuple[int, str]]:
 
 def test_no_string_sends_someone_to_init_without_the_app() -> None:
     offenders = []
-    for path in sorted(PACKAGE.glob("*.py")):
+    for path in sorted(PACKAGE.rglob("*.py")):
         for line, text in _literals(ast.parse(path.read_text(), filename=str(path))):
             # The bare command is a value (`paid_upgrade`'s `init`, which its
             # template pairs with `app`), not a sentence anyone reads alone.
@@ -87,7 +87,7 @@ def test_the_search_finds_the_hints_it_is_about() -> None:
     """Not vacuous: the strings that do send someone to `--init` are found."""
     hits = [
         (path.name, text)
-        for path in sorted(PACKAGE.glob("*.py"))
+        for path in sorted(PACKAGE.rglob("*.py"))
         for _, text in _literals(ast.parse(path.read_text()))
         if _SENDS_TO_INIT.search(text)
     ]

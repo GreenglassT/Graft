@@ -33,7 +33,7 @@ def test_preflight_uses_the_pinned_command() -> None:
 
 
 def test_nothing_in_the_package_or_readme_installs_cyan_from_a_moveable_ref() -> None:
-    sources = [*(ROOT / "graft_ipa").glob("*.py"), ROOT / "README.md"]
+    sources = [*(ROOT / "graft_ipa").rglob("*.py"), ROOT / "README.md"]
     for path in sources:
         text = path.read_text()
         assert "pyzule-rw/archive/main" not in text, path

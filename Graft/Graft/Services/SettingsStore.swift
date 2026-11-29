@@ -67,7 +67,10 @@ final class SettingsStore: ObservableObject {
     /// rows themselves, not "everything that is not OK", which would count it
     /// there instead.
     var okCount: Int { checks.lazy.filter { $0.ok && !$0.isInfo }.count }
-    var failCount: Int { checks.lazy.filter { !$0.ok }.count }
+    var failCount: Int { checks.lazy.filter { !$0.ok && !$0.waitsForYou }.count }
+    /// Rows that wait for the person (`PreflightCheck.waitsForYou`): a
+    /// locked device, Developer Mode off. Not failures.
+    var waitingCount: Int { checks.lazy.filter(\.waitsForYou).count }
 
     /// The failed rows that are a tool to install, with its command — what
     /// the setup screen's step 3 and the window's notice list. A failed row
@@ -105,6 +108,32 @@ final class SettingsStore: ObservableObject {
 
     init(runner: CLIRunner) {
         self.runner = runner
+    }
+
+    /// Says Preflight Re-run's result to VoiceOver (`rerun`): the pill
+    /// changes with nothing else on screen saying so. A test listens.
+    /// Unpublished: a setting, drawn nowhere.
+    var announce: (String) -> Void = { VoiceOverAnnouncement.thisMac.post($0) }
+
+    /// The pill's counts as a sentence: "Preflight: 7 OK, 1 Fail, 1 Waiting."
+    /// Counts of none are left out.
+    var summaryLine: String {
+        let parts = [(okCount, "OK"), (failCount, "Fail"), (waitingCount, "Waiting")]
+            .filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }
+        return "Preflight: " + (parts.isEmpty ? "nothing to check" : parts.joined(separator: ", ")) + "."
+    }
+
+    /// Settings › Preflight's Re-run: the checks, the shell asked again, and
+    /// the result said to VoiceOver, or why they couldn't run. The checks a
+    /// save or a return to the window run say nothing: nobody asked.
+    func rerun() async throws {
+        do {
+            try await runChecks(askingShellAgain: true)
+        } catch {
+            announce("Preflight couldn't run: \(error.localizedDescription)")
+            throw error
+        }
+        announce(summaryLine)
     }
 
     /// Not `runner.run(_:failing:pick:)`: this call carries a secret on stdin,
@@ -406,7 +435,7 @@ final class SettingsStore: ObservableObject {
                 }
             }
             guard let devices else {
-                portalResult = .failed("graft didn't say whether the key was saved")
+                portalResult = .failed("Graft couldn't tell whether the key was saved. Press Save and test again.")
                 return
             }
             portalResult = .connected(devices: devices, warnings: events.warningLines)

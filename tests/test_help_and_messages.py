@@ -54,7 +54,7 @@ def test_build_log_hint_blames_the_missing_json_flag(temp_config_env: Path) -> N
 
 
 def test_scratch_dirs_are_prefixed_graft() -> None:
-    source = "".join(p.read_text() for p in PKG.glob("*.py"))
+    source = "".join(p.read_text() for p in PKG.rglob("*.py"))
     assert "tb-cryptid-" not in source
     assert "tweak-decrypt-" not in source
     assert 'prefix="graft-cryptid-"' in source

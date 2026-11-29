@@ -197,12 +197,25 @@ final class DeviceAppsSectionCopyTests: XCTestCase {
     /// strings are not rendered here as a second opinion.
     func test_an_answered_app_shows_the_clis_own_summary() {
         let readout = DeviceDeliveryStore.Readout.ready([
-            "example": Self.record(kind: .never, summary: "Not sent to a device yet."),
+            "example": Self.record(kind: .stale, summary: "Changed since the last delivery."),
         ])
         XCTAssertEqual(
             DeviceAppsSection.statusLine(of: "example", in: readout, kind: "iPhone"),
-            "Not sent to a device yet."
+            "Changed since the last delivery."
         )
+    }
+
+    /// Bar one: `never` on a device's page is about that device. The CLI's
+    /// "Not sent to a device yet." was untrue of an app sent to another one
+    /// (the 2.3.2 review), so the page says it of itself, by its kind.
+    func test_an_app_never_sent_here_says_so_of_this_device() {
+        let readout = DeviceDeliveryStore.Readout.ready([
+            "example": Self.record(kind: .never, summary: "Not sent to a device yet."),
+        ])
+        XCTAssertEqual(DeviceAppsSection.statusLine(of: "example", in: readout, kind: "iPhone"),
+                       "Not sent to this iPhone yet.")
+        XCTAssertEqual(DeviceAppsSection.statusLine(of: "example", in: readout, kind: "iPad"),
+                       "Not sent to this iPad yet.")
     }
 
     /// Asked, answered, and this app wasn't in the answer — an older CLI, or a
@@ -375,7 +388,7 @@ final class DeviceKindWordingTests: XCTestCase {
             .joined(separator: "\n").lowercased()
 
         for line in [
-            "your apps on this ipad", "delivery state below is for this ipad alone.",
+            "your apps on this ipad", "what's on this ipad, app by app.",
             "an app sent to another device and never to this one",
             "couldn't read this ipad's delivery log.", "graft opens the app on the ipad",
             "keychain for this ipad", "everything on this ipad", "launch example on the ipad",

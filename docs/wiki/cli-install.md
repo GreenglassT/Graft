@@ -49,6 +49,7 @@ you use yourself:
 | `zsign` | signing, for Sideload delivery (paid only) | `brew install zsign` |
 | [ipatool](https://github.com/majd/ipatool) 2.8.0 | App Store downloads | `graft --appstore-status` prints the commands that download the release for your Mac's processor and put it at `~/.local/bin/ipatool`. Use 2.8.0: 2.8.1 has a download bug, and Graft refuses it. |
 | [UnfairPlay](https://github.com/DrWhax/unfairplay) v0.4.0 | decrypting App Store downloads, on Apple silicon | A Go program, built from source to `~/.local/share/graft/unfairplay/unfairplay`. `graft --appstore-status` prints the clone, checkout and `go build` commands. |
+| [frida-ios-dump](https://github.com/AloneMonkey/frida-ios-dump) at `56e99b2`, its last commit for frida 16 | dumping from a jailbroken device | Cloned to `~/.local/share/graft/frida-ios-dump`, with a `.venv` there holding frida 16, paramiko, scp and tqdm. `graft --decrypt-check` prints the command that sets it up. |
 | Full Xcode, selected (`sudo xcode-select -s /Applications/Xcode.app/Contents/Developer`) | a PlayCover build whose tweak links an iOS private framework | The stand-in framework is compiled with Xcode's iOS SDK, which the Command Line Tools don't have. Only such a build needs it, and only at that step; `--check` doesn't look for it. |
 
 `graft --check` lists each missing tool with the command that installs it, and
@@ -63,6 +64,9 @@ Graft reads binaries and installs apps itself, through pymobiledevice3.
 
 - **cyan and zsign:** Graft.app's own copy, then your PATH. config.yaml has no
   setting for either.
+- **frida-ios-dump:** `GRAFT_FRIDA_IOS_DUMP` when it's set, then Graft.app's
+  own copy, run with Graft.app's Python and its frida 16.6.6, then
+  `~/.local/share/graft/frida-ios-dump`.
 - **ipatool and UnfairPlay:** a path you set in config.yaml, then Graft.app's
   copy, then their usual install location, then your PATH (so a Homebrew
   ipatool is found too).

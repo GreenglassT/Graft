@@ -15,10 +15,11 @@ Every fact has one type (`FACTS`), and a reader drops anything else, so a
 hand edit or another format reads as "not seen" rather than as an error. A
 write that fails is suppressed: the next sighting writes again.
 
-Not locked. Two commands writing at once (the app's `--devices` and
-`--device-info`, say) can each read before the other writes, and the second
-write then drops the first one's fact. That costs one stale fact until the
-device is next seen, which a cache can afford.
+Each change is read and written under a lock (`data_dirs.locked`), as the
+other state files are: two commands writing at once (the app's `--devices`
+and `--device-info`, say) each read before the other wrote, and the second
+write dropped the first one's fact. A writer held up past the lock's wait
+drops its change, as a failed write does.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ import stat
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from . import data_dirs
 from .data_dirs import private_write
 
 if TYPE_CHECKING:
@@ -90,15 +92,19 @@ def seen(state_dir: Path, udid: str) -> dict[str, Any]:
 
 def forget_others(state_dir: Path, keep: set[str]) -> None:
     """Forget every device not in `keep`, so the file holds only devices Graft
-    has a reason to name (`cli._remember_devices` says which). Nothing is
-    written when nothing changes, and a write that fails is suppressed."""
-    devices = load(state_dir)
-    kept = {udid: facts for udid, facts in devices.items() if udid in keep}
-    if len(kept) == len(devices):
-        return
-    body = json.dumps({"format": _FORMAT, "devices": kept}, indent=2, sort_keys=True)
+    has a reason to name (`cli._remember_devices` says which), matched
+    whatever their case: a default typed into config.yaml in lowercase keeps
+    the device usbmux spells in capitals. Nothing is written when nothing
+    changes, and a write that fails is suppressed."""
+    keeping = {udid.casefold() for udid in keep}
     try:
-        private_write(body.encode(), path(state_dir))
+        with data_dirs.locked(path(state_dir)):
+            devices = load(state_dir)
+            kept = {udid: facts for udid, facts in devices.items() if udid.casefold() in keeping}
+            if len(kept) == len(devices):
+                return
+            body = json.dumps({"format": _FORMAT, "devices": kept}, indent=2, sort_keys=True)
+            private_write(body.encode(), path(state_dir))
     except OSError:
         pass
 
@@ -145,15 +151,16 @@ def remember(state_dir: Path, udid: str, **facts: Any) -> None:
     new = {k: v for k, v in facts.items() if v is not None and type(v) is FACTS[k]}
     if not udid or not new:
         return
-    devices = load(state_dir)
-    entry = devices.get(udid, {})
-    if all(entry.get(k) == v for k, v in new.items()):
-        return
-    devices[udid] = {**entry, **new}
-    body = json.dumps({"format": _FORMAT, "devices": devices}, indent=2, sort_keys=True)
     try:
-        state_dir.mkdir(parents=True, exist_ok=True)
-        private_write(body.encode(), path(state_dir))
+        # `locked` makes the state folder first.
+        with data_dirs.locked(path(state_dir)):
+            devices = load(state_dir)
+            entry = devices.get(udid, {})
+            if all(entry.get(k) == v for k, v in new.items()):
+                return
+            devices[udid] = {**entry, **new}
+            body = json.dumps({"format": _FORMAT, "devices": devices}, indent=2, sort_keys=True)
+            private_write(body.encode(), path(state_dir))
     except OSError:
         pass
 

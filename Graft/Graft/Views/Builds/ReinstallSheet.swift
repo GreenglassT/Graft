@@ -118,7 +118,7 @@ struct ReinstallSheet: View {
         switch state {
         case .running: return "Running…"
         case .ok: return "Done"
-        default: return "Close"
+        case .idle, .failed, .cancelled: return "Close"
         }
     }
 
@@ -146,13 +146,11 @@ struct ReinstallSheet: View {
             let result = try await Self.reinstall(build: build.id, runner: runner, hold: hold) { event in
                 handle(event: event)
             }
-            // A stop the CLI reported (C-STOP) is not a failure, whatever the
-            // exit status: read off the collected events, which — unlike the
-            // callback's — are all in by now.
-            if BuildProgress.stopReported(in: result.events) {
-                state = .cancelled
-            } else if result.exitCode != 0 {
-                report(unexplained: result)
+            switch Self.ending(events: result.events, exitCode: result.exitCode) {
+            case .stopped: state = .cancelled
+            case .nextStep: state = .idle
+            case .unexplained: report(unexplained: result)
+            case .asStreamed: break
             }
         } catch {
             state = .failed(message: error.localizedDescription)
@@ -179,6 +177,28 @@ struct ReinstallSheet: View {
         Task { await appUpdates?.recheck(apps: [app]) }
     }
 
+    /// How the run ends once the CLI has exited, read off the collected
+    /// events, which, unlike the callback's, are all in by now.
+    enum Ending: Equatable {
+        /// A stop the CLI reported (C-STOP), not a failure, whatever the
+        /// exit status.
+        case stopped
+        /// A step for the person (D1), which the CLI exits 1 for.
+        case nextStep
+        /// A non-zero exit: `report(unexplained:)`, which keeps a
+        /// `build-end`'s own failure.
+        case unexplained
+        /// Exit 0: the stream said how it went.
+        case asStreamed
+    }
+
+    static func ending(events: [BuildEvent], exitCode: Int32) -> Ending {
+        if BuildProgress.stopReported(in: events) { return .stopped }
+        if BuildProgress.nextStepReported(in: events) != nil { return .nextStep }
+        if exitCode != 0 { return .unexplained }
+        return .asStreamed
+    }
+
     /// A non-zero exit the event stream never accounted for.
     ///
     /// This is the common failure here, not the exotic one: open this sheet
@@ -199,24 +219,43 @@ struct ReinstallSheet: View {
         state = .failed(message: result.failureSummary)
     }
 
+    /// The pill after one event of the re-install's stream.
+    ///
+    /// Every case named, none defaulted: a case added to `BuildProgress` is a
+    /// compile error here, never an event dropped. `.nextStep` was, behind a
+    /// `default: break`, so a re-install stopped at the person's step would
+    /// have read "Running…" and then failed.
+    static func state(after progress: BuildProgress, from state: BuildState) -> BuildState {
+        switch progress {
+        case .stage(let name, "start"):
+            return .running(stage: name)
+        case .stage:
+            // An `end`: the next `start` names the stage.
+            return state
+        case .finished(let ok, let error, _):
+            return ok ? .ok : .failed(message: error ?? "failed")
+        case .nextStep:
+            // A step for the person (D1), as the app pane has it: the run is
+            // over and nothing failed. The log says what to do.
+            return .idle
+        case .stopped:
+            return .cancelled
+        case .start, .log, .pruned, .encrypted, .liveContainerChoice, .exported:
+            // Transcript only.
+            return state
+        }
+    }
+
     @MainActor
     private func handle(event: BuildEvent) {
         // Everything outside the build stream is not this sheet's business.
         guard let progress = event.progress else { return }
-        // The pill's state machine, which is this sheet's own. The transcript
-        // is not — it is the mapping every panel rendering a build stream
-        // shares, and `report(unexplained:)` below depends on `.failed` being
-        // set here whether or not that mapping printed anything.
-        switch progress {
-        case .stage(let name, "start"):
-            state = .running(stage: name)
-        case .finished(let ok, let error, _):
-            state = ok ? .ok : .failed(message: error ?? "failed")
-        case .stopped:
-            state = .cancelled
-        default:
-            break
-        }
+        // The pill's state machine, which is this sheet's own (`state(after:
+        // from:)`). The transcript is not — it is the mapping every panel
+        // rendering a build stream shares, and `report(unexplained:)` below
+        // depends on `.failed` being set here whether or not that mapping
+        // printed anything.
+        state = Self.state(after: progress, from: state)
         // `re-install`, not `build start`: this command re-ships an archived
         // IPA rather than building one. It is also the line whose `delivery`
         // is nil most often — the app removed from config.yaml is this sheet's

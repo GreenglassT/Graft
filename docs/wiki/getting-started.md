@@ -14,12 +14,12 @@ app has its own page.
 
 Graft.app carries everything it needs:
 - the `graft` CLI, with its own Python;
-- cyan, zsign, ldid, ipatool, UnfairPlay and the other helpers.
+- cyan, zsign, ldid, ipatool, UnfairPlay and the other helpers;
+- frida-ios-dump and frida 16.6.6, for dumping from a jailbroken device.
 
-You don't need Homebrew, pipx, Python, Go, Xcode or libimobiledevice. The
-one exception is decrypting on a jailbroken device, which still needs
-libimobiledevice's `iproxy` and tools you install yourself (see
-[Decrypt on a jailbroken device](getting-an-ipa.md#decrypt-on-a-jailbroken-device)).
+You don't need Homebrew, pipx, Python, Go, Xcode or libimobiledevice.
+There's nothing to install on the Mac, for dumping from a jailbroken device
+too (see [Decrypt on a jailbroken device](getting-an-ipa.md#decrypt-on-a-jailbroken-device)).
 
 ## Requirements
 
@@ -59,12 +59,12 @@ libimobiledevice's `iproxy` and tools you install yourself (see
 |---|---|
 | Build and push into LiveContainer | LiveContainer on the device. With a free Apple ID, install it with SideStore, AltStore, iloader or Impactor, which also refresh it every 7 days. |
 | Install an app as a normal app (Sideload) | A paid membership, its `.p12` and a profile that includes the device. |
-| Install or update LiveContainer from Graft | A paid membership and an App Store Connect API key. |
-| Make each app's provisioning profile automatically | A paid membership and an App Store Connect API key. |
+| Install or update LiveContainer from Graft | A paid membership and an App Store Connect API key, set up in Settings › App Store Connect. |
+| Make each app's provisioning profile automatically | A paid membership and an App Store Connect API key, set up in Settings › App Store Connect. |
 | Search the App Store | Nothing. No Apple ID is involved. |
 | Download from the App Store | A Mac with Apple silicon, and an Apple ID signed in in Graft. Any Apple ID works, free or paid; it's separate from the account above. The app must be one that Apple ID owns, or a free one Graft can get for it. |
 | Decrypt App Store downloads | A Mac with Apple silicon, and an iPhone or iPad app installed on it from the Mac App Store, with the same Apple ID, and opened once. Any free one will do. |
-| Decrypt on a jailbroken device | A jailbroken iPhone or iPad with frida-server 16.x and OpenSSH, plus tools you install yourself (see [Decrypt on a jailbroken device](getting-an-ipa.md#decrypt-on-a-jailbroken-device)). |
+| Decrypt on a jailbroken device | A jailbroken iPhone or iPad with OpenSSH and frida-server 16, connected by USB. Nothing to install on this Mac (see [Decrypt on a jailbroken device](getting-an-ipa.md#decrypt-on-a-jailbroken-device)). |
 | Run a build on this Mac | A Mac with Apple silicon, and [PlayCover](https://github.com/PlayCover/PlayCover/releases), a free app you install yourself. Graft doesn't include it. |
 
 ## The five steps
@@ -78,5 +78,5 @@ Each step has its own page:
 5. [Build and install](building-and-delivery.md)
 
 After that, Graft checks your apps for updates at launch and once a day while
-it's open. An app with something to update shows an arrow mark in the
+it's open. An app with something to update shows an Update chip in the
 sidebar; see [Updating your apps](building-and-delivery.md#updating-your-apps).

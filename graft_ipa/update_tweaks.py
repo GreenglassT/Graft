@@ -33,7 +33,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import canister, tweak_sources, updates
+from . import canister, data_dirs, tweak_sources, updates
 from .config import Config, repoint_tweak
 from .json_output import JsonEmitter
 from .stop_deferral import StopGate
@@ -98,10 +98,41 @@ def workdir(tweaks_dir: Path) -> Iterator[Path]:
         shutil.rmtree(work, ignore_errors=True)
 
 
+def sweep_rollback_partials(rollback_dir: Path) -> list[Path]:
+    """Remove the copies a killed `keep_rollback` left in `rollback_dir`
+    (`tweak-rollback/`), and return them: `.<file>.deb.<random>.partial`, the
+    names `tweak_sources._copy_into_place` gives its copies too, once a day
+    old (`data_dirs.STALE_PARTIAL_SECONDS`), so another run's copy in
+    progress is never touched. Only regular files with those names, never a
+    rollback itself, and not through a symlinked `rollback_dir`: Graft makes
+    it a folder. Never raises."""
+    cutoff = time.time() - data_dirs.STALE_PARTIAL_SECONDS
+    removed: list[Path] = []
+    try:
+        entries = [] if rollback_dir.is_symlink() else list(os.scandir(rollback_dir))
+    except OSError:
+        return removed
+    for entry in entries:
+        try:
+            if (
+                tweak_sources._PARTIAL_NAME.fullmatch(entry.name) is not None
+                and entry.is_file(follow_symlinks=False)
+                and entry.stat(follow_symlinks=False).st_mtime < cutoff
+            ):
+                os.unlink(entry.path)
+                removed.append(Path(entry.path))
+        except OSError:
+            continue
+    return removed
+
+
 def keep_rollback(src: Path, rollback: Path) -> None:
     """A copy of `src` at `rollback` (`tweak-rollback/<file>`), whole or not
     at all: copied beside it, then renamed over it. Copied onto it, a full
-    disk mid-copy left a truncated rollback in place of the one there."""
+    disk mid-copy left a truncated rollback in place of the one there. What
+    a SIGKILL mid-copy left beside it is swept first
+    (`sweep_rollback_partials`)."""
+    sweep_rollback_partials(rollback.parent)
     rollback.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=f".{rollback.name}.", suffix=".partial", dir=rollback.parent)
     os.close(fd)

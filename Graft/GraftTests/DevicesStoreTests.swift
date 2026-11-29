@@ -626,3 +626,46 @@ final class DevicesStoreTests: XCTestCase {
         await task.value
     }
 }
+
+/// VoiceOver hears a device connect and go (2.4).
+@MainActor
+final class DeviceConnectionAnnouncementTests: XCTestCase {
+    private static let phone = #"{"type":"device","udid":"00008030-0000000000000001","name":"Example iPhone","model":"iPhone16,1","ios_version":"26.1","connection_type":"USB","livecontainer_bundle_id":null}"#
+    private static let pad = #"{"type":"device","udid":"00008030-0000000000000002","name":"Example iPad","model":"iPad13,16","ios_version":"26.1","connection_type":"USB","livecontainer_bundle_id":null}"#
+    private static let padLocked = #"{"type":"device-error","udid":"00008030-0000000000000002","error":"locked"}"#
+
+    func test_a_device_that_comes_or_goes_is_said_and_the_launch_listing_isnt() async throws {
+        // Each listing in turn: the phone; the phone and the iPad; the phone
+        // and the iPad, locked now; the phone alone.
+        let cli = try ScriptCLI("""
+        n=$(cat "$(dirname "$0")/n" 2>/dev/null || echo 0); echo $((n + 1)) > "$(dirname "$0")/n"
+        case $n in
+          0) printf '%s\\n' '\(Self.phone)' ;;
+          1) printf '%s\\n' '\(Self.phone)' '\(Self.pad)' ;;
+          2) printf '%s\\n' '\(Self.phone)' '\(Self.padLocked)' ;;
+          *) printf '%s\\n' '\(Self.phone)' ;;
+        esac
+        printf '%s\\n' '{"type":"devices-end","count":1,"failed":0}'
+        """, test: self)
+        let store = DevicesStore(runner: cli.runner)
+        var said: [String] = []
+        store.announce = { said.append($0) }
+
+        try await store.load()
+        XCTAssertEqual(said, [], "the devices there at launch aren't news")
+        try await store.load()
+        XCTAssertEqual(said, ["Example iPad connected."])
+        try await store.load()
+        XCTAssertEqual(said, ["Example iPad connected."], "locked now, and still connected")
+        try await store.load()
+        XCTAssertEqual(said, ["Example iPad connected.", "Example iPad disconnected."])
+    }
+
+    func test_a_device_that_cant_be_read_is_named_from_memory_or_not_at_all() {
+        let gone = DevicesStore.Bus(named: ["00008030-0000000000000001": "Example iPhone"])
+        let locked = DevicesStore.Bus(unreadable: ["00008030-0000000000000009"])
+        XCTAssertEqual(DevicesStore.connectionAnnouncements(from: gone, to: locked),
+                       ["A device connected. Unlock it and tap Trust.", "Example iPhone disconnected."])
+        XCTAssertEqual(DevicesStore.connectionAnnouncements(from: locked, to: locked), [])
+    }
+}

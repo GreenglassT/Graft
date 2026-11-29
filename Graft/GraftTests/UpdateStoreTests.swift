@@ -2091,3 +2091,73 @@ final class UpdateStoreTests: XCTestCase {
         ))
     }
 }
+
+// MARK: - Check for Updates… shows progress, and the banner is said (2.4)
+
+extension UpdateStoreTests {
+    /// Up to a minute went by with nothing on screen. Now the banner says
+    /// Graft is checking from the moment it's chosen, VoiceOver hears it, and
+    /// both stop when the answer is in.
+    func test_check_for_updates_says_it_is_checking_until_the_answer() async throws {
+        let cli = try fakeCLI(line(), delay: 0.5)
+        let updates = store(cli, defaults: try throwawayDefaults())
+        var said: [String] = []
+        updates.announce = { said.append($0) }
+
+        let check = Task { await updates.checkNow() }
+        await eventually({ updates.isChecking }, "premise: the check started")
+        XCTAssertTrue(updates.checkingByHand)
+        XCTAssertTrue(UpdateCheckingNotice.shows(checking: updates.checkingByHand, over: updates.notice))
+        XCTAssertEqual(said.first, UpdateStore.checkingLine)
+        XCTAssertEqual(UpdateStore.checkingLine, "Checking for Graft updates…")
+
+        await check.value
+        XCTAssertFalse(updates.checkingByHand, "the answer is in")
+        XCTAssertNotNil(updates.answerAlert)
+        await eventually({ said.contains("Graft 2.0.1 is available") }, "the banner's news: \(said)")
+    }
+
+    /// The daily check is quiet: no "checking" on the banner, nothing said
+    /// until the banner has news.
+    func test_the_daily_check_says_it_is_checking_to_nobody() async throws {
+        let cli = try fakeCLI(line(available: false, url: nil))
+        let updates = store(cli, defaults: try throwawayDefaults())
+        var said: [String] = []
+        updates.announce = { said.append($0) }
+
+        await updates.checkIfDue()
+        XCTAssertFalse(updates.checkingByHand)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(said, [])
+    }
+
+    /// The banner's news, once per step: not each percent of a download,
+    /// and nothing when it goes away.
+    func test_the_banners_news_is_said_once_per_step() {
+        typealias N = UpdateStore.Notice
+        let offer = N(version: "2.5", state: .available(canUpdate: true))
+        let tenth = N(version: "2.5", state: .downloading(0.1))
+        let half = N(version: "2.5", state: .downloading(0.5))
+        let ready = N(version: "2.5", state: .ready(installsOnQuit: true))
+        let failed = N(version: "2.5", state: .failed("GitHub didn't answer in time.", retryable: true))
+        XCTAssertEqual(UpdateStore.announcement(from: nil, to: offer), "Graft 2.5 is available")
+        XCTAssertEqual(UpdateStore.announcement(from: offer, to: tenth), "Downloading Graft 2.5…")
+        XCTAssertNil(UpdateStore.announcement(from: tenth, to: half), "a percent isn't news")
+        XCTAssertEqual(UpdateStore.announcement(from: half, to: ready), "Graft 2.5 is ready. It installs when you quit Graft.")
+        XCTAssertEqual(UpdateStore.announcement(from: ready, to: failed),
+                       "Graft couldn't update to 2.5. GitHub didn't answer in time.")
+        XCTAssertNil(UpdateStore.announcement(from: ready, to: nil))
+        XCTAssertNil(UpdateStore.announcement(from: offer, to: offer))
+    }
+
+    /// The checking line stands in for an offer, but not for a download or
+    /// an install under way, which say more.
+    func test_checking_shows_over_an_offer_and_not_over_a_download() {
+        typealias N = UpdateStore.Notice
+        XCTAssertFalse(UpdateCheckingNotice.shows(checking: false, over: nil))
+        XCTAssertTrue(UpdateCheckingNotice.shows(checking: true, over: nil))
+        XCTAssertTrue(UpdateCheckingNotice.shows(checking: true, over: N(version: "2.5", state: .available(canUpdate: true))))
+        XCTAssertFalse(UpdateCheckingNotice.shows(checking: true, over: N(version: "2.5", state: .downloading(nil))))
+        XCTAssertFalse(UpdateCheckingNotice.shows(checking: true, over: N(version: "2.5", state: .installing)))
+    }
+}

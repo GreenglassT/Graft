@@ -190,9 +190,13 @@ def _zip(folder: Path, name: str, *, binary: bytes, plist: bytes = b"<plist/>") 
     import zipfile
 
     folder.mkdir(parents=True, exist_ok=True)
+    # A fixed time: `writestr` with a bare name stamps the current second, so
+    # two archives made across a 2-second boundary differed in their headers
+    # and the "same beginning" these tests build on held only by luck.
+    stamp = (2026, 1, 1, 0, 0, 0)
     with zipfile.ZipFile(folder / name, "w", zipfile.ZIP_STORED) as z:
-        z.writestr("Payload/Example.app/Example", binary)
-        z.writestr("Payload/Example.app/Info.plist", plist)
+        z.writestr(zipfile.ZipInfo("Payload/Example.app/Example", stamp), binary)
+        z.writestr(zipfile.ZipInfo("Payload/Example.app/Info.plist", stamp), plist)
     return folder / name
 
 

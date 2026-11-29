@@ -3,6 +3,15 @@ import Combine
 
 private typealias Flag = CLIContract.Flag
 
+/// What `--jailbreak-probe` last answered for a device, and when: whether an
+/// SSH server answered on it (`DeviceAppsStore.sightings`). Only a yes or a
+/// no is kept, until a later yes or no replaces it; an answer of "couldn't
+/// ask" changes nothing.
+struct JailbreakSighting: Hashable {
+    let jailbroken: Bool
+    let checkedAt: Date
+}
+
 /// The apps installed on each connected device — the pick list for decryption
 /// — and the state of the dump running against one of them.
 ///
@@ -49,7 +58,8 @@ private typealias Flag = CLIContract.Flag
 /// ## What is deliberately *not* keyed
 ///
 /// The dump: `lastDecrypt`, `lastAttempt`, `dumpLog`, `dumping`,
-/// `lastError`. There is one dump at a time across the whole app — both entry
+/// `lastError`, and `saveError` and `isSavingCopy` for its IPA's Save IPA….
+/// There is one dump at a time across the whole app — both entry
 /// points `guard dumping == .idle` — so a dictionary would be a map that can
 /// only ever hold one entry, and the card that narrates a dump is meant to go
 /// on saying what it staged after you have looked at another phone. Those
@@ -85,10 +95,23 @@ final class DeviceAppsStore: ObservableObject {
     let runner: CLIRunner
     /// Held while a dump runs (`runDecrypt`); a test passes its own.
     private let hold: TerminationHold
+    /// The clock the connect probe's cooldown reads
+    /// (`detectJailbreakOnConnect`); a test passes its own.
+    private let now: () -> Date
+    /// Show in Finder and Save IPA… for the IPA a dump staged
+    /// (`StagedIPAFiles`). `GraftApp` passes the real ones, through
+    /// `ContentView`; the default, which every test takes unless it passes
+    /// its own, shows nothing and saves nothing (`NoRealDefaultsTests`).
+    let files: StagedIPAFiles
 
-    init(runner: CLIRunner, hold: TerminationHold = .shared) {
+    init(
+        runner: CLIRunner, hold: TerminationHold = .shared, now: @escaping () -> Date = Date.init,
+        files: StagedIPAFiles = .inert
+    ) {
         self.runner = runner
         self.hold = hold
+        self.now = now
+        self.files = files
     }
 
     /// Apps worth decrypting on `udid`: the FairPlay-encrypted ones, by name.
@@ -133,6 +156,42 @@ final class DeviceAppsStore: ObservableObject {
     /// that the app is now buildable.
     @Published private(set) var lastDecrypt: DecryptEndRecord?
 
+    // MARK: The dump's IPA: Show in Finder and Save IPA…
+
+    /// A Save IPA… is under way, from its panel to the copy's end: Save IPA…
+    /// waits, saying so, on the card and on the row alike.
+    @Published private(set) var isSavingCopy = false
+    /// A Save IPA… that didn't save, said in plain words for the Decrypt
+    /// card's error line. Not `lastError`, which is a failed *dump*, read as
+    /// one (`canRetryDroppingExtensions`): this follows a dump that worked.
+    /// The next dump clears it, as it clears `lastError`.
+    @Published var saveError: String?
+
+    /// Show the staged IPA in Finder.
+    func revealStaged(_ file: URL) {
+        files.reveal(file)
+    }
+
+    /// Save IPA…: ask where, suggesting `suggestedName`, and copy `file`
+    /// there. A Cancel copies nothing; a copy that fails, or a folder it
+    /// won't write in, lands in `saveError`. `file` is only read.
+    func saveCopy(of file: URL, suggestedName: String) async {
+        guard !isSavingCopy else { return }
+        isSavingCopy = true
+        defer { isSavingCopy = false }
+        saveError = nil
+        guard let destination = await files.chooseSaveURL(suggestedName) else { return }
+        if let refusal = StagedIPAFiles.refusal(saving: file, to: destination) {
+            saveError = refusal
+            return
+        }
+        do {
+            try await files.copy(file, destination)
+        } catch {
+            saveError = StagedIPAFiles.failure(saving: destination, error)
+        }
+    }
+
     /// Dump a decrypted IPA of `app` off the device and stage it for a build.
     ///
     /// Returns the record on success. The CLI verifies cryptid 0 before it
@@ -142,22 +201,17 @@ final class DeviceAppsStore: ObservableObject {
     @discardableResult
     func decrypt(
         _ app: DeviceAppRecord, device: String? = nil,
-        extensions: ExtensionPolicy = .automatic, backend: String? = nil,
+        extensions: ExtensionPolicy = .automatic,
         verbose: Bool = false, argsOverride: [String]? = nil
     ) async -> DecryptEndRecord? {
         guard dumping == .idle else { return nil }
         dumping = .row(app.bundleId)
         defer { dumping = .idle }
-        lastAttempt = Attempt(app: app, device: device, backend: backend, verbose: verbose)
+        lastAttempt = Attempt(app: app, device: device, verbose: verbose)
         return await runDecrypt(
             argsOverride ?? Self.decryptArgs(
                 bundleId: app.bundleId, device: device,
                 extensions: extensions,
-                // Deliberately forwarded as-is, nil included. Naming a backend
-                // *pins* it, and a pinned dump does not fall back to the other
-                // tool — so filling in a default here would have quietly cost
-                // the automatic retry to reach the same choice the CLI makes.
-                backend: backend,
                 verbose: verbose
             ),
             failing: "Decrypt app"
@@ -170,8 +224,8 @@ final class DeviceAppsStore: ObservableObject {
     ///
     /// **Not "the reliable path" against a row dump — that was true once and
     /// is stale now.** Both routes attach through the same
-    /// `ensure_frontmost(bundle_id, …)` on the CLI side (`decrypt_runner.py`,
-    /// called from `_dump_frida_ios_dump`), which launches and foregrounds
+    /// `ensure_frontmost(bundle_id, …)` on the CLI side (`dump/launch.py`,
+    /// called from the frida-ios-dump backend's `run`), which launches and foregrounds
     /// *whichever* bundle id it is handed before attaching — a row dump's
     /// target included. What is actually different: this route needs no
     /// bundle id and no listing, since the CLI reads the foreground app
@@ -186,18 +240,18 @@ final class DeviceAppsStore: ObservableObject {
     @discardableResult
     func decryptFrontmost(
         device: String? = nil, extensions: ExtensionPolicy = .automatic,
-        backend: String? = nil, verbose: Bool = false, argsOverride: [String]? = nil
+        verbose: Bool = false, argsOverride: [String]? = nil
     ) async -> DecryptEndRecord? {
         guard dumping == .idle else { return nil }
         dumping = .frontmost
         defer { dumping = .idle }
         // Remembered so the pane can offer the one recovery that works without
         // the user retyping anything — see `retryDroppingExtensions`.
-        lastAttempt = Attempt(app: nil, device: device, backend: backend, verbose: verbose)
+        lastAttempt = Attempt(app: nil, device: device, verbose: verbose)
         return await runDecrypt(
             argsOverride ?? Self.decryptArgs(
                 bundleId: nil, device: device,
-                extensions: extensions, backend: backend,
+                extensions: extensions,
                 verbose: verbose
             ),
             failing: "Decrypt foreground app"
@@ -205,6 +259,9 @@ final class DeviceAppsStore: ObservableObject {
     }
 
     /// Everything needed to repeat the last dump exactly.
+    ///
+    /// No backend: a dump never names one (spec 2.4 §3.2), so a retry leaves
+    /// the choice, and the fallback, to the CLI as the first run did.
     ///
     /// A retry has to re-run *that* dump, not a fresh one. Keeping only the
     /// device and backend meant `retryDroppingExtensions` always called
@@ -215,7 +272,6 @@ final class DeviceAppsStore: ObservableObject {
         /// nil means the frontmost route rather than a named app.
         var app: DeviceAppRecord?
         var device: String?
-        var backend: String?
         var verbose: Bool
     }
     @Published private(set) var lastAttempt: Attempt?
@@ -223,7 +279,6 @@ final class DeviceAppsStore: ObservableObject {
     /// The device the last dump aimed at. Read by the pane; kept as a derived
     /// value so callers cannot drift from `lastAttempt`.
     var lastFrontmostDevice: String? { lastAttempt?.device }
-    var lastBackend: String? { lastAttempt?.backend }
 
     /// The run's narration: the backend's output and the CLI's own notes
     /// (`DumpLog`). Not this store's own state, so a line arriving redraws
@@ -264,18 +319,16 @@ final class DeviceAppsStore: ObservableObject {
     @discardableResult
     func retryDroppingExtensions() async -> DecryptEndRecord? {
         guard let attempt = lastAttempt else { return nil }
-        // Same app, same device, same backend — only the strip flag changes.
+        // Same app, same device — only the strip flag changes.
         // Anything else and "retry" would quietly mean "dump something else":
         // the leftovers being reacted to belong to *this* dump.
         if let app = attempt.app {
             return await decrypt(
-                app, device: attempt.device, extensions: .force,
-                backend: attempt.backend, verbose: attempt.verbose
+                app, device: attempt.device, extensions: .force, verbose: attempt.verbose
             )
         }
         return await decryptFrontmost(
-            device: attempt.device, extensions: .force,
-            backend: attempt.backend, verbose: attempt.verbose
+            device: attempt.device, extensions: .force, verbose: attempt.verbose
         )
     }
 
@@ -350,6 +403,65 @@ final class DeviceAppsStore: ObservableObject {
         readiness[udid] = result
     }
 
+    /// Whether each device looks jailbroken, with when it was asked (spec 2.4
+    /// §3.1): the last definite answer. No entry is unknown — never asked, or
+    /// never answered yes or no — which is not "not jailbroken".
+    @Published private(set) var sightings: [String: JailbreakSighting] = [:]
+
+    /// How long a definite answer stands for the connect probe
+    /// (`detectJailbreakOnConnect`): a Wi-Fi device dropping in and out of the
+    /// listing isn't asked again each time it comes back. The page-open probe
+    /// doesn't wait on it: the person is asking.
+    static let connectCooldown: TimeInterval = 5 * 60
+
+    static func probeArgs(device: String) -> [String] {
+        [Flag.json, Flag.jailbreakProbe, Flag.device, device]
+    }
+
+    /// Whether the connect probe asks: there's no answer yet, the last one is
+    /// at least `connectCooldown` old, or it's from the future (the clock was
+    /// set back), which can't be trusted.
+    static func connectProbeIsDue(_ sighting: JailbreakSighting?, now: Date) -> Bool {
+        guard let sighting else { return true }
+        return now < sighting.checkedAt || now.timeIntervalSince(sighting.checkedAt) >= connectCooldown
+    }
+
+    /// Whether `udid` looks jailbroken (`--jailbreak-probe`: an SSH banner,
+    /// read only, no login), kept with the time the CLI asked.
+    ///
+    /// Only a definite answer seen later than the stored one replaces it. A
+    /// probe that fails, is canceled with the page that asked (`.task(id:)`),
+    /// or answers `jailbroken: null` (the CLI couldn't ask, and its `reason`
+    /// says why) leaves the last answer standing: it learned nothing new, and
+    /// erasing a yes would hide the card from a jailbroken device whose tunnel
+    /// didn't come up once.
+    ///
+    /// Ordered by the answer's own time, not by which probe finished last: one
+    /// runs on connect and another as the page opens, often together, and the
+    /// slower one may well hold the later answer. So a canceled newest probe
+    /// can't cost the answer an older one brings back either.
+    func detectJailbreak(udid: String, argsOverride: [String]? = nil) async {
+        let found = try? await runner.run(
+            argsOverride ?? Self.probeArgs(device: udid),
+            failing: "Check whether the device is jailbroken"
+        ) { event in
+            if case let .jailbreakProbe(record) = event { return record }
+            return nil
+        }
+        guard let found, let jailbroken = found.jailbroken else { return }
+        // Published only when it changes: an earlier answer, or the same one
+        // again, redraws no page.
+        if let last = sightings[udid], last.checkedAt >= found.checkedAt { return }
+        sightings[udid] = JailbreakSighting(jailbroken: jailbroken, checkedAt: found.checkedAt)
+    }
+
+    /// The probe a device's connecting runs (`ContentView`): skipped while
+    /// its last answer is fresh (`connectProbeIsDue`).
+    func detectJailbreakOnConnect(udid: String, argsOverride: [String]? = nil) async {
+        guard Self.connectProbeIsDue(sightings[udid], now: now()) else { return }
+        await detectJailbreak(udid: udid, argsOverride: argsOverride)
+    }
+
     /// The argv for a dump: by bundle id when given, otherwise frontmost.
     ///
     /// Built in one place so the two entry points cannot disagree, and pulled
@@ -379,9 +491,13 @@ final class DeviceAppsStore: ObservableObject {
         case keep
     }
 
+    /// The dump's argv, as the doc above `ExtensionPolicy` describes.
+    /// Never `--decrypt-backend` (spec 2.4 §3.2): naming a backend pins it,
+    /// and a pinned dump doesn't fall back to the other tool. The CLI picks
+    /// from the device's frida-server and falls back on its own.
     static func decryptArgs(
         bundleId: String?, device: String?, extensions: ExtensionPolicy = .automatic,
-        backend: String? = nil, verbose: Bool = false
+        verbose: Bool = false
     ) -> [String] {
         var args = [Flag.json]
         if let bundleId {
@@ -390,7 +506,6 @@ final class DeviceAppsStore: ObservableObject {
             args.append(Flag.decryptFrontmost)
         }
         if let device { args += [Flag.device, device] }
-        if let backend { args += [Flag.decryptBackend, backend] }
         // `.automatic` sends nothing — it is what a dump does unasked.
         switch extensions {
         case .automatic: break
@@ -417,6 +532,7 @@ final class DeviceAppsStore: ObservableObject {
         // beside this run's error banner (or the reverse).
         lastError = nil
         lastDecrypt = nil
+        saveError = nil
         dumpLog.clear()
         // However the run ends: what is still waiting to be published is
         // part of what it said.

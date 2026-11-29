@@ -633,8 +633,27 @@ struct DecryptCheckRecord: Decodable, Hashable {
         /// True and worth knowing, but not a reason it cannot run — kept apart
         /// so a suspicion is never rendered as a verdict.
         let note: String?
+        /// False only when the device's frida-server major is known and this
+        /// backend hasn't dumped an app against it on a real device: a dump
+        /// still tries it, and the CLI's `summary` says "Ready to try".
+        /// True when absent, from a CLI older than the field: that CLI
+        /// claimed nothing either way.
+        let proven: Bool
 
         var id: String { name }
+
+        enum CodingKeys: String, CodingKey {
+            case name, usable, reason, note, proven
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            name = try c.decode(String.self, forKey: .name)
+            usable = try c.decode(Bool.self, forKey: .usable)
+            reason = try c.decodeIfPresent(String.self, forKey: .reason)
+            note = try c.decodeIfPresent(String.self, forKey: .note)
+            proven = (try? c.decodeIfPresent(Bool.self, forKey: .proven)) ?? true
+        }
     }
 
     let device: String?
@@ -656,14 +675,27 @@ struct DecryptCheckRecord: Decodable, Hashable {
     let frontmostName: String?
     let checks: [Check]
     let backends: [Backend]
+    /// The card's one line (spec 2.4 §3.2): "Ready", "Ready to try with …",
+    /// or what's in the way and its short fix, at most 150 characters. Nil
+    /// from a CLI older than the field.
+    let summary: String?
+    /// `rootless`, `rootful` or nil when neither frida-server's path nor the
+    /// SSH login could say.
+    let jailbreakType: String?
+    /// The steps to the frida-server that has dumped, when the device is
+    /// known to run another (`compat.frida_server_setup`). Graft shows them
+    /// for the person to run; it never runs them.
+    let fridaServerSetup: FridaServerSetup?
 
     enum CodingKeys: String, CodingKey {
-        case device, ready, checks, backends
+        case device, ready, checks, backends, summary
         case deviceName = "device_name"
         case canDumpFromList = "can_dump_from_list"
         case recommendedBackend = "recommended_backend"
         case frontmostBundleId = "frontmost_bundle_id"
         case frontmostName = "frontmost_name"
+        case jailbreakType = "jailbreak_type"
+        case fridaServerSetup = "frida_server_setup"
     }
 
     init(from decoder: Decoder) throws {
@@ -677,6 +709,56 @@ struct DecryptCheckRecord: Decodable, Hashable {
         frontmostName = try c.decodeIfPresent(String.self, forKey: .frontmostName)
         checks = try c.decode([Check].self, forKey: .checks)
         backends = try c.decode([Backend].self, forKey: .backends)
+        // `try?` on each: a malformed one costs only itself, never the
+        // checks that came with it.
+        summary = (try? c.decodeIfPresent(String.self, forKey: .summary)) ?? nil
+        jailbreakType = (try? c.decodeIfPresent(String.self, forKey: .jailbreakType)) ?? nil
+        fridaServerSetup = (try? c.decodeIfPresent(FridaServerSetup.self, forKey: .fridaServerSetup)) ?? nil
+    }
+}
+
+/// `decrypt-check`'s `frida_server_setup`: the deb for this device's
+/// jailbreak type, its pinned SHA-256, whether it has been installed on a
+/// real device, and the shell lines that install it, for the person to run.
+struct FridaServerSetup: Decodable, Hashable {
+    let deb: String
+    let sha256: String
+    let tested: Bool
+    let steps: [String]
+}
+
+/// `--jailbreak-probe`: whether an SSH server answers on the device, read as
+/// a banner only, with no login (spec 2.4 §3.1).
+struct JailbreakProbeRecord: Decodable, Hashable {
+    let device: String?
+    let sshBanner: String?
+    /// True when an SSH server answered, false when the tunnel came up and
+    /// none did, nil when the CLI couldn't ask: unknown, not "not jailbroken".
+    let jailbroken: Bool?
+    /// Why it couldn't ask (`no_tunnel`), when `jailbroken` is nil.
+    let reason: String?
+    let checkedAt: Date
+
+    enum CodingKeys: String, CodingKey {
+        case device, jailbroken, reason
+        case sshBanner = "ssh_banner"
+        case checkedAt = "checked_at"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        // The answer: one that isn't a yes, a no or null is no event, rather
+        // than a jailbroken device read quietly as unknown.
+        jailbroken = try c.decodeIfPresent(Bool.self, forKey: .jailbroken)
+        // The rest is detail: a malformed one costs only itself, never the
+        // answer.
+        device = (try? c.decodeIfPresent(String.self, forKey: .device)) ?? nil
+        sshBanner = (try? c.decodeIfPresent(String.self, forKey: .sshBanner)) ?? nil
+        reason = (try? c.decodeIfPresent(String.self, forKey: .reason)) ?? nil
+        // A missing or malformed time is when the app read the answer, which
+        // is the probe's own run at most a moment later.
+        let raw = (try? c.decodeIfPresent(String.self, forKey: .checkedAt)) ?? nil
+        checkedAt = raw.flatMap(DateHelpers.parseISO8601) ?? Date()
     }
 }
 
@@ -1103,6 +1185,11 @@ struct DeviceRecord: Decodable, Identifiable, Hashable {
     /// none), and from a CLI before 2.3, which doesn't say. Only a known
     /// missing LiveContainer disables Build (`BuildTarget.liveContainerMissing`).
     let livecontainerKnown: Bool
+    /// The last Developer Mode reading Graft has for this device
+    /// (`devices-seen.json`), read without opening a session: false is off.
+    /// Nil when Graft has none, before iOS 16, and from a CLI before 2.4.
+    /// The build bar says it's off before a build stops on it.
+    let developerMode: Bool?
 
     var id: String { udid }
 
@@ -1113,6 +1200,7 @@ struct DeviceRecord: Decodable, Identifiable, Hashable {
         case livecontainerBundleId = "livecontainer_bundle_id"
         case isDefault = "is_default"
         case livecontainerKnown = "livecontainer_known"
+        case developerMode = "developer_mode"
     }
 
     // Written out rather than left to the synthesised conformance:
@@ -1135,6 +1223,9 @@ struct DeviceRecord: Decodable, Identifiable, Hashable {
         livecontainerKnown = try container.decodeIfPresent(
             Bool.self, forKey: .livecontainerKnown
         ) ?? false
+        // `try?`: a reading in a shape this copy doesn't know costs the
+        // reading, never the device.
+        developerMode = (try? container.decodeIfPresent(Bool.self, forKey: .developerMode)) ?? nil
     }
 }
 
@@ -1274,6 +1365,16 @@ struct PreflightCheck: Decodable, Identifiable, Hashable {
 
     var id: String { name }
     var isInfo: Bool { info == true }
+
+    /// The `action_key`s of a row that waits for the person to do something
+    /// on the device rather than for a fix (`preflight.WAITS_FOR_UNLOCK`,
+    /// `WAITS_FOR_DEVELOPER_MODE`): a locked device, Developer Mode off.
+    static let waitingKeys: Set<String> = ["unlock-device", "developer-mode"]
+
+    /// A row that didn't pass because it waits for the person: shown and
+    /// counted as Waiting, not Fail. Nothing failed: the device is locked, or
+    /// a switch on it is off.
+    var waitsForYou: Bool { !ok && !isInfo && actionKey.map(Self.waitingKeys.contains) == true }
 
     /// The command to show beside this row with a Copy button.
     ///
@@ -1729,6 +1830,7 @@ enum BuildEvent {
     case decryptStart(String)
     case decryptEnd(DecryptEndRecord)
     case decryptCheck(DecryptCheckRecord)
+    case jailbreakProbe(JailbreakProbeRecord)
     /// `delivery` is optional because the CLI declines to name one for a
     /// re-install of an app that has since been removed from config.yaml —
     /// see `BuildStartPayload`.
@@ -2010,6 +2112,8 @@ enum BuildEvent {
             return .decryptEnd(try decoder.decode(DecryptEndRecord.self, from: data))
         case "decrypt-check":
             return .decryptCheck(try decoder.decode(DecryptCheckRecord.self, from: data))
+        case "jailbreak-probe":
+            return .jailbreakProbe(try decoder.decode(JailbreakProbeRecord.self, from: data))
         case "build-start":
             let p = try decoder.decode(BuildStartPayload.self, from: data)
             return .buildStart(

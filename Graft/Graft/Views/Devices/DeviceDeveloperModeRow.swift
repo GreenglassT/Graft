@@ -14,6 +14,11 @@ struct DeviceDeveloperModeRow: View {
     static let turnOn = "Turn on Developer Mode on your iPhone or iPad in Settings › Privacy & Security › "
         + "Developer Mode, then restart it."
 
+    /// iOS hides the switch until a development app is installed, and a
+    /// build refused for it has the device show it: the way on when it
+    /// isn't there (`preflight.DEVELOPER_MODE_NOT_LISTED`, word for word).
+    static let notListed = "If Developer Mode isn't listed there, press Build & Install once: Graft makes it appear."
+
     static func line(isOn: Bool) -> String {
         "Developer Mode: \(isOn ? "On" : "Off")"
     }
@@ -48,6 +53,10 @@ struct DeviceDeveloperModeRow: View {
                 // Wraps inside the pane's scroll view; never `fixedSize`
                 // (`DeviceDetailLayoutTests`).
                 Text(Self.turnOn)
+                    .font(AppFont.monoSmall)
+                    .foregroundStyle(Palette.textDim)
+                    .lineLimit(3)
+                Text(Self.notListed)
                     .font(AppFont.monoSmall)
                     .foregroundStyle(Palette.textDim)
                     .lineLimit(3)

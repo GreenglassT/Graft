@@ -710,7 +710,8 @@ final class CLIContractTests: XCTestCase {
         }
         XCTAssertEqual(result.account, .free)
         XCTAssertEqual(result.change, "created")
-        XCTAssertEqual(result.steps.count, 3)
+        // LiveContainer with its installer, then its certificate (2.4).
+        XCTAssertEqual(result.steps.count, 2)
         XCTAssertTrue(FileManager.default.fileExists(
             atPath: run.scratch.appendingPathComponent("config/graft/config.yaml").path
         ))

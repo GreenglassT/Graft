@@ -68,7 +68,7 @@ struct AttachTweaksSheet: View {
         if tweaksStore.tweaks.isEmpty {
             VStack {
                 Spacer()
-                Text("No tweaks in your library yet.\nDownload some from the Repos or Canister tab.")
+                Text("No tweaks in your library yet.\nGet some from Canister or Repos in the sidebar.")
                     .multilineTextAlignment(.center)
                     .foregroundStyle(Palette.textDim)
                     .font(AppFont.body)

@@ -45,7 +45,7 @@ class InstalledApp:
     #: app that is merely *running* is not enough: iOS freezes a backgrounded
     #: app without killing it, so it keeps its pid, passes a "is it running"
     #: check, and then fails the frida attach. Only the frontmost app is
-    #: guaranteed foreground-active — see `decrypt_runner.frontmost_app`.
+    #: guaranteed foreground-active — see `dump.frida_client.frontmost_app`.
     frontmost: bool = False
 
 
@@ -291,7 +291,7 @@ def _frontmost_bundle_id(udid: str | None) -> str | None:
     listing down with them.
     """
     try:
-        from .decrypt_runner import frontmost_app
+        from .dump.frida_client import frontmost_app
 
         return frontmost_app(udid)
     except Exception:

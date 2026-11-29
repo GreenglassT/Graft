@@ -29,7 +29,6 @@ import pytest
 
 from graft_ipa import (
     appstore,
-    decrypt_runner,
     host,
     install_hints,
     ipatool,
@@ -38,7 +37,9 @@ from graft_ipa import (
     unfairplay,
 )
 from graft_ipa.config import AppStoreToolsConfig
-from graft_ipa.decrypt_runner import DecryptError
+from graft_ipa.dump import frida_venv
+from graft_ipa.dump.backends import bagbak, frida_ios_dump
+from graft_ipa.dump.base import FRIDA, DecryptError
 from graft_ipa.errors import SigningError
 from graft_ipa.json_output import JsonEmitter
 from tests.appstore_fakes import FakeTools
@@ -106,12 +107,6 @@ def test_homebrew_is_found_where_it_installs_even_off_path(
     assert install_hints.homebrew_present() is True
     monkeypatch.setattr(install_hints, "HOMEBREW_LOCATIONS", (str(tmp_path / "none"),))
     assert install_hints.homebrew_present() is False
-
-
-def test_the_other_brew_hints_say_it_too(no_homebrew) -> None:
-    hint = decrypt_runner.iproxy_install_hint()
-    assert hint.startswith("brew install libimobiledevice")
-    assert BREW_NOTE in hint and "sudo port install libimobiledevice" in hint
 
 
 def test_zsign_not_found_says_it_too(
@@ -340,8 +335,8 @@ def test_the_frida_ios_dump_hint_is_the_setup_itself(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     home = tmp_path / "frida-ios-dump"
-    monkeypatch.setattr(decrypt_runner, "FRIDA_DUMP_HOME", home)
-    hint = decrypt_runner.frida_ios_dump_setup_hint()
+    monkeypatch.setattr(frida_venv, "FIXED_HOME", home)
+    hint = frida_venv.setup_hint()
     assert f"git clone https://github.com/AloneMonkey/frida-ios-dump {home}" in hint
     # The last frida-16 dump.py: master moved to Frida 17 on 2026-10-14.
     assert f"git -C {home} checkout 56e99b2138fc213fa759b3aeb9717a1fb4ec6a59" in hint
@@ -350,8 +345,7 @@ def test_the_frida_ios_dump_hint_is_the_setup_itself(
     assert "GRAFT_FRIDA_IOS_DUMP" in hint
 
     with pytest.raises(DecryptError) as e:
-        decrypt_runner.decrypt_app("com.example.app", tmp_path / "out", udid=None,
-                                   backend=decrypt_runner.FRIDA)
+        frida_ios_dump.run("com.example.app", tmp_path / "out", udid=None)
     assert e.value.hint == hint
 
 
@@ -360,12 +354,12 @@ def test_decrypt_check_says_how_to_set_frida_ios_dump_up(
 ) -> None:
     from graft_ipa import decrypt_ready
 
-    monkeypatch.setattr(decrypt_runner, "FRIDA_DUMP_HOME", tmp_path / "nowhere")
-    monkeypatch.setattr(decrypt_runner, "bagbak_available", lambda: None)
-    monkeypatch.setattr(decrypt_ready, "_bagbak_frida_version", lambda: None)
+    monkeypatch.setattr(frida_venv, "FIXED_HOME", tmp_path / "nowhere")
+    monkeypatch.setattr(bagbak, "installed", lambda: None)
+    monkeypatch.setattr(bagbak, "bundled_frida_version", lambda: None)
     (frida,) = [b for b in decrypt_ready._backends(True, True, "16.5.9")
-                if b.name == decrypt_runner.FRIDA]
+                if b.name == FRIDA]
     assert frida.usable is False
     assert frida.reason.startswith("frida-ios-dump is not set up")
     # The command alone, for the app's Copy button; the prose is in `reason`.
-    assert frida.note == decrypt_runner.frida_ios_dump_setup_command()
+    assert frida.note == frida_venv.setup_command()

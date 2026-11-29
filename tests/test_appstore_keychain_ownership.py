@@ -180,6 +180,13 @@ def test_a_config_ipatool_that_is_later_removed_vouches_for_nothing(
     assert (ipa["source"], ipa["legacy_signin"], ipa["signed_in"]) == (tools.SOURCE_BUNDLED, True, None)
     assert _auth_infos(bundled) == 0
     assert bundled.dialogs() == []
+    # The status line says another ipatool made it, and guesses no version
+    # of Graft: public text has no 1.x framing.
+    said: list[str] = []
+    appstore.report_status(cfg, emitter=None, say=said.append)
+    lines = "\n".join(said)
+    assert "its sign-in is one Graft's ipatool can't read (another ipatool made it): sign in again" in lines
+    assert "Graft 1" not in lines
 
 
 def test_a_pipx_sign_in_over_graft_s_items_replaces_them_without_a_dialog(

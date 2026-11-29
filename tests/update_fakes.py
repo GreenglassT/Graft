@@ -46,12 +46,12 @@ from graft_ipa.build_log import BuildLog
 from graft_ipa.config import Config, load_config
 from graft_ipa.delivery import compute_inputs_digest
 from graft_ipa.devices import BriefDevice, DeviceInfo, DeviceListing, DeviceLookupFailure
-from graft_ipa.errors import DeviceNotConnectedError, ITunesError
+from graft_ipa.errors import DeviceNotConnectedError
 from graft_ipa.ipa_cache import find_in_cache
 from graft_ipa.json_output import JsonEmitter
 from graft_ipa.tweak_sources import CANISTER, Source, file_sha256
 from graft_ipa.update_readiness import FullProbe, QuickProbe
-from graft_ipa.updates import Download, LookupUnavailable, Offer
+from graft_ipa.updates import Download, LookupUnavailable, LookupUnusable, Offer
 
 from .appstore_fakes import FakeTools, itunes_offline, make_ipa
 from .test_deb_control import _deb
@@ -190,6 +190,9 @@ class World:
         #: Package ids whose repository serves over plain http: unverified.
         self.insecure: set[str] = set()
         self.unreachable: set[str] = set()
+        #: Package ids canister.me answers with something that can't be used
+        #: (`LookupUnusable`), and the reason it gives.
+        self.unusable: dict[str, str] = {}
         #: Every package id canister was asked about, in order.
         self.latest_asked: list[str] = []
         self.fetches: list[tuple[str, Path]] = []
@@ -287,7 +290,8 @@ class World:
     def _lookup(self, bundle_ids: list[str], *, country: str | None = None) -> dict[str, itunes.ITunesApp]:
         self.lookups.append((list(bundle_ids), country))
         if self.lookup_error is not None:
-            raise ITunesError(self.lookup_error)
+            # What `itunes._get_json` raises when nothing answers.
+            raise itunes.ITunesRequestError(self.lookup_error, reason=itunes.OFFLINE)
         return {b: itunes.ITunesApp(track_id=1, bundle_id=b, name=b, version=self.store[b])
                 for b in bundle_ids if b in self.store}
 
@@ -295,6 +299,8 @@ class World:
         self.latest_asked.append(package_id)
         if package_id in self.unreachable:
             raise LookupUnavailable(f"canister.me didn't answer for {package_id}")
+        if package_id in self.unusable:
+            raise LookupUnusable(self.unusable[package_id])
         version = self.published.get(package_id)
         if not version:
             return []

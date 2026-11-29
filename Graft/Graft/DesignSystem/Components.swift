@@ -545,11 +545,15 @@ struct TagChip: View {
     /// `label`.
     var spoken: String? = nil
 
+    /// The accent's color, for a chip that offers something rather than
+    /// describing it: the app row's Update (2.4).
+    var accent = false
+
     var body: some View {
         content
             .padding(.horizontal, 6).padding(.vertical, 2)
-            .background(Palette.surface)
-            .foregroundStyle(Palette.textMuted)
+            .background(accent ? Palette.accent.opacity(0.18) : Palette.surface)
+            .foregroundStyle(accent ? Palette.accent : Palette.textMuted)
             .clipShape(Capsule())
     }
 

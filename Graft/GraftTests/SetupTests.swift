@@ -776,7 +776,7 @@ final class SetupTests: XCTestCase {
         XCTAssertTrue(shown.contains("Set up for a free Apple ID."), "\(shown)")
         XCTAssertTrue(shown.contains { $0.contains("Import Certificate from SideStore") }, "\(shown)")
         XCTAssertTrue(shown.contains(AccountSetupView.finishLabel), "\(shown)")
-        XCTAssertTrue(nodes.contains { $0.name.contains("sidestore.io") }, "the step's link")
+        XCTAssertTrue(nodes.contains { $0.name == "Open SideStore" }, "the step's link, by what it opens")
     }
 
     func test_the_setup_screen_stays_up_until_the_account_result_is_read() {

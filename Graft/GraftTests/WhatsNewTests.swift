@@ -729,3 +729,69 @@ final class WhatsNewTests: XCTestCase {
         XCTAssertFalse(store.expanded, "Help opens on the newest release again")
     }
 }
+
+// MARK: - The window fits its text (2.4)
+
+/// What's New sizes to its text: one short release sat in a big, mostly
+/// empty window.
+@MainActor
+final class WhatsNewWindowSizeTests: XCTestCase {
+    func test_the_height_fits_the_text_between_a_minimum_and_most_of_the_screen() {
+        XCTAssertEqual(WhatsNewView.fittedHeight(content: 120, visible: 1000), WhatsNewView.minHeight, "the minimum")
+        XCTAssertEqual(WhatsNewView.fittedHeight(content: 500.2, visible: 1000), 501, "the text's own height")
+        XCTAssertEqual(WhatsNewView.fittedHeight(content: 4000, visible: 1000), 800, "80% of the screen, then it scrolls")
+        XCTAssertEqual(WhatsNewView.fittedHeight(content: 4000, visible: 1000, chrome: 28), 772,
+                       "the title bar within it")
+        XCTAssertEqual(WhatsNewView.fittedHeight(content: 4000, visible: 300), WhatsNewView.minHeight,
+                       "never under the minimum, on the smallest screen")
+        XCTAssertEqual(WhatsNewView.windowWidth, 680, "the reading width and its gutters")
+    }
+
+    /// `count` releases of one line each, newest first.
+    private static func changelog(releases count: Int, lines: Int = 1) -> String {
+        "# Changelog\n\nWhat changed in each release of Graft, newest first.\n\n" + (0..<count).map { index in
+            "## 2.\(count - index) (2026-11-\(10 + index % 18))\n\n"
+                + (0..<lines).map { "- Line \($0) of release \(count - index), long enough to read as one." }
+                    .joined(separator: "\n") + "\n"
+        }.joined(separator: "\n")
+    }
+
+    private func contentHeight(_ window: NSWindow) -> CGFloat {
+        window.contentRect(forFrameRect: window.frame).height
+    }
+
+    private func open(_ view: WhatsNewView) -> Hosted {
+        // Opened tall, as a frame macOS saved from a long release would be.
+        let box = hosted(view, size: NSSize(width: 900, height: 700))
+        settle(box, seconds: 0.6)
+        return box
+    }
+
+    /// A short release in a window saved tall: the window comes down to fit
+    /// it, and its width goes back to the reading width.
+    func test_a_short_release_opens_in_a_short_window_whatever_was_saved() {
+        let box = open(WhatsNewView(changelog: Self.changelog(releases: 3), store: WhatsNewStore(), open: { _ in }))
+        let height = contentHeight(box.window)
+        XCTAssertLessThan(height, 700, "still the saved height")
+        XCTAssertGreaterThanOrEqual(height, WhatsNewView.minHeight)
+        XCTAssertEqual(box.window.contentRect(forFrameRect: box.window.frame).width, WhatsNewView.windowWidth)
+    }
+
+    /// Show earlier releases grows the window, up to most of the screen;
+    /// past that the text scrolls.
+    func test_show_earlier_releases_grows_the_window_up_to_the_most() throws {
+        let store = WhatsNewStore()
+        let box = open(WhatsNewView(changelog: Self.changelog(releases: 40, lines: 3), store: store, open: { _ in }))
+        let before = contentHeight(box.window)
+        store.expand()
+        settle(box, seconds: 0.6)
+        let after = contentHeight(box.window)
+        let visible = try XCTUnwrap((box.window.screen ?? NSScreen.main)?.visibleFrame.height)
+        XCTAssertGreaterThan(after, before, "grown for the earlier releases")
+        XCTAssertLessThanOrEqual(box.window.frame.height, (visible * WhatsNewView.maxScreenShare).rounded(.down) + 1,
+                                 "no taller than most of the screen")
+        let chrome = box.window.frame.height - after
+        XCTAssertEqual(after, WhatsNewView.fittedHeight(content: 100_000, visible: visible, chrome: chrome), accuracy: 1,
+                       "forty releases fill it, and scroll")
+    }
+}

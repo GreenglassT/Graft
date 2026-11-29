@@ -97,6 +97,30 @@ final class LastBuildLogTests: XCTestCase {
                        "this session's own failure still says so")
     }
 
+    /// The stale step after Build then Stop (2.3.2 release review): a stop
+    /// writes no row, so the history row is the build before the stopped one,
+    /// and its Turn on Developer Mode card came back as the stopped build
+    /// ended. The same for a moment as any build or update ends, until
+    /// `--builds` is read again. A row older than this session's latest run
+    /// of the app, or its last Stop (`ConfigStore.latestRunOrStop`), has no
+    /// step to show.
+    func test_a_row_older_than_the_latest_run_or_stop_shows_no_step() throws {
+        let step = try XCTUnwrap(BuildNextStep(kind: CLIContract.NextStep.developerMode,
+                                               said: "Developer Mode is off on Example iPhone"))
+        let refused = try failed(error: "Developer Mode is off on Example iPhone", nextStep: "developer-mode")
+        let written = try XCTUnwrap(refused.date)
+        func shown(since: Date?, session: BuildNextStep? = nil) -> BuildNextStep? {
+            AppDetailView.nextStep(session: session, sessionFailure: nil, lastBuild: refused, since: since)
+        }
+
+        XCTAssertNil(shown(since: written.addingTimeInterval(60)),
+                     "a build or an update started (or was stopped) after the row: it's the one before")
+        XCTAssertEqual(shown(since: written.addingTimeInterval(-60)), step, "the run's own row")
+        XCTAssertEqual(shown(since: nil), step, "nothing run this session, as after a relaunch: the row stands")
+        XCTAssertEqual(shown(since: written.addingTimeInterval(60), session: step), step,
+                       "this session's own step is no row")
+    }
+
     func test_an_app_never_built_says_so() {
         XCTAssertEqual(AppDetailView.emptyLogMessage(lastBuild: nil), "No build yet for this app.")
     }

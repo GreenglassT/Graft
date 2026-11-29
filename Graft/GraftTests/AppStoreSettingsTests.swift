@@ -316,6 +316,9 @@ final class AppStoreSettingsTests: XCTestCase {
         XCTAssertTrue(AppStoreSignInSheet.legacyNote.hasPrefix(
             "This also signs out any ipatool you installed yourself; it will need to sign in again if you use it in Terminal."
         ))
+        // No version of Graft is guessed at: public text has no 1.x framing.
+        XCTAssertFalse(AppStoreSignInSheet.legacyNote.contains("Graft 1"))
+        XCTAssertEqual(AppStoreSettingsSection.legacyLine, "a sign-in Graft can't read: sign in again")
     }
 
     /// The critic: a model made for another Apple ID left an enrolled Mac
@@ -416,7 +419,7 @@ final class AppStoreSettingsTests: XCTestCase {
 
     static let signedInLine = #"{"type":"appstore-status","ipatool":{"path":"/i","source":"bundled","present":true,"version":"2.8.0","signed_in":true,"email":"someone@example.invalid","legacy_signin":false,"warning":null},"unfairplay":{"path":"/u","present":true,"version":"v0.4.0","enrolled":true,"model_dir":"/m"},"setup_commands":[]}"#
     static let legacyLine = #"{"type":"appstore-status","ipatool":{"path":"/i","source":"bundled","present":true,"version":"2.8.0","signed_in":null,"email":null,"legacy_signin":true,"warning":null},"unfairplay":{"path":"/u","present":true,"version":"v0.4.0","enrolled":true,"model_dir":"/m"},"setup_commands":[]}"#
-    static let legacyDetail = "2.8.0 · signed in by another ipatool (Graft 1's?): sign in again"
+    static let legacyDetail = "2.8.0 · a sign-in Graft can't read: sign in again"
     static let otherLegacyDetail = "2.8.0 · a sign-in this ipatool can't read (another ipatool's?): sign in again"
 
     /// Status answers `first` on its first call and `later` after that; the
@@ -529,7 +532,7 @@ final class AppStoreSettingsTests: XCTestCase {
                        + "clears it, even for an app you've already opened. Open the app you picked once, then set up again.",
                        "the row gives the sheet's advice too, once the sheet has closed, on a line of its own")
         XCTAssertEqual(S.enrolOutcomeLine(.noFairPlayState(appName: "Example Game")),
-                       "Setting up decryption stopped before UnfairPlay ran: nothing was changed.\n"
+                       "Setting up decryption stopped before it began: nothing was changed.\n"
                        + "This Mac's App Store state, which UnfairPlay reads, isn't there right now: macOS sometimes "
                        + "clears it, even for an app you've already opened. Open Example Game once, then set up again.",
                        "root found no state before it copied anything (exit 69): the same advice, naming the app")
@@ -586,8 +589,10 @@ final class AppStoreSettingsTests: XCTestCase {
         XCTAssertTrue(S.unknownLine(unknown(reason: "keychain-locked", message: nil))?.contains("(keychain-locked)") == true)
         XCTAssertTrue(S.unknownLine(unknown(reason: CLIContract.UnknownSignIn.keychainNoAnswer, message: nil))?
             .contains("login keychain didn't answer") == true)
-        XCTAssertTrue(S.unknownLine(unknown(reason: CLIContract.UnknownSignIn.noVerdict, message: nil))?
-            .contains("/i auth info") == true)
+        let noVerdict = try XCTUnwrap(S.unknownLine(unknown(reason: CLIContract.UnknownSignIn.noVerdict, message: nil)))
+        XCTAssertTrue(noVerdict.contains("Press Refresh"), noVerdict)
+        XCTAssertFalse(noVerdict.contains("ipatool") || noVerdict.contains("Terminal"),
+                       "the row is App Store sign-in, not the tool behind it: \(noVerdict)")
         XCTAssertNil(S.unknownLine(unknown(reason: nil, message: nil)))
         XCTAssertNil(S.unknownLine(unknown(reason: "keychain-locked", message: locked, legacy: true)), "legacy says its own")
         XCTAssertNil(S.unknownLine(unknown(reason: nil, message: "x", signedIn: true)), "only when status couldn't tell")
@@ -629,7 +634,7 @@ final class AppStoreSettingsTests: XCTestCase {
              buttons: [.signInAgain, .signOut]),
         Case(name: "signed out", ipatool: ipa(signedIn: false),
              ok: false, detail: "2.8.0 · not signed in", warning: nil, buttons: [.signIn]),
-        // Only Graft.app's own ipatool guesses Graft 1 (delta audit try15,
+        // Graft.app's own ipatool names no tool (delta audit try15,
         // d15-app-1): any other, or a CLI too old to name its source, says
         // what the CLI and the sign-in sheet say.
         Case(name: "legacy, Graft's own ipatool",

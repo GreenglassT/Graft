@@ -19,12 +19,13 @@ import SwiftUI
 /// unscoped one keeps its meaning for the surfaces that want it.
 ///
 /// The one wording seam, recorded because it is the thing a reader notices
-/// first: the CLI's `never` sentence is "Not sent to a device yet", not "to
-/// this device". That string serves both the scoped and unscoped call and is
-/// not ours to re-author per caller — every word about a delivery on this pane
-/// comes from the CLI, the same rule `AppDetailView` follows. What scopes it is
-/// the caption under the title, said once for the whole section rather than
-/// re-worded into every row.
+/// first: the CLI's `never` sentence is "Not sent to a device yet.", which
+/// serves both the scoped and the unscoped call. On another device's page it
+/// was untrue: the app *was* sent to a device, just not this one (the 2.3.2
+/// review). So that one sentence is this section's own, scoped to the kind
+/// of device it's on: "Not sent to this iPhone yet." (`notSentHere`). Every
+/// other word about a delivery here comes from the CLI, the rule
+/// `AppDetailView` follows.
 ///
 /// **Every long string here is `lineLimit`-ed, and nothing here is under
 /// `fixedSize`.** A CLI summary is prose we don't choose the length of ("An
@@ -107,18 +108,23 @@ struct DeviceAppsSection: View {
     /// rather than on the pane, because the sentence that actually explains the
     /// disagreement is long and this is not the pane to put a long sentence on.
     private var caption: some View {
-        Text("Delivery state below is for this \(kind) alone.")
+        Text("What's on this \(kind), app by app.")
             .font(AppFont.monoSmall)
             .foregroundStyle(Palette.textDim)
             .lineLimit(1)
             .help(
                 "An app sent to another device and never to this one reads as "
-                + "not sent here yet. The app list's own mark means \"sent to any "
+                + "\"\(Self.notSentHere(kind: kind))\" The app list's own mark means \"sent to any "
                 + "device\", which is why the two can disagree."
             )
     }
 
     // MARK: - What each row says
+
+    /// An app never sent to this device, said of this device: "Not sent to
+    /// this iPad yet." `kind` is the page's word for it ("device" when
+    /// Graft can't tell).
+    static func notSentHere(kind: String) -> String { "Not sent to this \(kind) yet." }
 
     /// This phone's record for one app, or nil when there isn't one — because
     /// the load hasn't landed, because it failed, or because the CLI described
@@ -163,7 +169,8 @@ struct DeviceAppsSection: View {
                 // deliberately matching the other.
                 return DeliveryStateRecord.noneReported
             }
-            return state.summary
+            // `never`, on this device's page, is about this device.
+            return state.kind == .never ? notSentHere(kind: kind) : state.summary
         case .failed:
             // The reason is already on screen once, above every row. Repeating
             // it here would be the same sentence N times, and the em dash is

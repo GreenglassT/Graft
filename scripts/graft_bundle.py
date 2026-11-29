@@ -9,9 +9,9 @@ arm64 (the default) stages Graft.zip's bundle, for Apple silicon; x86_64
 stages Graft-Intel.zip's, for Intel Macs: the same, built for x86_64, with
 no UnfairPlay (see stage()). `<staging-dir>` comes out shaped like
 `Graft.app/Contents`:
-Resources/GraftPython, Resources/Licenses, Helpers/graft, Helpers/bin/*,
-Frameworks/libssl.3.dylib, Frameworks/libcrypto.3.dylib, Frameworks/ossl-modules/,
-Frameworks/libplist-2.0.dylib, plus `macho-list.txt` (every Mach-O to sign,
+Resources/GraftPython, Resources/Licenses, Resources/frida-ios-dump, Helpers/graft,
+Helpers/bin/*, Frameworks/libssl.3.dylib, Frameworks/libcrypto.3.dylib,
+Frameworks/ossl-modules/, Frameworks/libplist-2.0.dylib, plus `macho-list.txt` (every Mach-O to sign,
 deepest first) at its root. cyan's five helpers (ldid, lipo, otool,
 install_name_tool, insert_dylib) are built from pinned source here, in place
 of the prebuilt copies its archive carries.
@@ -111,6 +111,11 @@ class Pin:
     #: A source archive the stage builds (`build = "source"`), though the
     #: pin's other architectures take a release's file (x86_64 zsign).
     from_source: bool = False
+    #: The bundled Python package whose prebuilt native module this archive
+    #: is (part of) the corresponding source of (`source_of = "frida"`):
+    #: nothing is built from it here. It goes into the source archive, and
+    #: its license files into Licenses/<package>-sources/<pin>/.
+    source_of: str = ""
 
     @property
     def filename(self) -> str:
@@ -171,7 +176,7 @@ def load_pins(path: Path, arch: str = DEFAULT_ARCH) -> dict[str, Pin]:
                          version=fields["version"], builds=tuple(fields.get("builds", ())),
                          member=fields.get("member", ""), member_sha256=fields.get("member_sha256", "").lower(),
                          source=fields.get("source", ""), arch=arch if arch in variants else "",
-                         from_source=build == "source")
+                         from_source=build == "source", source_of=fields.get("source_of", ""))
     for pin in pins.values():
         if bool(pin.member) != bool(pin.member_sha256):
             raise BundleError(f"{path.name}: [{pin.name}] needs both member and member_sha256, or neither")
@@ -1460,6 +1465,110 @@ def stage_unfairplay(pins: dict[str, Pin], contents: Path, licences: Path, work:
     return built
 
 
+#: Where Graft.app carries frida-ios-dump, under Contents: what
+#: graft_ipa.dump.frida_venv looks for in the app.
+FRIDA_IOS_DUMP = Path("Resources") / "frida-ios-dump"
+#: What it carries of frida-ios-dump's pinned commit, each file by its own
+#: SHA-256, as that commit has it: what Graft runs (dump.py, which reads
+#: dump.js from beside itself) and its license. The archive's other files
+#: (its README, requirements.txt, process.sh, .gitignore) aren't taken.
+FRIDA_IOS_DUMP_FILES = {
+    "dump.py": "83e1d3cba473a86ea87c3eaf4af604c5629fe616028de13fb68dd8b46187a3a6",
+    "dump.js": "1dd7e90b82dd723737fe4943ee070d5f815ede628b8c96291ec569f4f1f27d89",
+    "LICENSE": "fbf6cdfb15fbeb401feaf44fcb6728330fd1d30ee3c65632ac91120cc278dc61",
+}
+
+
+def stage_frida_ios_dump(pins: dict[str, Pin], contents: Path, licences: Path, work: Path = WORK) -> Path:
+    """FRIDA_IOS_DUMP_FILES into contents/FRIDA_IOS_DUMP, from frida-ios-dump's
+    pinned archive, which must be of the commit its pin names; each file must
+    be the one pinned, and goes in 0644: Graft's Python runs dump.py, nothing
+    executes it. Its LICENSE goes into `licences` as frida-ios-dump-LICENSE
+    too. Returns the folder."""
+    pin = pins["frida-ios-dump"]
+    archive = fetch(pin)
+    check_archive_commit(pin, archive)
+    unpacked = extract(archive, _fresh(work / "frida-ios-dump-unpack"))
+    tops = sorted(unpacked.iterdir())
+    if len(tops) != 1 or tops[0].is_symlink() or not tops[0].is_dir():
+        raise BundleError(f"frida-ios-dump: {archive.name} holds {[p.name for p in tops]}, not one folder")
+    out = contents / FRIDA_IOS_DUMP
+    out.mkdir(parents=True)
+    for name, want in FRIDA_IOS_DUMP_FILES.items():
+        src = tops[0] / name
+        if src.is_symlink() or not src.is_file():
+            raise BundleError(f"frida-ios-dump: {archive.name} has no file {name}")
+        got = _sha256(src)
+        if got != want:
+            raise BundleError(f"frida-ios-dump's {name} is not the file pinned: its SHA-256 is {got}, and "
+                              f"FRIDA_IOS_DUMP_FILES pins {want}")
+        shutil.copyfile(src, out / name)
+        (out / name).chmod(0o644)
+    shutil.copyfile(out / "LICENSE", licences / "frida-ios-dump-LICENSE")
+    return out
+
+
+#: Source pins (`source_of`) whose archive holds no license file, and the pin
+#: whose license files stand for theirs: frida's releng, its build system,
+#: has none of its own, and is part of frida.
+LICENCE_FROM = {"frida-releng": "frida"}
+
+
+def archive_licence_files(archive: Path) -> dict[str, bytes]:
+    """The license files at the top of a GitHub archive (one top folder), by
+    their path below it: each named as one (is_licence_name), a symlink read
+    through to the file it names in the archive (GLib's COPYING), and every
+    file in a top-level LICENSES/ (REUSE's folder of texts)."""
+    found = {}
+    with tarfile.open(archive) as tf:
+        for m in tf.getmembers():
+            parts = m.name.split("/")
+            if len(parts) == 2 and (m.isfile() or m.issym()) and is_licence_name(parts[1]):
+                try:
+                    data = tf.extractfile(m)
+                except KeyError:   # a link to nothing in the archive
+                    data = None
+                if data is not None:
+                    found[parts[1]] = data.read()
+            elif len(parts) > 2 and parts[1] == "LICENSES" and m.isfile():
+                found["/".join(parts[1:])] = tf.extractfile(m).read()
+    return found
+
+
+def stage_source_licences(pins: dict[str, Pin], licences: Path) -> dict[str, list[str]]:
+    """Each source pin's (`source_of`) license files, from its archive, into
+    `licences/<package>-sources/<pin>/`: what Licenses/ carries for the code
+    a package's prebuilt module holds (frida's). Each archive must be of the
+    commit its pin names, and hold license text; a pin LICENCE_FROM names
+    must hold none, and takes the other pin's. Returns pin -> its files."""
+    staged: dict[str, list[str]] = {}
+    for name, pin in pins.items():
+        if not pin.source_of:
+            continue
+        archive = fetch(pin)
+        check_archive_commit(pin, archive)
+        files = archive_licence_files(archive)
+        has_text = any(_is_licence_text(data) for data in files.values())
+        if name in LICENCE_FROM:
+            other = pins.get(LICENCE_FROM[name])
+            if other is None or not other.source_of or LICENCE_FROM[name] in LICENCE_FROM:
+                raise BundleError(f"{name} takes {LICENCE_FROM[name]}'s license files, which isn't a source pin "
+                                  "with its own")
+            if has_text:
+                raise BundleError(f"{name}'s archive has license files of its own now ({', '.join(sorted(files))}): "
+                                  "take it out of LICENCE_FROM")
+            continue
+        if not has_text:
+            raise BundleError(f"{name}: {archive.name} has no license text at its top (a LICENSE, COPYING or "
+                              "LICENSES/): find the license it is under before bundling what's built from it")
+        folder = licences / f"{pin.source_of}-sources" / name
+        for rel, data in sorted(files.items()):
+            (folder / rel).parent.mkdir(parents=True, exist_ok=True)
+            (folder / rel).write_bytes(data)
+        staged[name] = sorted(files)
+    return staged
+
+
 def build_cyan_helpers(pins: dict[str, Pin], openssl: Path, work: Path = WORK,
                        licences: Path | None = None, arch: str = DEFAULT_ARCH) -> dict[str, Path]:
     """Each of cyan's five helpers, and libplist's dylib, built from their
@@ -1929,8 +2038,10 @@ def pip_compile_hashes(name: str, version: str) -> list[str]:
         raise BundleError(f"pip-compile didn't lock {name}=={version}")
     return sorted(got[1])
 
-#: What the bundled CLI imports, checked straight after staging.
-IMPORT_CHECK = "import graft_ipa, cryptography, pymobiledevice3, paramiko, yaml, rich, cyan"
+#: What the bundled CLI imports, checked straight after staging: and frida,
+#: scp and tqdm, which the bundled frida-ios-dump's dump.py imports (frida's
+#: native module among them).
+IMPORT_CHECK = "import graft_ipa, cryptography, pymobiledevice3, paramiko, yaml, rich, cyan, frida, scp, tqdm"
 
 
 def _norm(name: str) -> str:
@@ -2972,6 +3083,9 @@ FOLDER_NOTES = {
                        "LGPL-3.0 with a static-linking exception; mpb is under the Unlicense, and xi2/xz is in "
                        "the public domain; the rest BSD, MIT or Apache-2.0)",
     "unfairplay-modules": "each Go module compiled into UnfairPlay, at its version",
+    "frida-sources": "the license files of frida's source and of each LGPL library linked into frida's native "
+                     "module (_frida.abi3.so), whose source is in the source archive, one folder each; frida-releng, "
+                     "frida's build system, has none of its own, and frida's are its",
 }
 
 
@@ -2995,6 +3109,9 @@ def _index_origin(name: str, pins: dict[str, Pin]) -> str:
     built here, or the toolchain (RC audit #3)."""
     url = pins[name].url
     kind = pin_kind(name, pins)
+    if pins[name].source_of:
+        return (f"source of {pins[name].source_of}'s prebuilt native module, in the source archive only, from {url}; "
+                f"its license files are in {pins[name].source_of}-sources/{LICENCE_FROM.get(name, name)}/")
     if kind == "built-from-source":
         return f"built here from {url}"
     if kind == "toolchain":
@@ -3114,7 +3231,7 @@ def pin_kind(name: str, pins: dict[str, Pin]) -> str:
         return "toolchain"
     if name in LICENCE_TEXT_PINS:
         return "licence-text"
-    if any(p.source == name for p in pins.values()):
+    if pins[name].source_of or any(p.source == name for p in pins.values()):
         return "source"
     return "artifact"
 
@@ -3208,6 +3325,8 @@ def licence_files_for(entry: dict, lic: Path, pins: dict[str, Pin]) -> list[str]
     if name == STUB_COMPONENT:  # Graft's own code
         return files("python-packages/graft-ipa-*/**/*")
     owner = next((n for n, pin in pins.items() if name in (pin.builds or (n,))), name)
+    if owner in pins and pins[owner].source_of:
+        return files(f"{pins[owner].source_of}-sources/{LICENCE_FROM.get(owner, owner)}/**/*")
     if owner == "cyan":
         return files("python-packages/cyan-*/**/*")
     prefix = LICENCE_PREFIX.get(owner, f"{owner}-")
@@ -3285,6 +3404,8 @@ def stage(dest: Path, work: Path = WORK, arch: str = DEFAULT_ARCH) -> list[Path]
     stage_ipatool(pins, dest, licences, work, arch=arch)
     if "unfairplay" in pins:
         stage_unfairplay(pins, dest, licences, work)
+    stage_frida_ios_dump(pins, dest, licences, work)
+    stage_source_licences(pins, licences)
     python_static_licences(pins, gp, licences)
     rust_crate_licences(dest, lock_hashes(runtime_lock(arch)), licences / "rust-crates")
     binary_crate_licences(dest / "Helpers" / "bin" / "ipatool", "ipatool", licences / "rust-crates")
@@ -3675,8 +3796,9 @@ def sources_md(top: str, tree: str, pins: dict[str, Pin], archived: list[Pin], s
         f"# {top}",
         "",
         "The source for Graft.app's download: Graft's own, every source archive a bundled binary was built from, "
-        "the archive cyan is installed from, and the source distribution of every bundled Python package that "
-        f"publishes one (those that don't are listed below). {LICENCE_STATEMENT} Inside the app, "
+        "the archive cyan is installed from, the source distribution of every bundled Python package that "
+        "publishes one (those that don't are listed below), and the source of frida's prebuilt native module and "
+        f"of the LGPL libraries in it. {LICENCE_STATEMENT} Inside the app, "
         "`Contents/Resources/Licenses/components.json` lists every component with the exact file it came from "
         "and that file's SHA-256.",
         *([f"One archive serves both downloads: {both}."] if len(by_arch) > 1 else []),
@@ -3709,7 +3831,7 @@ def sources_md(top: str, tree: str, pins: dict[str, Pin], archived: list[Pin], s
         + ", ".join(f"`{macos_min(a)}` for {a}" for a in by_arch)
         + "). In the app, every binary is then signed with the hardened runtime.",
     ]
-    for pin in archived:
+    for pin in [p for p in archived if not p.source_of]:
         arches = [a for a, ps in by_arch.items() if ps.get(pin.name) == pin] or [DEFAULT_ARCH]
         per = {a: recipes[a].get(pin.name, ("", [], [], _unbuilt_reason(pin))) for a in arches}
         lines += [
@@ -3803,6 +3925,7 @@ def sources_md(top: str, tree: str, pins: dict[str, Pin], archived: list[Pin], s
         *([f"PyPI has no source distribution for these, all under permissive licenses; each one's source is at "
            f"its project's repository: {', '.join(e['name'] + ' ' + e['version'] for e in no_sdist)}.", ""]
           if no_sdist else []),
+        *frida_sources_md([p for p in archived if p.source_of], sdists),
         "## Not built here",
         "",
         "These are upstream release files, with their URLs in components.json: "
@@ -3814,6 +3937,59 @@ def sources_md(top: str, tree: str, pins: dict[str, Pin], archived: list[Pin], s
         "",
     ]
     return "\n".join(lines)
+
+
+#: How frida 16.6.6 builds _frida, from its top folder (frida's ./configure
+#: and make run releng's meson_configure and meson_make): with
+#: --without-prebuilds=sdk:host, releng builds every dependency from its
+#: deps.toml commit instead of downloading frida's prebuilt SDK.
+FRIDA_BUILD_STEPS = [["./configure", "--without-prebuilds=sdk:host"], ["make"]]
+
+
+def frida_sources_md(pins: list[Pin], sdists: list[Pin]) -> list[str]:
+    """SOURCES.md's section on the source of frida's prebuilt native module
+    (the pins whose `source_of` is frida): what each archive is, and how
+    frida's own build puts them together. Empty when none is pinned."""
+    if not pins:
+        return []
+    others = sorted({p.source_of for p in pins} - {"frida"})
+    if others:
+        raise BundleError(f"SOURCES.md says how to build frida's module from its source, not {', '.join(others)}'s")
+    sdist = next((s for s in sdists if s.name == "frida"), None)
+    return [
+        "## frida's native module",
+        "",
+        "frida's wheel carries its compiled module, `_frida.abi3.so`, prebuilt: frida-core and frida-gum, with "
+        "the libraries they need linked in statically, and the helper and agent images frida injects with. "
+        "frida's own code is under the wxWindows Library Licence, whose exception needs no source for it; the "
+        "LGPL libraries in it have none, so here is the source of each, at the commit frida's releng pins for the "
+        "release (`releng/deps.toml`), and frida's own at the same tag. Each is GitHub's archive of that commit, "
+        "checked against its SHA-256 in `bundle/pins.toml`. "
+        + (f"`sdists/{sdist.filename}` is frida-python's source at the tag, with a copy of releng and of releng's "
+           "two submodules, Meson and tomlkit. " if sdist else "")
+        + "The libraries are the ones `deps.toml` builds for macOS under a copyleft license, each also seen in "
+        "both bundles' module by strings of its own; its other macOS libraries are under permissive licenses.",
+        "",
+        "| Archive | Version | License | From | SHA-256 |",
+        "|---|---|---|---|---|",
+        *(f"| `pinned/{p.name}/{archived_filename(p)}` | {p.version} | {p.license} | <{p.url}> | `{p.sha256}` |"
+          for p in pins),
+        "",
+        "To build it: unpack `pinned/frida/`; put frida-core's and frida-gum's trees in its "
+        "`subprojects/frida-core` and `subprojects/frida-gum`, frida-releng's in `releng` (with the sdist's "
+        "`releng/meson` and `releng/tomlkit` in it), and the sdist's in `subprojects/frida-python`. Then, in "
+        "frida's top folder:",
+        "",
+        "```sh",
+        *(shell_line(step) for step in FRIDA_BUILD_STEPS),
+        "```",
+        "",
+        "`./configure` and `make` run releng's `meson_configure` and `meson_make`. `--without-prebuilds=sdk:host` "
+        "has releng build the dependencies from source (`releng/deps.py build --bundle=sdk`, which fetches each "
+        "one by git at its `deps.toml` commit: the archives above are those commits' trees) in place of frida's "
+        "prebuilt SDK; `make` then builds frida-gum, frida-core and frida-python's `_frida`.",
+        "",
+    ]
 
 
 def _anonymous(info: tarfile.TarInfo, mtime: int) -> tarfile.TarInfo:
@@ -4068,13 +4244,14 @@ def sdist_licence(path: Path) -> str:
 
 def source_archive_pins(by_arch: dict[str, dict[str, Pin]]) -> list[Pin]:
     """The pins whose archives go into the source archive, each once: every
-    architecture's built from source or under a copyleft license, and cyan,
-    a Python package installed from its pinned archive, which is its source."""
+    architecture's built from source or under a copyleft license; cyan, a
+    Python package installed from its pinned archive, which is its source;
+    and the corresponding source of a package's prebuilt module (`source_of`)."""
     archived: list[Pin] = []
     for name in dict.fromkeys(n for ps in by_arch.values() for n in ps):
         for pin in dict.fromkeys(ps[name] for ps in by_arch.values() if name in ps):
-            if (name in BUILT_FROM_SOURCE or pin.from_source or is_copyleft(pin.license) or name == "cyan") \
-                    and not pin.source and name not in LICENCE_TEXT_PINS:
+            if (name in BUILT_FROM_SOURCE or pin.from_source or is_copyleft(pin.license) or name == "cyan"
+                    or pin.source_of) and not pin.source and name not in LICENCE_TEXT_PINS:
                 archived.append(pin)
     return archived
 
@@ -4173,7 +4350,11 @@ ALLOW_HOTSPOT_ENV = "GRAFT_ALLOW_HOTSPOT"
 #: anything against them.
 APPROX_MB = {"go": 65, "openssl": 53, "python": 25, "cyan": 9, "ipatool": 6, "cctools": 3, "unfairplay": 1,
              "libplist": 0.5, "python-build-standalone": 0.5, "zsign": 0.2, "ldid": 0.1, "insert_dylib": 0.1,
-             "hacl": 0.1,
+             "hacl": 0.1, "frida-ios-dump": 0.01,
+             # frida's source and its LGPL libraries' (2026-11-29), for the source archive.
+             "frida": 0.03, "frida-core": 1.8, "frida-gum": 14.5, "frida-releng": 0.05, "glib": 9.2,
+             "libiconv": 4.4, "glib-networking": 0.4, "libnice": 0.5, "libusb": 0.4, "libgee": 0.1,
+             "json-glib": 0.2, "libsoup": 1.9, "tinycc": 0.9,
              # An architecture's variant, by `<pin>.<arch>` (2026-11-24): the x86_64 zsign is its source.
              "python.x86_64": 25, "zsign.x86_64": 24}
 
@@ -4189,6 +4370,15 @@ SDIST_MB, CRATE_MB = 1.0, 0.15
 #: 105 wheels came to about 100 MB for 2.0.1, a few large (cryptography,
 #: pydantic-core) and most small.
 WHEEL_MB = 1.0
+#: The locked wheels far from that average, by (name, architecture): frida
+#: 16.6.6's, whose native module is 31 MB for arm64 and 17 MB for Intel as
+#: downloaded (2.4).
+WHEEL_MB_OF = {("frida", "arm64"): 31, ("frida", "x86_64"): 17}
+
+
+def _wheel_mb(wheel: str, arch: str) -> float:
+    """What one uncached wheel (`name version`) is counted as."""
+    return WHEEL_MB_OF.get((wheel.split()[0], arch), WHEEL_MB)
 
 
 @dataclass(frozen=True)
@@ -4292,7 +4482,7 @@ def download_plan(pins: dict[str, Pin], cache: Path | None = None, work: Path | 
     wheels = uncached_wheels((build_lock, lock), cache, arch)
     if wheels:
         plan.append(Download(f"{len(wheels)} Python wheel(s) the app bundles: " + ", ".join(wheels[:5])
-                             + (", ..." if len(wheels) > 5 else ""), len(wheels) * WHEEL_MB))
+                             + (", ..." if len(wheels) > 5 else ""), sum(_wheel_mb(w, arch) for w in wheels)))
     return plan
 
 
@@ -4392,10 +4582,31 @@ def check_interpreter(version: tuple[int, ...] | None = None, machine: str | Non
 ARCH_COMMANDS = ("stage", "hotspot-check")
 
 
+def changelog_problem(root: Path) -> str | None:
+    """Why `root`'s CHANGELOG.md isn't ready for a release of the version its
+    project.yml names, or None: its newest heading must be exactly
+    `## <version> (YYYY-MM-DD)`. A section is written as "(unreleased)" while
+    its work lands, and the app's What's New reads the file as shipped, so the
+    heading is the release's to finish, and a build of an unfinished one is
+    refused rather than shipped."""
+    found = re.search(r'^\s*CFBundleShortVersionString:\s*"([^"]+)"',
+                      (root / "Graft" / "project.yml").read_text(encoding="utf-8"), re.M)
+    if not found:
+        return "Graft/project.yml names no CFBundleShortVersionString"
+    version = found.group(1)
+    for line in (root / "CHANGELOG.md").read_text(encoding="utf-8").splitlines():
+        if line.startswith("## "):
+            if re.fullmatch(rf"## {re.escape(version)} \(\d{{4}}-\d{{2}}-\d{{2}}\)", line.rstrip()):
+                return None
+            return (f"CHANGELOG.md's newest heading is {line.rstrip()!r}; a release of {version} "
+                    f"needs '## {version} (YYYY-MM-DD)'")
+    return "CHANGELOG.md has no release heading"
+
+
 def main(argv: list[str]) -> int:
     usage = ("usage: graft_bundle.py stage [--arch arm64|x86_64] <staging-dir> | sources <components.json> "
              "<Graft-<version>-sources.tar.gz> [--commit SHA --repo CHECKOUT] | check-python | "
-             "hotspot-check [--arch arm64|x86_64] | x86_64-lock")
+             "hotspot-check [--arch arm64|x86_64] | x86_64-lock | check-changelog <export-dir>")
     arch = DEFAULT_ARCH
     if argv[:1] and argv[0] in ARCH_COMMANDS and argv[1:2] == ["--arch"]:
         if len(argv) < 3 or argv[2] not in ARCHS:
@@ -4405,6 +4616,11 @@ def main(argv: list[str]) -> int:
     try:
         if argv == ["check-python"]:
             check_interpreter()
+        elif len(argv) == 2 and argv[0] == "check-changelog":
+            problem = changelog_problem(Path(argv[1]))
+            if problem:
+                print(f"graft_bundle: {problem}", file=sys.stderr)
+                return 1
         elif argv == ["x86_64-lock"]:
             check_interpreter()
             X86_64_LOCK.write_text(x86_64_lock_text(RUNTIME_LOCK.read_text(), lock_overrides(), pip_compile_hashes))

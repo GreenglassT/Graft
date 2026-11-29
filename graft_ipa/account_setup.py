@@ -445,6 +445,9 @@ class InitResult:
     #: What the user should know although the setup worked (or, in a dry run,
     #: would work): sentences, shown on the app's review and done screens.
     warnings: tuple[str, ...] = ()
+    #: A paid review's devices connected now, each {udid, name, in_profile}
+    #: (`connected_devices`): whether the profile being set up lists them.
+    connected: tuple[dict[str, Any], ...] = ()
 
     @property
     def steps(self) -> tuple[str, ...]:
@@ -486,6 +489,7 @@ class InitResult:
             "steps": list(self.steps),
             "previous_team_id": self.previous_team_id,
             "warnings": list(self.warnings),
+            "connected": [dict(device) for device in self.connected],
         }
 
 
@@ -933,7 +937,7 @@ def _warnings(
             said.append(f"the App Store Connect key is for team {previous}; automatic "
                         f"profiles will be refused until you set a key for team {team}.")
         said.append(f"Team {previous}'s .p12 password stays in the Keychain (account "
-                    f"p12-{previous}): another config, or Graft 1.x, may still use it. "
+                    f"p12-{previous}): another config may still use it. "
                     "Remove it in Keychain Access if nothing does.")
         # Combined fix check #20: "your apps are kept" said nothing of the
         # LiveContainer on the phone, which is the old team's by bundle id.
@@ -943,6 +947,54 @@ def _warnings(
                     f"LiveContainer again (--lc-install), which installs team {team}'s; "
                     "new deliveries then go there.")
     return tuple(said)
+
+
+def _state_dir(cfg_path: Path, raw: dict[str, Any]) -> Path:
+    """Where Graft keeps what it last saw of each device: config.yaml's
+    `state_dir` when a replace has one, else the default (a first setup has
+    no config yet)."""
+    if not raw and cfg_path.exists():
+        with contextlib.suppress(Exception):
+            raw = config_mod._load_raw(cfg_path)
+    value = raw.get("state_dir") if isinstance(raw, dict) else None
+    return config_mod._expand(value) if isinstance(value, str) and value else config_mod.default_state_dir()
+
+
+def connected_devices(
+    identity: SigningIdentity, state_dir: Path,
+    *, listed: Callable[[], list[str]] | None = None,
+) -> tuple[dict[str, Any], ...]:
+    """Each device connected now, and whether `identity`'s profile lists it,
+    for the app's review screen: "iPad Air isn't in this profile" before the
+    setup, not at the first install. Named as Graft last saw it
+    (`devices_seen`), else nameless; compared case-insensitively, as
+    pre-flight does.
+
+    From usbmux alone (`devices.list_devices_brief`): no lockdown session, so
+    a locked device or one that hasn't trusted this Mac is still counted,
+    and asking costs a twentieth of a second. Nothing for a profile that
+    lists no devices (ad hoc or enterprise, where the list doesn't apply),
+    and nothing when usbmux can't be asked: a review that can't tell says
+    nothing, rather than that a device is missing.
+    """
+    if not identity.devices:
+        return ()
+    if listed is None:
+        def listed() -> list[str]:
+            from .devices import list_devices_brief
+
+            return [d.udid for d in list_devices_brief()]
+    try:
+        udids = listed()
+    except Exception:
+        return ()
+    from . import devices_seen
+
+    profile = {u.lower() for u in identity.devices}
+    return tuple(
+        {"udid": u, "name": devices_seen.name_of(state_dir, u), "in_profile": u.lower() in profile}
+        for u in udids
+    )
 
 
 def _setup_paid(
@@ -992,7 +1044,8 @@ def _setup_paid(
     if dry_run:
         pinned = add_signing_section(cfg_path, write=False, **signing) if change == UPGRADED else []
         on_step("config", f"would {where}")
-        return replace(result, pinned=tuple(pinned))
+        return replace(result, pinned=tuple(pinned),
+                       connected=connected_devices(identity, _state_dir(cfg_path, raw)))
 
     prepare_dirs(cfg_path)
     work = _Change()

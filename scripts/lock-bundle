@@ -1,7 +1,9 @@
 #!/bin/bash
 # Regenerate the bundle's hash-locked sets, resolved for the bundled
 # CPython 3.13 on arm64 macOS:
-#   bundle/requirements.lock        graft-ipa's runtime dependencies (from pyproject.toml)
+#   bundle/requirements.lock        graft-ipa's runtime dependencies (from pyproject.toml),
+#                                   with its `dump` extra: the frida, scp and tqdm the
+#                                   bundled frida-ios-dump runs on
 #   bundle/build-requirements.lock  the build backends for graft and cyan (from
 #                                   bundle/build-requirements.in), constrained to
 #                                   the runtime lock wherever the two overlap
@@ -22,7 +24,7 @@ compile() {
   .venv/bin/pip-compile --quiet --generate-hashes --strip-extras \
     --allow-unsafe --no-emit-index-url --output-file "$@"
 }
-compile bundle/requirements.lock pyproject.toml
+compile bundle/requirements.lock --extra dump pyproject.toml
 compile bundle/build-requirements.lock bundle/build-requirements.in
 # The Intel bundle's: requirements.lock, but for bundle/x86_64-overrides.txt's
 # packages (no macOS x86_64 wheel at the locked version), each pip-compiled.

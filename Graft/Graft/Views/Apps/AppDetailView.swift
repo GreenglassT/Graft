@@ -632,7 +632,11 @@ struct AppDetailView: View {
             onPick: { udid in store.pickDevice(udid, for: app.name, name: deviceName(udid)) },
             onMakeDefault: { udid in Task { await makeDefault(udid) } },
             onSetUpLiveContainer: setUpLiveContainer,
-            onChange: showSettings
+            onChange: showSettings,
+            developerModeOff: BuildTargetBar.developerModeNote(
+                target: barTarget, devices: devices.devices, pick: store.devicePick(for: app.name),
+                needsDeveloperMode: app.needsDeveloperMode
+            )
         )
     }
 
@@ -896,7 +900,9 @@ struct AppDetailView: View {
                 get: { store.devicePick(for: app.name) },
                 set: { store.pickDevice($0, for: app.name, name: deviceName($0)) }
             )) {
-                Text("Auto").tag(String?.none)
+                // Nothing picked: the default device, as the bar's
+                // "· then back to the default device" says.
+                Text(BuildTargetBar.noPickLabel).tag(String?.none)
                 ForEach(devices.devices) { device in
                     Text(device.name).tag(String?.some(device.udid))
                 }
@@ -1279,8 +1285,9 @@ struct AppDetailView: View {
     }
 
     /// The next step, which is the person's: Graft can't see the import. Said
-    /// on the pane and to VoiceOver, since the CLI's own reminder goes to
-    /// stderr and the button only says "Done".
+    /// on the pane, since the CLI's own reminder goes to stderr and the
+    /// button only says "Done"; VoiceOver hears it from the store as the
+    /// build ends (`BuildNotifier.announcement`).
     static func sentLine(device: String?, app: String) -> String {
         "Sent to LiveContainer on \(device ?? "your iPhone or iPad"). Open LiveContainer and import "
             + "\(app) to finish."
@@ -1366,7 +1373,7 @@ struct AppDetailView: View {
     /// **The reason given for evicting the mode has since stopped being true,
     /// and this doc kept asserting it.** It read: `buildTargetBar`, four points
     /// above this strip, now says the same thing in a sentence with the phone's
-    /// name in it ("Installs to iPhone 15 Pro via LiveContainer"), so the cell
+    /// name in it (then "Installs to iPhone 15 Pro via LiveContainer"), so the cell
     /// was repeating a neighbour. That held while `BuildTarget` had four cases.
     /// It has eight, and only `.device` names the mode — so on any launch
     /// before the first scan lands, and on every build with Dry run or Skip
@@ -1616,22 +1623,30 @@ struct AppDetailView: View {
     /// nil: this session's (`ConfigStore.buildNextSteps`), else the history
     /// row's, when no failure of this session's stands over it. None while a
     /// build or an update of the app runs: that run is the "again" the card
-    /// asks for, and the history row isn't read until it ends. Static and
-    /// pure, for `deliveryStateValue`'s reason: a test pins which card shows
-    /// without hosting the pane.
+    /// asks for, and the history row isn't read until it ends. Nor the row's
+    /// once it's older than `since` (`ConfigStore.latestRunOrStop`): that
+    /// row is the build before this session's latest run of the app, one
+    /// that was stopped (a stop writes no row) or one whose own row isn't
+    /// read yet, and its step came back as that run ended (2.3.2 release
+    /// review). Static and pure, for `deliveryStateValue`'s reason: a test
+    /// pins which card shows without hosting the pane.
     static func nextStep(
-        session: BuildNextStep?, sessionFailure: String?, lastBuild: BuildRecord?, running: Bool = false
+        session: BuildNextStep?, sessionFailure: String?, lastBuild: BuildRecord?, running: Bool = false,
+        since: Date? = nil
     ) -> BuildNextStep? {
         guard !running else { return nil }
         if let session { return session }
         guard sessionFailure == nil, let lastBuild, !lastBuild.success else { return nil }
+        // A row whose time can't be read counts as older, as `failureCard`'s does.
+        if let since, (lastBuild.date ?? .distantPast) < since { return nil }
         return BuildNextStep(kind: lastBuild.nextStep, said: lastBuild.error)
     }
 
     private var nextStep: BuildNextStep? {
         Self.nextStep(session: store.buildNextSteps[app.name], sessionFailure: store.buildFailures[app.name],
                       lastBuild: lastBuild,
-                      running: store.buildingApp == app.name || store.isUpdating(app.name))
+                      running: store.buildingApp == app.name || store.isUpdating(app.name),
+                      since: store.latestRunOrStop(of: app.name))
     }
 
     /// What the last build left for the person to do (D1): Developer Mode is
@@ -2426,8 +2441,9 @@ struct AppDetailView: View {
         // A LiveContainer build's next step, only once it finished cleanly.
         if options.exportPath == nil, logOwner == owner,
            let sent = events.flatMap(Self.liveContainerSent(in:)) {
+            // On the pane only: VoiceOver has already heard the build end,
+            // and its next step, from the store (`ConfigStore.notify`).
             sentToLiveContainer = sent
-            VoiceOverAnnouncement.thisMac.post(Self.sentLine(device: sentDeviceName(sent), app: app.shownName))
         }
         // One read of the build log serving both things that want it: the meta
         // strip, and — for a Mac build — the filename PlayCover is handed. Two

@@ -21,7 +21,7 @@ import yaml
 from typer.testing import CliRunner
 
 from graft_ipa import cli as cli_mod
-from graft_ipa import host, itunes
+from graft_ipa import appstore, host, itunes
 from graft_ipa.config import AppConfig, add_app, load_config, set_app_options, set_app_tweaks
 from graft_ipa.errors import ConfigError
 from tests.itunes_fakes import listing
@@ -448,7 +448,8 @@ def test_an_offline_lookup_is_not_retried_in_the_us_store(
     monkeypatch.setattr(itunes, "_get_json", offline)
     result = _run(["--json", "--appstore-check", "--app", "example"])
     assert asked == ["GB"]
-    assert "offline" in json.loads(result.stdout.splitlines()[0])["error"]
+    # Said as no answer, in plain words (`appstore.NO_ANSWER`).
+    assert json.loads(result.stdout.splitlines()[0])["error"] == appstore.NO_ANSWER
 
 
 def test_a_countryless_link_for_a_us_only_app_on_a_gb_mac_is_added(

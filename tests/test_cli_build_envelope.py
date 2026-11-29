@@ -160,7 +160,7 @@ def _cli_tree() -> ast.Module:
 def _package_properties() -> frozenset[str]:
     """Every name defined with `@property` anywhere in `graft_ipa/`."""
     names: set[str] = set()
-    for path in sorted(PACKAGE_DIR.glob("*.py")):
+    for path in sorted(PACKAGE_DIR.rglob("*.py")):
         for node in ast.walk(parse(path)):
             if not isinstance(node, ast.FunctionDef):
                 continue

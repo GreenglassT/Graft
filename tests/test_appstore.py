@@ -17,6 +17,7 @@ import zipfile
 import zlib
 from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -385,6 +386,50 @@ def test_a_failed_lookup_is_an_event_not_an_exception(
     assert event["cached_version"] == "21.46.3"
 
 
+#: The real lookup, before `_no_price_lookup` stands in for it.
+_REAL_LOOKUP = itunes.lookup_by_bundle_id
+
+
+@pytest.mark.parametrize("failure", ["ConnectionError", "Timeout"])
+def test_an_offline_check_says_so_in_plain_words(
+    cfg: Config, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """The Source IPA row shows the check's `error` after "Couldn't check the
+    App Store:", and the CLI says it after "couldn't check the App Store —".
+    Offline, that was the HTTP library's text: "iTunes lookup request failed:
+    HTTPSConnectionPool(host='itunes.apple.com', port=443): …"."""
+    import requests
+
+    def offline(*_a, **_k):
+        raise getattr(requests, failure)(
+            "HTTPSConnectionPool(host='itunes.apple.com', port=443): Max retries exceeded")
+
+    monkeypatch.setattr(itunes, "lookup_by_bundle_id", _REAL_LOOKUP)
+    monkeypatch.setattr(requests, "get", offline)
+    said: list[str] = []
+    buf = StringIO()
+    appstore.check(cfg, ["example"], emitter=JsonEmitter(stream=buf), say=said.append)
+    appstore.check(cfg, ["example"], emitter=None, say=said.append)
+
+    (event,) = _events(buf)
+    assert event["error"] == "no internet connection, or the App Store didn't answer"
+    assert said == ["example: couldn't check the App Store — no internet connection, or the App Store didn't answer"]
+
+
+def test_a_check_the_app_store_refused_keeps_its_own_words(
+    cfg: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only no answer is said that way: an answer that was an error says which."""
+    import requests
+
+    monkeypatch.setattr(itunes, "lookup_by_bundle_id", _REAL_LOOKUP)
+    monkeypatch.setattr(requests, "get", lambda *_a, **_k: SimpleNamespace(status_code=503))
+
+    event = _check(cfg)
+
+    assert event["error"] == "iTunes lookup returned HTTP 503 for bundle id com.example.app"
+
+
 def test_an_unknown_app_is_a_config_error(cfg: Config) -> None:
     with pytest.raises(ConfigError):
         appstore.check(cfg, ["nope"], emitter=None, say=print)
@@ -736,7 +781,8 @@ def test_a_1x_sign_in_refuses_a_get_without_asking_ipatool(
     with pytest.raises(AppStoreError) as e:
         # The preflight a get and a claim share.
         appstore._require_signed_in(tools_cfg, appstore._ipatool_path(tools_cfg))
-    assert "Graft 1.x" in e.value.message
+    assert "made by another ipatool" in e.value.message
+    assert "Graft 1" not in e.value.message + e.value.hint
     assert ipatool.LOGIN_COMMAND in e.value.hint
     assert not [c for c in fakes.calls("ipatool") if c["argv"][:2] == ["auth", "info"]]
 

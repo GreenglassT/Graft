@@ -520,3 +520,17 @@ def test_builds_of_one_architecture_are_in_the_same_order_whatever_canister_s_or
     as_listed, reversed_ = check(rows), check(rows[::-1])
     assert as_listed[0] == ["a", "b", "example"]
     assert as_listed == reversed_
+
+
+def test_a_body_that_isnt_json_is_a_canister_error_not_requests_own() -> None:
+    """requests raises its own JSONDecodeError, an OSError as well as a
+    ValueError: past `_get`, `--search` and `--fetch` would show a traceback,
+    and the update check would have to guess which it is."""
+    import requests
+
+    resp = _mock_response(None)
+    resp.json.side_effect = requests.exceptions.JSONDecodeError("Expecting value", "<html>", 0)
+    with patch("requests.get", return_value=resp):
+        with pytest.raises(CanisterError) as exc:
+            canister.search("sample")
+    assert "non-JSON" in exc.value.message

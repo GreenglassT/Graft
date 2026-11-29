@@ -3,13 +3,13 @@
 Two secrets reach this process through the environment — the `.p12` password,
 under whatever name `signing.cert_password_env` gives it, and a jailbroken
 device's root password in `GRAFT_SSH_PASS`. Neither is any business of cyan,
-ipatool, UnfairPlay, zsign, iproxy or `ideviceinstaller`, and every one of them
+ipatool, UnfairPlay, zsign, frida-ios-dump or bagbak, and every one of them
 used to get both: a child inherits the whole environment unless told otherwise,
 and so does every process *it* starts. `child_env()` is that "otherwise", and
 every subprocess in the package is started with it. A child that does need a
 credential is handed it on purpose, under its own name — bagbak gets
-`SSH_PASSWORD` (`decrypt_runner.bagbak_env`), frida-ios-dump the variable its
-launcher reads (`decrypt_runner.FRIDA_DUMP_PASSWORD_ENV`).
+`SSH_PASSWORD` (`dump.backends.bagbak.env`), frida-ios-dump the variable its
+launcher reads (`dump.backends.frida_ios_dump.PASSWORD_ENV`).
 
 The same environment carries a `PATH` of absolute entries only. An empty or
 relative entry (`PATH=bin:...`, or the `::` a careless export leaves) is looked
@@ -27,7 +27,7 @@ import os
 import stat
 from collections.abc import Iterable, Mapping, MutableMapping
 
-#: The device root password `decrypt_runner.resolve_ssh_password` reads.
+#: The device root password `dump.tunnel.resolve_ssh_password` reads.
 SSH_PASSWORD_ENV = "GRAFT_SSH_PASS"
 
 #: The `.p12` password variable `--init` writes into every starter config.
@@ -143,7 +143,10 @@ def _bundled_bin():
     return tools.bundled_tools_dir()
 
 
-def child_env(extra: Mapping[str, str] | None = None, *, path_also: Iterable[os.PathLike | str] = ()) -> dict[str, str]:
+def child_env(
+    extra: Mapping[str, str] | None = None, *, path_also: Iterable[os.PathLike | str] = (),
+    without: Iterable[str] = (),
+) -> dict[str, str]:
     """This process's environment for a child: no secrets, an absolute `PATH`,
     and then `extra` — the one place a credential a child needs goes in.
 
@@ -153,8 +156,10 @@ def child_env(extra: Mapping[str, str] | None = None, *, path_also: Iterable[os.
     zip, unzip, tar, codesign or install_name_tool in place of the system's.
     OPENSSL_OVERRIDES are left out, and so is any CA override that names
     nothing usable (`usable_ca_override`). Finding a tool the user installed
-    (`which`) still searches their own PATH."""
-    env = {k: v for k, v in os.environ.items() if k not in _SECRETS}
+    (`which`) still searches their own PATH. `without` names variables this
+    child mustn't see either: ones that change what it prints, say."""
+    dropped = _SECRETS | set(without)
+    env = {k: v for k, v in os.environ.items() if k not in dropped}
     bundled = _bundled_bin()
     if bundled is not None:
         also = [str(d) for d in path_also if os.path.isabs(str(d))]

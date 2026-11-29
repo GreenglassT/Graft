@@ -133,7 +133,7 @@ def test_a_corrupt_refusal_memory_doesnt_stop_the_daily_plan(world) -> None:
 
     plan = plan_of(world, ["example"], quick=True)["example"]
 
-    assert plan["store"] == {"from": "1.0", "to": "2.0", "skipped_reason": None}
+    assert plan["store"] == {"from": "1.0", "to": "2.0", "skipped_reason": None, "lookup_failed": False}
 
 
 def test_each_memory_still_round_trips(tmp_path: Path) -> None:

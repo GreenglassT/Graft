@@ -34,7 +34,7 @@ import XCTest
 /// because the click missed, not because the button was never drawn. Height
 /// measures the property itself. It is also the safer technique on this
 /// specific card, and not on the strength of a borrowed finding: this card's
-/// `decryptOptions` carries a real AppKit `Picker`, and
+/// `decryptOptions` carried a real AppKit `Picker` (2.4 removed it), and
 /// `test_a_dumped_staged_unconfigured_bundle_id_offers_add_and_forwards_its_own_record`'s
 /// own doc records a synthetic click sweep hanging for real against it —
 /// menu tracking a synthetic `mouseUp` never reaches. `DeviceDetailAddWiringTests`
@@ -131,8 +131,8 @@ final class DeviceDecryptSectionTests: XCTestCase {
     /// fired" for the right button for the wrong reason.
     ///
     /// The same walk found `decryptOptions`' `Picker` — a real AppKit
-    /// pop-up button — at window-base `y ∈ [119, 143]`, over 80pt from this
-    /// band. That distance is why this test clicks a small, targeted region
+    /// pop-up button, gone since 2.4 removed the backend picker — at
+    /// window-base `y ∈ [119, 143]`, over 80pt from this band. That distance is why this test clicks a small, targeted region
     /// instead of the wide sweep tried first: that sweep hung for real,
     /// several minutes at near-zero CPU, landing on the Picker and opening a
     /// real menu-tracking session nothing here dismisses. Diagnosed with

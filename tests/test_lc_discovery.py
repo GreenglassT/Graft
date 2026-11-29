@@ -840,6 +840,29 @@ def test_the_check_accepts_a_pin_typed_in_another_case(tmp_path) -> None:
     assert [(r.ok, r.detail) for r in rows] == [(True, f"UDID1: {LC2} (also installed: {PRIMARY})")]
 
 
+
+def test_the_check_asks_only_the_default_whatever_case_it_is_typed_in(tmp_path) -> None:
+    """The default as typed into config.yaml, in another case, is the
+    connected device usbmux spells in capitals: only it is asked."""
+    import yaml
+
+    from graft_ipa import preflight
+    from graft_ipa.config import load_config
+
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump({"default_device_udid": "udid1", "apps": {
+        "example": {"bundle_id": "com.example.app"},
+    }}))
+    asked: list[str] = []
+
+    def installed(udid: str) -> list[str]:
+        asked.append(udid)
+        return [PRIMARY]
+
+    preflight.check_livecontainer(load_config(path), ["UDID2", "UDID1"], installed_apps=installed)
+
+    assert asked == ["UDID1"]
+
 # --- --lc-status and --lc-clean on a free Apple ID --------------------------------
 
 

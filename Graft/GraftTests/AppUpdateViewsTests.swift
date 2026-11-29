@@ -74,18 +74,60 @@ final class AppUpdateViewsTests: XCTestCase {
 
     // MARK: The sidebar
 
-    func test_a_row_with_an_update_shows_the_glyph_in_place_of_the_dot() throws {
+    func test_a_row_with_an_update_shows_the_chip_in_place_of_the_dot() throws {
         try AccessibilityTree.requireServed()
         let row = AppSidebarRow(app: F.appRecord("example", displayName: "Example+"), state: stale(),
                                 isSelected: false, artwork: nil, update: F.plan(F.app("example")))
 
         let found = try nodes(row, width: 260)
 
-        let glyph = try XCTUnwrap(found.first { $0.name == AppUpdateText.badgeLabel }, "VoiceOver's words for the glyph")
-        XCTAssertEqual(glyph.help, "Update available: the latest build isn't on Example iPhone yet",
+        let chip = try XCTUnwrap(found.first { $0.name == AppUpdateText.badgeLabel }, "VoiceOver's words for the chip")
+        XCTAssertEqual(chip.help, "Update available: the latest build isn't on Example iPhone yet",
                        "its tooltip names the device")
-        XCTAssertFalse(found.contains { ($0.value as? String) == AppUpdateText.badge },
-                       "no text chip in the 260 pt row (review S8)")
+        XCTAssertFalse(found.contains { $0.name == DeliveryKind.stale.markLabel }, "one mark per row")
+    }
+
+    /// The chip reads "Update", whole, in the real sidebar at its 260 pt
+    /// width (2.4), beside a name long enough to be cut: the name gives the
+    /// width, the chip doesn't.
+    func test_the_update_chip_is_laid_out_whole_in_the_260pt_sidebar() async throws {
+        try AccessibilityTree.requireServed()
+        let long = "A very long app name that cannot fit in the sidebar"
+        let cli = try fakeCLI(quick: F.planLine([F.app("example")]), list: F.appLine("example", displayName: long))
+        let (appUpdates, config) = try stores(cli)
+        _ = try await config.loadApps()
+        XCTAssertEqual(config.apps.first?.shownName, long, "premise: the long name reached the list")
+        await appUpdates.checkIfDue()
+        let h = hosted(SidebarHarness(config: config, appUpdates: appUpdates), size: NSSize(width: 700, height: 600))
+        settle(h)
+
+        let nodes = try AccessibilityTree.nodes(in: h.window)
+        let chip = try XCTUnwrap(nodes.first { $0.name == AppUpdateText.badgeLabel }, "the chip is drawn")
+        let frame = try XCTUnwrap(Self.frame(of: chip), "the chip's frame")
+        let needed = (AppUpdateText.badge as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 11)]).width
+        XCTAssertGreaterThanOrEqual(frame.width + 0.5, needed + 12, "\"Update\" was cut to \(frame.width) pt")
+        XCTAssertLessThanOrEqual(frame.maxX, 260 + 1, "the chip runs past the 260 pt sidebar")
+        // The name gave the width, and doesn't run under the chip.
+        let name = try XCTUnwrap(nodes.first { ($0.value as? String)?.hasPrefix("A very long app name") == true },
+                                 "the name is drawn")
+        let nameFrame = try XCTUnwrap(Self.frame(of: name))
+        XCTAssertLessThanOrEqual(nameFrame.maxX, frame.minX + 0.5, "the name runs under the chip")
+        XCTAssertGreaterThan(nameFrame.width, 40, "the name kept some room")
+    }
+
+    /// An element's frame on screen, off the accessibility tree.
+    private static func frame(of node: AccessibilityTree.Node) -> CGRect? {
+        let element = node.element
+        return AccessibilityTree.offMain { () -> CGRect? in
+            guard let size = AccessibilityTree.attribute(element, kAXSizeAttribute),
+                  let origin = AccessibilityTree.attribute(element, kAXPositionAttribute),
+                  CFGetTypeID(size) == AXValueGetTypeID(), CFGetTypeID(origin) == AXValueGetTypeID()
+            else { return nil }
+            var s = CGSize.zero, o = CGPoint.zero
+            AXValueGetValue(size as! AXValue, .cgSize, &s)
+            AXValueGetValue(origin as! AXValue, .cgPoint, &o)
+            return CGRect(origin: o, size: s)
+        } ?? nil
     }
 
     /// VoiceOver's words for the row's delivery dot (2.3.2): what it means,
@@ -597,6 +639,29 @@ final class AppUpdateViewsTests: XCTestCase {
         XCTAssertEqual(nodes.first { $0.role == kAXButtonRole && $0.name == "Done" }?.enabled, true)
     }
 
+    /// Half online (2.4 F1): the note says which source Graft couldn't
+    /// check, and the App Store's last answer is on a line of its own, apart
+    /// from what Update runs.
+    func test_half_online_the_sheet_names_the_source_and_shows_the_kept_answer_apart() async throws {
+        try AccessibilityTree.requireServed()
+        let quick = F.planLine([F.app("example", displayName: "Example+", to: "2.0", storeLookupFailed: false)])
+        let full = F.planLine([F.app("example", displayName: "Example+", skipped: CLIContract.Update.lookupFailed,
+                                     install: false, readiness: "checked", storeLookupFailed: true)], quick: false)
+        let (store, _) = try stores(try fakeCLI(quick: quick, full: full))
+        await store.checkIfDue()
+        store.openConfirmation(apps: ["example"])
+        await eventually { store.confirmation?.plan != nil }
+
+        let nodes = try sheetNodes(store)
+
+        let texts = nodes.compactMap { $0.value as? String }
+        XCTAssertTrue(texts.contains("Couldn't check the App Store; showing what Graft knows."), "\(texts)")
+        XCTAssertTrue(texts.contains("App Store 1.0 → 2.0: couldn't check the App Store now; Update gets it once it answers"))
+        XCTAssertFalse(texts.contains("App Store 1.0 → 2.0"), "not among what Update runs")
+        XCTAssertFalse(texts.contains(AppUpdateText.nothingLeft))
+        XCTAssertEqual(nodes.first { $0.role == kAXButtonRole && $0.name == "Done" }?.enabled, true)
+    }
+
     func test_the_progress_sheet_shows_each_app_the_log_and_try_again() async throws {
         try AccessibilityTree.requireServed()
         let run = [F.step("example", "build", "start", "Example iPhone"),
@@ -618,7 +683,7 @@ final class AppUpdateViewsTests: XCTestCase {
         XCTAssertTrue(texts.contains("Open LiveContainer on Example iPhone to import it"))
         XCTAssertTrue(texts.contains("Failed"))
         XCTAssertTrue(texts.contains("cyan exited with code 1. Left to do: the build and install."))
-        XCTAssertTrue(texts.contains { $0.contains("→ example: build") }, "the live log")
+        XCTAssertTrue(texts.contains { $0.contains("→ Example+: Building") }, "the live log")
         let names = nodes.filter { $0.role == kAXButtonRole }.map(\.name)
         XCTAssertTrue(names.contains("Try Again"))
         XCTAssertTrue(names.contains("Done"))
@@ -923,5 +988,169 @@ final class AppUpdateViewsTests: XCTestCase {
 
         XCTAssertFalse(cli.argv().contains { $0.contains("--plan") }, "no plan sent")
         _ = h
+    }
+
+    // MARK: The window's height
+
+    /// A stand-in `graft` for the window: `--list` lists bravo and Example+;
+    /// the quick plan says `online` for example, then `down` once `downFile`
+    /// exists (a check with a source down, 2.4 F1). bravo has nothing to do.
+    private func windowCLI(online: [String: Any], down: [String: Any]?, downFile: URL) throws -> ScriptCLI {
+        let bravo = F.app("bravo", install: false)
+        return try ScriptCLI("""
+        case "$*" in
+        *--quick*)
+        if [ -e '\(downFile.path)' ]; then
+        cat <<'EOF'
+        \(F.planLine([down ?? online, bravo]))
+        EOF
+        else
+        cat <<'EOF'
+        \(F.planLine([online, bravo]))
+        EOF
+        fi
+        ;;
+        *--list*)
+        cat <<'EOF'
+        \(F.appLine("bravo"))
+        \(F.appLine("example", displayName: "Example+"))
+        EOF
+        ;;
+        esac
+        """, test: self)
+    }
+
+    /// The window's heights with `app` selected: `minimum`, its content's
+    /// fitting height, which the window's minimum follows; `split`, the split
+    /// view's height as laid out in it; `frame`, the window's own.
+    private struct WindowHeights {
+        let minimum: CGFloat
+        let split: CGFloat
+        let frame: CGFloat
+        let content: CGFloat
+        let title: String
+    }
+
+    /// The window as `GraftApp` builds it, on `app`, at 1200 × 780:
+    /// `ContentView` under the window's minimum frame, in a hosting
+    /// controller whose content's minimum size is the window's, as the
+    /// scene's `.windowResizability(.contentSize)` makes it.
+    private func window(_ config: ConfigStore, _ appUpdates: AppUpdatesStore, on app: String) async throws
+        -> WindowHeights {
+        let root = ContentView(store: config, selection: .app(app), adminShell: NoAdminShell(), appUpdates: appUpdates)
+            .frame(minWidth: Metrics.windowMinWidth, minHeight: Metrics.windowMinHeight)
+        let controller = NSHostingController(rootView: root)
+        let size = NSSize(width: 1200, height: 780)
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                              backing: .buffered, defer: false)
+        window.animationBehavior = .none
+        window.contentViewController = controller
+        window.setContentSize(size)
+        window.orderFront(nil)
+        HostedWindows.track(window)
+        defer { window.orderOut(nil) }
+        await eventually({ config.hasLoadedApps }, timeout: 10, "the app list")
+        // The pane's own loads, then its layout.
+        try await Task.sleep(for: .seconds(2))
+        window.contentView?.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        func splitView(_ view: NSView) -> NSSplitView? {
+            if let split = view as? NSSplitView { return split }
+            return view.subviews.lazy.compactMap(splitView).first
+        }
+        let content = try XCTUnwrap(window.contentView)
+        let split = try XCTUnwrap(splitView(content), "the window's split view")
+        return WindowHeights(minimum: controller.view.fittingSize.height,
+                             split: split.convert(split.bounds, to: content).height,
+                             frame: window.frame.height, content: content.bounds.height, title: window.title)
+    }
+
+    /// Example+'s pane after a check whose plan is `online`, then one whose
+    /// plan is `down`, when given: its update line `says` a sentence. The
+    /// window keeps its height with it selected, as with bravo, which has no
+    /// update line; so does the split view in it; and the content's minimum
+    /// height, which the window's follows, is no more than bravo's.
+    ///
+    /// Each of these sentences is under `.fixedSize(horizontal: false,
+    /// vertical: true)` above the pane's scroll view, and the split view
+    /// works out the pane's minimum height at no width at all: unbounded, a
+    /// sentence of 85 characters stood one character to a line, 1,001 pt
+    /// tall, and the pane asked for 1,172 pt in a 780 pt window. The excess
+    /// came off the top, and the window's minimum, which follows the
+    /// content's (1,224 pt), was past the screen's height.
+    private func assertTheWindowKeepsItsHeight(online: [String: Any], down: [String: Any]? = nil,
+                                               says sentence: String,
+                                               file: StaticString = #filePath, line: UInt = #line) async throws {
+        let downFile = FileManager.default.temporaryDirectory.appending(path: "down_\(UUID().uuidString)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: downFile) }
+        let cli = try windowCLI(online: online, down: down, downFile: downFile)
+        let (appUpdates, config) = try stores(cli)
+        appUpdates.announce = { _ in }
+        await appUpdates.checkIfDue()
+        if down != nil {
+            FileManager.default.createFile(atPath: downFile.path, contents: Data())
+            await appUpdates.checkNow()
+        }
+        let paneLine = try XCTUnwrap(AppUpdateText.paneLine(appUpdates.plans["example"], title: "Example+"),
+                                     "premise: Example+ has an update line", file: file, line: line)
+        XCTAssertTrue((paneLine.notes + paneLine.waiting.map(\.sentence)).contains(sentence),
+                      "premise: the line says \(sentence): \(paneLine)", file: file, line: line)
+
+        let bravo = try await window(config, appUpdates, on: "bravo")
+        let example = try await window(config, appUpdates, on: "example")
+
+        XCTAssertEqual(bravo.title, "bravo", "premise: bravo's pane", file: file, line: line)
+        XCTAssertEqual(example.title, "Example+", "premise: Example+'s pane", file: file, line: line)
+        XCTAssertEqual(bravo.split, bravo.content, accuracy: 2, "premise: the control fits", file: file, line: line)
+        XCTAssertEqual(example.frame, bravo.frame, "the window's height", file: file, line: line)
+        XCTAssertEqual(example.split, example.content, accuracy: 2,
+                       "the split view is laid out \(example.split) pt tall in a window \(example.content) pt tall: "
+                       + "the excess comes off the top, with the header and Build & Install", file: file, line: line)
+        XCTAssertLessThanOrEqual(example.minimum, bravo.minimum + 2,
+                                 "the window's minimum height follows its content's: \(example.minimum) pt, "
+                                 + "against \(bravo.minimum) pt with no update line", file: file, line: line)
+    }
+
+    /// 2.4 F1: the App Store couldn't be asked now, and its last answer is
+    /// kept on a line of its own (the screenshot round found the window
+    /// grown to the screen's height).
+    func test_a_kept_app_store_change_leaves_the_window_its_height() async throws {
+        try await assertTheWindowKeepsItsHeight(
+            online: F.app("example", displayName: "Example+", to: "2.0", storeLookupFailed: false),
+            down: F.app("example", displayName: "Example+", skipped: CLIContract.Update.lookupFailed, install: false,
+                        storeLookupFailed: true),
+            says: "App Store 1.0 → 2.0: couldn't check the App Store now; Update gets it once it answers")
+    }
+
+    /// 2.4 F1: canister.me couldn't be asked now, and a tweak's last answer
+    /// is kept.
+    func test_a_kept_tweak_change_leaves_the_window_its_height() async throws {
+        let attached = [F.attachment("a.deb")]
+        try await assertTheWindowKeepsItsHeight(
+            online: F.app("example", displayName: "Example+", tweaks: [F.tweak("a.deb")], storeLookupFailed: false,
+                          attached: attached),
+            down: F.app("example", displayName: "Example+",
+                        tweaks: [F.tweak("a.deb", to: nil, unchecked: true, lookupFailed: true, staleIndex: false)],
+                        install: false, storeLookupFailed: false, attached: attached),
+            says: "a.deb 1.0 → 1.1 from repo.example.com: couldn't check canister.me now; Update gets it once it answers")
+    }
+
+    /// The same line since 2.3: a device the update waits for, in the CLI's
+    /// words.
+    func test_a_device_the_update_waits_for_leaves_the_window_its_height() async throws {
+        try await assertTheWindowKeepsItsHeight(
+            online: F.app("example", displayName: "Example+", to: "2.0", targets: [
+                F.target("iPhone 15 Pro"), F.target("iPad Air", udid: F.pad, waiting: F.notConnected("iPad Air")),
+            ]),
+            says: F.notConnected("iPad Air"))
+    }
+
+    /// The same line since 2.3: what a quick plan remembers about the phone,
+    /// in the CLI's words (`update_readiness.DEVELOPER_MODE_WAS_OFF`).
+    func test_a_readiness_note_leaves_the_window_its_height() async throws {
+        let note = "Developer Mode was off on iPhone 15 Pro when Graft last checked"
+        try await assertTheWindowKeepsItsHeight(
+            online: F.app("example", displayName: "Example+", to: "2.0", readinessNote: note), says: note)
     }
 }

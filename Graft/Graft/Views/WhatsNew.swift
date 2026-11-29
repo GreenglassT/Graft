@@ -318,6 +318,26 @@ struct WhatsNewView: View {
     static let minHeight: CGFloat = 320
     /// How far each list level is indented.
     static let indent: CGFloat = 18
+    /// The window's width: the reading width and the gutters either side,
+    /// as the window opens (`GraftApp`'s `defaultSize`) and as it's fitted.
+    static let windowWidth: CGFloat = readingWidth + 2 * Metrics.paneGutter + 20
+    /// The tallest the window grows to fit its text: this share of the
+    /// screen's visible height. Past it, the text scrolls.
+    static let maxScreenShare: CGFloat = 0.8
+
+    /// The window's content height for text `content` tall, on a screen
+    /// whose visible height is `visible` (2.4): the text's own height, from
+    /// `minHeight` up to `maxScreenShare` of the screen, so one short
+    /// release isn't a big, mostly empty window, and a long changelog
+    /// scrolls rather than running off the screen. `chrome` is the title
+    /// bar's height: the whole window stays within that share.
+    static func fittedHeight(content: CGFloat, visible: CGFloat, chrome: CGFloat = 0) -> CGFloat {
+        let tallest = max((visible * maxScreenShare).rounded(.down) - chrome, minHeight)
+        return min(max(content.rounded(.up), minHeight), tallest)
+    }
+
+    /// The text's height as last laid out, for the window's fit.
+    @State private var contentHeight: CGFloat = 0
 
     init(changelog: String?, store: WhatsNewStore, open: @escaping (URL) -> Void) {
         content = WhatsNew.content(of: changelog)
@@ -349,7 +369,14 @@ struct WhatsNewView: View {
                     .frame(maxWidth: Self.readingWidth, alignment: .leading)
                     .padding(Metrics.paneGutter)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    // The text's whole height, scrolled or not: what the
+                    // window is fitted to (`WhatsNewWindowFitter`).
+                    .background(GeometryReader { proxy in
+                        Color.clear.preference(key: WhatsNewContentHeight.self, value: proxy.size.height)
+                    })
                 }
+                .onPreferenceChange(WhatsNewContentHeight.self) { contentHeight = $0 }
+                .background(WhatsNewWindowFitter(contentHeight: contentHeight))
             }
         }
         .frame(minWidth: Self.minWidth, minHeight: Self.minHeight)
@@ -362,6 +389,60 @@ struct WhatsNewView: View {
 }
 
 /// One block of the changelog.
+/// The height of What's New's text, laid out at the reading width.
+struct WhatsNewContentHeight: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+/// Fits What's New's window to its text (2.4): its height to the text's,
+/// from `WhatsNewView.minHeight` up to `maxScreenShare` of the screen's
+/// visible height (`fittedHeight`), and its width to the reading width,
+/// keeping its top edge where it is. Each time the text's height changes:
+/// as it opens, so a frame macOS saved from a long release doesn't keep a
+/// short one in a tall window, and when Show earlier releases grows it. In
+/// between, the person can resize it as they like.
+struct WhatsNewWindowFitter: NSViewRepresentable {
+    let contentHeight: CGFloat
+
+    final class Coordinator {
+        /// The text height the window was last fitted to.
+        var fitted: CGFloat = 0
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSView { NSView() }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        guard contentHeight > 0, abs(contentHeight - context.coordinator.fitted) > 0.5 else { return }
+        let height = contentHeight
+        // After this layout pass: the view has its window by then, and a
+        // frame set inside a layout pass is overwritten by it.
+        DispatchQueue.main.async { [weak view] in
+            guard let window = view?.window else { return }
+            context.coordinator.fitted = height
+            Self.fit(window, toContent: height)
+        }
+    }
+
+    /// Fit `window` to text `contentHeight` tall, top edge kept.
+    static func fit(_ window: NSWindow, toContent contentHeight: CGFloat) {
+        let visible = (window.screen ?? NSScreen.main)?.visibleFrame
+        let chrome = window.frameRect(forContentRect: .zero).height
+        let fitted = WhatsNewView.fittedHeight(content: contentHeight, visible: visible?.height ?? 900, chrome: chrome)
+        var frame = window.frameRect(forContentRect: NSRect(
+            x: 0, y: 0, width: WhatsNewView.windowWidth, height: fitted
+        ))
+        let old = window.frame
+        frame.origin = NSPoint(x: old.minX, y: old.maxY - frame.height)
+        // Kept on the screen: a window fitted taller mustn't hang off its foot.
+        if let visible, frame.minY < visible.minY { frame.origin.y = visible.minY }
+        guard frame != old else { return }
+        window.setFrame(frame, display: true)
+    }
+}
+
 private struct ChangelogBlockView: View {
     let block: Changelog.Block
     let isFirst: Bool

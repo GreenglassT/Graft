@@ -218,8 +218,12 @@ def emit_calls_in(tree: ast.Module, path: Path) -> list[EmitCall]:
 
 @functools.cache
 def emit_calls(package_dir: Path = PACKAGE_DIR) -> tuple[EmitCall, ...]:
-    """Every `emit`/`emit_to_tee` call in the package, in file order."""
+    """Every `emit`/`emit_to_tee` call in the package, in file order.
+
+    Recursive, so an event a subpackage emits (the jailbroken dump's, in
+    `graft_ipa/dump/`) is held to the registry like the rest.
+    """
     found: list[EmitCall] = []
-    for path in sorted(package_dir.glob("*.py")):
+    for path in sorted(package_dir.rglob("*.py")):
         found.extend(emit_calls_in(parse(path), path))
     return tuple(found)

@@ -74,15 +74,22 @@ struct AppSidebarRow: View {
             // nothing for work that waits for a device (§11.3); otherwise the
             // dot, for a stale delivery no plan has read. An app not sent to a
             // device yet has none (2.3.2): every app starts there.
-            // `AppUpdateText.indicator` decides, and never answers both. A
-            // glyph and not an "Update" chip, for the reason above (review S8):
-            // 11 pt beside the 6 pt dot it replaces, with VoiceOver's words.
+            // `AppUpdateText.indicator` decides, and never answers both.
+            //
+            // An "Update" chip (2.4), where a bare arrow said nothing a
+            // person could read (review S8 had chosen the glyph for width).
+            // Pinned like the delivery chip, so it's never cut to "Upd…": at
+            // 260 pt the name and the bundle id give the width instead
+            // (`AppUpdateViewsTests`).
             switch AppUpdateText.indicator(plan: update, delivery: state) {
             case .update:
-                Symbols.updateAvailable.image(size: 11)
-                    .foregroundStyle(Palette.accent)
-                    .help(AppUpdateText.indicatorHelp(update))
+                TagChip(label: AppUpdateText.badge, accent: true)
+                    .lineLimit(1)
+                    .fixedSize()
+                    // One element, as the dot is: VoiceOver's words for it.
+                    .accessibilityElement()
                     .accessibilityLabel(AppUpdateText.badgeLabel)
+                    .help(AppUpdateText.indicatorHelp(update))
             case .deliveryDot:
                 Circle()
                     .fill(Palette.warn)

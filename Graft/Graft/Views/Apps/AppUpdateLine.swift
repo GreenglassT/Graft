@@ -9,6 +9,19 @@ import SwiftUI
 /// updating <app> on <device>**. An install only offered (spec §11.1) has
 /// an Install Update per device it's offered on, each a Build & Install to
 /// that device. What it says is `AppUpdateText.paneLine`'s.
+///
+/// Every sentence here has a `lineLimit`, as the headline always had. The
+/// line is above the pane's scroll view, and the split view works out the
+/// pane's minimum height at no width at all, where a `Text` under
+/// `.fixedSize(horizontal: false, vertical: true)` stands one character to a
+/// line: unbounded, the kept App Store change's 85 characters (2.4 F1) were
+/// 1,001 pt tall, the pane asked for 1,172 pt in a 780 pt window, its top
+/// was laid out above the window's, and the window's minimum, which follows
+/// its content's, went past the screen's height. A device the update waits
+/// for, or a readiness note, did the same since 2.3
+/// (`AppUpdateViewsTests`, the window's height). Four lines hold the longest
+/// the CLI writes (a Developer Mode block, ~190 characters) at the narrowest
+/// pane; a longer note keeps its whole text in its tooltip.
 struct AppUpdateLine: View {
     let line: AppUpdateText.PaneLine
     /// The button waits: the busy slot is held, or this app's own Get, tweak
@@ -38,6 +51,9 @@ struct AppUpdateLine: View {
         line.headline != nil
     }
 
+    /// The most lines a sentence under the headline takes (see above).
+    static let lineLimit = 4
+
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Metrics.controlGap) {
             if Self.showsMark(line) {
@@ -57,19 +73,23 @@ struct AppUpdateLine: View {
                     Text(installsOn)
                         .font(AppFont.monoSmall)
                         .foregroundStyle(Palette.textMuted)
+                        .lineLimit(Self.lineLimit)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 ForEach(line.notes, id: \.self) { note in
                     Text(note)
                         .font(AppFont.monoSmall)
                         .foregroundStyle(Palette.textDim)
+                        .lineLimit(Self.lineLimit)
                         .fixedSize(horizontal: false, vertical: true)
+                        .help(note)
                 }
                 ForEach(line.waiting) { waiting in
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
                         Text(waiting.sentence)
                             .font(AppFont.monoSmall)
                             .foregroundStyle(Palette.textDim)
+                            .lineLimit(Self.lineLimit)
                             .fixedSize(horizontal: false, vertical: true)
                         Menu {
                             Button(waiting.stopTitle) { onStopUpdating(waiting.udid) }
@@ -92,7 +112,9 @@ struct AppUpdateLine: View {
                     Text(failure)
                         .font(AppFont.monoSmall)
                         .foregroundStyle(Palette.warn)
+                        .lineLimit(Self.lineLimit)
                         .fixedSize(horizontal: false, vertical: true)
+                        .help(failure)
                 }
             }
             Spacer(minLength: Metrics.controlGap)

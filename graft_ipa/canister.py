@@ -31,6 +31,12 @@ class CanisterError(GraftError):
     exit_code = EXIT_CANISTER
 
 
+class CanisterUnreachable(CanisterError):
+    """No answer at all: the name lookup, the connection or TLS failed, or
+    the time ran out. As against any answer, whatever its status (`status`)
+    or body, which the update check reads differently (`updates.canister_offers`)."""
+
+
 class SeveralRepositoriesError(CanisterError):
     """A fetch by package id alone that several Canister repositories list
     (re-verify #4): the newest of any of them won, and its source was then
@@ -95,22 +101,47 @@ def _get(path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
             timeout=HTTP_TIMEOUT,
             allow_redirects=True,
         )
-    except requests.RequestException as e:
+    except (requests.TooManyRedirects, requests.exceptions.URLRequired,
+            requests.exceptions.InvalidJSONError, ValueError) as e:
+        # A request that can never succeed: a redirect loop, or a URL or
+        # header requests refuses (InvalidURL, MissingSchema, InvalidHeader
+        # are ValueErrors). Asking again sends the same thing: an answer, not
+        # `CanisterUnreachable`, though each is a RequestException too.
         raise CanisterError(f"canister request failed: {e}") from e
-    if resp.status_code != 200:
+    except requests.RequestException as e:
+        raise CanisterUnreachable(f"canister request failed: {e}") from e
+    # Cloudflare in front of canister.me asking for a browser check: not
+    # canister's answer, whatever the status or body.
+    challenge = str(resp.headers.get("cf-mitigated") or "").strip().lower() == "challenge"
+    if resp.status_code != 200 or challenge:
         error = CanisterError(
-            f"canister returned HTTP {resp.status_code} for {url}",
+            f"canister returned HTTP {resp.status_code} for {url}"
+            + (" (a Cloudflare challenge)" if challenge else ""),
             hint=resp.text[:200] if resp.text else None,
         )
         # Carried as data so callers can tell "this package does not exist"
         # (404, an ordinary answer for anything built from source) from "the
         # service did not answer" — which must never be reported as up to date.
         error.status = resp.status_code
+        error.challenge = challenge
+        # Whether the body parses as JSON: only then is it canister.me's own
+        # answer, not a page from something between (a WAF, a proxy's block
+        # page), which says nothing of the package (`updates._failed`).
+        error.json_body = _parses(resp)
         raise error
     try:
         return resp.json()
     except ValueError as e:
         raise CanisterError(f"canister returned non-JSON for {url}: {e}") from e
+
+
+def _parses(resp: Any) -> bool:
+    """Whether `resp`'s body is JSON."""
+    try:
+        resp.json()
+    except ValueError:
+        return False
+    return True
 
 
 def _to_package(d: dict[str, Any]) -> Package:
@@ -179,7 +210,11 @@ def get_packages(package_id: str) -> list[Package]:
     data = _get(f"/jailbreak/package/{package_id}")
     payload = data.get("data")
     if not payload:
-        raise CanisterError(f"package not found on canister: {package_id}")
+        error = CanisterError(f"package not found on canister: {package_id}")
+        # canister.me's own JSON with no rows: as its 404 says, it has no
+        # build of it, which the update check reads as nothing published.
+        error.status = 404
+        raise error
     rows = payload if isinstance(payload, list) else [payload]
     packages = [_to_package(row) for row in rows]
     if not packages:

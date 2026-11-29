@@ -36,6 +36,22 @@ final class DeviceDeveloperModeRowTests: XCTestCase {
         )
     }
 
+    /// Off, the row says where the switch is and what to do when iOS hasn't
+    /// listed it yet (2.4), in the CLI's words (`preflight.DEVELOPER_MODE_NOT_LISTED`).
+    @MainActor
+    func test_off_says_how_to_make_the_switch_appear() throws {
+        XCTAssertEqual(Row.notListed,
+                       "If Developer Mode isn't listed there, press Build & Install once: Graft makes it appear.")
+        try AccessibilityTree.requireServed()
+        for isOn in [false, true] {
+            let box = hosted(Row(isOn: isOn), width: 520)
+            settle(box)
+            let shown = try AccessibilityTree.texts(in: box.window).joined(separator: "\n")
+            XCTAssertEqual(shown.contains(Row.notListed), !isOn, "\(isOn): \(shown)")
+            box.window.orderOut(nil)
+        }
+    }
+
     func test_an_app_that_needs_it_shows_the_reading() throws {
         let apps = [try app("one", delivery: .livecontainer, needs: false), try app("two", needs: true)]
         XCTAssertEqual(Row.shown(developerMode: false, apps: apps), false)

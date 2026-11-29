@@ -63,6 +63,12 @@ final class AppUpdatesStore: ObservableObject {
         /// is the last online answer with what's known locally
         /// (`AppUpdatesStore.merged`), and the sheet says so.
         var offlineNote: String? { plan?.checksFailed == true ? AppUpdatesStore.offlineNote : nil }
+        /// Half online (2.4 F1): the source the full plan couldn't ask now,
+        /// in `offlineNote`'s place and never with it. Read from the merged
+        /// plan, whose kept answers still say they couldn't be asked.
+        var sourceNote: String? {
+            plan.flatMap(AppUpdatesStore.unaskedSources).map { "\($0); showing what Graft knows." }
+        }
         /// The full plan found nothing to update: "Nothing left to update",
         /// and the button is Done.
         var isNothingLeft: Bool { plan.map { $0.apps.allSatisfy { !$0.hasUpdate } } ?? false }
@@ -72,7 +78,7 @@ final class AppUpdatesStore: ObservableObject {
         var runnable: [String] {
             plan?.apps.filter { app in
                 app.isActionable || (!app.targets.isEmpty && app.installSkippedReason == nil
-                                     && app.unconfirmedTweaks.contains {
+                                     && app.runnableUnconfirmedTweaks.contains {
                                          trusted.contains($0.filename) && $0.confirmKey != nil
                                      })
             }.map(\.app) ?? []
@@ -81,7 +87,7 @@ final class AppUpdatesStore: ObservableObject {
         /// `confirm_key` in this plan, the update this sheet showed, never
         /// a bare filename (re-verify #2).
         var trustedKeys: Set<String> {
-            Set((plan?.apps ?? []).flatMap(\.unconfirmedTweaks)
+            Set((plan?.apps ?? []).flatMap(\.runnableUnconfirmedTweaks)
                 .filter { trusted.contains($0.filename) }.compactMap(\.confirmKey))
         }
         /// How many apps Update installs: the ready ones, and with "Also
@@ -699,6 +705,12 @@ final class AppUpdatesStore: ObservableObject {
     /// whole plan lost that too. So it's merged over what was shown
     /// (`merged`), and `lastChecked` stays: the next poll asks again. A run
     /// that failed changes nothing.
+    ///
+    /// **Half an answer too** (2.4 F1): with only one of the App Store and
+    /// canister.me down, `checksFailed` is false, and what the one that
+    /// couldn't be asked said last time is kept, field by field (`merged`).
+    /// `lastChecked` stays then too, and Check for updates now counts what
+    /// it shows, naming the source it couldn't check.
     private func check(apps: [String]?, byHand: Bool = false) async {
         guard checkApps || byHand else { return }
         guard config.busy == nil, !isChecking else {
@@ -707,17 +719,21 @@ final class AppUpdatesStore: ObservableObject {
         }
         isChecking = true
         if byHand { checkResult = nil }
-        let answer = await quickPlan(apps: apps)
+        var answer = await quickPlan(apps: apps)
         isChecking = false
         // A switch turned off meanwhile drops it, unless it was asked for.
         if let found = answer.plan, checkApps || byHand {
             if !checkApps { checkedByHand = true }
-            let taken = found.checksFailed ? found.apps.map { Self.merged($0, over: plans[$0.app]) } : found.apps
+            let taken = found.apps.map { Self.merges(found, $0) ? Self.merged($0, over: plans[$0.app]) : $0 }
             if apps == nil {
                 plans = Dictionary(taken.map { ($0.app, $0) }, uniquingKeysWith: { _, latest in latest })
-                if !found.checksFailed { lastChecked = now() }
+                if !Self.leftSourcesUnasked(found) { lastChecked = now() }
             } else {
                 for app in taken { plans[app.app] = app }
+            }
+            // What it shows is what it counts.
+            if case .found = answer {
+                answer = .found(UpdatePlanRecord(quick: found.quick, checksFailed: found.checksFailed, apps: taken))
             }
         }
         if byHand { report(Self.result(of: answer, apps: apps)) }
@@ -768,8 +784,14 @@ final class AppUpdatesStore: ObservableObject {
     /// hand, an update half done, a device plugged in, a tweak detached) and
     /// the new plan stands: right about everything local, and without the
     /// network's answers until the next online check fills them back in.
+    ///
+    /// **Per source, field by field** (2.4 F1), for a plan that says which
+    /// source couldn't be asked (`saysWhichSourceFailed`); the rest above is
+    /// a CLI too old to say, merged only when `checksFailed`, as 2.3.3. See
+    /// `mergedBySource`. The quick check and the confirmation merge alike.
     static func merged(_ found: UpdatePlanApp, over old: UpdatePlanApp?) -> UpdatePlanApp {
         guard let old else { return found }
+        guard !found.saysWhichSourceFailed else { return mergedBySource(found, over: old) }
         let store = old.getsFromStore && found.store.skippedReason == CLIContract.Update.lookupFailed
         let tweak = old.tweaks.contains { change in
             !change.unchecked && change.to != nil
@@ -778,16 +800,106 @@ final class AppUpdatesStore: ObservableObject {
         return (store || tweak) && sameLocalFacts(old, found) ? old : found
     }
 
+    /// Whether `merged` takes `app`, of the plan `found`: always when it says
+    /// which source couldn't be asked, and from a CLI too old to say, only
+    /// when `checksFailed`, as 2.3.3 did.
+    static func merges(_ found: UpdatePlanRecord, _ app: UpdatePlanApp) -> Bool {
+        found.checksFailed || app.saysWhichSourceFailed
+    }
+
+    /// A source couldn't be asked now, for some app of `plan`: the day's
+    /// clock waits (`lastChecked`), so the next poll asks again.
+    /// A plan from a CLI too old to say (`saysWhichSourceFailed`) kept
+    /// nothing, and starts it, as 2.3.3 did.
+    static func leftSourcesUnasked(_ plan: UpdatePlanRecord) -> Bool {
+        plan.checksFailed || plan.apps.contains {
+            $0.saysWhichSourceFailed && ($0.storeCouldntBeAsked || !$0.tweaksCouldntBeAsked.isEmpty)
+        }
+    }
+
+    /// 2.4 F1's merge: the last answer of a source that couldn't be asked
+    /// now, field by field, while every local fact is the same
+    /// (`sameLocalFacts`). Nothing is compared between the two plans'
+    /// answers, and only an answer the old plan had is kept.
+    ///
+    /// - The App Store's fields, when `found` couldn't ask it
+    ///   (`storeCouldntBeAsked`): its last `to`, with `found`'s own local
+    ///   reason (a hold, the setup, a refusal) and never the old plan's.
+    ///   Otherwise `found`'s whole: one that doesn't sell the app never
+    ///   keeps a mark.
+    /// - Each tweak canister.me couldn't be asked about now: the old plan's
+    ///   entry, whole, when it answered for it (`!unchecked`). Every other
+    ///   tweak is `found`'s: a stale index's, an unusable answer's.
+    /// - What's worked out from whether the build changes (`install`,
+    ///   `targets`, `actionable`, readiness and the rest): always `found`'s,
+    ///   as the CLI worked them out from what it could ask, in the quick
+    ///   check and the confirmation alike. When only a kept answer changes
+    ///   the build, `nothingToDo` is false, so it shows (`hasUpdate`). A kept
+    ///   answer never makes `actionable` true: Update All and a run don't
+    ///   count it. The chip has its own rule (`showsUpdateChip`).
+    ///
+    /// The merged plan says what it kept (`carriedStore`, `carriedTweaks`),
+    /// and each kept answer keeps `lookupFailed`: the note says so, and the
+    /// next half-online check keeps it again. A kept change is never part
+    /// of a run (`runnableTweakUpdates`, `AppUpdateText.confirmRows`).
+    private static func mergedBySource(_ found: UpdatePlanApp, over old: UpdatePlanApp) -> UpdatePlanApp {
+        guard sameLocalFacts(old, found) else { return found }
+        var store = found.store
+        var carriedStore = false
+        if found.storeCouldntBeAsked {
+            let reason = found.store.skippedReason
+            let local = reason.map { $0 != CLIContract.Update.lookupFailed } ?? false
+            // Nothing here stops the get the old answer planned, unless
+            // this Mac has its own reason now.
+            store = UpdatePlanApp.StoreStep(from: found.store.from, to: old.store.to,
+                                            skippedReason: local || old.store.to == nil ? reason : nil,
+                                            lookupFailed: true)
+            carriedStore = old.store.to != nil
+        }
+        let was = Dictionary(old.tweaks.map { ($0.filename, $0) }, uniquingKeysWith: { first, _ in first })
+        var carriedTweaks: Set<String> = []
+        let tweaks = found.tweaks.map { tweak -> UpdatePlanApp.TweakChange in
+            guard tweak.lookupFailed == true, var kept = was[tweak.filename], !kept.unchecked else { return tweak }
+            kept.lookupFailed = true
+            carriedTweaks.insert(tweak.filename)
+            return kept
+        }
+        func with(nothingToDo: Bool) -> UpdatePlanApp {
+            UpdatePlanApp(app: found.app, displayName: found.displayName, store: store, tweaks: tweaks,
+                          install: found.install, installSkippedReason: found.installSkippedReason,
+                          manualInstall: found.manualInstall, blockedReason: found.blockedReason,
+                          readiness: found.readiness, readinessNote: found.readinessNote,
+                          actionable: found.actionable, targets: found.targets, nothingToDo: nothingToDo,
+                          attachedTweaks: found.attachedTweaks, carriedStore: carriedStore,
+                          carriedTweaks: carriedTweaks)
+        }
+        let merged = with(nothingToDo: found.nothingToDo)
+        guard merged.changesBuild != found.changesBuild else { return merged }
+        // Only a kept answer changes the build: it shows, and the new plan's
+        // readiness, blocks, targets and `actionable` stand.
+        return with(nothingToDo: false)
+    }
+
     /// Whether two plans of one app agree on every local fact (`merged`).
+    ///
+    /// From this CLI, the tweaks are `attachedTweaks`, whole (2.4 F1): one
+    /// attached or detached, or another file under its name. Never the old
+    /// plan's `tweaks`, which names only those with something to say: one
+    /// whose answer became "nothing to say" isn't one detached.
     static func sameLocalFacts(_ old: UpdatePlanApp, _ found: UpdatePlanApp) -> Bool {
         guard old.store.from == found.store.from else { return false }
-        // Each tweak the old plan named, at the same installed version: one
-        // gone is a tweak detached. An offline plan names every attached
-        // tweak (each unchecked), an online one only those with something to
-        // say, so the new plan may name more.
-        for change in old.tweaks {
-            guard found.tweaks.contains(where: { $0.filename == change.filename && $0.from == change.from })
-            else { return false }
+        if found.attachedTweaks != nil {
+            guard old.attachedTweaks == found.attachedTweaks else { return false }
+        } else {
+            // A CLI too old to say: each tweak the old plan named, at the
+            // same installed version, so one gone is a tweak detached. An
+            // offline plan names every attached tweak (each unchecked), an
+            // online one only those with something to say, so the new plan
+            // may name more.
+            for change in old.tweaks {
+                guard found.tweaks.contains(where: { $0.filename == change.filename && $0.from == change.from })
+                else { return false }
+            }
         }
         func device(_ t: UpdatePlanApp.Target) -> [String?] {
             [t.delivery, t.kind, t.connected.map { $0 ? "on" : "off" }]
@@ -801,8 +913,32 @@ final class AppUpdatesStore: ObservableObject {
     /// The confirmation's line when its plan couldn't check online.
     nonisolated static let offlineNote = "Couldn't check online; showing what Graft knows."
 
+    /// Half online (2.4 F1): the sources `plan` couldn't ask now, as the
+    /// note's first clause and Check for updates now's, or nil when both
+    /// answered, and when neither did (`checksFailed`: `offlineNote`). Read
+    /// from `lookupFailed` alone: an App Store that doesn't sell an app, a
+    /// stale repo index and an answer canister.me can't use all answered.
+    /// An app from a CLI too old to say (`saysWhichSourceFailed`) kept
+    /// nothing, so it names no source.
+    nonisolated static func unaskedSources(_ plan: UpdatePlanRecord) -> String? {
+        guard !plan.checksFailed else { return nil }
+        let saying = plan.apps.filter(\.saysWhichSourceFailed)
+        let store = saying.contains(where: \.storeCouldntBeAsked)
+        let canister = saying.contains { !$0.tweaksCouldntBeAsked.isEmpty }
+        switch (store, canister) {
+        case (true, true): return "Couldn't check the App Store or canister.me"
+        case (true, false): return "Couldn't check the App Store"
+        case (false, true): return "Couldn't check canister.me"
+        case (false, false): return nil
+        }
+    }
+
     /// Check for updates now with no apps at all.
     nonisolated static let noApps = "There are no apps to check."
+
+    /// Check for updates now, half online, with nothing found: what the
+    /// sources that answered say, not "up to date" (2.4 F1).
+    nonisolated static let noOtherUpdates = "No other updates found."
 
     /// Never throws: a failure is an answer of its own, which only a check
     /// by hand says.
@@ -829,18 +965,22 @@ final class AppUpdatesStore: ObservableObject {
         switch answer {
         case let .found(plan):
             let updating = plan.apps.filter(\.hasUpdate)
+            // Half online: which source it couldn't check, first. Then never
+            // "up to date", which Graft can't know.
+            let unasked = unaskedSources(plan)
+            let upToDate = unasked == nil ? nil : noOtherUpdates
             let message: String
             if plan.apps.isEmpty {
                 message = noApps
             } else if let only = apps, only.count == 1, let app = plan.apps.first(where: { $0.app == only[0] }) {
                 let name = app.displayName ?? app.app
-                message = app.hasUpdate ? "\(name) has an update." : "\(name) is up to date."
+                message = app.hasUpdate ? "\(name) has an update." : upToDate ?? "\(name) is up to date."
             } else if updating.isEmpty {
-                message = "Your apps are up to date."
+                message = upToDate ?? "Your apps are up to date."
             } else {
                 message = updating.count == 1 ? "1 app has an update." : "\(updating.count) apps have updates."
             }
-            return CheckResult(apps: apps, message: message, failed: false)
+            return CheckResult(apps: apps, message: unasked.map { "\($0). \(message)" } ?? message, failed: false)
         case .unreachable:
             return CheckResult(apps: apps, message: unreachable, failed: true)
         case let .failed(why):
@@ -975,15 +1115,20 @@ final class AppUpdatesStore: ObservableObject {
         guard confirmation?.apps == apps else { return }
         // Offline, the full plan said "Nothing left to update" and cleared the
         // badges: it shows what Graft knows instead (`merged`), and says so
-        // (`Confirmation.offlineNote`).
-        if let found = record, found.checksFailed {
-            record = UpdatePlanRecord(quick: found.quick, checksFailed: true,
-                                      apps: found.apps.map { Self.merged($0, over: plans[$0.app]) })
+        // (`Confirmation.offlineNote`). Half online, the same for the source
+        // that couldn't be asked (`sourceNote`), with the full probe's
+        // readiness, blocks and targets. The sidebar takes it too: its chip
+        // reads a kept change (`showsUpdateChip`), not the full plan's
+        // `actionable`, so it stays.
+        let merged = record.map { found in
+            UpdatePlanRecord(quick: found.quick, checksFailed: found.checksFailed, apps: found.apps.map {
+                Self.merges(found, $0) ? Self.merged($0, over: plans[$0.app]) : $0
+            })
         }
-        confirmation?.plan = record
+        confirmation?.plan = merged
         confirmation?.failure = failure
-        if let record, keepsPlans {
-            for app in record.apps { plans[app.app] = app }
+        if let merged, keepsPlans {
+            for app in merged.apps { plans[app.app] = app }
         }
     }
 
@@ -1063,7 +1208,7 @@ final class AppUpdatesStore: ObservableObject {
         progress = Progress(rows: apps.map { name in
             let p = byApp[name]
             return Row(app: name, title: p?.displayName ?? name, blocked: p?.blockedReason,
-                       updatesTweaks: !(p?.tweakUpdates.isEmpty ?? true),
+                       updatesTweaks: !(p?.runnableTweakUpdates.isEmpty ?? true),
                        targets: p.map(TargetRow.rows(for:)) ?? [])
         })
         progress?.withAffected = withAffected
@@ -1205,7 +1350,15 @@ final class AppUpdatesStore: ObservableObject {
                 // The shared tweak step a Stop waited for is done.
                 if p.stopping.map({ $0.app == nil }) == true { endDeferral(&p) }
             }
-            lines = AppUpdateText.logLines(step)
+            lines = AppUpdateText.logLines(step, title: p.rows.first { $0.app == step.app }?.title)
+        case .buildStart:
+            // The build's own start, which the run passes through for the
+            // build and again for each later device's install. The step
+            // line before it has said it in plain words ("→ Example+:
+            // Building", "→ Example+: Installing on iPad mini"); the build
+            // log's line would say it again with config.yaml's key ("→ build
+            // start: example (livecontainer)").
+            break
         case let .stage(name, status, _)
             where status == "start"
                 && (name == CLIContract.Stage.liveContainerPush || name == CLIContract.Stage.sideloadInstall):

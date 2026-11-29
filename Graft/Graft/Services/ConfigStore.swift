@@ -105,6 +105,8 @@ final class ConfigStore: ObservableObject, CLIStore {
         // An update builds them: a step the last build left (Developer Mode)
         // is the update's to meet now, as a new build's is (`beginBuild`).
         for app in apps { buildNextSteps[app] = nil }
+        let now = Date()
+        for app in apps { ranAt[app] = now }
         return true
     }
 
@@ -112,10 +114,14 @@ final class ConfigStore: ObservableObject, CLIStore {
     /// for (`--with-affected`'s): the slot covers them too. Nothing when no
     /// update holds it.
     func widenUpdate(to apps: [String]) {
-        guard updatingApps != nil else { return }
+        guard let already = updatingApps else { return }
         updatingApps = apps
         // The apps it pulls in are built too: their steps go as `beginUpdate`'s do.
         for app in apps { buildNextSteps[app] = nil }
+        // And their run begins now. One already in the update keeps its
+        // start: its own row may be written by now.
+        let now = Date()
+        for app in apps where !already.contains(app) { ranAt[app] = now }
     }
 
     /// Give the slot back once the update has ended.
@@ -253,6 +259,23 @@ final class ConfigStore: ObservableObject, CLIStore {
     /// card rendered "Last build failed" above "An earlier build failed: …".
     func lastStop(of appName: String) -> Date? { stoppedAt[appName] }
 
+    /// When this session last began a build or an update of each app, on the
+    /// wall clock a history row's timestamp is on (`latestRunOrStop`).
+    /// Unpublished: it changes only with `buildingApp` or `updatingApps`,
+    /// which redraw anyway.
+    private var ranAt: [String: Date] = [:]
+
+    /// When this session last began a build or an update of `appName`, or
+    /// stopped its build, whichever is later; nil when it has done neither.
+    ///
+    /// A history row older than this is the build before that run: a stop
+    /// writes no row, and a run's own row is read only after the run has let
+    /// the slot go. So the pane doesn't take that row's step for the run's
+    /// (`AppDetailView.nextStep`). Data, not a verdict, as `lastStop` is.
+    func latestRunOrStop(of appName: String) -> Date? {
+        [ranAt[appName], stoppedAt[appName]].compactMap { $0 }.max()
+    }
+
     /// Whether `lastBuild`'s failure predates the stop the user just performed.
     ///
     /// A stopped build writes no history row, so anything `lastBuild` holds is
@@ -309,6 +332,10 @@ final class ConfigStore: ObservableObject, CLIStore {
     /// test passes its own (`NoRealDefaultsTests`).
     /// Unpublished: a change to it alone redraws nothing.
     var postNote: @MainActor (BuildNotifier.Note?) -> Void
+    /// Says a build's start and end to VoiceOver (2.4), whichever pane is
+    /// showing: the pane that started it may be gone. A test listens.
+    /// Unpublished: a setting, drawn nowhere.
+    var announce: @MainActor (String) -> Void = { VoiceOverAnnouncement.thisMac.post($0) }
 
     let runner: CLIRunner
     private let cliArgs: [String]
@@ -346,6 +373,7 @@ final class ConfigStore: ObservableObject, CLIStore {
     private func beginBuild(appName: String) {
         buildingApp = appName
         buildStartedAt[appName] = .now
+        ranAt[appName] = Date()
         encryptedReportedThisBuild.remove(appName)
         // A new build supersedes the last one's failure: the header is about to
         // say "running" and a red card underneath describing the previous
@@ -360,6 +388,7 @@ final class ConfigStore: ObservableObject, CLIStore {
         buildStage = nil
         deviceExposure = DeviceExposure(delivery: effectiveDelivery)
         notifiedThisBuild.remove(appName)
+        announce(BuildNotifier.startAnnouncement(app: shownName(of: appName)))
     }
 
     /// Only the build that claimed the flag may release it, so a late `defer`
@@ -708,9 +737,16 @@ final class ConfigStore: ObservableObject, CLIStore {
         // deliberately not `apps.first { … }?.delivery`, which is the app's
         // *configured* mode and says nothing about whether this run pushed
         // anything. See `EffectiveDelivery`.
+        //
+        // By the name the sidebar shows (`shownName(of:)`), not config.yaml's
+        // key: the banner read "example: Turn on Developer Mode".
+        let name = shownName(of: appName)
         postNote(
-            BuildNotifier.note(app: appName, outcome: outcome, delivery: effectiveDelivery)
+            BuildNotifier.note(app: name, outcome: outcome, delivery: effectiveDelivery)
         )
+        if let line = BuildNotifier.announcement(app: name, outcome: outcome, delivery: effectiveDelivery) {
+            announce(line)
+        }
     }
 
     /// Claim the device-check slot, or refuse when one is already running.

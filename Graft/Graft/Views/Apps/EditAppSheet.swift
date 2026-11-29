@@ -1,6 +1,16 @@
 import SwiftUI
 
 struct EditAppSheet: View {
+    /// What each of Edit's build toggles does, on its tooltip (2.4).
+    static let keepBundleIdHelp = "Keep the app's own bundle id. Some apps tie sign-in to it. Off, the app "
+        + "gets a new one, its own with .plus added, and its Apple Watch app is left out."
+    static let stripExtensionsHelp = "Leave out the app's extensions, such as its widgets and share "
+        + "options. Try it when the app won't install or open with them."
+    static let stripSupportedDevicesHelp = "Take out the app's list of the devices it supports, so iOS "
+        + "doesn't refuse it on one that isn't listed."
+    static let compressionHelp = "How much the IPA is compressed: 0 is the fastest to build and the "
+        + "largest, 9 the smallest and the slowest."
+
     let app: AppRecord
     @ObservedObject var store: ConfigStore
     /// `ContentView`'s, injected through the app pane: the LiveContainer
@@ -301,10 +311,14 @@ struct EditAppSheet: View {
                 Toggle("Create the provisioning profile automatically", isOn: $draft.edited.autoProfile)
                     .paidOnly(autoProfileLock)
                 Toggle("Keep bundle id", isOn: $draft.edited.keepBundleId)
+                    .help(Self.keepBundleIdHelp)
                 Toggle("Strip extensions", isOn: $draft.edited.stripExtensions)
+                    .help(Self.stripExtensionsHelp)
                 Toggle("Strip supported devices", isOn: $draft.edited.stripSupportedDevices)
+                    .help(Self.stripSupportedDevicesHelp)
                 Stepper("Compression level: \(draft.edited.compressionLevel)",
                         value: $draft.edited.compressionLevel, in: 0...9)
+                    .help(Self.compressionHelp)
             }
             .formStyle(.grouped)
 

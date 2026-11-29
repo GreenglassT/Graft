@@ -9,7 +9,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
 
 import pytest
@@ -436,43 +435,26 @@ def contract(describe_proc: subprocess.CompletedProcess[str]) -> dict:
 
 
 @pytest.fixture
-def fake_iproxy(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch):
-    """An `iproxy` on PATH, for code that only checks one is installed (a
-    frida dry run refuses without one, then never starts it).
+def no_tunnel_opened(monkeypatch: pytest.MonkeyPatch):
+    """A dry run reaches no device: a connection to one, through usbmux, is
+    refused and fails the test at teardown, even if the code swallowed the
+    refusal.
 
-    Without this, those tests passed only where Homebrew's libimobiledevice
-    is installed, and failed on a clean Mac (review #33). It is first on
-    PATH, and if anything runs it, it records the run and the test fails at
-    teardown. Its exit status alone (99) proved nothing: the tunnel is
-    started with its output discarded and its status read only by the code
-    that waits for the port, which a dry run that started it and returned
-    never reaches (re-check #37).
+    It was a fake iproxy on PATH that recorded being started (review #33,
+    re-check #37); the connection is pymobiledevice3's now (`tunnel.connect`),
+    with nothing on PATH to fake.
     """
-    bin_dir = tmp_path_factory.mktemp("fake-iproxy")
-    ran = bin_dir / "ran.log"
-    iproxy = bin_dir / "iproxy"
-    iproxy.write_text(
-        "#!/bin/sh\n"
-        f'echo "$@" >> "{ran}"\n'
-        "echo 'fake iproxy: a dry run must not start it' >&2\n"
-        "exit 99\n"
-    )
-    iproxy.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
-    yield iproxy
-    # A tunnel started in the background may not have run its first line yet.
-    deadline = time.monotonic() + 2
-    while not ran.exists() and time.monotonic() < deadline and _started_iproxy(bin_dir):
-        time.sleep(0.05)
-    assert not ran.exists(), f"iproxy was started: {ran.read_text().strip()!r}"
+    from graft_ipa.dump import tunnel
 
+    opened: list[tuple] = []
 
-def _started_iproxy(bin_dir: Path) -> bool:
-    """Whether a process running this fake iproxy is still alive."""
-    import subprocess as _sp
+    def connect(*args, **kwargs):
+        opened.append(args)
+        raise tunnel.NoTunnel("a dry run must not reach the device")
 
-    out = _sp.run(["/bin/ps", "-axo", "command="], capture_output=True, text=True).stdout
-    return str(bin_dir / "iproxy") in out
+    monkeypatch.setattr(tunnel, "connect", connect)
+    yield
+    assert not opened, f"a connection to the device was opened: {opened}"
 
 
 @pytest.fixture

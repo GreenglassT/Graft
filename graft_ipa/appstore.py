@@ -235,7 +235,7 @@ def status(tools: AppStoreToolsConfig) -> dict[str, Any]:
     if legacy and ipa_source == SOURCE_BUNDLED:
         commands.append(
             "# Graft's ipatool can't read the App Store sign-in in your login keychain "
-            "(Graft 1.x's own ipatool made it, or a Keychain dialog was denied): sign in "
+            "(another ipatool made it, or a Keychain dialog was denied): sign in "
             "once with Graft's (in Graft.app: Settings › App Store), which replaces it:"
         )
         commands.append(ipatool.LOGIN_COMMAND)
@@ -408,7 +408,7 @@ def report_status(cfg: Config, *, emitter: JsonEmitter | None, say: Say) -> None
     ipa, up = payload["ipatool"], payload["unfairplay"]
     if ipa["present"]:
         if ipa["legacy_signin"] and ipa["source"] == SOURCE_BUNDLED:
-            account = "its sign-in is one Graft's ipatool can't read (Graft 1.x's?): sign in again"
+            account = "its sign-in is one Graft's ipatool can't read (another ipatool made it): sign in again"
         elif ipa["legacy_signin"]:
             account = "its sign-in is one this ipatool can't read (another ipatool's?): sign in again"
         elif ipa["signed_in"] and ipa["email"]:
@@ -454,6 +454,22 @@ def report_status(cfg: Config, *, emitter: JsonEmitter | None, say: Say) -> None
 # ---------------------------------------------------------------------------
 
 
+#: What a check says when the App Store gave no answer at all
+#: (`itunes.OFFLINE`: no connection, a timeout): the app's Source IPA row
+#: shows it after "Couldn't check the App Store:", and the CLI after "couldn't
+#: check the App Store —". It was the HTTP library's own text,
+#: "HTTPSConnectionPool(host='itunes.apple.com', port=443): …".
+NO_ANSWER = "no internet connection, or the App Store didn't answer"
+
+
+def checked_error(e: ITunesError) -> str:
+    """`e` as a check says it: `NO_ANSWER` for no answer at all, else its own
+    message (an HTTP error, an answer that can't be read, no such app)."""
+    if isinstance(e, itunes.ITunesRequestError) and e.reason == itunes.OFFLINE:
+        return NO_ANSWER
+    return e.message
+
+
 def check(
     cfg: Config, app_names: list[str], *, emitter: JsonEmitter | None, say: Say
 ) -> None:
@@ -492,7 +508,7 @@ def check(
                 lambda country, app=app: itunes.lookup_by_bundle_id(app.bundle_id, country=country),
             )[0].version
         except ITunesError as e:
-            error = e.message
+            error = checked_error(e)
         cached = find_in_cache(cfg, app)
         cached_version = cached.version if cached else None
         held = held_version(app)
@@ -943,7 +959,7 @@ def _require_signed_in(
     if legacy:
         raise AppStoreError(
             "the App Store sign-in in your login keychain was made by another ipatool "
-            "(Graft 1.x's, or one you use in Terminal), and Graft's ipatool can't read it",
+            "(one you use in Terminal, say), and Graft's ipatool can't read it",
             hint=f"{ipatool.LOGIN_HINT}; signing in replaces it",
         )
     if graft:

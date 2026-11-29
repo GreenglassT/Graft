@@ -150,7 +150,9 @@ def held() -> Iterator[None]:
     begun, outside an update's gate, then delivered as they would have been
     (the process stops, or `Stopped` is raised, as the block ends): `--fetch`'s
     and `--update-tweak`'s move into the library and its record, the step
-    `StopGate.deferring` holds in an update."""
+    `StopGate.deferring` holds in an update, and `--install-to-mac`'s `open`,
+    whose exit status says whether PlayCover was handed the copy. A child
+    started in the block inherits the mask."""
     held_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGHUP, signal.SIGINT})
     try:
         yield

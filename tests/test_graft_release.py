@@ -171,10 +171,14 @@ def test_before_building_it_checks_the_deny_list_scans_the_tracked_files_and_ask
     proc, ran = run(str(tmp_path / "out"))
     assert proc.returncode != 0, "this checkout has no Xcode project to build"
     steps = [r.split(maxsplit=2)[1:] for r in ran]
-    assert [Path(s[0]).name for s in steps] == ["graft_bundle.py", *["denylist.py"] * 4, "graft_bundle.py"]
-    assert [s[1] for s in steps] == ["check-python", "check", f"tracked {root} {head}", "devices check",
-                                     f"devices tracked {root} {head}", "hotspot-check"]
-    assert Path(steps[2][0]).parent.parent != root, "the scan runs from the export of the commit"
+    assert [Path(s[0]).name for s in steps] == ["graft_bundle.py", "denylist.py", "graft_bundle.py",
+                                                *["denylist.py"] * 3, "graft_bundle.py"]
+    # The CHANGELOG is read from the export (2.4), whose path is a temp dir.
+    assert steps[2][1].startswith("check-changelog ") and steps[2][1].endswith("/export")
+    assert [s[1] for i, s in enumerate(steps) if i != 2] == [
+        "check-python", "check", f"tracked {root} {head}", "devices check",
+        f"devices tracked {root} {head}", "hotspot-check"]
+    assert Path(steps[3][0]).parent.parent != root, "the scan runs from the export of the commit"
     assert not [r for r in ran if r.split()[0] in TRIPPED]
     hotspot = envlog.read_text().splitlines()[-1]
     assert "graft_bundle.py hotspot-check cache=unset" in hotspot
@@ -359,6 +363,14 @@ ARM64_RELEASE = (REPO / "tests" / "fixtures" / "bundle" / "graft-release-arm64-2
 ARM64_RELEASE_NOW = ARM64_RELEASE.replace("ONLY_ACTIVE_ARCH=NO ENABLE_CODE_COVERAGE=NO",
                                           "ONLY_ACTIVE_ARCH=NO MACOSX_DEPLOYMENT_TARGET=14.0 ENABLE_CODE_COVERAGE=NO")
 assert ARM64_RELEASE_NOW.count("MACOSX_DEPLOYMENT_TARGET=14.0") == 1
+#: …and the one change since (2.4): the export's CHANGELOG must name this
+#: release, dated, right after the deny-list check (`graft_bundle.py
+#: check-changelog`; the stand-ins' Python only logs it).
+CHANGELOG_CHECK = "python $ROOT/scripts/graft_bundle.py check-changelog $WORK/export work=unset"
+ARM64_RELEASE_NOW = ARM64_RELEASE_NOW.replace(
+    "python $ROOT/scripts/denylist.py check work=unset\n",
+    "python $ROOT/scripts/denylist.py check work=unset\n" + CHANGELOG_CHECK + "\n", 1)
+assert ARM64_RELEASE_NOW.count(CHANGELOG_CHECK) == 1
 #: Its SHA-256. The log is data, so writing it again would quietly make any
 #: change pass: a change to it needs review, as a change to the arm64
 #: release, never a regenerated file.
@@ -403,7 +415,7 @@ def test_the_intel_release_stages_verifies_and_zips_the_x86_64_bundle(full_relea
     for old, new in swaps.items():
         want = [line.replace(old, new) for line in want]
     # Before the scans, from the export: the app's own Swift reads GraftBundleArch.
-    want.insert(want.index("python $ROOT/scripts/denylist.py check work=unset") + 1, READS_ARCH_CHECK)
+    want.insert(want.index(CHANGELOG_CHECK) + 1, READS_ARCH_CHECK)
     assert lines == want, "the arm64 release's commands, for x86_64, and no UnfairPlay to sign"
     assert sorted(p.name for p in out.iterdir()) == ["Graft-9.9-sources.tar.gz", "Graft-Intel.zip", "Graft.app",
                                                      "components.json"]
@@ -614,6 +626,7 @@ def test_an_intel_release_of_an_app_that_doesnt_read_its_arch_is_refused_before_
     assert "GraftBundleArch" in proc.stderr and "needs Apple silicon" in proc.stderr
     assert log.splitlines() == ["python $ROOT/scripts/graft_bundle.py check-python work=unset",
                                 "python $ROOT/scripts/denylist.py check work=unset",
+                                CHANGELOG_CHECK,
                                 READS_ARCH_CHECK], "refused before any scan, build or signing"
     assert not out.exists()
 

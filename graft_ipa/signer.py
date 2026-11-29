@@ -24,7 +24,7 @@ from . import (
 )
 from .child_env import BUNDLED_OPENSSL_CONF, child_env
 from .config import AppConfig, Config
-from .errors import DeviceNotRegisteredError, SigningError
+from .errors import OUT_OF_SPACE, DeviceNotRegisteredError, SigningError, tool_out_of_space
 
 
 def _signing_for(cfg: Config, app: AppConfig | None) -> None:
@@ -512,6 +512,11 @@ def run_zsign(
 
     combined = (proc.stdout or "") + (proc.stderr or "")
     if proc.returncode != 0 or not output_ipa.exists():
+        if tool_out_of_space(combined):
+            # C's "No space left on device", with no "[Errno 28]": zsign
+            # writes only to this Mac (the IPA, its own temporary folder), so
+            # it's this Mac's disk (`errors.tool_out_of_space`).
+            raise SigningError(OUT_OF_SPACE)
         raise SigningError(
             f"zsign exited with code {proc.returncode}",
             hint=_signing_hint(

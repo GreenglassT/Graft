@@ -30,7 +30,7 @@ log as it is (JSON Lines, since only builds run with `--json` save one),
 |---|---|
 | the one named by `signing.cert_password_env` | `.p12` password: when set and not empty, used instead of the Keychain's |
 | `GRAFT_SSH_USER`, `GRAFT_SSH_PASS`, `GRAFT_SSH_KEY` | SSH to a jailbroken device, for a dump |
-| `GRAFT_FRIDA_IOS_DUMP` | where frida-ios-dump is cloned |
+| `GRAFT_FRIDA_IOS_DUMP` | a frida-ios-dump of your own to dump with instead of Graft.app's: a folder holding its `dump.py` and a `.venv` with frida 16 |
 | `UNFAIRPLAY_MODEL_DIR` | UnfairPlay's own: where its model lives |
 | `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME`, `XDG_DATA_HOME` | move Graft's directories |
 | `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` (and the lower-case forms) | send Graft's requests through a proxy |

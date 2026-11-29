@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import Graft
 
@@ -860,8 +861,15 @@ final class BuildTargetBarTests: XCTestCase {
             XCTAssertFalse(text.contains("idevice_id"), "\(target): \(text)")
         }
         XCTAssertTrue(BuildTargetBar.explanation(for: .noDevice).contains("Skip install"))
-        XCTAssertTrue(BuildTargetBar.explanation(for: .overrideUnreadable(udid: "U"))
-            .contains("asks usbmuxd"))
+        // Plain words (2.4): what to do, not how the CLI finds a device.
+        let unreadable = BuildTargetBar.explanation(for: .overrideUnreadable(udid: "U"))
+        XCTAssertTrue(unreadable.contains("Unlock it and tap Trust"), unreadable)
+        for text in [unreadable, BuildTargetBar.explanation(for: .unreadable(count: 2)),
+                     BuildTargetBar.explanation(for: .needsPaidAccount), BuildTargetBar.explanation(for: .scanning)] {
+            for jargon in ["usbmux", "lockdown", "the CLI", "graft ", "signing:", "described"] {
+                XCTAssertFalse(text.contains(jargon), "\(jargon): \(text)")
+            }
+        }
     }
 }
 
@@ -1343,5 +1351,135 @@ final class DeviceWordsTests: XCTestCase {
             (number: 8, text: #"        + name"#),
         ]
         XCTAssertEqual(Self.offenders(in: unsaid), [#"7: "Unlock your iPhone ""#])
+    }
+}
+
+/// What the bar says about where a build goes (2.4), and that VoiceOver hears
+/// it change.
+@MainActor
+final class BuildTargetBarLineTests: XCTestCase {
+    /// A LiveContainer build is sent into LiveContainer for the person to
+    /// import; only a Sideload build installs. "Installs to … via
+    /// LiveContainer" said otherwise.
+    func test_a_livecontainer_build_sends_and_a_sideload_build_installs() {
+        XCTAssertEqual(BuildTargetBar.line(for: .device(name: "iPad Air", mode: "LiveContainer")),
+                       "Sends to LiveContainer on iPad Air")
+        XCTAssertEqual(BuildTargetBar.line(for: .device(name: "iPad Air", mode: "Sideload")),
+                       "Installs on iPad Air")
+        XCTAssertEqual(
+            BuildTargetBar.line(for: .fallback(name: "iPad Air", mode: "LiveContainer",
+                                               because: "iPhone 15 Pro, your default, isn't connected")),
+            "Sends to LiveContainer on iPad Air (iPhone 15 Pro, your default, isn't connected)"
+        )
+        XCTAssertEqual(BuildTargetBar.line(for: .fallback(name: "iPad Air", mode: "Sideload", because: nil)),
+                       "Installs on iPad Air")
+    }
+
+    /// On screen, in the bar: the new words, and none of the old.
+    func test_the_bar_on_screen_says_where_the_build_goes() throws {
+        try AccessibilityTree.requireServed()
+        for (mode, lead) in [("LiveContainer", "Sends to LiveContainer on"), ("Sideload", "Installs on")] {
+            let box = hosted(BuildTargetBar(target: .device(name: "iPhone 15 Pro", mode: mode), onChange: {}),
+                             width: 700)
+            settle(box)
+            let line = try XCTUnwrap(
+                try AccessibilityTree.texts(in: box.window).first { $0.contains("iPhone 15 Pro") },
+                "premise: the bar's sentence is on screen"
+            )
+            XCTAssertTrue(line.contains(lead), line)
+            XCTAssertFalse(line.contains("Installs to"), line)
+            XCTAssertFalse(line.contains(" via "), line)
+            box.window.orderOut(nil)
+        }
+    }
+
+    /// The bar's answer changing is said once, in its new words; the wait for
+    /// the first scan isn't.
+    func test_a_change_of_answer_is_announced_in_the_bars_words() {
+        let sends = BuildTarget.device(name: "iPhone 15 Pro", mode: "LiveContainer")
+        XCTAssertEqual(BuildTargetBar.announcement(from: .scanning, to: sends), "Sends to LiveContainer on iPhone 15 Pro")
+        XCTAssertEqual(BuildTargetBar.announcement(from: sends, to: .noDevice), BuildTarget.noDeviceLine)
+        XCTAssertNil(BuildTargetBar.announcement(from: sends, to: sends), "no change, nothing said")
+        XCTAssertNil(BuildTargetBar.announcement(from: .noDevice, to: .scanning), "a rescan is only a wait")
+    }
+
+    /// Through the view: a device plugged in moves the bar, and its announcer
+    /// hears the new line.
+    func test_the_bar_announces_its_new_answer() {
+        let model = BarModel()
+        var said: [String] = []
+        let box = hosted(BarHarness(model: model, announce: { said.append($0) }), width: 700)
+        settle(box)
+        XCTAssertEqual(said, [], "nothing said as it appears")
+
+        model.target = .device(name: "iPhone 15 Pro", mode: "Sideload")
+        settle(box)
+        XCTAssertEqual(said, ["Installs on iPhone 15 Pro"])
+    }
+}
+
+/// Developer Mode on the bar (2.4): said before the build, from Graft's last
+/// reading of the device the build goes to.
+@MainActor
+final class BuildTargetBarDeveloperModeTests: XCTestCase {
+    private func device(udid: String, name: String, isDefault: Bool, developerMode: String?) throws -> DeviceRecord {
+        let mode = developerMode.map { #","developer_mode":\#($0)"# } ?? ""
+        let line = #"{"type":"device","udid":"\#(udid)","name":"\#(name)","model":"iPhone16,1","ios_version":"26.1","connection_type":"USB","livecontainer_bundle_id":null,"is_default":\#(isDefault)\#(mode)}"#
+        guard case let .device(record) = try BuildEvent.decode(line: line) else { throw XCTSkip("fixture") }
+        return record
+    }
+
+    func test_the_bar_says_developer_mode_is_off_on_the_device_the_build_goes_to() throws {
+        let phone = try device(udid: "00008030-0000000000000001", name: "iPhone 15 Pro", isDefault: true,
+                               developerMode: "false")
+        let pad = try device(udid: "00008030-0000000000000002", name: "iPad Air", isDefault: false,
+                             developerMode: "true")
+        let unread = try device(udid: "00008030-0000000000000003", name: "Spare iPhone", isDefault: false,
+                                developerMode: nil)
+        XCTAssertEqual(phone.developerMode, false)
+        XCTAssertNil(unread.developerMode, "absent is unknown")
+        let devices = [phone, pad, unread]
+        let toPhone = BuildTarget.device(name: "iPhone 15 Pro", mode: "Sideload")
+
+        XCTAssertEqual(BuildTargetBar.developerModeNote(target: toPhone, devices: devices, pick: nil,
+                                                        needsDeveloperMode: true), "iPhone 15 Pro")
+        XCTAssertNil(BuildTargetBar.developerModeNote(target: toPhone, devices: devices, pick: nil,
+                                                      needsDeveloperMode: false), "an app that doesn't need it")
+        XCTAssertNil(BuildTargetBar.developerModeNote(target: toPhone, devices: devices, pick: nil,
+                                                      needsDeveloperMode: nil), "a profile Graft couldn't read")
+        let toPad = BuildTarget.thisBuild(name: "iPad Air", mode: "Sideload", then: "back to iPhone 15 Pro")
+        XCTAssertNil(BuildTargetBar.developerModeNote(target: toPad, devices: devices, pick: pad.udid,
+                                                      needsDeveloperMode: true), "the pick's device has it on")
+        XCTAssertNil(BuildTargetBar.developerModeNote(
+            target: .thisBuild(name: "Spare iPhone", mode: "Sideload", then: "back to iPhone 15 Pro"),
+            devices: devices, pick: unread.udid, needsDeveloperMode: true), "unknown is never off")
+        XCTAssertNil(BuildTargetBar.developerModeNote(target: .noDefault, devices: devices, pick: nil,
+                                                      needsDeveloperMode: true), "no device named, nothing said")
+        XCTAssertEqual(BuildTargetBar.developerModeLine(name: "iPhone 15 Pro"),
+                       "Developer Mode is off on iPhone 15 Pro: turn it on before installing")
+        XCTAssertTrue(BuildTargetBar.developerModeHelp.contains("Settings › Privacy & Security › Developer Mode"))
+        XCTAssertTrue(BuildTargetBar.developerModeHelp.hasSuffix(DeviceDeveloperModeRow.notListed))
+    }
+
+    func test_the_bar_shows_the_line_under_its_sentence() throws {
+        try AccessibilityTree.requireServed()
+        let box = hosted(BuildTargetBar(target: .device(name: "iPhone 15 Pro", mode: "Sideload"), onChange: {},
+                                        developerModeOff: "iPhone 15 Pro"), width: 700)
+        settle(box)
+        XCTAssertTrue(try AccessibilityTree.texts(in: box.window)
+            .contains(BuildTargetBar.developerModeLine(name: "iPhone 15 Pro")))
+    }
+}
+
+/// A bar whose answer a test changes, as a device plugged in would.
+private final class BarModel: ObservableObject {
+    @Published var target: BuildTarget = .noDevice
+}
+
+private struct BarHarness: View {
+    @ObservedObject var model: BarModel
+    let announce: (String) -> Void
+    var body: some View {
+        BuildTargetBar(target: model.target, onChange: {}, announce: announce)
     }
 }

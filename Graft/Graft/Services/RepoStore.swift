@@ -38,7 +38,7 @@ final class RepoStore: ObservableObject, CLIStore {
         )
         let sawEnd = events.contains { if case .reposEnd = $0 { return true } else { return false } }
         guard sawEnd else {
-            throw CLIError.reported("repo list incomplete — the CLI exited without finishing")
+            throw CLIError.reported("Graft couldn't finish reading your repositories. Try again.")
         }
         let collected = events.compactMap { event -> RepoRecord? in
             if case let .repo(record) = event { return record }
@@ -122,7 +122,7 @@ final class RepoStore: ObservableObject, CLIStore {
             }
         }
         guard sawEnd else {
-            throw CLIError.reported("package list incomplete — the CLI exited without finishing")
+            throw CLIError.reported("Graft couldn't finish reading this repository's packages. Press Refresh to try again.")
         }
         self.packages = collectedPkgs.sorted { $0.name.lowercased() < $1.name.lowercased() }
         self.packagesRepoURL = repoURL

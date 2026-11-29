@@ -883,6 +883,45 @@ final class ConfigStoreTests: XCTestCase {
 
     // MARK: - Telling the user a build ended
 
+    /// VoiceOver hears a build start and end, whichever pane is showing
+    /// (2.4); the banner and the announcement name the app as the sidebar
+    /// does, not by config.yaml's key ("example: Turn on Developer Mode").
+    @MainActor
+    func test_a_build_is_announced_and_bannered_by_the_name_the_sidebar_shows() async throws {
+        let app = #"{"type":"app","name":"example","bundle_id":"com.example.app","preferred_version":"latest","tweaks":[],"display_name":"Example+","delivery":"livecontainer","auto_profile":false,"keep_bundle_id":true,"strip_extensions":false,"strip_supported_devices":true,"compression_level":6}"#
+        let store = ConfigStore(runner: shRunner(), cliArgs: ["-c", "printf '%s\\n' '\(app)'"], notify: { _ in })
+        var notes: [BuildNotifier.Note] = []
+        store.postNote = { if let note = $0 { notes.append(note) } }
+        var said: [String] = []
+        store.announce = { said.append($0) }
+        _ = try await store.loadApps()
+        XCTAssertEqual(store.shownName(of: "example"), "Example+", "premise")
+
+        XCTAssertTrue(startBuild(store, "example", delivery: .livecontainer))
+        store.note(.finished(ok: true, error: nil, elapsed: 3.0), forBuildOf: "example")
+        XCTAssertEqual(said, ["Building Example+…", "Example+ built. Open LiveContainer and import it to finish."])
+        XCTAssertEqual(notes.map(\.title), ["Example+ built ✓"])
+
+        XCTAssertTrue(startBuild(store, "example", delivery: .sideload))
+        store.note(.finished(ok: false, error: "cyan failed: no such file", elapsed: 1.0), forBuildOf: "example")
+        XCTAssertEqual(said.last, "Example+'s build failed: cyan failed: no such file")
+
+        let step = try XCTUnwrap(BuildNextStep(kind: CLIContract.NextStep.developerMode,
+                                               said: "Developer Mode is off on Example iPhone"))
+        XCTAssertTrue(startBuild(store, "example", delivery: .sideload))
+        store.note(.nextStep(step, elapsed: 2.0), forBuildOf: "example")
+        XCTAssertEqual(notes.last?.title, "Example+: \(step.title)")
+        XCTAssertEqual(said.last, "Example+: \(step.title). " + step.lines.joined(separator: " "))
+        store.endBuild(appName: "example")
+    }
+
+    /// A stop is the person's own doing: nothing said as it ends.
+    func test_a_stopped_build_is_not_announced() {
+        XCTAssertNil(BuildNotifier.announcement(app: "Example+", outcome: .cancelled, delivery: .livecontainer))
+        XCTAssertEqual(BuildNotifier.announcement(app: "Example+", outcome: .succeeded(elapsed: 3), delivery: .sideload),
+                       "Example+ built and installed on the device.")
+    }
+
     /// The one outcome that must produce no banner. The user stopped it
     /// themselves, seconds ago, with a confirmation sheet in front of them —
     /// a notification is the app telling them what they just did.
@@ -1039,6 +1078,37 @@ final class ConfigStoreTests: XCTestCase {
 
         startBuild(store, "example")
         XCTAssertFalse((store.lastStop(of: "example") != nil), "a new build is not the last one's stop")
+    }
+
+    /// When a history row stops describing the app's last run, for the pane's
+    /// step card (`AppDetailView.nextStep`): this session's latest build or
+    /// update of it began, or its build was stopped, whichever is later. A
+    /// stop writes no row, and a run's own row is read only after it ends.
+    @MainActor
+    func test_the_latest_run_or_stop_is_when_a_build_or_update_began_or_was_stopped() throws {
+        let store = makeStore()
+        XCTAssertNil(store.latestRunOrStop(of: "example"), "nothing run this session")
+
+        let before = Date()
+        startBuild(store, "example")
+        let started = try XCTUnwrap(store.latestRunOrStop(of: "example"), "a build began")
+        XCTAssertGreaterThanOrEqual(started, before)
+        XCTAssertNil(store.latestRunOrStop(of: "other"), "per app")
+        store.noteBuildCancelled(appName: "example")
+        let stopped = try XCTUnwrap(store.latestRunOrStop(of: "example"))
+        XCTAssertGreaterThanOrEqual(stopped, started, "the Stop, after it")
+        store.endBuild(appName: "example")
+
+        XCTAssertTrue(store.beginUpdate(apps: ["bravo"]))
+        let updated = try XCTUnwrap(store.latestRunOrStop(of: "bravo"), "an update builds it too")
+        XCTAssertGreaterThanOrEqual(updated, stopped)
+        XCTAssertNil(store.latestRunOrStop(of: "charlie"), "premise: not in the update yet")
+        store.widenUpdate(to: ["bravo", "charlie"])
+        XCTAssertNotNil(store.latestRunOrStop(of: "charlie"), "widened to it")
+        XCTAssertEqual(store.latestRunOrStop(of: "bravo"), updated,
+                       "an app already in the update keeps its start: its own row may be written already")
+        store.endUpdate()
+        XCTAssertEqual(store.latestRunOrStop(of: "bravo"), updated, "outlives the run, as the row read does")
     }
 
     /// The confirmation has to say what stopping *now* costs, and that changes

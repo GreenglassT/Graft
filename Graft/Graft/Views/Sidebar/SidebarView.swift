@@ -21,6 +21,9 @@ import SwiftUI
 /// Settings. A phone is a place now, not a screen listing places, so it belongs
 /// where the other places are and above the things that get delivered to it.
 struct SidebarView: View {
+    /// Under "No devices connected": what to do (2.4).
+    static let noDevicesNext = "Plug in your iPhone or iPad."
+
     @ObservedObject var store: ConfigStore
     @Binding var selection: SidebarItem?
     /// The store, because the lookup is per-app and needs each row's bundle
@@ -295,12 +298,20 @@ struct SidebarView: View {
                 // It is a moment rather than a resting state — `ContentView`
                 // runs a full listing on activation — but it is the moment
                 // every launch passes through.
-                Text(devices.hasLoaded ? "No devices connected" : DevicesStore.scanningLine)
-                    .font(AppFont.monoSmall)
-                    .foregroundStyle(Palette.textDim)
-                    .lineLimit(1)
-                    .help("Plug an iPhone or iPad in over USB, or wake a paired device on the "
-                          + "same network.")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(devices.hasLoaded ? "No devices connected" : DevicesStore.scanningLine)
+                        .font(AppFont.monoSmall)
+                        .foregroundStyle(Palette.textDim)
+                        .lineLimit(1)
+                    if devices.hasLoaded {
+                        Text(Self.noDevicesNext)
+                            .font(AppFont.monoSmall)
+                            .foregroundStyle(Palette.textDim)
+                            .lineLimit(2)
+                    }
+                }
+                .help("Plug an iPhone or iPad in over USB, or wake a paired device on the "
+                      + "same network.")
             }
         }
     }

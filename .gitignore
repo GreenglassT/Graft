@@ -30,7 +30,7 @@ DerivedData/
 # from being committed.
 .derived-data*/
 
-# bagbak 4.x scratch dir. `decrypt_runner` now runs it with `cwd` set to the
+# bagbak 4.x scratch dir. Graft runs it with `cwd` set to the
 # temp dump directory so our own dumps no longer land one here — this is for
 # bagbak invoked by hand from the repo root, which still does.
 .bagbak/

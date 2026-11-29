@@ -122,7 +122,7 @@ final class IntelGatingTests: XCTestCase {
                 XCTAssertEqual(get.help, line, name)
             }
             XCTAssertTrue(text.contains(line), "the line is on screen, not only in a tooltip: \(text)")
-            XCTAssertTrue(text.contains("App Store 2.0 · cached 1.0 — update available"), "\(text)")
+            XCTAssertTrue(text.contains("App Store 2.0 · you have 1.0 — update available"), "\(text)")
             // Get Again.
             (nodes, _) = try render(row(store: "2.0", cached: "2.0"), support)
             XCTAssertEqual(try button(AppStoreSourceRow.getAgainButton, in: nodes).enabled, false)
@@ -521,12 +521,12 @@ final class IntelGatingTests: XCTestCase {
             if let line = support.firstRunLine {
                 XCTAssertTrue(text.contains(line), "\(text)")
             } else {
-                XCTAssertFalse(text.contains { $0.contains("Setup skips") || $0.contains("setup skips") }, "\(text)")
+                XCTAssertFalse(text.contains { $0.contains("can't get apps from the App Store") }, "\(text)")
             }
         }
         XCTAssertEqual(Self.intelMac.firstRunLine,
-                       "Setup skips getting apps from the App Store: decrypting them needs a Mac with Apple "
-                       + "silicon. Graft works with a decrypted IPA you already have, or one dumped from your "
+                       "On this Mac, Graft can't get apps from the App Store: decrypting them needs a Mac "
+                       + "with Apple silicon. Use a decrypted IPA you already have, or dump one from your "
                        + "own jailbroken iPhone or iPad.")
         XCTAssertNotNil(Self.intelDownloadOnAppleSilicon.firstRunLine?.range(of: "Graft.zip"))
         XCTAssertNil(Self.appleSilicon.firstRunLine)

@@ -80,6 +80,34 @@ enum BuildNotifier {
         }
     }
 
+    /// What VoiceOver is told when the build ends (2.4), whether or not the
+    /// window is in front: a banner is for someone who looked away, and this
+    /// is for someone who can't see the pane change. The note's words
+    /// without its checkmark and time, or nil for a stop, which the person
+    /// made themselves.
+    static func announcement(
+        app: String, outcome: Outcome, delivery: EffectiveDelivery
+    ) -> String? {
+        switch outcome {
+        case .cancelled:
+            return nil
+        case .succeeded:
+            switch delivery {
+            case .livecontainer: return "\(app) built. Open LiveContainer and import it to finish."
+            case .sideload: return "\(app) built and installed on the device."
+            case let .notDelivered(reason): return "\(app) built. \(reason) — nothing was sent to the device."
+            case .unknown: return "\(app) built."
+            }
+        case let .failed(message):
+            return "\(app)'s build failed: " + (trimmed(message) ?? "no error message was recorded.")
+        case let .nextStep(step):
+            return "\(app): \(step.title). " + step.lines.joined(separator: " ")
+        }
+    }
+
+    /// What VoiceOver is told when a build starts.
+    static func startAnnouncement(app: String) -> String { "Building \(app)…" }
+
     /// Deliver the note, if the user isn't already looking at the app.
     ///
     /// The frontmost check is what keeps this from being noise: with the

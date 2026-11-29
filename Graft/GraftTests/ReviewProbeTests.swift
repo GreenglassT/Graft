@@ -182,12 +182,6 @@ final class ReviewProbeTests: XCTestCase {
         XCTAssertFalse(DeviceDecryptSection.isUnavailable(r), "collapsed into 'needs a jailbroken device'")
     }
 
-    /// A Mac-side problem: libimobiledevice is not installed.
-    func test_probe_a_missing_iproxy_keeps_the_checks() throws {
-        let r = try Self.readiness(sshDetail: "iproxy is missing", sshFix: "brew install libimobiledevice")
-        XCTAssertFalse(DeviceDecryptSection.isUnavailable(r), "collapsed into 'needs a jailbroken device'")
-    }
-
     // MARK: 5. The login-shell timeout and the shell's children
 
     /// A startup-file command that hangs and ignores TERM/HUP. After the

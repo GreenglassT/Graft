@@ -78,6 +78,12 @@ struct InstalledAppsSection: View {
     /// button is disabled while it is: the store takes one dump at a time and
     /// refuses the second silently.
     var isDumping: Bool = false
+    /// Why dumping is off on this device, when the page hides the Decrypt
+    /// card (`DeviceDetailView.decryptCard`): Dump waits, saying so. With the
+    /// card hidden nothing asks the device whether it can be dumped, so
+    /// `dumpUnavailable` would never answer and Dump would stay live on a
+    /// stock device.
+    var dumpOff: String? = nil
     /// Start a dump of this app. Defaulted rather than optional, so a caller
     /// that forgets it still renders the button — a layout test measuring rows
     /// with the buttons quietly absent would be measuring a list this app never
@@ -206,20 +212,29 @@ struct InstalledAppsSection: View {
             } else {
                 VStack(alignment: .leading, spacing: Metrics.rowGap) {
                     ForEach(apps) { app in
+                        let state = Self.rowState(
+                            for: app,
+                            configured: configuredByBundleId,
+                            staged: staged
+                        )
                         DeviceAppTile(
                             app: app,
-                            state: Self.rowState(
-                                for: app,
-                                configured: configuredByBundleId,
-                                staged: staged
-                            ),
+                            state: state,
                             isDumpingThis: dumpingBundleId == app.bundleId,
                             isBusy: isDumping,
-                            unavailable: Self.dumpUnavailable(
+                            unavailable: dumpOff ?? Self.dumpUnavailable(
                                 deviceApps.readiness[device.udid], appleSilicon: mac.appleSiliconFeatures
                             ),
+                            dumpedFile: Self.dumpedFile(
+                                for: state, last: deviceApps.lastDecrypt, cardShown: dumpOff == nil
+                            ),
+                            isSavingCopy: deviceApps.isSavingCopy,
                             onDump: { onDump(app) },
                             onAdd: { record in onAdd(app, record) },
+                            onReveal: { deviceApps.revealStaged($0) },
+                            onSave: { file, name in
+                                Task { await deviceApps.saveCopy(of: file, suggestedName: name) }
+                            },
                             onSelectApp: onSelectApp,
                             deviceKind: device.kindName
                         )
@@ -228,6 +243,27 @@ struct InstalledAppsSection: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// The staged IPA a row offers Show in Finder and Save IPA… for, or nil:
+    /// the row's Add offers the very file the last dump staged
+    /// (`DeviceDecryptSection.dumpedFile`), and it's still there. Only an
+    /// `.addable` row shows a staged IPA at all, and only with the Decrypt
+    /// card on the page (`cardShown`), whose error line says why a copy
+    /// didn't save.
+    ///
+    /// The dump's file, not any staged one: what the row's Add offers is the
+    /// cache's preferred file for the bundle id, which a dump of an older
+    /// version doesn't replace.
+    static func dumpedFile(
+        for state: RowState, last: DecryptEndRecord?, cardShown: Bool,
+        exists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+    ) -> URL? {
+        guard cardShown, case let .addable(record) = state,
+              let file = DeviceDecryptSection.dumpedFile(last, exists: exists),
+              file.standardizedFileURL == URL(fileURLWithPath: record.path).standardizedFileURL
+        else { return nil }
+        return file
     }
 
     /// Why the list's Dump can't run on this device, in the decrypt card's
@@ -329,9 +365,19 @@ struct DeviceAppTile: View {
     /// The decrypt card found this device can't be dumped from here
     /// (`InstalledAppsSection.dumpUnavailable`): Dump waits, saying why.
     var unavailable: String? = nil
+    /// The IPA this row's Add offers, when it's the one the last dump staged
+    /// (`InstalledAppsSection.dumpedFile`): Show in Finder and Save IPA… for
+    /// it sit beside Add, as on the Decrypt card. nil draws neither.
+    var dumpedFile: URL? = nil
+    /// A Save IPA… is under way (`DeviceAppsStore.isSavingCopy`).
+    var isSavingCopy = false
     var onDump: () -> Void = {}
     /// Open the prefilled add sheet for this app and its staged IPA.
     var onAdd: (StagedIPARecord) -> Void = { _ in }
+    /// Show `dumpedFile` in Finder.
+    var onReveal: (URL) -> Void = { _ in }
+    /// Save IPA… for `dumpedFile`, suggesting the name.
+    var onSave: (_ file: URL, _ suggestedName: String) -> Void = { _, _ in }
     /// Select the app that already claims this bundle id, by config key.
     var onSelectApp: (String) -> Void = { _ in }
     /// What Dump's tooltip calls the device (`DeviceRecord.kindName`).
@@ -429,6 +475,17 @@ struct DeviceAppTile: View {
                 // reading left to right, not pinned to either edge.
                 if app.encrypted { encryptedBadge }
                 addButton(record)
+                if let dumpedFile {
+                    StagedIPAFileButtons(
+                        file: dumpedFile, isSaving: isSavingCopy,
+                        onReveal: { onReveal(dumpedFile) },
+                        onSave: {
+                            onSave(dumpedFile, StagedIPAFiles.suggestedName(
+                                appName: record.displayName, version: record.version
+                            ))
+                        }
+                    )
+                }
                 // The Dump stays: a newer version on the phone than the one
                 // staged is still worth dumping, even though this app could
                 // already be added from the older cached copy.

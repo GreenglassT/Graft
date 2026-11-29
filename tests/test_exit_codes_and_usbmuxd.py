@@ -22,7 +22,7 @@ from typer.testing import CliRunner
 import graft_ipa
 from graft_ipa import cli as cli_mod
 from graft_ipa import errors
-from graft_ipa.decrypt_runner import DecryptError
+from graft_ipa.dump.base import DecryptError
 from graft_ipa.lc_runner import LiveContainerError
 
 

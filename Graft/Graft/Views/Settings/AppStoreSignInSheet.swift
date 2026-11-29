@@ -12,7 +12,7 @@ import SwiftUI
 ///
 /// **Which ipatool, read as it opens** (fix-check #10). The sheet reads
 /// status again first (`AppStoreStore.checkBeforeSignIn`), and Sign In waits
-/// for that. The "goes to another ipatool" note and the Graft 1.x note come
+/// for that. The "goes to another ipatool" note and the legacy note come
 /// from that read, and so does `--expect-ipatool`, the CLI's refusal to sign
 /// in through any other ipatool. After such a refusal ("ipatool-changed"),
 /// the CLI's sentence shows, and status, read again, names the new one.
@@ -36,7 +36,7 @@ struct AppStoreSignInSheet: View {
     static let explainer = "Graft passes your Apple ID, your password and, if Apple asks for one, the code it sends to your devices to ipatool, the tool that downloads from the App Store. Graft saves none of them. ipatool, which comes with Graft, keeps your sign-in, including your password, in your login Keychain, as it does when you use it on its own."
     /// Controller decision 2: said before the user signs in, when Graft.app's
     /// own ipatool signs in.
-    static let legacyNote = "This also signs out any ipatool you installed yourself; it will need to sign in again if you use it in Terminal. (Graft 1 signed in with your own copy of ipatool, and macOS lets only that copy read its sign-in, so Graft removes it first.)"
+    static let legacyNote = "This also signs out any ipatool you installed yourself; it will need to sign in again if you use it in Terminal. (macOS lets only the ipatool that made a sign-in read it, and another one made this one, so Graft removes it first.)"
 
     /// The same, for any other ipatool: the CLI's status line for it
     /// (`appstore.status`, its `elif legacy:` branch).

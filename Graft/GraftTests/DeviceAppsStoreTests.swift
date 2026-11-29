@@ -419,33 +419,37 @@ final class DecryptBackendChoiceTests: XCTestCase {
         )
     }
 
-    func test_a_row_dump_names_no_backend_of_its_own() async {
-        let args = DeviceAppsStore.decryptArgs(
-            bundleId: "com.x", device: "U", extensions: .automatic, backend: nil
-        )
-        XCTAssertFalse(args.contains(CLIContract.Flag.decryptBackend),
-                       "an unpinned dump must leave the choice — and the fallback — to the CLI")
-
-        let sut = DeviceAppsStore(runner: CLIRunner(executable: URL(fileURLWithPath: "/bin/sh")))
-        _ = await sut.decrypt(app("com.x", frontmost: false), device: "U",
-                              argsOverride: ["-c", ":"])
-        XCTAssertNil(sut.lastAttempt?.backend,
-                     "nothing was pinned, so nothing should be recorded as pinned")
+    /// 2.4 §3.2: no dump names a backend. Naming one pins it, and a pinned
+    /// dump doesn't fall back to the other tool; the card has no picker.
+    func test_a_row_dump_names_no_backend_of_its_own() {
+        for policy in [DeviceAppsStore.ExtensionPolicy.automatic, .force, .keep] {
+            let args = DeviceAppsStore.decryptArgs(
+                bundleId: "com.x", device: "U", extensions: policy, verbose: true
+            )
+            XCTAssertFalse(args.contains(CLIContract.Flag.decryptBackend),
+                           "a dump must leave the choice — and the fallback — to the CLI")
+        }
     }
 
-    func test_an_explicit_backend_is_passed_through() async {
-        let args = DeviceAppsStore.decryptArgs(
-            bundleId: "com.x", device: "U", extensions: .automatic,
-            backend: CLIContract.DecryptBackend.bagbak
-        )
-        XCTAssertTrue(args.contains(CLIContract.DecryptBackend.bagbak))
-        XCTAssertTrue(args.contains(CLIContract.Flag.decryptBackend))
+    func test_the_frontmost_dump_also_leaves_the_choice_open() {
+        let args = DeviceAppsStore.decryptArgs(bundleId: nil, device: "U", extensions: .automatic)
+        XCTAssertFalse(args.contains(CLIContract.Flag.decryptBackend))
     }
 
-    func test_the_frontmost_dump_also_leaves_the_choice_open() async {
-        let sut = DeviceAppsStore(runner: CLIRunner(executable: URL(fileURLWithPath: "/bin/sh")))
-        _ = await sut.decryptFrontmost(device: "U", argsOverride: ["-c", ":"])
-        XCTAssertNil(sut.lastAttempt?.backend)
+    /// The retry is the same dump with the strip flag: no backend on it
+    /// either. Every argv that reached the stand-in CLI is read back.
+    func test_a_dump_and_its_retry_name_no_backend() async throws {
+        let cli = try ScriptCLI(
+            "echo 'remove them with --strip-encrypted-extensions' >&2; exit 11", test: self
+        )
+        let sut = DeviceAppsStore(runner: cli.runner)
+        _ = await sut.decrypt(app("com.x", frontmost: false), device: "U")
+        XCTAssertTrue(sut.canRetryDroppingExtensions, "premise: the retry is offered")
+        _ = await sut.retryDroppingExtensions()
+        let runs = cli.argv()
+        XCTAssertEqual(runs.count, 2, "premise: the dump and its retry both ran: \(runs)")
+        XCTAssertTrue(runs.last?.contains(CLIContract.Flag.stripEncryptedExtensions) == true, "\(runs)")
+        XCTAssertFalse(runs.contains { $0.contains(CLIContract.Flag.decryptBackend) }, "\(runs)")
     }
 }
 
@@ -589,11 +593,9 @@ final class DecryptVerboseTests: XCTestCase {
 
     func test_verbose_reaches_the_cli() {
         let args = DeviceAppsStore.decryptArgs(
-            bundleId: "com.x", device: "U", extensions: .automatic,
-            backend: "bagbak", verbose: true
+            bundleId: "com.x", device: "U", extensions: .automatic, verbose: true
         )
-        XCTAssertEqual(args, ["--json", "--decrypt", "com.x", "--device", "U",
-                              "--decrypt-backend", "bagbak", "--verbose"])
+        XCTAssertEqual(args, ["--json", "--decrypt", "com.x", "--device", "U", "--verbose"])
     }
 
     func test_log_lines_land_in_the_transcript() async {

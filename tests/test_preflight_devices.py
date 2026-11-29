@@ -76,5 +76,5 @@ def test_a_bare_path_still_sees_the_device() -> None:
 
 
 def test_nothing_in_the_package_runs_idevice_id() -> None:
-    for path in PACKAGE.glob("*.py"):
+    for path in PACKAGE.rglob("*.py"):
         assert '"idevice_id"' not in path.read_text(), path

@@ -195,7 +195,7 @@ KEYCHAIN_REFUSED = (
 )
 KEYCHAIN_REFUSED_HINT = (
     "ipatool calls this \"not found\", but the sign-in is there: a Keychain dialog was "
-    "denied, or another copy of ipatool (Graft 1.x's own) made it, and macOS lets only "
+    "denied, or another copy of ipatool made it, and macOS lets only "
     f"that copy read it without asking. {LOGIN_HINT}; signing in replaces it"
 )
 

@@ -42,10 +42,10 @@ enum AppUpdateText {
         case deliveryDot
     }
 
+    /// The sidebar row's chip (2.4), in place of a bare arrow
+    /// (`AppSidebarRow`).
     static let badge = "Update"
-    /// The sidebar's mark is a glyph (`Symbols.updateAvailable`), not a text
-    /// chip: the 260 pt row has no room for words (`AppSidebarRow`, review
-    /// S8). This is what VoiceOver says for it.
+    /// What VoiceOver says for the chip.
     static let badgeLabel = "Update available"
     /// The quick plan by hand, which the pane, the sidebar and Settings offer,
     /// with the switch off too (spec §11.4).
@@ -53,7 +53,8 @@ enum AppUpdateText {
 
     static func indicator(plan: UpdatePlanApp?, delivery: DeliveryStateRecord?) -> Indicator? {
         if let plan {
-            if plan.isActionable { return .update }
+            // Or a change kept while its source couldn't be asked (2.4 F1).
+            if plan.showsUpdateChip { return .update }
             // Work that waits for a device that isn't connected, or isn't
             // ready, raises nothing, the stale dot included: a device that
             // was sold or reset would keep it there for good (spec §11.3,
@@ -192,6 +193,9 @@ enum AppUpdateText {
                 opensSettings = true
             }
         }
+        // A last answer kept while its source couldn't be asked (2.4 F1), on
+        // a line of its own: Update won't get it now.
+        notes += carriedLines(plan)
         // A deliberate Re-install of an older build, or an install that
         // couldn't be found on the device (spec §11.1): no badge, and its own
         // line, with an Install Update per device it's offered on, each a
@@ -221,7 +225,8 @@ enum AppUpdateText {
         let tweaks = plan.tweakUpdates.count
         if tweaks > 0 { parts.append(tweaks == 1 ? "1 tweak" : "\(tweaks) tweaks") }
         // From a source that isn't verified (2.3.1 A1): the confirmation asks.
-        let toConfirm = plan.unconfirmedTweaks.count
+        // One kept from the last check has nothing to confirm yet.
+        let toConfirm = plan.runnableUnconfirmedTweaks.count
         if toConfirm > 0 { parts.append(toConfirm == 1 ? "1 tweak to confirm" : "\(toConfirm) tweaks to confirm") }
         if parts.isEmpty {
             let due = [plan.installTargets, plan.waitingTargets, plan.blockedTargets].first { !$0.isEmpty } ?? []
@@ -234,7 +239,10 @@ enum AppUpdateText {
         }
         // Only devices that aren't connected need it: nothing could run, so
         // no button. A blocked device keeps it (advisory, above).
+        // A kept change's chip has it too (2.4 F1): the confirmation asks
+        // the App Store again.
         let offersUpdate = !plan.installTargets.isEmpty || !plan.blockedTargets.isEmpty || plan.needsConfirmation
+            || plan.showsUpdateChip
         return PaneLine(headline: "Update available: " + parts.joined(separator: " · "), notes: notes,
                         action: offersUpdate ? .button(buttonTitle(plan)) : nil,
                         installsOn: installsOn(plan), waiting: waiting, opensSettings: opensSettings)
@@ -347,6 +355,10 @@ enum AppUpdateText {
         /// Each tweak update whose source isn't verified: shown with why,
         /// and run only once its "Trust this source" is on (2.3.1 A1).
         var trust: [TrustLine] = []
+        /// Each change whose source couldn't be asked now, kept from the
+        /// last check (2.4 F1): never among `changes`, as this update won't
+        /// get it (`carriedLines`).
+        var carried: [String] = []
         var id: String { app }
     }
 
@@ -424,15 +436,47 @@ enum AppUpdateText {
         }
     }
 
+    /// What an App Store get says: "App Store 1.0 → 2.0".
+    static func storeChange(_ app: UpdatePlanApp, to: String) -> String {
+        "App Store \(app.store.from ?? "nothing staged") → \(to)"
+    }
+
+    /// A change kept from the last check while its source couldn't be asked
+    /// (2.4 F1), on a line of its own: a run makes its own plan, and can't
+    /// get it until the source answers.
+    static func carriedLines(_ app: UpdatePlanApp) -> [String] {
+        var lines: [String] = []
+        if app.carriedStore, app.getsFromStore, let to = app.store.to {
+            lines.append("\(storeChange(app, to: to)): couldn't check the App Store now; Update gets it once it answers")
+        }
+        for tweak in app.tweaks where app.carriedTweaks.contains(tweak.filename) && !tweak.unchecked && tweak.to != nil {
+            // One that waits for the person's OK waits for canister.me first.
+            let then = tweak.confirmed ? "Update gets it once it answers" : "you can confirm it once it answers"
+            lines.append("\(tweakLine(tweak)): couldn't check canister.me now; \(then)")
+        }
+        return lines
+    }
+
+    /// Why a tweak couldn't be checked, on its row (2.4 F1): canister.me's
+    /// unusable answer, or a repo index over a day old.
+    static func uncheckedLine(_ tweak: UpdatePlanApp.TweakChange) -> String {
+        let name = tweak.name ?? tweak.filename
+        if let why = tweak.lookupError { return "\(name): couldn't check: \(why)" }
+        if tweak.staleIndex { return "\(name): couldn't check: its repo's index is over a day old" }
+        return "\(name): couldn't check"
+    }
+
     /// One row per app with something to update, ready or not.
     static func confirmRows(_ plan: UpdatePlanRecord, names: [String: String]) -> [ConfirmRow] {
         plan.apps.filter(\.hasUpdate).map { app in
             var changes: [String] = []
-            if app.getsFromStore, let to = app.store.to {
-                changes.append("App Store \(app.store.from ?? "nothing staged") → \(to)")
+            // A change kept from the last check isn't part of this update:
+            // it's on its own line (`carried`).
+            if app.getsFromStore, !app.carriedStore, let to = app.store.to {
+                changes.append(storeChange(app, to: to))
             }
             var alsoUsed: [String] = []
-            for tweak in app.tweakUpdates {
+            for tweak in app.runnableTweakUpdates {
                 changes.append(tweakLine(tweak))
                 if let line = alsoUsedLine(tweak, names: names) { alsoUsed.append(line) }
             }
@@ -446,14 +490,15 @@ enum AppUpdateText {
                 }
             }
             for tweak in app.tweaks where tweak.unchecked {
-                skipped.append("\(tweak.name ?? tweak.filename): couldn't check")
+                skipped.append(uncheckedLine(tweak))
             }
             let title = app.displayName ?? names[app.app] ?? app.app
             let targets = targetLines(app, title: title)
             return ConfirmRow(
                 app: app.app, title: title, changes: changes, alsoUsed: alsoUsed, skipped: skipped,
                 targets: targets, blocked: targets.isEmpty ? app.blockedReason : nil,
-                readinessNote: app.readinessNote, trust: app.unconfirmedTweaks.map(trustLine)
+                readinessNote: app.readinessNote, trust: app.runnableUnconfirmedTweaks.map(trustLine),
+                carried: carriedLines(app)
             )
         }
     }
@@ -489,7 +534,7 @@ enum AppUpdateText {
     static func affected(_ plan: UpdatePlanRecord) -> [String] {
         var seen: [String] = []
         for app in plan.apps where app.isActionable {
-            for tweak in app.tweakUpdates {
+            for tweak in app.runnableTweakUpdates {
                 for name in tweak.alsoAffects where !seen.contains(name) { seen.append(name) }
             }
         }
@@ -637,20 +682,23 @@ enum AppUpdateText {
         "Try again: \(app) on \(device ?? "the device")"
     }
 
-    /// The transcript's line for a step, with its device for an install:
-    /// "→ example: install on Example iPad". The shared tweak step has no
-    /// app, and is named once: "→ tweaks: 1 tweak", not "→ tweaks: tweaks 1
-    /// tweak".
-    static func logLines(_ step: UpdateStepRecord) -> [LogLine] {
-        let what = step.step + (step.deviceName.map { " on \($0)" } ?? "")
+    /// The transcript's line for a step, in plain words, with the app by the
+    /// name the sidebar shows (`title`, else config.yaml's key) and its
+    /// device for an install: "→ Example+: Installing on Example iPad". The
+    /// shared tweak step has no app, and is named once: "→ Updating tweaks:
+    /// 1 tweak". Never the config key and the CLI's raw step name ("→
+    /// example: install"), which the 2.3.2 review found in the log.
+    static func logLines(_ step: UpdateStepRecord, title: String? = nil) -> [LogLine] {
+        let device = step.deviceName.map { " on \($0)" } ?? ""
         let start: String
         let skipped: String
         if let app = step.app {
-            start = "→ \(app): \(what)" + (step.detail.map { " \($0)" } ?? "")
-            skipped = "  \(app): \(what) skipped"
+            let name = title ?? app
+            start = "→ \(name): " + doing(step) + device
+            skipped = "  \(name): \(skippedStep(step.step))\(device) skipped"
         } else {
-            start = "→ \(what)" + (step.detail.map { ": \($0)" } ?? "")
-            skipped = "  \(what) skipped"
+            start = "→ " + doing(step, detailAfterColon: true)
+            skipped = "  \(skippedStep(step.step)) skipped"
         }
         switch step.status {
         case CLIContract.Update.statusStart:
@@ -659,6 +707,40 @@ enum AppUpdateText {
             return [LogLine(kind: .dim, text: skipped + (step.detail.map { ": \($0)" } ?? ""))]
         default:
             return []
+        }
+    }
+
+    /// A step starting, in plain words, with its detail where it reads:
+    /// "Getting 2.0 from the App Store", "Building for Example iPhone",
+    /// "Updating tweaks: 1 tweak". A step this copy doesn't know keeps its
+    /// own name.
+    private static func doing(_ step: UpdateStepRecord, detailAfterColon: Bool = false) -> String {
+        let detail = step.detail.flatMap { $0.isEmpty ? nil : $0 }
+        switch step.step {
+        case CLIContract.Update.stepGet:
+            return detail.map { "Getting \($0) from the App Store" } ?? "Getting it from the App Store"
+        case CLIContract.Update.stepBuild:
+            // The build's detail is the device it builds for first; an
+            // install names its own.
+            return "Building" + (detail.map { " for \($0)" } ?? "")
+        case CLIContract.Update.stepInstall:
+            return "Installing" + (step.deviceName == nil ? (detail.map { " \($0)" } ?? "") : "")
+        case CLIContract.Update.stepTweaks:
+            return "Updating tweaks" + (detail.map { ": \($0)" } ?? "")
+        default:
+            return step.step + (detail.map { detailAfterColon ? ": \($0)" : " \($0)" } ?? "")
+        }
+    }
+
+    /// A skipped step, named: "The install on Example iPad skipped: up to
+    /// date".
+    private static func skippedStep(_ step: String) -> String {
+        switch step {
+        case CLIContract.Update.stepGet: return "App Store get"
+        case CLIContract.Update.stepBuild: return "Build"
+        case CLIContract.Update.stepInstall: return "Install"
+        case CLIContract.Update.stepTweaks: return "Tweak updates"
+        default: return step
         }
     }
 

@@ -95,7 +95,7 @@ final class AccountSettingsTests: XCTestCase {
 
     /// A graft that answers the review at once and takes `delay` seconds over
     /// the real run.
-    private func graft(realDelay: Double, real: String = paidReview) throws -> CLIRunner {
+    private func graft(realDelay: Double, real: String = paidReview, review: String = paidReview) throws -> CLIRunner {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("graft-account-view-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -105,7 +105,7 @@ final class AccountSettingsTests: XCTestCase {
         #!/bin/sh
         IFS= read -r line
         case " $* " in
-          *" --dry-run "*) printf '%s\\n' '\(Self.paidReview)'; exit 0 ;;
+          *" --dry-run "*) printf '%s\\n' '\(review)'; exit 0 ;;
         esac
         sleep \(realDelay)
         printf '%s\\n' '\(real.replacingOccurrences(of: "\"dry_run\":true", with: "\"dry_run\":false"))'
@@ -174,6 +174,80 @@ final class AccountSettingsTests: XCTestCase {
                           "\(store.step): \(shown)")
             await store.confirm()
         }
+    }
+
+    /// The review says whether each device connected now is in the profile
+    /// (2.4), by name when Graft knows it, and how to make one that lists a
+    /// device it doesn't.
+    func test_the_review_says_whether_each_connected_device_is_in_the_profile() async throws {
+        try AccessibilityTree.requireServed()
+        let review = Self.paidReview.replacingOccurrences(
+            of: #""warnings":["#,
+            with: #""connected":[{"udid":"00008130-001A2B3C0123456D","name":null,"in_profile":true},"#
+                + #"{"udid":"00008030-0000000000000009","name":"Example iPad","in_profile":false}],"warnings":["#
+        )
+        let store = await reviewed(try graft(realDelay: 0, review: review))
+        guard case let .paidReview(result) = store.step else { return XCTFail("premise: on the review, \(store.step)") }
+        XCTAssertEqual(AccountSetupView.connectedLines(result), [
+            .init(text: "The device connected to this Mac is in this provisioning profile.", inProfile: true),
+            .init(text: "Example iPad isn't in this provisioning profile. Add it at developer.apple.com › "
+                + "Devices, make a new profile, then go Back and choose that profile.", inProfile: false),
+        ])
+        let box = hosted(AccountSetupView(store: store, onFinished: {}, onCancel: {}),
+                         size: NSSize(width: 600, height: 760))
+        settle(box)
+        let shown = try AccessibilityTree.texts(in: box.window)
+        for line in AccountSetupView.connectedLines(result) {
+            XCTAssertTrue(shown.contains(line.text), "\(line.text) not in \(shown)")
+        }
+    }
+
+    /// A CLI too old to say, or one that couldn't ask: no line at all.
+    func test_a_review_without_connected_devices_says_nothing_of_them() async throws {
+        let store = await reviewed(try graft(realDelay: 0))
+        guard case let .paidReview(result) = store.step else { return XCTFail("premise: on the review, \(store.step)") }
+        XCTAssertEqual(AccountSetupView.connectedLines(result), [])
+    }
+
+    // MARK: - The first-run free screen (2.4)
+
+    /// The links say what they open, not their host.
+    func test_the_free_steps_links_say_what_they_open() throws {
+        let label = { (url: String) in FreeSetupStep.linkLabel(for: try XCTUnwrap(URL(string: url))) }
+        XCTAssertEqual(try label("https://sidestore.io"), "Open SideStore")
+        XCTAssertEqual(try label("https://github.com/nab138/iloader"), "Open iloader")
+        XCTAssertEqual(try label("https://livecontainer.github.io/docs/installation/lc_sidestore"),
+                       "Open the LiveContainer guide")
+        XCTAssertEqual(try label("https://example.com/page"), "Open example.com")
+    }
+
+    /// The question names every installer the docs do, and the steps don't
+    /// assume none was done.
+    func test_the_free_screen_names_every_installer_and_assumes_nothing_done() {
+        XCTAssertTrue(AccountSetupView.questionBody.contains("SideStore, AltStore, iloader or Impactor"),
+                      AccountSetupView.questionBody)
+        XCTAssertEqual(AccountSetupView.freeStepsIntro, "If you haven't already, on your iPhone or iPad:")
+    }
+
+    /// Return doesn't answer the account question: neither button is the
+    /// default, since a wrong answer here sets up the wrong kind of account.
+    func test_neither_answer_to_the_account_question_is_the_default() throws {
+        let store = AccountSetupStore(runner: accountTestShell)
+        store.begin()
+        let box = hosted(AccountSetupView(store: store, onFinished: {}), size: NSSize(width: 600, height: 500))
+        settle(box)
+        XCTAssertEqual(store.step, .question, "premise")
+        // Return, as a person presses it.
+        for type: NSEvent.EventType in [.keyDown, .keyUp] {
+            guard let event = NSEvent.keyEvent(
+                with: type, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: box.window.windowNumber, context: nil, characters: "\r",
+                charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
+            ) else { return XCTFail("no key event") }
+            box.window.sendEvent(event)
+        }
+        settle(box)
+        XCTAssertEqual(store.step, .question, "Return answered the question")
     }
 
     // MARK: - No account change while a build runs (the critic's gap)

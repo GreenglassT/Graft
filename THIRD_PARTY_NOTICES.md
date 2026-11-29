@@ -12,7 +12,7 @@ In the app, Help › Licenses opens the folder with:
 
 ## Bundled in Graft.app
 
-Everything below is inside the app (`Contents/Helpers`, `Contents/Frameworks` and `Contents/Resources/GraftPython`). The pins are in `bundle/pins.toml`, `bundle/requirements.lock` and `bundle/build-requirements.lock` (and, for the Intel download, `bundle/requirements-x86_64.lock`), and `scripts/graft_bundle.py` checks each download's SHA-256 before using it. The Intel download holds the same components built for x86_64, except where the table says otherwise.
+Everything below is inside the app (`Contents/Helpers`, `Contents/Frameworks`, `Contents/Resources/GraftPython` and `Contents/Resources/frida-ios-dump`). The pins are in `bundle/pins.toml`, `bundle/requirements.lock` and `bundle/build-requirements.lock` (and, for the Intel download, `bundle/requirements-x86_64.lock`), and `scripts/graft_bundle.py` checks each download's SHA-256 before using it. The Intel download holds the same components built for x86_64, except where the table says otherwise.
 
 | Component | Version | License | What it is |
 |---|---|---|---|
@@ -22,6 +22,7 @@ Everything below is inside the app (`Contents/Helpers`, `Contents/Frameworks` an
 | [UnfairPlay](https://github.com/DrWhax/unfairplay) | 0.4.0, built from its unpatched source (commit `d750308`, the tag's) with Go 1.26.5 and the flags of upstream's release; its Go build info names that commit, which the release checks. Not in the Intel download: it decrypts by running the iOS app, which only Apple silicon can | MIT, with Apache-2.0 code adapted from DarkPhoenix, as its `NOTICE` says; its `NOTICE`, `LICENSE-DARKPHOENIX.txt` and `LICENSE-MACOSFAIRFREE.txt` are shipped with it, and its Go modules' licenses (Apache-2.0 for cobra, BSD-3-Clause for pflag and plist) are in `Licenses/unfairplay-modules/` | Decrypting App Store IPAs |
 | [zsign](https://github.com/zhlynn/zsign) | 1.1.3: the macOS arm64 release; in the Intel download, built from the same release's source (commit `9299685`, the tag's) with its own Makefile and the bundled OpenSSL, since zsign publishes no macOS x86_64 build | MIT | Signing, for sideload delivery |
 | cyan ([pyzule-rw](https://github.com/asdfzxcvbn/pyzule-rw)) | 1.4.4, commit `04a40f2` | Unlicense | Injecting tweaks |
+| [frida-ios-dump](https://github.com/AloneMonkey/frida-ios-dump) | commit `56e99b2`, its last for frida 16: `dump.py`, `dump.js` and its `LICENSE`, unchanged, in `Contents/Resources/frida-ios-dump/`, run by the bundled Python with its frida 16.6.6 (Python packages, below) | MIT | Dumping an app from a jailbroken iPhone or iPad |
 
 **Not bundled: Unicorn.** ipatool runs the App Store's own code on [Unicorn](https://github.com/unicorn-engine/unicorn) 2.1.4 (GPL-2.0), which Graft.app does not ship. As upstream ipatool does, the bundled ipatool downloads Unicorn's macOS wheel from PyPI (`files.pythonhosted.org`) the first time an App Store action needs it, checks the wheel's and the library's SHA-256 against the ones its source pins (`internal/sap/unicorn/artifact.go`), keeps it in `~/Library/Caches/ipatool/unicorn/`, and checks the library's hash again before every load. That download is why ipatool, and only ipatool, is signed with `com.apple.security.cs.disable-library-validation` beside `allow-jit`: the downloaded library is ad hoc signed. ipatool checks the file and then loads it by its path, as upstream ipatool does, so code already running as you could swap the file in between and run inside ipatool, which holds your App Store sign-in.
 
@@ -48,7 +49,7 @@ cyan's archive also carries iOS frameworks that cyan injects into an IPA when a 
 
 ### Python packages
 
-The embedded Python holds 100 distributions. Two of them are graft itself, built from the release's source, and cyan. The other 98 are installed from PyPI as wheels, each checked against its hash; the compiled modules of the few universal2 wheels are then cut down to their arm64 slice (x86_64 in the Intel download). The Intel download installs the same versions but one: cryptography 48.0.1 in place of 50.0.2, since cryptography 49 and later publish no macOS x86_64 wheel (`bundle/x86_64-overrides.txt`). `INDEX.txt` and `components.json` list every one, with its version and license, and each package's own license files are in `Licenses/python-packages/`.
+The embedded Python holds 103 distributions. Two of them are graft itself, built from the release's source, and cyan. The other 101 are installed from PyPI as wheels, each checked against its hash; the compiled modules of the few universal2 wheels are then cut down to their arm64 slice (x86_64 in the Intel download). The Intel download installs the same versions but one: cryptography 48.0.1 in place of 50.0.2, since cryptography 49 and later publish no macOS x86_64 wheel (`bundle/x86_64-overrides.txt`). `INDEX.txt` and `components.json` list every one, with its version and license, and each package's own license files are in `Licenses/python-packages/`.
 
 The copyleft and weak-copyleft ones:
 
@@ -58,9 +59,28 @@ The copyleft and weak-copyleft ones:
 | ipsw-parser, opack2, pygnuutils, pyiosbackup, pytun-pmd3, pmd-net-addr, pmd-net-proto, pmd-pytcp, remotezip2 (pymobiledevice3's dependencies) | GPL-3.0 or later |
 | paramiko | LGPL-2.1 |
 | pylzss | LGPL-3.0 |
+| frida 16.6.6, for frida-ios-dump; its native module, `_frida.abi3.so`, is frida's own prebuilt wheel | wxWindows Library Licence 3.1 (the LGPL, with an exception for works distributed in binary form) |
+| scp, for frida-ios-dump | LGPL-2.1-or-later |
 | certifi | MPL-2.0 |
+| tqdm, for frida-ios-dump | MPL-2.0 and MIT |
 
 The rest use MIT, BSD, Apache-2.0, ISC, PSF or similar permissive licenses. Three of them, apple-compress, ASGIMiddlewareStaticFile and ASGIWebDAV, state no license in their metadata, and each ships an MIT license file. Three others, bpylist2, enum-compat and loguru, say MIT in their metadata but ship no license file; `Licenses/python-packages/` carries each one's text from its upstream repository at the installed version (`bundle/licenses/`, each naming its source).
+
+**frida's native module.** frida's wheel carries its compiled module, `_frida.abi3.so`, prebuilt: frida-core and frida-gum, with the libraries they need linked in statically, and the helper and agent images frida injects with. frida's own code is under the wxWindows Library Licence 3.1, whose exception allows its binaries without their source. The LGPL libraries linked into it have no such exception, so the source archive carries the source of each, at the commit frida 16.6.6's build (its `releng/deps.toml`) pins, and frida's own at its 16.6.6 tag; `SOURCES.md` says how frida builds the module from them. Their license files are in `Licenses/frida-sources/`. The libraries are the copyleft ones frida builds for macOS, each also found in both downloads' module; its other dependencies are under permissive licenses.
+
+| Source | License |
+|---|---|
+| frida 16.6.6, and its frida-core and frida-gum | wxWindows Library Licence 3.1 |
+| frida's releng (its build system) | none stated: it has no license file of its own |
+| GLib | LGPL-2.1-or-later |
+| GNU libiconv (the library) | LGPL-2.1-or-later |
+| glib-networking | LGPL-2.1-or-later, with an exception for linking OpenSSL |
+| libnice | MPL-1.1 or LGPL-2.1 |
+| libusb | LGPL-2.1-or-later |
+| libgee | LGPL-2.1-or-later |
+| JSON-GLib | LGPL-2.1-or-later |
+| libsoup | LGPL-2.0-or-later |
+| TinyCC | LGPL-2.0-or-later |
 
 ## The app's own code
 
@@ -77,6 +97,6 @@ A `pipx install` of the CLI bundles nothing. pip fetches the same dependencies f
 
 ## Not bundled
 
-Graft can also run tools you install yourself: iproxy (libimobiledevice), bagbak, frida-ios-dump and PlayCover. None of them is included with Graft, and neither is frida: Graft asks frida through frida-ios-dump's own virtualenv.
+Graft can also run tools you install yourself: bagbak and PlayCover. None of them is included with Graft. A pipx install includes neither frida-ios-dump nor frida: it runs the frida-ios-dump you set up, and asks frida through that copy's own virtualenv.
 
 LiveContainer isn't redistributed by Graft. `graft --lc-install` downloads it from its upstream GitHub releases and installs it on your own device.

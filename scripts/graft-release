@@ -132,6 +132,9 @@ STAGE="$WORK/stage"
 EXPORT="$WORK/export"
 mkdir "$EXPORT"
 git -C "$REPO_ROOT" archive --format=tar "$HEAD_AT_START" | tar -x -C "$EXPORT"
+# The commit's CHANGELOG names this release, dated: not "(unreleased)", which
+# the app's What's New would show as shipped.
+"$PY" "$REPO_ROOT/scripts/graft_bundle.py" check-changelog "$EXPORT"
 # The Intel bundle's own executable is universal, as the arm64 one's is: what
 # tells the app on an Intel Mac which download it is, is its reading of
 # Info.plist's GraftBundleArch (written below). An app whose code doesn't read

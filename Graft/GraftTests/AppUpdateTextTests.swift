@@ -482,6 +482,22 @@ final class AppUpdateTextTests: XCTestCase {
         XCTAssertNil(rows[2].blocked, "said on its device, not twice")
     }
 
+    /// Half online (2.4 F1): the App Store's last answer, kept while it
+    /// couldn't be asked, is the mark's, and the pane says on a line of its
+    /// own that Update won't get it now.
+    @MainActor func test_the_pane_says_a_kept_answer_waits_for_its_source() throws {
+        let old = F.plan(F.app("example", to: "2.0", storeLookupFailed: false))
+        let down = F.plan(F.app("example", skipped: CLIContract.Update.lookupFailed, install: false,
+                                storeLookupFailed: true))
+        let kept = AppUpdatesStore.merged(down, over: old)
+        XCTAssertTrue(kept.carriedStore, "premise")
+
+        let line = try XCTUnwrap(AppUpdateText.paneLine(kept))
+
+        XCTAssertEqual(line.notes, ["App Store 1.0 → 2.0: couldn't check the App Store now; Update gets it once it answers"])
+        XCTAssertEqual(AppUpdateText.paneLine(old)?.notes, [], "an answer of its own has no such line")
+    }
+
     /// A version the Apple ID was refused is said as the CLI words it, once:
     /// not "App Store 1.2.0: Your Apple ID doesn't have 1.2.0; …" (review
     /// part 1, nits).
@@ -732,28 +748,42 @@ final class AppUpdateTextTests: XCTestCase {
 
     // MARK: The progress sheet's log
 
-    /// The shared tweak step has no app, so it's named once: "→ tweaks: 1
-    /// tweak", not "→ tweaks: tweaks 1 tweak" (hands-on of 2.3).
+    /// The shared tweak step has no app, so it's named once, in plain words:
+    /// "→ Updating tweaks: 1 tweak" (hands-on of 2.3; 2.4).
     func test_the_shared_tweak_steps_line_names_the_step_once() {
         let start = UpdateStepRecord(app: nil, step: CLIContract.Update.stepTweaks,
                                      status: CLIContract.Update.statusStart, detail: "1 tweak")
         let skipped = UpdateStepRecord(app: nil, step: CLIContract.Update.stepTweaks,
                                        status: CLIContract.Update.statusSkipped, detail: "no tweak updates")
 
-        XCTAssertEqual(AppUpdateText.logLines(start).map(\.text), ["→ tweaks: 1 tweak"])
-        XCTAssertEqual(AppUpdateText.logLines(skipped).map(\.text), ["  tweaks skipped: no tweak updates"])
+        XCTAssertEqual(AppUpdateText.logLines(start).map(\.text), ["→ Updating tweaks: 1 tweak"])
+        XCTAssertEqual(AppUpdateText.logLines(skipped).map(\.text), ["  Tweak updates skipped: no tweak updates"])
     }
 
-    /// An app's own step keeps the app's name, and an install its device.
+    /// An app's own step names the app as the sidebar does, and the step in
+    /// plain words, with an install's device (2.4): not config.yaml's key and
+    /// the CLI's raw step name.
     func test_an_apps_own_step_names_the_app() {
+        let get = UpdateStepRecord(app: "example", step: CLIContract.Update.stepGet,
+                                   status: CLIContract.Update.statusStart, detail: "2.0")
         let build = UpdateStepRecord(app: "example", step: CLIContract.Update.stepBuild,
-                                     status: CLIContract.Update.statusStart, detail: nil)
+                                     status: CLIContract.Update.statusStart, detail: "Example iPhone")
+        let installing = UpdateStepRecord(app: "example", step: CLIContract.Update.stepInstall,
+                                          status: CLIContract.Update.statusStart, detail: nil,
+                                          udid: F.pad, deviceName: "Example iPad")
         let install = UpdateStepRecord(app: "example", step: CLIContract.Update.stepInstall,
                                        status: CLIContract.Update.statusSkipped, detail: "up to date",
                                        udid: F.pad, deviceName: "Example iPad")
 
-        XCTAssertEqual(AppUpdateText.logLines(build).map(\.text), ["→ example: build"])
-        XCTAssertEqual(AppUpdateText.logLines(install).map(\.text),
-                       ["  example: install on Example iPad skipped: up to date"])
+        XCTAssertEqual(AppUpdateText.logLines(get, title: "Example+").map(\.text),
+                       ["→ Example+: Getting 2.0 from the App Store"])
+        XCTAssertEqual(AppUpdateText.logLines(build, title: "Example+").map(\.text),
+                       ["→ Example+: Building for Example iPhone"])
+        XCTAssertEqual(AppUpdateText.logLines(installing, title: "Example+").map(\.text),
+                       ["→ Example+: Installing on Example iPad"])
+        XCTAssertEqual(AppUpdateText.logLines(install, title: "Example+").map(\.text),
+                       ["  Example+: Install on Example iPad skipped: up to date"])
+        XCTAssertEqual(AppUpdateText.logLines(build).map(\.text), ["→ example: Building for Example iPhone"],
+                       "with no name to show, config.yaml's key")
     }
 }

@@ -410,6 +410,43 @@ final class DeviceDetailLayoutTests: XCTestCase {
         ]
     )
 
+    /// The card's first line at its longest: a 150-character `summary`
+    /// (`SUMMARY_MAX`, the CLI's cap), no root password stored, so Set root
+    /// password… is up front beside it, and frida-server steps, so Set up…
+    /// is too. Everything that line can hold at once.
+    static let longSummary = "No root password is stored for this iPhone, and its frida-server "
+        + "17.2.1 has not dumped here yet: set the password, then install 16.6.6 from Set up too"
+
+    private static let longSummaryCheck = #"{"type":"decrypt-check","device":"\#(udid)","device_name":"iPhone 13 Pro","ready":false,"can_dump_from_list":false,"recommended_backend":null,"frontmost_bundle_id":null,"frontmost_name":null,"checks":[{"key":"frida","label":"frida reachable","ok":true,"detail":"reachable, 429 processes","fix":null,"blocking":true,"reason":null},{"key":"ssh","label":"SSH login","ok":false,"detail":"SSH-2.0-OpenSSH_9.7, but no root password is stored for it","fix":"set the root password","blocking":true,"reason":"no_password"}],"backends":[{"name":"frida-ios-dump","usable":false,"reason":"no root password is stored","note":null,"proven":true}],"summary":"\#(longSummary)","jailbreak_type":"rootless","frida_server_setup":{"deb":"frida_16.6.6_iphoneos-arm64.deb","sha256":"2049b5a2","tested":true,"steps":["curl -fLO https://example.invalid/frida_16.6.6_iphoneos-arm64.deb","shasum -a 256 frida_16.6.6_iphoneos-arm64.deb"]}}\n"#
+
+    /// "Set up jailbreak dumping" with more rows than its window: every check
+    /// failed, both tools unusable with a note each, and the frida-server
+    /// steps, each a long command.
+    private static let crowdedSetupCheck: String = {
+        let step = "scp -o ProxyCommand=/Applications/Graft.app/Contents/Helpers/graft--usbmux-connect-\(udid)-22 "
+            + "frida_16.6.6_iphoneos-arm64.deb "
+            + "root@device:/var/mobile/Downloads/frida_16.6.6_iphoneos-arm64.deb"
+        let steps = (1...8).map { "\"\(step) step \($0)\"" }.joined(separator: ",")
+        let checks = [
+            checkJSON(key: "frida", label: "frida reachable", ok: false,
+                      detail: "frida-server is not reachable: timed out",
+                      fix: "restart frida-server from your jailbreak app, then check again"),
+            #"{"key":"ssh","label":"SSH login","ok":false,"detail":"SSH-2.0-OpenSSH_9.7, but no root password is stored for it","fix":"set the root password","blocking":true,"reason":"no_password"}"#,
+            checkJSON(key: "trust", label: "Device trust", ok: false,
+                      detail: "the device no longer trusts this Mac",
+                      fix: "unlock it, unplug and replug, tap Trust"),
+        ]
+        let backends = [
+            backendJSON(name: "frida-ios-dump", usable: false,
+                        reason: "it pulls the app bundle over SSH, and no root password is stored",
+                        note: "set the password with Set root password, then check again"),
+            backendJSON(name: "bagbak", usable: false,
+                        reason: "it needs a frida-server on the device, and none answered",
+                        note: "bagbak is optional: a second backend, which needs Node"),
+        ]
+        return #"{"type":"decrypt-check","device":"\#(udid)","device_name":"iPhone 13 Pro","ready":false,"can_dump_from_list":false,"recommended_backend":null,"frontmost_bundle_id":null,"frontmost_name":null,"checks":[\#(checks.joined(separator: ","))],"backends":[\#(backends.joined(separator: ","))],"summary":"No root password is stored","jailbreak_type":"rootless","frida_server_setup":{"deb":"frida_16.6.6_iphoneos-arm64.deb","sha256":"2049b5a2","tested":false,"steps":[\#(steps)]}}\n"#
+    }()
+
     /// A dump that finished, narrating itself on the way: two `graft`
     /// notes (which wrap rather than truncate, deliberately), a handful of
     /// backend transcript lines, and a `decrypt-end` that had to strip five
@@ -526,6 +563,8 @@ final class DeviceDetailLayoutTests: XCTestCase {
         /// pre-feature shape. This file measures layout, not the join, which
         /// `InstalledAppsSectionTests` owns.
         @ObservedObject var staged: StagedIPAStore
+        /// Where the pane's `@AppStorage` reads: `dumpingOn()`.
+        let appStorage: UserDefaults
 
         var body: some View {
             NavigationSplitView {
@@ -563,8 +602,23 @@ final class DeviceDetailLayoutTests: XCTestCase {
                     onSelectApp: { _ in },
                     onSetUpLiveContainer: {}
                 )
+                // The Decrypt card is behind Settings' switch (spec 2.4
+                // §3.1). On, in a suite of the case's own (`dumpingOn()`),
+                // so every case measures the card it says it does, and none
+                // reads or writes the test host's own preferences.
+                .defaultAppStorage(appStorage)
             }
         }
+    }
+
+    /// A suite with Settings' dumping switch on, named for this one case and
+    /// removed when it ends.
+    private func dumpingOn() -> UserDefaults {
+        let name = "DeviceDetailLayoutTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        DumpSetting.set(true, defaults)
+        addTeardownBlock { UserDefaults(suiteName: name)?.removePersistentDomain(forName: name) }
+        return defaults
     }
 
 
@@ -583,7 +637,8 @@ final class DeviceDetailLayoutTests: XCTestCase {
             device: device, devices: devices, info: info,
             config: config, delivery: delivery,
             deviceApps: deviceApps ?? DeviceAppsStore(runner: config.runner),
-            staged: staged ?? StagedIPAStore(runner: config.runner)
+            staged: staged ?? StagedIPAStore(runner: config.runner),
+            appStorage: dumpingOn()
         )
         return laidOutForMeasurement(view, width: width, height: height)
     }
@@ -1220,6 +1275,41 @@ final class DeviceDetailLayoutTests: XCTestCase {
         )
     }
 
+    /// After a dump whose IPA is staged and on disk (2.4): the success line
+    /// with Add as app, Show in Finder and Save IPA…, and the dumped app's row
+    /// below with its lock, Add, the same two and Dump, at the narrowest
+    /// window, under a name long enough to have to truncate.
+    func test_the_pane_fits_after_a_dump_with_its_ipa_on_disk() async throws {
+        let (device, devices, info, config, delivery) = try await populatedPane()
+        let dir = FileManager.default.temporaryDirectory.appending(path: "layout_ipa_\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appending(path: "com.alpha.app_27.11.8.ipa")
+        try Data("ipa".utf8).write(to: file)
+        let end = #"{"type":"decrypt-end","bundle_id":"com.alpha.app","version":"27.11.8","path":"\#(file.path)","binaries":12}\n"#
+        let listing = Self.deviceAppJSON(
+            "com.alpha.app", name: "Alpha With A Display Name Long Enough To Truncate", version: "27.11.8"
+        ) + #"{"type":"device-apps-end","count":1,"encrypted":1}\n"#
+        let apps = await deviceAppsStore(check: Self.readyCheck, dumping: "printf '\(end)'", listing: listing)
+        XCTAssertEqual(apps.lastDecrypt?.path, file.path, "premise: the dump staged the file on disk")
+        XCTAssertEqual(apps.apps[Self.udid]?.count, 1, "premise: the dumped app's row is listed")
+        let staged = StagedIPAStore(runner: sh())
+        let line = #"{"type":"staged-ipa","bundle_id":"com.alpha.app","version":"27.11.8","display_name":"Alpha","filename":"\#(file.lastPathComponent)","path":"\#(file.path)","size_bytes":3,"preferred":true,"stripped":[]}\n"#
+        await staged.load(argsOverride: ["-c", "printf '\(line)\(stagedIPAsEndLine(1))\\n'"])
+        XCTAssertNotNil(staged.byBundleId["com.alpha.app"], "premise: the cache lists it, so both Adds draw")
+        let row = try XCTUnwrap(apps.apps[Self.udid]?.first)
+        XCTAssertEqual(
+            InstalledAppsSection.dumpedFile(
+                for: InstalledAppsSection.rowState(for: row, configured: [:], staged: staged.byBundleId),
+                last: apps.lastDecrypt, cardShown: true
+            ), file, "premise: the row draws Show in Finder and Save IPA… too"
+        )
+        assertFits(
+            device: device, devices: devices, info: info, config: config,
+            delivery: delivery, deviceApps: apps, staged: staged, "after a dump with its IPA on disk"
+        )
+    }
+
     /// After a dump that failed the one way the app can offer to fix: an error
     /// banner, the retry row under it, and the output kept for reading.
     func test_the_pane_fits_after_a_dump_that_failed() async throws {
@@ -1240,6 +1330,115 @@ final class DeviceDetailLayoutTests: XCTestCase {
             device: device, devices: devices, info: info, config: config,
             delivery: delivery, deviceApps: apps, "after a dump that failed"
         )
+    }
+
+    // MARK: - The card's first line, at its longest
+
+    /// The 150-character summary with both of its fixes, Set root password…
+    /// and Set up…, at the narrowest window: the pane still fits.
+    func test_the_pane_fits_with_the_longest_summary_and_both_fixes() async throws {
+        let (device, devices, info, config, delivery) = try await populatedPane()
+        let apps = await deviceAppsStore(check: Self.longSummaryCheck)
+        try assertLongSummaryPremises(apps)
+        assertFits(
+            device: device, devices: devices, info: info, config: config,
+            delivery: delivery, deviceApps: apps, "the longest summary with both fixes"
+        )
+    }
+
+    /// The same line, read back off the accessibility tree: the summary is
+    /// laid out whole, not cut at its line limit by the buttons beside it,
+    /// and both buttons are inside the window. A `Text` has no view of its
+    /// own to measure, so its frame is the tree's, against the height the
+    /// string needs at that width in the card's font.
+    func test_the_longest_summary_is_laid_out_whole_with_both_fixes() async throws {
+        try AccessibilityTree.requireServed()
+        let (device, devices, info, config, delivery) = try await populatedPane()
+        let apps = await deviceAppsStore(check: Self.longSummaryCheck)
+        try assertLongSummaryPremises(apps)
+        let hosted = host(device, devices, info, config, delivery, deviceApps: apps,
+                          width: Metrics.windowMinWidth, height: Metrics.windowMinHeight)
+        hosted.window.animationBehavior = .none
+        hosted.window.orderFront(nil)
+        addTeardownBlock { hosted.window.orderOut(nil); hosted.window.contentView = nil }
+        let deadline = Date().addingTimeInterval(0.6)
+        while Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        hosted.root.layoutSubtreeIfNeeded()
+
+        let nodes = try AccessibilityTree.nodes(in: hosted.window)
+        let summary = try XCTUnwrap(
+            nodes.first { $0.role == kAXStaticTextRole && ($0.value as? String) == Self.longSummary },
+            "no text reading the summary"
+        )
+        let line = try XCTUnwrap(Self.frame(of: summary), "the summary has no frame")
+        let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        let needed = (Self.longSummary as NSString).boundingRect(
+            with: CGSize(width: line.width, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font]
+        ).height
+        let lineHeight = NSLayoutManager().defaultLineHeight(for: font)
+        XCTAssertGreaterThan(
+            line.height + lineHeight / 2, needed,
+            "the summary was cut to \(Int(line.height))pt of the \(Int(needed))pt it needs at "
+            + "\(Int(line.width))pt: the buttons beside it left it too narrow for its line limit"
+        )
+        let window = hosted.window.frame
+        for name in ["Set root password…", "Set up…"] {
+            let button = try XCTUnwrap(nodes.first { $0.role == kAXButtonRole && $0.name == name },
+                                       "no \(name) on the card's first line")
+            let rect = try XCTUnwrap(Self.frame(of: button), "\(name) has no frame")
+            XCTAssertGreaterThanOrEqual(rect.minX, window.minX - 1, name)
+            XCTAssertLessThanOrEqual(rect.maxX, window.maxX + 1, "\(name) is past the window's edge")
+            XCTAssertGreaterThan(rect.width, 20, "\(name) was squeezed to \(rect.width)pt")
+        }
+    }
+
+    private func assertLongSummaryPremises(_ apps: DeviceAppsStore) throws {
+        let readiness = try XCTUnwrap(apps.readiness[Self.udid], "premise: the fixture loaded")
+        XCTAssertEqual(readiness.summary?.count, 150, "premise: the longest summary the CLI writes")
+        XCTAssertTrue(DeviceDecryptSection.offersPasswordUpFront(readiness.checks),
+                      "premise: Set root password… is on the line")
+        XCTAssertTrue(DeviceDecryptSection.offersSetup(readiness), "premise: Set up… is on the line")
+    }
+
+    /// An element's frame, from the accessibility tree: top-left based on
+    /// the primary screen, as `clickButton` reads it.
+    private static func frame(of node: AccessibilityTree.Node) -> CGRect? {
+        let element = node.element
+        return AccessibilityTree.offMain { () -> CGRect? in
+            guard let position = AccessibilityTree.attribute(element, kAXPositionAttribute),
+                  let size = AccessibilityTree.attribute(element, kAXSizeAttribute)
+            else { return nil }
+            var origin = CGPoint.zero
+            var extent = CGSize.zero
+            AXValueGetValue(position as! AXValue, .cgPoint, &origin)
+            AXValueGetValue(size as! AXValue, .cgSize, &extent)
+            return CGRect(origin: origin, size: extent)
+        } ?? nil
+    }
+
+    // MARK: - "Set up jailbreak dumping" fits
+
+    /// More rows than the sheet's window: they scroll, and Check again and
+    /// Done stay pinned below them, rather than the sheet asking for the
+    /// height of everything and pushing its buttons out of reach.
+    func test_the_setup_sheet_scrolls_and_keeps_its_buttons() async throws {
+        let devices = await devicesStore(printing: Self.deviceJSON())
+        let device = try XCTUnwrap(devices.devices.first)
+        let apps = await deviceAppsStore(check: Self.crowdedSetupCheck)
+        let readiness = try XCTUnwrap(apps.readiness[Self.udid], "premise: the fixture loaded")
+        XCTAssertEqual(readiness.fridaServerSetup?.steps.count, 8, "premise: eight long steps")
+        let hosted = laidOutForMeasurement(
+            SetupJailbreakDumpingSheet(device: device, deviceApps: apps, onSetSSHPassword: {}),
+            width: 560, height: 420
+        )
+        XCTAssertLessThanOrEqual(
+            hosted.root.bounds.height, hosted.contentHeight + 2,
+            "the sheet asked for \(Int(hosted.root.bounds.height))pt in a \(Int(hosted.contentHeight))pt "
+            + "window: its rows don't scroll, and its buttons go off the bottom"
+        )
+        let out = worstOutOfBounds(hosted)
+        XCTAssertLessThanOrEqual(out.points, 2, "laid out outside the sheet: \(out.view)")
     }
 
     // MARK: - The installed-apps list fits
@@ -1459,13 +1658,21 @@ final class DeviceStatStripValueTests: XCTestCase {
     }
 
     /// nil here means "the scan looked and found no LiveContainer", not
-    /// "unknown" — so it says so, rather than showing the strip's dash.
-    func test_livecontainer_reads_the_bundle_id_or_says_it_is_absent() {
-        XCTAssertEqual(
-            DeviceStatStrip.liveContainerValue("com.kdt.livecontainer.ABCDE12345"),
-            "com.kdt.livecontainer.ABCDE12345"
-        )
+    /// "unknown" — so it says so, rather than showing the strip's dash. One
+    /// found reads "Installed" (2.4): its bundle id is jargon on the page,
+    /// and the cell's tooltip has it.
+    func test_livecontainer_says_installed_or_that_it_is_absent() {
+        XCTAssertEqual(DeviceStatStrip.liveContainerValue("com.kdt.livecontainer.ABCDE12345"), "Installed")
         XCTAssertEqual(DeviceStatStrip.liveContainerValue(nil), "not installed")
+    }
+
+    /// The header names the kind of device, and keeps the model identifier
+    /// for its tooltip (2.4).
+    func test_the_header_names_the_kind_and_keeps_the_model_on_its_tooltip() throws {
+        let json = #"{"udid":"00008030-0000000000000004","name":"Example iPad","model":"iPad13,16","ios_version":"17.0","connection_type":"USB","is_default":false}"#
+        let device = try JSONDecoder().decode(DeviceRecord.self, from: Data(json.utf8))
+        XCTAssertEqual(DeviceHeader.subtitle(device), "iPad · iOS 17.0 · USB")
+        XCTAssertEqual(DeviceHeader.modelHelp(device), "Model iPad13,16")
     }
 }
 

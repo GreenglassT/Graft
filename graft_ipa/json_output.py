@@ -329,7 +329,8 @@ EVENT_TYPES: frozenset[str] = frozenset(
         # `livecontainer_bundle_id`, `livecontainer_known` (false when the
         # app listing failed or was empty, as a locked phone's is: then a
         # null bundle id says nothing), and `is_default` — whether this device's
-        # `udid` matches the config's `default_device_udid`. At most one
+        # `udid` matches the config's `default_device_udid`, whatever the case
+        # (`Config.is_default_device`). At most one
         # `device` event per `--devices` call carries `is_default: true`;
         # zero do when the config names no default, or names one that is not
         # among the devices on the wire (a phone that is simply unplugged).
@@ -406,6 +407,10 @@ EVENT_TYPES: frozenset[str] = frozenset(
         # and quick, so a pane can ask before offering the action rather than
         # after spending thirty seconds failing.
         "decrypt-check",
+        # `--jailbreak-probe`: whether an SSH server answers on the device
+        # (`device`, `ssh_banner`, `jailbroken`, `checked_at`), read only with
+        # no login, so the app can ask on connect.
+        "jailbreak-probe",
         "devices-end",
         # Binaries that are still encrypted after stage 2.5. A warning, not a
         # failed build — the pipeline carries on, and `--skip-decrypt-check`
@@ -462,7 +467,12 @@ EVENT_TYPES: frozenset[str] = frozenset(
         #     free) and `steps` (a free Apple ID's steps on the device,
         #     `config.FREE_DEVICE_STEPS`);
         #   - `previous_team_id`: the team `signing:` named before a replace
-        #     (`--replace`), null for every other change.
+        #     (`--replace`), null for every other change;
+        #   - `connected`: a paid `--dry-run`'s devices connected now, each
+        #     {udid, name, in_profile}: whether the profile lists it, and its
+        #     name when Graft has seen it. Empty when nothing is connected, the
+        #     profile lists no devices, or usbmux couldn't be asked, and on
+        #     every run that isn't a paid dry run.
         # A refusal exits non-zero with its reason on stderr and no
         # `init-result`. The password is never in either event.
         "init-result",
@@ -638,10 +648,16 @@ EVENT_TYPES: frozenset[str] = frozenset(
         # and neither answered, as when offline: every app then looks up to
         # date and isn't, `update_plan.checks_failed`) and `apps`, one per
         # app the command covers: `app`,
-        # `display_name`, `store` {from, to, skipped_reason}, `tweaks`
+        # `display_name`, `store` {from, to, skipped_reason, lookup_failed
+        # (the lookup got no answer; false for an app the App Store doesn't
+        # list, whose skipped_reason is the same)}, `tweaks`
         # [{filename, name, from, to, unchecked, lookup_failed (canister.me
         # couldn't be asked for it; `store`'s "couldn't check the App Store"
-        # is a failed lookup or an app the App Store doesn't list), also_affects}],
+        # is a failed lookup or an app the App Store doesn't list),
+        # stale_index (unchecked because its repo's index is past 24 h),
+        # lookup_error (unchecked because canister.me answered with
+        # something that can't be used: why, or null; an unchecked tweak has
+        # exactly one of these three), also_affects}],
         # `install`,
         # `install_skipped_reason`, `manual_install` (the install is offered
         # for the person to press, not run on its own: spec §11.1),
@@ -651,7 +667,10 @@ EVENT_TYPES: frozenset[str] = frozenset(
         # blocking, or null), `targets`, `nothing_to_do` (waiting and blocked
         # work count as work) and `actionable` (something to do now, on a
         # target that can take it: the sidebar's indicator, Update All's
-        # count). `targets` is every device the app was delivered to (spec
+        # count) and `attached_tweaks` [{filename, package_id, version}]
+        # (every tweak the config attaches, with the library file's version:
+        # this Mac's facts, where `tweaks` names only those with something
+        # to say). `targets` is every device the app was delivered to (spec
         # §11.3), the default first, then by name, less those dropped with
         # `--drop-update-target`: {udid, device_name, delivery, lc_bundle_id,
         # install (it installs in this run), install_skipped_reason,

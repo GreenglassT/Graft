@@ -286,8 +286,8 @@ def diff_delivery(current: InputsDigest, delivered: DeliveredSnapshot | None) ->
         return DeliveryState(
             kind="unknown",
             summary=(
-                "Delivered by a different version of this tool. "
-                "Push again to re-establish the baseline."
+                "Delivered by another version of Graft, so Graft can't tell what changed "
+                "since. Build & Install again to start fresh."
             ),
             pushed_at=delivered.pushed_at,
         )
@@ -325,7 +325,7 @@ def diff_delivery(current: InputsDigest, delivered: DeliveredSnapshot | None) ->
         # the whole list instead of one badge.
         return DeliveryState(
             kind="unknown",
-            summary="The delivery record can't be read. Push again to re-establish the baseline.",
+            summary="Graft can't read its record of the last delivery. Build & Install again to start fresh.",
             pushed_at=delivered.pushed_at,
         )
 

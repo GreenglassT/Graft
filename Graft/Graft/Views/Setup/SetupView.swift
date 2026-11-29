@@ -161,8 +161,8 @@ struct SetupView: View {
     /// Graft", as every pane's does, and a second copy under it read as a
     /// stutter.
     private var intro: some View {
-        Text("Graft.app does its work through the graft command-line tool. "
-             + "A few steps in Terminal set it up; after that, everything happens here.")
+        Text("This build of Graft uses the Graft command-line tool from Terminal. "
+             + "A few steps there set it up; after that, everything happens here.")
             .font(AppFont.body)
             .foregroundStyle(Palette.textMuted)
             .fixedSize(horizontal: false, vertical: true)

@@ -404,6 +404,26 @@ final class UpdateStore: ObservableObject, QuitHandover {
     /// From the quit taking the install until the helper is started (or
     /// couldn't be).
     @Published private(set) var installPending = false
+    /// Help › Check for Updates… was chosen and its answer isn't in yet: the
+    /// banner says Graft is checking (2.4), where nothing showed for up to a
+    /// minute, and the menu item waits.
+    @Published private(set) var checkingByHand = false
+
+    /// Says the banner's news and Check for Updates…'s start to VoiceOver
+    /// (2.4); the alert that answers it VoiceOver reads on its own. A test
+    /// listens.
+    /// Unpublished: a setting, drawn nowhere.
+    var announce: (String) -> Void = { VoiceOverAnnouncement.thisMac.post($0) }
+    /// The banner as VoiceOver was last told it (`sayNoticeIfChanged`).
+    /// Unpublished: compared, never drawn.
+    private var spokenNotice: Notice?
+    /// Watches every change for one that changes the banner.
+    /// Unpublished: a subscription, drawn nowhere.
+    private var noticeWatch: AnyCancellable?
+
+    /// What Check for Updates… says while it waits, on the banner and to
+    /// VoiceOver.
+    static let checkingLine = "Checking for Graft updates…"
 
     /// Check for Updates… was chosen while a daily check was running: that
     /// check's result is its answer.
@@ -519,6 +539,44 @@ final class UpdateStore: ObservableObject, QuitHandover {
                 // Its sentence says to download it by hand: no Try Again.
                 phase = .failed(version: attempt.version, message: Self.installDidNotTake(support), retryable: false)
             }
+        }
+        // What the banner shows at launch isn't news; each change after it
+        // is, once it has landed (`objectWillChange` fires before).
+        spokenNotice = notice
+        noticeWatch = objectWillChange.sink { [weak self] _ in
+            Task { @MainActor [weak self] in self?.sayNoticeIfChanged() }
+        }
+    }
+
+    /// Tell VoiceOver the banner's news, once (`announcement(from:to:)`).
+    private func sayNoticeIfChanged() {
+        let now = notice
+        if let line = Self.announcement(from: spokenNotice, to: now) { announce(line) }
+        spokenNotice = now
+    }
+
+    /// What VoiceOver is told when the banner goes from `old` to `new`: its
+    /// line, when it appears, names another release, or moves to another
+    /// step (downloading, checking, ready, installing, failed). Not each
+    /// percent of a download, and nothing when it goes away.
+    nonisolated static func announcement(from old: Notice?, to new: Notice?) -> String? {
+        guard let new else { return nil }
+        if let old, old.version == new.version, step(of: old.state) == step(of: new.state) { return nil }
+        if case .downloading = new.state { return "Downloading Graft \(new.version)…" }
+        if case let .failed(why, _) = new.state { return UpdateNotice.text(new) + ". " + why }
+        return UpdateNotice.text(new)
+    }
+
+    /// A notice's step, without the numbers that change within it.
+    private nonisolated static func step(of state: Notice.State) -> String {
+        switch state {
+        case let .available(canUpdate): return "available \(canUpdate)"
+        case .downloading: return "downloading"
+        case .verifying: return "verifying"
+        case let .ready(installsOnQuit): return "ready \(installsOnQuit)"
+        case .installing: return "installing"
+        case let .failed(why, _): return "failed \(why)"
+        case let .needsNewerMacOS(line): return "macOS \(line)"
         }
     }
 
@@ -759,6 +817,13 @@ final class UpdateStore: ObservableObject, QuitHandover {
     /// Help › Check for Updates…: now, whatever the switch says, and always
     /// with an answer.
     func checkNow() async {
+        // Said at once, on the banner and to VoiceOver: the answer can take
+        // up to a minute (`checkingByHand`). Joining a check that's already
+        // running, the answer comes when it ends.
+        if !checkingByHand {
+            checkingByHand = true
+            announce(Self.checkingLine)
+        }
         let found = await check(answering: true)
         startDownloadIfWanted()
         if let found { present(found) }
@@ -770,6 +835,7 @@ final class UpdateStore: ObservableObject, QuitHandover {
     private func present(_ found: Answer) {
         answer = found
         answerAlert = alert(for: found)
+        checkingByHand = false
     }
 
     /// The alert's dismissal, whichever button closed it.

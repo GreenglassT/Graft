@@ -98,11 +98,13 @@ ad hoc signed Graft.app, has nothing to check root's UnfairPlay against, so
 
 ```bash
 graft --provide-ipa ~/Downloads/Example.ipa --app example
+graft --jailbreak-probe                     # whether the device looks jailbroken: an SSH banner read, no login
 graft --decrypt-check                       # what, if anything, is blocking a dump right now
 graft --decrypt com.example.app             # dump an installed app by bundle id
 graft --decrypt-frontmost                   # dump whatever app is on screen
 graft --decrypt com.example.app --decrypt-backend bagbak
 graft --set-ssh-password                    # the device's root SSH password, into the Keychain
+graft --usbmux-connect <UDID> 22            # ssh's ProxyCommand in the frida-server steps: stdin and stdout to that device port, over USB
 graft --staged-ipas                         # every staged IPA, and anything stripped from it
 graft --cached-ipa example                  # which IPA a build of "example" would use
 graft --delete-staged com.example.app_1.2.3.ipa

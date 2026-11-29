@@ -90,12 +90,23 @@ def test_the_check_row_for_a_sideload_app_gives_the_same_way(starter: Path) -> N
 
 
 def test_no_other_module_keeps_its_own_copy_of_a_url() -> None:
-    for source in PACKAGE.glob("*.py"):
+    for source in PACKAGE.rglob("*.py"):
         if source.name == "config.py":
             continue
         text = source.read_text()
         for url in URLS:
             assert url not in text, f"{source.name} has its own copy of {url}"
+
+
+def test_the_installer_and_livecontainer_are_one_step() -> None:
+    """The installer is how LiveContainer goes on, so they're one step: the
+    app's first-run screen lists two, and its links come in the order the
+    step names them."""
+    assert len(config.FREE_DEVICE_STEPS) == 2
+    first = config.FREE_DEVICE_STEPS[0]
+    assert first.startswith("Install LiveContainer with SideStore")
+    positions = [first.find(url) for url in URLS]
+    assert all(p >= 0 for p in positions) and positions == sorted(positions), positions
 
 
 def test_the_readme_points_at_the_same_places() -> None:

@@ -160,11 +160,15 @@ struct DeviceDecryptSection: View {
     /// exist and a terminal command as the only way out.
     var onSetSSHPassword: () -> Void = {}
 
-    /// An explicit `--decrypt-backend`, or nil to let the CLI choose and
-    /// escalate. Naming one pins it and turns the retry off. Nil is the default
-    /// because the automatic answer is right nearly always, and the override
-    /// exists for the case where it isn't.
-    @State private var backendOverride: String?
+    // No backend picker (spec 2.4 §3.2, decided 2026-11-24): the CLI chooses
+    // the backend and falls back on its own, and the card never passes
+    // `--decrypt-backend`.
+
+    /// Whether "Set up jailbreak dumping" is open.
+    @State private var showsSetup = false
+    /// Set root password… was pressed in the setup sheet: the password sheet
+    /// opens once that one has closed (the device page presents it).
+    @State private var passwordAfterSetup = false
     /// Whether the user opened the checks on a phone `isUnavailable` says
     /// cannot be dumped. Closed again for each phone.
     @State private var showsUnavailableDetails = false
@@ -179,12 +183,12 @@ struct DeviceDecryptSection: View {
     /// — so nothing can dump it from this Mac. That is what a phone without a
     /// jailbreak looks like, which is most phones.
     ///
-    /// **That one SSH failure, not any.** The check also fails when this Mac
-    /// has no `iproxy`, and when a jailbroken phone's OpenSSH answered and
-    /// refused the stored root password. Both are fixable from here — the
-    /// second by the Set root password button this card carries — and
-    /// collapsing them into "needs a jailbroken device" hid that fix under a
-    /// sentence that was untrue of the phone. The CLI's `reason` decides
+    /// **That one SSH failure, not any.** The check also fails when a
+    /// jailbroken phone's OpenSSH answered and refused the stored root
+    /// password, or the key. Both are fixable from here — the first by the
+    /// Set root password button this card carries — and collapsing them into
+    /// "needs a jailbroken device" hid that fix under a sentence that was
+    /// untrue of the phone. The CLI's `reason` decides
     /// (`CLIContract.DecryptCheck.SSHReason`); a CLI older than that field is
     /// read by its detail sentence for the same outcome.
     ///
@@ -208,6 +212,67 @@ struct DeviceDecryptSection: View {
             return reason == CLIContract.DecryptCheck.SSHReason.noServer
         }
         return ssh.detail.hasPrefix(CLIContract.DecryptCheck.noServerDetail)
+    }
+
+    /// The card's first line (spec 2.4 §3.2): the CLI's `summary`, which
+    /// follows `can_dump_from_list`, not `ready` (an empty screen is no
+    /// obstacle: a dump opens the app itself). From a CLI older than
+    /// `summary`, the same reading in one word.
+    static func headline(summary: String?, canDumpFromList: Bool) -> String {
+        summary ?? (canDumpFromList ? "Ready" : "Not ready")
+    }
+
+    /// Where the card offers Set root password… (spec 2.4 §3.2), from the
+    /// SSH check's `reason`.
+    enum PasswordButton: Equatable {
+        /// Under the summary: no root password is stored and no key is set
+        /// (`no_password`), and setting one is the fix.
+        case upFront
+        /// In the header, beside Re-check: the stored one was refused
+        /// (`login_rejected`), or the SSH check didn't fail, where it's how
+        /// the password is changed.
+        case header
+        /// Not offered: a password isn't the fix. The key was refused
+        /// (`key_rejected`, whose fix names `GRAFT_SSH_KEY`), or nothing
+        /// answered on port 22.
+        case notOffered
+    }
+
+    static func passwordButton(_ checks: [DecryptCheckRecord.Check]) -> PasswordButton {
+        guard let ssh = checks.first(where: { $0.key == CLIContract.DecryptCheck.ssh }), !ssh.ok else {
+            return .header
+        }
+        switch ssh.reason {
+        case CLIContract.DecryptCheck.SSHReason.noPassword:
+            return .upFront
+        // nil: a CLI older than `reason`, which can't say why. The button
+        // stays where it always was.
+        case CLIContract.DecryptCheck.SSHReason.loginRejected, nil:
+            return .header
+        default:
+            return .notOffered
+        }
+    }
+
+    /// No root password is stored and no key is set (`no_password`): Set
+    /// root password… is the fix, so it sits with the summary, not in the
+    /// header with the rest.
+    static func offersPasswordUpFront(_ checks: [DecryptCheckRecord.Check]) -> Bool {
+        passwordButton(checks) == .upFront
+    }
+
+    /// Whether the card offers "Set up jailbreak dumping…": nothing can dump
+    /// yet, or the CLI has steps to the frida-server that has dumped (a
+    /// device on another one is "Ready to try", unproven).
+    static func offersSetup(_ readiness: DecryptCheckRecord) -> Bool {
+        !readiness.canDumpFromList || readiness.fridaServerSetup != nil
+    }
+
+    /// When the page last asked whether the device looks jailbroken, and
+    /// what it found (`DeviceAppsStore.sightings`).
+    static func lastChecked(_ sighting: JailbreakSighting, now: Date = .now) -> String {
+        "Jailbreak checked " + DateHelpers.relativeToNow(sighting.checkedAt, now: now)
+            + (sighting.jailbroken ? ": an SSH server answered" : ": no SSH server answered")
     }
 
     /// What the card says instead of its checks on such a phone.
@@ -277,7 +342,7 @@ struct DeviceDecryptSection: View {
                 // reason `DeviceHeader`'s chip has it: the label is a constant
                 // of this app, and a button reading "Set root pass…" is worse
                 // than a subtitle that wraps.
-                if showsDetails {
+                if showsDetails && Self.passwordButton(readiness?.checks ?? []) == .header {
                     Button("Set root password…", action: onSetSSHPassword)
                         .controlSize(.small)
                         .fixedSize()
@@ -304,8 +369,8 @@ struct DeviceDecryptSection: View {
                 unavailableNotice
             }
             if showsDetails {
+                summaryLine
                 readinessChecks
-                decryptOptions
                 decryptAction
             }
             DumpNotesView(log: deviceApps.dumpLog)
@@ -376,15 +441,46 @@ struct DeviceDecryptSection: View {
                 // `staged` dictionary, and `staged[last.bundleId]` below
                 // already reads that as "nothing to offer" without being
                 // told to.
-                if let record = staged[last.bundleId],
-                   (configuredByBundleId[last.bundleId] ?? []).isEmpty {
-                    Button { onAdd(record) } label: { Symbols.add.label("Add as app") }
-                        .controlSize(.small)
-                        .fixedSize()
-                        .help(
-                            "Add \(record.displayName) to your apps, prefilled from "
-                            + "the dump you just took."
-                        )
+                let offer = staged[last.bundleId].flatMap {
+                    (configuredByBundleId[last.bundleId] ?? []).isEmpty ? $0 : nil
+                }
+                // Show in Finder and Save IPA… share the line, after Add:
+                // the file itself, for someone who wants the IPA rather than
+                // an app in Graft. Offered for an app already added too, and
+                // only while the file the dump staged is there.
+                let file = Self.dumpedFile(last)
+                if offer != nil || file != nil {
+                    HStack(spacing: Metrics.controlGap) {
+                        if let record = offer {
+                            Button { onAdd(record) } label: { Symbols.add.label("Add as app") }
+                                .controlSize(.small)
+                                .fixedSize()
+                                .help(
+                                    "Add \(record.displayName) to your apps, prefilled from "
+                                    + "the dump you just took."
+                                )
+                        }
+                        if let file {
+                            StagedIPAFileButtons(
+                                file: file, isSaving: deviceApps.isSavingCopy,
+                                onReveal: { deviceApps.revealStaged(file) },
+                                onSave: {
+                                    Task {
+                                        await deviceApps.saveCopy(
+                                            of: file, suggestedName: Self.suggestedName(last, staged: staged)
+                                        )
+                                    }
+                                }
+                            )
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
+                if let error = deviceApps.saveError {
+                    ErrorBanner(
+                        message: error, fit: .inset,
+                        onDismiss: { deviceApps.saveError = nil }
+                    )
                 }
             }
             if let error = deviceApps.lastError {
@@ -434,6 +530,65 @@ struct DeviceDecryptSection: View {
         .task(id: device.udid) {
             showsUnavailableDetails = false
             await deviceApps.checkReadiness(udid: device.udid)
+        }
+        // From the card, as Set root password… is: the setup sheet's own
+        // Set root password… closes it first, and the device page opens the
+        // password sheet once it's gone (one sheet at a time).
+        .sheet(isPresented: $showsSetup, onDismiss: {
+            guard passwordAfterSetup else { return }
+            passwordAfterSetup = false
+            onSetSSHPassword()
+        }) {
+            SetupJailbreakDumpingSheet(device: device, deviceApps: deviceApps, onSetSSHPassword: {
+                passwordAfterSetup = true
+                showsSetup = false
+            })
+        }
+    }
+
+    /// This readiness answer asks for a root password, so its button is
+    /// beside the summary.
+    private var passwordUpFront: Bool { Self.offersPasswordUpFront(readiness?.checks ?? []) }
+
+    /// The CLI's one line, with the fix it calls for under it: Set root
+    /// password… for `no_password`, and Set up… while nothing can dump or
+    /// there are frida-server steps to run.
+    ///
+    /// Under the line, not beside it. Beside it, the two buttons took ~200pt
+    /// of a ~570pt card at the narrowest window, and a 150-character summary
+    /// (`SUMMARY_MAX`, the CLI's cap) needed three lines of the two it had:
+    /// the half cut off was the fix (`DeviceDetailLayoutTests`).
+    @ViewBuilder
+    private var summaryLine: some View {
+        if let r = readiness {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(Self.headline(summary: r.summary, canDumpFromList: r.canDumpFromList))
+                    .font(AppFont.mono)
+                    .foregroundStyle(r.canDumpFromList ? Palette.text : Palette.warn)
+                    // The CLI's sentence, at most 150 characters: two lines at
+                    // the narrowest card, so three is room to spare, and still
+                    // a bound, per this file's doc.
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                if passwordUpFront || Self.offersSetup(r) {
+                    HStack(spacing: Metrics.controlGap) {
+                        if passwordUpFront {
+                            Button("Set root password…", action: onSetSSHPassword)
+                                .controlSize(.small)
+                                .fixedSize()
+                                .help("No root password is stored for this \(device.kindName). "
+                                      + "Stored in your login Keychain, for this \(device.kindName) only.")
+                        }
+                        if Self.offersSetup(r) {
+                            Button("Set up…") { showsSetup = true }
+                                .controlSize(.small)
+                                .fixedSize()
+                                .help("What this \(device.kindName) still needs for dumping, with the commands")
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
+            }
         }
     }
 
@@ -525,6 +680,12 @@ struct DeviceDecryptSection: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.leading, line.isNote ? 12 : 0)
                 }
+                if let sighting = deviceApps.sightings[device.udid] {
+                    Text(Self.lastChecked(sighting))
+                        .font(AppFont.monoSmall)
+                        .foregroundStyle(Palette.textDim)
+                        .lineLimit(1)
+                }
             }
         }
     }
@@ -562,43 +723,6 @@ struct DeviceDecryptSection: View {
         }
     }
 
-    /// The one flag worth a control, and deliberately not a third.
-    ///
-    /// `--decrypt-mode` is omitted, and the CLI now refuses any mode but `all`
-    /// for a dump it stages. `main` writes bare binaries with no `Payload`, so
-    /// the dump fails at reading its Info.plist with nothing staged; under
-    /// Automatic a failed bagbak falls back to frida-ios-dump, which has no
-    /// mode and dumps the whole app anyway; and bagbak 4.x, the major that
-    /// talks to a 16.x frida-server, drops the mode altogether. A Dump picker
-    /// shipped briefly and offered only choices that could not produce an app.
-    ///
-    /// The "keep every extension" checkbox that used to stand beside this
-    /// picker is not duplicated here. It exists once, in `decryptAction`, next
-    /// to the button it modifies — the two lived in different cards in
-    /// `DevicesView` (this one belonged to the installed-app list), and in a
-    /// single card the pair would be the same checkbox twice over the same
-    /// piece of state.
-    ///
-    /// `.fixedSize()` on both axes, which is the shape this file's doc warns
-    /// about — and is safe for exactly the reason the warning is about
-    /// something else: a `Picker`'s three labels are constants of this app, so
-    /// what it asks for is a fixed ~150pt and not "however wide the CLI's
-    /// sentence is". Without it the menu stretches the width of the card.
-    private var decryptOptions: some View {
-        HStack(spacing: Metrics.sectionGap) {
-            Picker("Backend", selection: $backendOverride) {
-                Text("Automatic").tag(String?.none)
-                Text("frida-ios-dump").tag(String?.some(CLIContract.DecryptBackend.frida))
-                Text("bagbak").tag(String?.some(CLIContract.DecryptBackend.bagbak))
-            }
-            .pickerStyle(.menu)
-            .fixedSize()
-            Spacer(minLength: 0)
-        }
-        .font(AppFont.monoSmall)
-        .foregroundStyle(Palette.textDim)
-    }
-
     /// One button, naming the app it will dump.
     @ViewBuilder
     private var decryptAction: some View {
@@ -610,12 +734,8 @@ struct DeviceDecryptSection: View {
                     await deviceApps.decryptFrontmost(
                         device: device.udid,
                         extensions: keepExtensions ? .keep : .automatic,
-                        // Only what the user explicitly picked. Naming a
-                        // backend *pins* it, and a pinned dump does not escalate
-                        // — so forwarding the probe's recommendation, which is
-                        // the same choice the CLI makes anyway, silently traded
-                        // the automatic retry for nothing.
-                        backend: backendOverride,
+                        // No backend: the CLI picks one and falls back on its
+                        // own (spec 2.4 §3.2).
                         verbose: verboseDump
                     )
                     // The dump changes what is on screen (bagbak spawns, and a
@@ -660,6 +780,27 @@ struct DeviceDecryptSection: View {
                 .help("Show bagbak / frida-ios-dump output as the dump runs")
             Spacer(minLength: 0)
         }
+    }
+
+    /// The file a finished dump's Show in Finder and Save IPA… act on: the
+    /// IPA the dump staged (`decrypt-end`'s `path`), while it's there. nil
+    /// hides both: no dump has finished, or the file has gone since, deleted
+    /// from the Cache pane, say.
+    static func dumpedFile(
+        _ last: DecryptEndRecord?,
+        exists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+    ) -> URL? {
+        guard let last, !last.path.isEmpty, exists(last.path) else { return nil }
+        return URL(fileURLWithPath: last.path)
+    }
+
+    /// What Save IPA… suggests for it: "<App name> <version>.ipa", the name
+    /// from the staged IPA's own plist when the cache listing has it, and
+    /// the bundle id until it does.
+    static func suggestedName(_ last: DecryptEndRecord, staged: [String: StagedIPARecord]) -> String {
+        StagedIPAFiles.suggestedName(
+            appName: staged[last.bundleId]?.displayName ?? last.bundleId, version: last.version
+        )
     }
 
     /// The success line, which has to admit what the dump gave up.

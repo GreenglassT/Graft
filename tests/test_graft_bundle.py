@@ -48,9 +48,9 @@ def _scratch_download_cache(tmp_path_factory, monkeypatch):
 
 def test_the_pins_file_names_every_artifact_with_a_hash():
     pins = gb.load_pins(REPO / "bundle" / "pins.toml")
-    assert set(pins) == {"python", "ipatool", "unfairplay", "zsign", "openssl", "cyan",
+    assert set(pins) == {"python", "ipatool", "unfairplay", "zsign", "openssl", "cyan", "frida-ios-dump",
                          "libplist", "ldid", "cctools", "insert_dylib", "go",
-                         "python-build-standalone", "hacl"}
+                         "python-build-standalone", "hacl", *FRIDA_SOURCES}
     # ipatool is its v2.8.0 source. No Unicorn: ipatool downloads its own
     # (the combined fix check's medium #2, option (a)).
     assert pins["ipatool"].url.endswith("/archive/72c47d538b726df397fbf17bb3af809d69ef51b7.tar.gz")
@@ -264,7 +264,9 @@ def _assert_pinned_and_hashed(entries: dict[str, str]) -> None:
 def test_the_lock_hashes_every_requirement_and_covers_every_runtime_dependency():
     entries = _lock_entries((REPO / "bundle" / "requirements.lock").read_text())
     _assert_pinned_and_hashed(entries)
-    deps = tomllib.loads((REPO / "pyproject.toml").read_text())["project"]["dependencies"]
+    project = tomllib.loads((REPO / "pyproject.toml").read_text())["project"]
+    # The `dump` extra is locked in too: the bundled frida-ios-dump runs on it.
+    deps = [*project["dependencies"], *project["optional-dependencies"]["dump"]]
     for dep in deps:
         name = _norm(re.match(r"[A-Za-z0-9][A-Za-z0-9._-]*", dep).group(0))
         assert name in entries, f"pyproject's {dep!r} is missing from bundle/requirements.lock"
@@ -784,6 +786,9 @@ def test_licences_name_every_bundled_component_and_python_package(tmp_path):
             assert f"{name} — {pin.license} — built here from {pin.url}\n" in index, name
         elif name in gb.TOOLCHAINS:
             assert f"{name} — {pin.license} — the toolchain a binary is built with, {pin.url}" in index, name
+        elif pin.source_of:
+            assert (f"{name} — {pin.license} — source of frida's prebuilt native module, in the source archive only, "
+                    f"from {pin.url}; its license files are in frida-sources/") in index, name
         else:
             assert f"{name} — {pin.license} — {pin.url}\n" in index.split("License texts only")[0], name
     assert "ldid, insert_dylib, lipo, install_name_tool, otool" in index
@@ -842,12 +847,13 @@ def test_the_component_manifest_names_every_pin_and_locked_package_with_hash_and
     by_kind = {}
     for e in entries:
         by_kind.setdefault(e["kind"], {})[_norm(e["name"]) if e["kind"] == "python-package" else e["name"]] = e
-    assert set(by_kind) == {"artifact", "built-from-source", "python-package", "toolchain", "licence-text"}
+    assert set(by_kind) == {"artifact", "built-from-source", "python-package", "toolchain", "licence-text", "source"}
     for name, pin in pins.items():
         kind = ("built-from-source" if name in {"openssl", "libplist", "ldid", "cctools", "insert_dylib", "ipatool",
                                                 "unfairplay"}
                 else "toolchain" if name == "go"
-                else "licence-text" if name in gb.LICENCE_TEXT_PINS else "artifact")
+                else "licence-text" if name in gb.LICENCE_TEXT_PINS
+                else "source" if name in FRIDA_SOURCES else "artifact")
         for built in pin.builds or (name,):
             assert by_kind[kind][built] == {"name": built, "version": pin.version, "kind": kind,
                                             "source_url": pin.url, "sha256": pin.sha256, "license": pin.license,
@@ -1761,7 +1767,7 @@ def test_the_source_archive_covers_every_copyleft_component(tmp_path, monkeypatc
             if name in gb.LICENCE_TEXT_PINS:
                 assert not [m for m in members if f"/pinned/{name}/" in m], f"{name} is license texts, not in the app"
             elif (name in gb.BUILT_FROM_SOURCE or pin.from_source or gb.is_copyleft(pin.license)
-                  or name == "cyan") and not pin.source:
+                  or name == "cyan" or pin.source_of) and not pin.source:
                 assert f"{top}/pinned/{name}/{gb.archived_filename(pin)}" in members, name
                 assert pin.sha256 in md and pin.url in md, name
             elif pin.source:
@@ -2990,14 +2996,29 @@ def test_ipatools_build_checks_its_modules_against_its_vendored_source_too(tmp_p
         gb.build_ipatool(pin, go_pin, tmp_path / "work")
 
 
-def test_frida_is_neither_a_dependency_nor_bundled():
-    """Review #3: frida's native module statically links LGPL GLib and
-    friends, whose source the download would have to carry. Graft asks frida
-    through frida-ios-dump's own virtualenv instead (graft_ipa/frida_probe.py)."""
-    deps = tomllib.loads((REPO / "pyproject.toml").read_text())["project"]["dependencies"]
-    assert not [d for d in deps if re.match(r"frida\b", d, re.I)], deps
-    assert "frida" not in gb.lock_names(gb.RUNTIME_LOCK) and "frida" not in gb.lock_names(gb.BUILD_LOCK)
-    assert "frida" not in gb.IMPORT_CHECK
+#: The two frida 16.6.6 wheels the 2.4 spec names (§4), as PyPI has them:
+#: frida-16.6.6-cp37-abi3-macosx_11_0_arm64.whl and …-macosx_10_13_x86_64.whl.
+FRIDA_MAC_WHEELS = {"arm64": "dcf59869117f4f6eaa6514555fa0a6499b5efa4e095a5785979b057841037f04",
+                    "x86_64": "b00a2b5f877cbb4955e72413c1f620dc75498a93d4d9a01f663053f2cfb94992"}
+
+
+def test_frida_16_6_6_and_what_dump_py_imports_are_bundled_but_no_pipx_dependency():
+    """2.4: Graft.app carries frida-ios-dump and what its dump.py runs on
+    (frida, scp, tqdm; paramiko was there already), from pyproject's `dump`
+    extra, which scripts/lock-bundle locks into both bundles. A plain pipx
+    install pulls none of it. Each lock allows each bundle's frida wheel: the
+    one pip picks for that bundle's platform (wheel_target)."""
+    project = tomllib.loads((REPO / "pyproject.toml").read_text())["project"]
+    assert not [d for d in project["dependencies"] if re.match(r"(frida|scp|tqdm)\b", d, re.I)]
+    assert "frida==16.6.6" in project["optional-dependencies"]["dump"]
+    assert "--extra dump pyproject.toml" in (REPO / "scripts" / "lock-bundle").read_text()
+    for lock in (gb.RUNTIME_LOCK, gb.X86_64_LOCK):
+        locked = gb.lock_hashes(lock)
+        assert locked["frida"][0] == "16.6.6", lock.name
+        assert set(FRIDA_MAC_WHEELS.values()) <= locked["frida"][1], lock.name
+        assert {"scp", "tqdm", "paramiko"} <= set(locked), lock.name
+    assert not {"frida", "scp", "tqdm"} & set(gb.lock_names(gb.BUILD_LOCK))
+    assert {"frida", "scp", "tqdm"} <= set(gb.IMPORT_CHECK.removeprefix("import ").split(", "))
 
 
 def test_ios_code_is_neither_signed_nor_thinned_by_the_release(tmp_path, monkeypatch):
@@ -4455,6 +4476,20 @@ def test_the_plan_lists_only_what_isnt_cached_without_touching_the_network(tmp_p
         ("4 Python wheel(s) the app bundles: aaa-pkg 1.0, bbb 2.0, ccc 3.0, ddd 4.0", 4.0, True)]
 
 
+@pytest.mark.parametrize("arch, mb", [("arm64", 31), ("x86_64", 17)])
+def test_the_plan_counts_frida_s_wheel_at_its_own_size_not_an_average_one(tmp_path, monkeypatch, arch, mb):
+    """frida's wheel is 31 MB for arm64 and 17 MB for Intel (2.4): the hotspot
+    estimate's 1 MB average undercounted it thirtyfold. The rest stay at the average."""
+    pins, cache, work, lock, crates = _plan_world(tmp_path, monkeypatch)
+    lock.write_text(lock.read_text() + "frida==16.6.6 \\\n    --hash=sha256:" + "7" * 64 + "\n")
+    build_lock = tmp_path / "build-requirements.lock"
+    build_lock.write_text("")
+    (wheels,) = [d for d in gb.download_plan(pins, cache, work, lock, crates, build_lock, arch=arch)
+                 if "Python wheel(s)" in d.what]
+    assert wheels.what == "4 Python wheel(s) the app bundles: aaa-pkg 1.0, bbb 2.0, ccc 3.0, frida 16.6.6"
+    assert wheels.mb == mb + 3 * gb.WHEEL_MB
+
+
 def test_go_modules_a_cached_build_or_an_earlier_one_fetched_are_not_planned(tmp_path, monkeypatch):
     pins, cache, work, lock, crates = _plan_world(tmp_path, monkeypatch)
     (work / f"ipatool-{gb.ipatool_key(pins['ipatool'], pins['go'])[:12]}").mkdir()
@@ -4853,8 +4888,9 @@ def test_the_x86_64_stage_builds_zsign_passes_its_arch_everywhere_and_has_no_unf
     monkeypatch.setattr(gb, "fetch", lambda pin, cache=None: calls.append(("fetch", pin.name)) or tmp_path / "f")
     monkeypatch.setattr(gb, "stage_openssl_and_zsign", lambda p, zsign, contents: calls.append(("repoint", zsign)))
     monkeypatch.setattr(gb, "stage_unfairplay", lambda *a, **kw: pytest.fail("the Intel bundle has no UnfairPlay"))
-    for name in ("stage_ipatool", "python_static_licences", "rust_crate_licences", "binary_crate_licences",
-                 "stage_cyan_helpers", "build_launchers", "stage_preferences_stub"):
+    for name in ("stage_ipatool", "stage_frida_ios_dump", "stage_source_licences", "python_static_licences",
+                 "rust_crate_licences", "binary_crate_licences", "stage_cyan_helpers", "build_launchers",
+                 "stage_preferences_stub"):
         monkeypatch.setattr(gb, name, record(name))
     monkeypatch.setattr(gb, "build_cyan_helpers", lambda *a, arch="arm64", **kw: calls.append(("helpers", arch)) or {})
     monkeypatch.setattr(gb, "cyan_original_hashes", lambda archive, arch="arm64": calls.append(("originals", arch)) or {})
@@ -4864,7 +4900,9 @@ def test_the_x86_64_stage_builds_zsign_passes_its_arch_everywhere_and_has_no_unf
         gb.stage(dest, work, arch="x86_64")
     assert calls == [("python", "708be9e7", "x86_64"), ("openssl", "x86_64"),
                      ("zsign", True, prefix, "x86_64"), ("repoint", tmp_path / "zsign-built" / "zsign"),
-                     ("stage_ipatool", "x86_64"), ("python_static_licences", None), ("rust_crate_licences", None),
+                     # frida-ios-dump is Python and JavaScript: no arch.
+                     ("stage_ipatool", "x86_64"), ("stage_frida_ios_dump", None), ("stage_source_licences", None),
+                     ("python_static_licences", None), ("rust_crate_licences", None),
                      ("binary_crate_licences", None), ("helpers", "x86_64"), ("fetch", "cyan"), ("originals", "x86_64"),
                      ("stage_cyan_helpers", "x86_64"), ("build_launchers", "x86_64"), ("stage_preferences_stub", None),
                      ("thin", "x86_64")]
@@ -5334,7 +5372,9 @@ def test_an_sdists_licence_is_its_pkg_info_s_else_its_pyproject_s(tmp_path, file
 _STAGE_STEPS = ("stage_python", "cyan_frameworks", "build_openssl", "fetch", "extract", "_the_binary",
                 "stage_openssl_and_zsign", "vendored_licences", "stage_ipatool", "stage_unfairplay",
                 "python_static_licences", "lock_hashes", "rust_crate_licences", "binary_crate_licences",
-                "build_cyan_helpers", "cyan_original_hashes", "stage_cyan_helpers", "build_launchers",
+                "stage_frida_ios_dump", "stage_source_licences", "build_cyan_helpers", "cyan_original_hashes",
+                "stage_cyan_helpers",
+                "build_launchers",
                 "stage_preferences_stub", "prune_unlinked_libpython", "thin_to_arm64", "thin_to_arch",
                 "prune_foreign_rpaths", "collect_licenses", "crate_notice_problems", "write_components",
                 "check_no_build_paths", "signed_machos", "write_entitlements_list")
@@ -5410,12 +5450,23 @@ def test_the_v2_2_records_are_the_ones_reviewed():
         assert got == sha, f"{name} changed: that is a change to what the arm64 stage does, so review it"
 
 
+#: The steps stage() has gained since v2.2's record, each with the step it
+#: follows: 2.4's frida-ios-dump, after UnfairPlay, once vendored_licences
+#: has made the folder its LICENSE goes into; then the license files of
+#: frida's native module's source (stage_source_licences).
+STAGE_STEPS_SINCE_2_2 = [("stage_unfairplay", "stage_frida_ios_dump"),
+                         ("stage_frida_ios_dump", "stage_source_licences")]
+
+
 def test_the_arm64_stage_still_builds_its_env_repoints_zsign_installs_and_stages_in_2_2_s_order(tmp_path):
     """The build environment, zsign's OpenSSL repoint plan, a locked
     install's three pip commands and stage()'s steps, in order: v2.2's
     (tests/fixtures/bundle/arm64-stage-calls-2.2.json, recorded from 17fe3a8
-    by record_stage_calls). Only thin_to_arm64 is now thin_to_arch."""
+    by record_stage_calls), with STAGE_STEPS_SINCE_2_2 added. Only
+    thin_to_arm64 is now thin_to_arch."""
     want = json.loads((REPO / "tests" / "fixtures" / "bundle" / "arm64-stage-calls-2.2.json").read_text())
+    for after, step in STAGE_STEPS_SINCE_2_2:
+        want["stage_order"].insert(want["stage_order"].index(after) + 1, step)
     got = record_stage_calls(gb, tmp_path)
     got["stage_order"] = ["thin_to_arm64" if n == "thin_to_arch" else n for n in got["stage_order"]]
     assert got == want
@@ -5559,3 +5610,299 @@ def test_an_ipatool_build_cached_before_its_tests_ran_is_never_reused(monkeypatc
             untested = gb.ipatool_key(pins["ipatool"], pins["go"], arch)
         assert now != untested, arch
         assert now == gb.ipatool_key(pins["ipatool"], pins["go"], arch), "and the same steps, the same key"
+
+
+# --- check-changelog: a release's CHANGELOG heading ------------------------------------------
+
+
+def _release_tree(tmp_path, version: str, heading: str):
+    (tmp_path / "Graft").mkdir()
+    (tmp_path / "Graft" / "project.yml").write_text(
+        f'targets:\n  Graft:\n    info:\n      properties:\n        CFBundleShortVersionString: "{version}"\n')
+    (tmp_path / "CHANGELOG.md").write_text(f"# Changelog\n\nIntro.\n\n{heading}\n\n- a change\n")
+    return tmp_path
+
+
+@pytest.mark.parametrize("heading, ok", [
+    ("## 2.4 (2026-12-05)", True),
+    ("## 2.4 (unreleased)", False),
+    ("## 2.3.2 (2026-11-28)", False),
+    ("## 2.4", False),
+    ("## 2.4 (2026-12-05) extra", False),
+])
+def test_a_release_needs_its_own_dated_changelog_heading(tmp_path, heading, ok):
+    """The app's What's New reads CHANGELOG.md as shipped, so a section still
+    marked "(unreleased)", or another version's, would be shown as this one."""
+    problem = gb.changelog_problem(_release_tree(tmp_path, "2.4", heading))
+    assert (problem is None) is ok, problem
+
+
+def test_check_changelog_exits_non_zero_on_an_unfinished_heading(tmp_path, capsys):
+    root = _release_tree(tmp_path, "2.4", "## 2.4 (unreleased)")
+    assert gb.main(["check-changelog", str(root)]) == 1
+    assert "(unreleased)" in capsys.readouterr().err
+    (root / "CHANGELOG.md").write_text("# Changelog\n\n## 2.4 (2026-12-05)\n")
+    assert gb.main(["check-changelog", str(root)]) == 0
+
+
+def test_graft_release_checks_the_changelog_of_the_commit_it_exports():
+    script = (REPO / "scripts" / "graft-release").read_text()
+    archive = script.index('git -C "$REPO_ROOT" archive --format=tar "$HEAD_AT_START"')
+    check = script.index('graft_bundle.py" check-changelog "$EXPORT"')
+    assert archive < check < script.index("xcodebuild")
+
+
+# --- 2.4: frida-ios-dump inside Graft.app ---------------------------------------------------------
+
+FRIDA_IOS_DUMP_COMMIT = "56e99b2138fc213fa759b3aeb9717a1fb4ec6a59"
+#: A frida-ios-dump tree as GitHub's archive holds it: what the app takes, and the rest.
+_FID_TREE = {"dump.py": b"# dump.py\n", "dump.js": b"// dump.js\n", "LICENSE": b"MIT License, the text\n",
+             "README.md": b"readme", "process.sh": b"#!/bin/sh\n", "requirements.txt": b"enum34\n"}
+
+
+def _fid_archive(path: Path, commit: str, files: dict[str, bytes]) -> Path:
+    """GitHub's archive/<commit>.tar.gz of frida-ios-dump: one top folder,
+    the commit as the pax global header's comment, dump.py executable."""
+    with tarfile.open(path, "w:gz", format=tarfile.PAX_FORMAT, pax_headers={"comment": commit}) as tf:
+        for name, data in files.items():
+            info = tarfile.TarInfo(f"frida-ios-dump-{commit}/{name}")
+            info.size, info.mode = len(data), 0o775 if name.endswith((".py", ".sh")) else 0o664
+            tf.addfile(info, io.BytesIO(data))
+    return path
+
+
+def _stage_fid(tmp_path: Path, monkeypatch, *, commit: str = FRIDA_IOS_DUMP_COMMIT, files=_FID_TREE,
+               pinned: dict[str, str] | None = None) -> tuple[Path, Path]:
+    """stage_frida_ios_dump on a stand-in archive, pinned to `pinned` (the
+    stand-in's three files' hashes unless given). Returns (Contents, licences)."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    archive = _fid_archive(tmp_path / "fid.tar.gz", commit, files)
+    monkeypatch.setattr(gb, "fetch", lambda pin, *a, **k: archive if pin.name == "frida-ios-dump" else pytest.fail(pin.name))
+    monkeypatch.setattr(gb, "FRIDA_IOS_DUMP_FILES", pinned or {
+        name: hashlib.sha256(_FID_TREE[name]).hexdigest() for name in ("dump.py", "dump.js", "LICENSE")})
+    contents, licences = tmp_path / "Contents", tmp_path / "licences"
+    licences.mkdir()
+    gb.stage_frida_ios_dump(gb.load_pins(REPO / "bundle" / "pins.toml"), contents, licences, tmp_path / "work")
+    return contents, licences
+
+
+def test_frida_ios_dump_is_pinned_at_its_last_frida_16_commit_for_both_bundles():
+    """The commit the data directory's setup checks out (frida_venv), as
+    GitHub's archive of it; the same for Intel, since it's Python and
+    JavaScript. MIT, and in the app as is: an artifact."""
+    from graft_ipa.dump import frida_venv
+
+    assert FRIDA_IOS_DUMP_COMMIT == frida_venv.FRIDA_IOS_DUMP_FRIDA16_COMMIT
+    for arch in gb.ARCHS:
+        pins = gb.load_pins(REPO / "bundle" / "pins.toml", arch)
+        pin = pins["frida-ios-dump"]
+        assert pin.url == f"https://github.com/AloneMonkey/frida-ios-dump/archive/{FRIDA_IOS_DUMP_COMMIT}.tar.gz"
+        assert (pin.version, pin.license, pin.arch) == (FRIDA_IOS_DUMP_COMMIT, "MIT", "")
+        assert gb.source_commit(pin) == (f"{frida_venv.FRIDA_IOS_DUMP_REPO}.git", FRIDA_IOS_DUMP_COMMIT)
+        assert gb.pin_kind("frida-ios-dump", pins) == "artifact"
+    assert set(gb.FRIDA_IOS_DUMP_FILES) == {"dump.py", "dump.js", "LICENSE"}
+    assert gb.FRIDA_IOS_DUMP == Path("Resources/frida-ios-dump")
+    assert gb.APPROX_MB["frida-ios-dump"] < 1
+
+
+def test_the_stage_takes_dump_py_dump_js_and_the_licence_byte_for_byte_and_nothing_else(tmp_path, monkeypatch):
+    contents, licences = _stage_fid(tmp_path, monkeypatch)
+    folder = contents / "Resources" / "frida-ios-dump"
+    assert sorted(p.name for p in folder.iterdir()) == ["LICENSE", "dump.js", "dump.py"]
+    for name in ("dump.py", "dump.js", "LICENSE"):
+        assert (folder / name).read_bytes() == _FID_TREE[name], name
+        assert (folder / name).stat().st_mode & 0o777 == 0o644, f"{name}: Graft's Python runs it, nothing executes it"
+    assert (licences / "frida-ios-dump-LICENSE").read_bytes() == _FID_TREE["LICENSE"]
+    assert sorted(p.name for p in contents.rglob("*") if p.is_file()) == ["LICENSE", "dump.js", "dump.py"]
+
+
+def test_a_frida_ios_dump_file_that_isnt_the_one_pinned_stops_the_stage(tmp_path, monkeypatch):
+    pinned = {name: hashlib.sha256(_FID_TREE[name]).hexdigest() for name in ("dump.py", "dump.js", "LICENSE")}
+    with pytest.raises(gb.BundleError, match=re.escape("frida-ios-dump's dump.js is not the file pinned")):
+        _stage_fid(tmp_path, monkeypatch, pinned={**pinned, "dump.js": "0" * 64})
+
+
+def test_a_frida_ios_dump_archive_of_another_commit_or_without_a_file_stops_the_stage(tmp_path, monkeypatch):
+    with pytest.raises(gb.BundleError, match=f"is the archive of {'1' * 40}, not of {FRIDA_IOS_DUMP_COMMIT}"):
+        _stage_fid(tmp_path / "a", monkeypatch, commit="1" * 40)
+    with pytest.raises(gb.BundleError, match=re.escape("has no file dump.js")):
+        _stage_fid(tmp_path / "b", monkeypatch, files={k: v for k, v in _FID_TREE.items() if k != "dump.js"})
+
+
+def test_frida_ios_dump_s_components_entry_names_its_licence_file(tmp_path):
+    pins = gb.load_pins(REPO / "bundle" / "pins.toml")
+    lic = tmp_path / "Licenses"
+    (lic / "python-packages" / "frida-16.6.6").mkdir(parents=True)
+    (lic / "python-packages" / "frida-16.6.6" / "COPYING").write_text("wxWindows Library Licence")
+    (lic / "frida-ios-dump-LICENSE").write_text("MIT")
+    entry = {"name": "frida-ios-dump", "version": FRIDA_IOS_DUMP_COMMIT, "kind": "artifact"}
+    assert gb.licence_files_for(entry, lic, pins) == ["frida-ios-dump-LICENSE"]
+
+
+@slow
+def test_the_pinned_frida_ios_dump_archive_holds_the_three_files_pinned(tmp_path):
+    """Against GitHub's own archive: its hash, its commit, and each file's
+    hash, as FRIDA_IOS_DUMP_FILES pins them."""
+    pins = gb.load_pins(REPO / "bundle" / "pins.toml")
+    licences = tmp_path / "licences"
+    licences.mkdir()
+    folder = gb.stage_frida_ios_dump(pins, tmp_path / "Contents", licences, tmp_path / "work")
+    assert {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in folder.iterdir()} == gb.FRIDA_IOS_DUMP_FILES
+
+
+# --- 2.4: the source of frida's native module, for the LGPL libraries in it ------------------------
+
+#: frida 16.6.6's source, and each copyleft library its releng builds for
+#: macOS and links into _frida.abi3.so, at the commit releng/deps.toml pins
+#: (releng f45bc3e, the copy frida's 16.6.6 sdist carries): pin -> (GitHub
+#: repository under frida/, commit, license).
+FRIDA_SOURCES = {
+    "frida": ("frida", "055e667aa7c8c51a53b133b498af1512e2f880e7", "wxWindows Library Licence 3.1"),
+    "frida-core": ("frida-core", "ba7d01f23234c20ef58fa87e8cf1ba35ec14d211", "wxWindows Library Licence 3.1"),
+    "frida-gum": ("frida-gum", "752bf40177955badb661dd2c803ccdbd8a285ea4", "wxWindows Library Licence 3.1"),
+    "frida-releng": ("releng", "f45bc3e00f463d86ac839ae91fec2e84b3044a4f",
+                     "not stated: it has no license file; frida's own is the wxWindows Library Licence 3.1"),
+    "glib": ("glib", "8f43c78bc4f6a510c610c7738fdf23ecf99c6be8", "LGPL-2.1-or-later"),
+    "libiconv": ("libiconv", "bbbf4561da4847bf95ce9458da76e072b77cabd1", "LGPL-2.1-or-later"),
+    "glib-networking": ("glib-networking", "af4b017028e695528951c749a7096e96359521d8",
+                        "LGPL-2.1-or-later, with an exception for linking OpenSSL"),
+    "libnice": ("libnice", "e12567b0a16a0c2eb5dfe5e0782baba8496772ff", "MPL-1.1 OR LGPL-2.1-only"),
+    "libusb": ("libusb", "ffff4bdfe8faa38cecfad5aab106cae923502d55", "LGPL-2.1-or-later"),
+    "libgee": ("libgee", "ad17ed847039469fcc2dc711ecfee2bbf7d2bf87", "LGPL-2.1-or-later"),
+    "json-glib": ("json-glib", "1f40dc373415b728efa8315af7f975bd5a4e2490", "LGPL-2.1-or-later"),
+    "libsoup": ("libsoup", "80dc080951c9037aef51a40ffbe4508d3ce98d1b", "LGPL-2.0-or-later"),
+    "tinycc": ("tinycc", "722c253d8dece3bc9a46b6f510c6682329d838b7", "LGPL-2.0-or-later"),
+}
+
+
+def test_frida_s_source_and_each_lgpl_library_s_is_pinned_at_the_commit_frida_16_6_6_uses():
+    by_arch = gb.load_pins_by_arch(REPO / "bundle" / "pins.toml")
+    archived = gb.source_archive_pins(by_arch)
+    for arch, pins in by_arch.items():
+        assert {n for n, p in pins.items() if p.source_of} == set(FRIDA_SOURCES), arch
+        for name, (repo, commit, licence) in FRIDA_SOURCES.items():
+            pin = pins[name]
+            assert pin.url == f"https://github.com/frida/{repo}/archive/{commit}.tar.gz", name
+            assert gb.source_commit(pin) == (f"https://github.com/frida/{repo}.git", commit), name
+            assert (pin.license, pin.source_of, pin.arch) == (licence, "frida", ""), name
+            assert pin.version == ("16.6.6" if name == "frida" else commit), name
+            assert gb.pin_kind(name, pins) == "source", name
+            assert pin in archived, f"{name}'s source goes into the source archive"
+            assert gb.APPROX_MB[name] < 20, name
+    assert gb.LICENCE_FROM == {"frida-releng": "frida"}
+
+
+def test_a_module_s_source_goes_into_the_source_archive_whatever_its_licence():
+    """`source_of` alone puts it there: a permissive one is the module's
+    source too. A pin without it, and permissive, stays out."""
+    def pin(name, **kw):
+        return gb.Pin(name=name, url=f"https://github.com/o/{name}/archive/{'a' * 40}.tar.gz", sha256="b" * 64,
+                      license="MIT", version="1", **kw)
+    by_arch = {"arm64": {"lib": pin("lib", source_of="frida"), "other": pin("other")}}
+    assert [p.name for p in gb.source_archive_pins(by_arch)] == ["lib"]
+
+
+def _github_archive(path: Path, top: str, commit: str, files: dict[str, bytes],
+                    links: dict[str, str] | None = None) -> Path:
+    """GitHub's archive of `commit`: one top folder, the commit as the pax
+    global header's comment, `files` and `links` (name -> its target) in it."""
+    with tarfile.open(path, "w:gz", format=tarfile.PAX_FORMAT, pax_headers={"comment": commit}) as tf:
+        for name, data in files.items():
+            info = tarfile.TarInfo(f"{top}/{name}")
+            info.size = len(data)
+            tf.addfile(info, io.BytesIO(data))
+        for name, target in (links or {}).items():
+            info = tarfile.TarInfo(f"{top}/{name}")
+            info.type, info.linkname = tarfile.SYMTYPE, target
+            tf.addfile(info)
+    return path
+
+
+_LGPL_BYTES = b"GNU LESSER GENERAL PUBLIC LICENSE, Version 2.1. Everyone is permitted to copy " * 3
+
+
+def test_an_archive_s_licence_files_are_its_top_ones_a_link_read_through_and_its_licenses_folder(tmp_path):
+    """GLib's COPYING is a link to LICENSES/LGPL-2.1-or-later.txt."""
+    archive = _github_archive(tmp_path / "a.tar.gz", "glib-x", "c" * 40, {
+        "LICENSES/LGPL-2.1-or-later.txt": _LGPL_BYTES, "LICENSES/MIT.txt": b"MIT text",
+        "COPYING.LIB": b"lib", "LICENSE.build": b"meson's", "README.md": b"readme",
+        "gio/COPYING": b"not at the top", "LICENSES.c": b"source code"}, links={"COPYING": "LICENSES/LGPL-2.1-or-later.txt",
+                                                                                 "LICENSE": "nowhere/at/all"})
+    assert gb.archive_licence_files(archive) == {
+        "COPYING": _LGPL_BYTES, "COPYING.LIB": b"lib", "LICENSE.build": b"meson's",
+        "LICENSES/LGPL-2.1-or-later.txt": _LGPL_BYTES, "LICENSES/MIT.txt": b"MIT text"}
+
+
+def _source_archives(tmp_path: Path, monkeypatch, files: dict[str, dict[str, bytes]] | None = None,
+                     commits: dict[str, str] | None = None) -> dict[str, gb.Pin]:
+    """fetch() handing each frida source pin a stand-in GitHub archive: a
+    COPYING holding license text, but none for frida-releng (or `files`)."""
+    pins = gb.load_pins(REPO / "bundle" / "pins.toml")
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    archives = {}
+    for name, pin in pins.items():
+        if pin.source_of:
+            commit = (commits or {}).get(name, gb.source_commit(pin)[1])
+            got = (files or {}).get(name, {} if name == "frida-releng" else {"COPYING": _LGPL_BYTES + name.encode()})
+            archives[name] = _github_archive(tmp_path / pin.filename, f"{name}-{commit}", commit,
+                                             {"README.md": b"readme", **got})
+    monkeypatch.setattr(gb, "fetch", lambda pin, *a, **k: archives[pin.name])
+    return pins
+
+
+def test_the_stage_takes_each_frida_source_s_licence_files_into_frida_sources(tmp_path, monkeypatch):
+    pins = _source_archives(tmp_path, monkeypatch)
+    lic = tmp_path / "Licenses"
+    staged = gb.stage_source_licences(pins, lic)
+    assert set(staged) == set(FRIDA_SOURCES) - {"frida-releng"}
+    assert sorted(p.name for p in (lic / "frida-sources").iterdir()) == sorted(staged)
+    for name in staged:
+        assert (lic / "frida-sources" / name / "COPYING").read_bytes() == _LGPL_BYTES + name.encode()
+    # releng has none of its own: its components entry names frida's.
+    for name, owner in (("glib", "glib"), ("frida-releng", "frida")):
+        entry = {"name": name, "version": pins[name].version, "kind": "source"}
+        assert gb.licence_files_for(entry, lic, pins) == [f"frida-sources/{owner}/COPYING"], name
+
+
+def test_a_frida_source_with_no_licence_text_or_of_another_commit_stops_the_stage(tmp_path, monkeypatch):
+    pins = _source_archives(tmp_path / "a", monkeypatch, files={"libsoup": {"COPYING": b"see the website"}})
+    with pytest.raises(gb.BundleError, match=r"libsoup: .* has no license text at its top"):
+        gb.stage_source_licences(pins, tmp_path / "a" / "Licenses")
+    pins = _source_archives(tmp_path / "b", monkeypatch, commits={"glib": "1" * 40})
+    with pytest.raises(gb.BundleError, match=rf"glib: .* is the archive of {'1' * 40}"):
+        gb.stage_source_licences(pins, tmp_path / "b" / "Licenses")
+    pins = _source_archives(tmp_path / "c", monkeypatch, files={"frida-releng": {"LICENSE": _LGPL_BYTES}})
+    with pytest.raises(gb.BundleError, match="frida-releng's archive has license files of its own now"):
+        gb.stage_source_licences(pins, tmp_path / "c" / "Licenses")
+
+
+def test_sources_md_says_what_frida_s_sources_are_and_how_frida_builds_its_module(tmp_path, monkeypatch):
+    pins, components, lock, _ = _sources_fixture(tmp_path, monkeypatch)
+    out = tmp_path / "out" / "Graft-9.9-sources.tar.gz"
+    out.parent.mkdir()
+    gb.write_sources(components, out, lock=lock)
+    with tarfile.open(out) as tf:
+        members = set(tf.getnames())
+        md = tf.extractfile("Graft-9.9-sources/SOURCES.md").read().decode()
+    section = md.split("\n## frida's native module\n", 1)[1].split("\n## ", 1)[0]
+    for name in FRIDA_SOURCES:
+        pin = pins[name]
+        assert f"Graft-9.9-sources/pinned/{name}/{pin.filename}" in members, name
+        assert (f"| `pinned/{name}/{pin.filename}` | {pin.version} | {pin.license} | <{pin.url}> | `{pin.sha256}` |"
+                in section), name
+        assert f"\n### {name}\n" not in md, f"{name} isn't built here: no build section of its own"
+    assert "```sh\n./configure --without-prebuilds=sdk:host\nmake\n```" in section
+    assert "releng/deps.toml" in section and "LGPL" in section
+    assert md.index("## frida's native module") < md.index("## Not built here")
+
+
+@slow
+def test_the_pinned_frida_sources_are_their_commits_with_licence_files(tmp_path):
+    """Against GitHub's own archives: each the commit its pin names, each
+    with license text at its top, but releng, which takes frida's."""
+    pins = gb.load_pins(REPO / "bundle" / "pins.toml")
+    staged = gb.stage_source_licences(pins, tmp_path / "Licenses")
+    assert set(staged) == set(FRIDA_SOURCES) - {"frida-releng"}
+    assert "LICENSES/LGPL-2.1-or-later.txt" in staged["glib"] and "COPYING" in staged["glib"]
+    assert {"COPYING.LGPL", "COPYING.MPL"} <= set(staged["libnice"])
+    assert "LICENSE_EXCEPTION" in staged["glib-networking"]

@@ -75,10 +75,9 @@ final class DecryptUnavailableTests: XCTestCase {
         ))))
     }
 
-    /// The SSH check's three failures, as the CLI names them. Only "nothing
-    /// answered" is a phone that cannot be dumped; a missing iproxy and a
-    /// rejected root login keep the checks — and the Set root password button
-    /// — on show.
+    /// The SSH check's failures, as the CLI names them. Only "nothing
+    /// answered" is a phone that cannot be dumped; a rejected root login
+    /// keeps the checks — and the Set root password button — on show.
     func test_only_no_server_collapses_the_card() throws {
         func readiness(reason: String, detail: String) throws -> DecryptCheckRecord {
             try Self.record(Self.readiness(frida: true, ssh: false, sshDetail: detail)
@@ -96,9 +95,6 @@ final class DecryptUnavailableTests: XCTestCase {
             "no_server", "premise: the reason decodes"
         )
         XCTAssertTrue(DeviceDecryptSection.isUnavailable(noServer))
-        XCTAssertFalse(DeviceDecryptSection.isUnavailable(try readiness(
-            reason: CLIContract.DecryptCheck.SSHReason.noIproxy, detail: "iproxy is missing"
-        )))
         XCTAssertFalse(DeviceDecryptSection.isUnavailable(try readiness(
             reason: CLIContract.DecryptCheck.SSHReason.loginRejected,
             detail: "SSH-2.0-OpenSSH_9.6, but the login was rejected"
@@ -197,8 +193,10 @@ final class DecryptCheckContractTests: XCTestCase {
         proc.arguments = ["-c", """
             import json
             from graft_ipa import decrypt_ready as d
-            print(json.dumps({"no_server": d.SSH_NO_SERVER, "no_iproxy": d.SSH_NO_IPROXY,
-                              "login_rejected": d.SSH_LOGIN_REJECTED}))
+            print(json.dumps({"no_server": d.SSH_NO_SERVER,
+                              "login_rejected": d.SSH_LOGIN_REJECTED,
+                              "key_rejected": d.SSH_KEY_REJECTED,
+                              "no_password": d.SSH_NO_PASSWORD}))
             """]
         proc.environment = ProcessEnvironment.forCLI()
         let out = Pipe()
@@ -212,8 +210,113 @@ final class DecryptCheckContractTests: XCTestCase {
         XCTAssertEqual(proc.terminationStatus, 0, errors)
         let values = try JSONDecoder().decode([String: String].self, from: data)
         XCTAssertEqual(values["no_server"], CLIContract.DecryptCheck.SSHReason.noServer)
-        XCTAssertEqual(values["no_iproxy"], CLIContract.DecryptCheck.SSHReason.noIproxy)
         XCTAssertEqual(values["login_rejected"], CLIContract.DecryptCheck.SSHReason.loginRejected)
+        XCTAssertEqual(values["key_rejected"], CLIContract.DecryptCheck.SSHReason.keyRejected)
+        XCTAssertEqual(values["no_password"], CLIContract.DecryptCheck.SSHReason.noPassword)
+    }
+
+    // MARK: 2.4's fields (spec §3.2, §3.3)
+
+    func testTheNewFieldsDecode() throws {
+        let json = #"{"type":"decrypt-check","device":"U","ready":false,"can_dump_from_list":true,"recommended_backend":"bagbak","checks":[],"backends":[{"name":"bagbak","usable":true,"reason":null,"note":"unproven","proven":false}],"summary":"Ready to try with bagbak — unproven against frida-server 17","jailbreak_type":"rootful","frida_server_setup":{"deb":"frida_16.6.6_iphoneos-arm.deb","sha256":"e0a5","tested":false,"steps":["curl -fLO x"]}}"#
+        let record = try JSONDecoder().decode(DecryptCheckRecord.self, from: Data(json.utf8))
+        XCTAssertEqual(record.summary, "Ready to try with bagbak — unproven against frida-server 17")
+        XCTAssertEqual(record.backends.first?.proven, false)
+        XCTAssertEqual(record.jailbreakType, "rootful")
+        XCTAssertEqual(record.fridaServerSetup?.tested, false)
+        XCTAssertEqual(record.fridaServerSetup?.steps, ["curl -fLO x"])
+    }
+
+    func testAnOlderCLIsEventStillDecodes() throws {
+        let json = #"{"type":"decrypt-check","ready":true,"checks":[],"backends":[{"name":"frida-ios-dump","usable":true}]}"#
+        let record = try JSONDecoder().decode(DecryptCheckRecord.self, from: Data(json.utf8))
+        XCTAssertNil(record.summary)
+        XCTAssertEqual(record.backends.first?.proven, true, "absent means nothing was claimed")
+        XCTAssertNil(record.fridaServerSetup)
+    }
+
+    /// A malformed setup costs only itself: the checks that came with it
+    /// still render.
+    func testAMalformedSetupCostsOnlyItself() throws {
+        let json = #"{"type":"decrypt-check","ready":false,"checks":[{"key":"ssh","label":"SSH login","ok":false,"detail":"d","fix":null}],"backends":[],"summary":"s","frida_server_setup":{"deb":"x"}}"#
+        let record = try JSONDecoder().decode(DecryptCheckRecord.self, from: Data(json.utf8))
+        XCTAssertNil(record.fridaServerSetup)
+        XCTAssertEqual(record.summary, "s")
+        XCTAssertEqual(record.checks.count, 1)
+    }
+
+    /// The event exactly as `_do_decrypt_check` emits it, every key present.
+    func testTheCLIsWholeEventDecodes() throws {
+        let line = #"{"type":"decrypt-check","device":"U","device_name":null,"ready":false,"can_dump_from_list":false,"recommended_backend":null,"frontmost_bundle_id":null,"frontmost_name":null,"checks":[{"key":"ssh","label":"SSH login","ok":false,"detail":"no root password is stored","fix":"set it","blocking":true,"reason":"no_password"}],"backends":[{"name":"frida-ios-dump","usable":false,"reason":"needs SSH","note":null,"proven":true}],"summary":"No root password — set it","jailbreak_type":null,"frida_server_setup":null}"#
+        guard case let .decryptCheck(record) = try BuildEvent.decode(line: line) else { return XCTFail() }
+        XCTAssertEqual(record.checks.first?.reason, CLIContract.DecryptCheck.SSHReason.noPassword)
+        XCTAssertNil(record.jailbreakType)
+        XCTAssertNil(record.fridaServerSetup)
+    }
+
+    func testTheProbeEventDecodes() throws {
+        let line = #"{"type":"jailbreak-probe","device":"U","ssh_banner":"SSH-2.0-OpenSSH_9.7","jailbroken":true,"reason":null,"checked_at":"2026-11-28T21:00:00Z"}"#
+        guard case let .jailbreakProbe(probe) = try BuildEvent.decode(line: line) else { return XCTFail() }
+        XCTAssertEqual(probe.jailbroken, true)
+        XCTAssertNil(probe.reason)
+        XCTAssertEqual(probe.sshBanner, "SSH-2.0-OpenSSH_9.7")
+        XCTAssertEqual(probe.checkedAt, ISO8601DateFormatter().date(from: "2026-11-28T21:00:00Z"))
+    }
+
+    func testAProbeThatCouldntAskDecodesAsUnknown() throws {
+        // `jailbroken` is null when the CLI couldn't ask (`reason`:
+        // `no_tunnel`): unknown, not "not jailbroken".
+        let line = #"{"type":"jailbreak-probe","device":"U","ssh_banner":null,"jailbroken":null,"reason":"no_tunnel","checked_at":"2026-11-28T21:00:00Z"}"#
+        guard case let .jailbreakProbe(probe) = try BuildEvent.decode(line: line) else { return XCTFail() }
+        XCTAssertNil(probe.jailbroken)
+        XCTAssertEqual(probe.reason, "no_tunnel")
+    }
+
+    /// With no device to ask, the CLI's `device` is null; the event still decodes.
+    func testAProbeWithNoDeviceDecodes() throws {
+        let line = #"{"type":"jailbreak-probe","device":null,"ssh_banner":null,"jailbroken":null,"reason":"no_tunnel","checked_at":"2026-11-28T21:00:00Z"}"#
+        guard case let .jailbreakProbe(probe) = try BuildEvent.decode(line: line) else { return XCTFail() }
+        XCTAssertNil(probe.device)
+    }
+
+    /// `jailbroken` is the answer; the banner, the reason and the device are
+    /// detail. A malformed one costs only itself, never a `true`.
+    func testAMalformedDetailCostsOnlyItself() throws {
+        let line = #"{"type":"jailbreak-probe","device":{"udid":"U"},"ssh_banner":22,"jailbroken":true,"reason":["x"],"checked_at":"2026-11-28T21:00:00Z"}"#
+        guard case let .jailbreakProbe(probe) = try BuildEvent.decode(line: line) else { return XCTFail() }
+        XCTAssertEqual(probe.jailbroken, true)
+        XCTAssertNil(probe.device)
+        XCTAssertNil(probe.sshBanner)
+        XCTAssertNil(probe.reason)
+        XCTAssertEqual(probe.checkedAt, ISO8601DateFormatter().date(from: "2026-11-28T21:00:00Z"))
+    }
+
+    /// A `checked_at` that isn't a time, or isn't there, is the time the app
+    /// read the answer: the answer itself is still good.
+    func testABadCheckedAtIsWhenTheAnswerArrived() throws {
+        for field in [#","checked_at":"yesterday""#, #","checked_at":1764363600"#, ""] {
+            let line = #"{"type":"jailbreak-probe","device":"U","ssh_banner":"SSH-2.0-OpenSSH_9.7","jailbroken":true,"reason":null\#(field)}"#
+            let before = Date()
+            guard case let .jailbreakProbe(probe) = try BuildEvent.decode(line: line) else {
+                return XCTFail(field)
+            }
+            XCTAssertEqual(probe.jailbroken, true, field)
+            XCTAssertEqual(probe.sshBanner, "SSH-2.0-OpenSSH_9.7", field)
+            XCTAssertGreaterThanOrEqual(probe.checkedAt, before, field)
+            XCTAssertLessThanOrEqual(probe.checkedAt, Date(), field)
+        }
+    }
+
+    /// The answer is what can't be lost quietly: a `jailbroken` that isn't a
+    /// yes, a no or null is no probe event at all.
+    func testAMalformedAnswerIsNoEvent() {
+        let line = #"{"type":"jailbreak-probe","device":"U","ssh_banner":null,"jailbroken":"yes","reason":null,"checked_at":"2026-11-28T21:00:00Z"}"#
+        XCTAssertThrowsError(try BuildEvent.decode(line: line))
+    }
+
+    func testTheNoPasswordReasonMatchesThePython() {
+        XCTAssertEqual(CLIContract.DecryptCheck.SSHReason.noPassword, "no_password")
+        XCTAssertEqual(CLIContract.DecryptCheck.SSHReason.keyRejected, "key_rejected")
     }
 }
 

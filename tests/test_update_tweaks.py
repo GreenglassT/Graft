@@ -373,3 +373,53 @@ def test_a_symlinked_update_tmp_is_not_followed(tmp_path: Path) -> None:
     update_tweaks.sweep_stale(library)
 
     assert old.exists(), "behind a link Graft didn't make"
+
+
+# --- what a killed rollback copy leaves (2.3.3 queue) ------------------------------
+
+
+def test_a_killed_rollback_copy_s_partial_is_swept_by_the_next_rollback(tmp_path: Path) -> None:
+    """A SIGKILL mid-copy left `.<file>.<random>.partial` in `tweak-rollback/`,
+    and nothing swept it. Only Graft's own names, only once a day old, and
+    never a rollback itself or a link, however old."""
+    rollback_dir = tmp_path / "state" / "tweak-rollback"
+    rollback_dir.mkdir(parents=True)
+    stale = rollback_dir / ".a-tweak.deb.k2j4xq_a.partial"
+    stale.write_bytes(b"half a deb")
+    _aged(stale, 2)
+    running = rollback_dir / ".b-tweak.deb.abcd1234.partial"
+    running.write_bytes(b"still copying")
+    _aged(running, 1 / 24)
+    theirs = rollback_dir / ".notes.k2j4xq_a.partial"
+    theirs.write_bytes(b"not a rollback's")
+    _aged(theirs, 2)
+    kept = _aged(_write_bytes(rollback_dir / "c-tweak.deb"), 10)
+    target = _write_bytes(tmp_path / "outside.deb")
+    link = rollback_dir / ".d-tweak.deb.zzzz9999.partial"
+    link.symlink_to(target)
+    when = time.time() - 2 * 24 * 60 * 60
+    os.utime(link, (when, when), follow_symlinks=False)
+    src = _write_bytes(tmp_path / "e-tweak.deb")
+
+    update_tweaks.keep_rollback(src, rollback_dir / "e-tweak.deb")
+
+    assert not stale.exists(), "a day old: no copy is still going"
+    assert running.exists() and theirs.exists() and kept.exists()
+    assert link.is_symlink() and target.exists()
+    assert (rollback_dir / "e-tweak.deb").read_bytes() == b"x"
+
+
+def test_a_symlinked_rollback_folder_is_not_swept(tmp_path: Path) -> None:
+    """As `.update-tmp`: Graft makes `tweak-rollback` a folder, and a link is
+    left alone, with what's behind it."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    behind = elsewhere / ".a-tweak.deb.k2j4xq_a.partial"
+    behind.write_bytes(b"someone else's")
+    _aged(behind, 2)
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "tweak-rollback").symlink_to(elsewhere)
+
+    assert update_tweaks.sweep_rollback_partials(state / "tweak-rollback") == []
+    assert behind.exists()

@@ -120,3 +120,44 @@ def test_a_state_folder_that_cannot_be_written_is_not_an_error(tmp_path: Path) -
     devices_seen.remember(not_a_folder, UDID, developer_mode=True)
 
     assert devices_seen.load(not_a_folder) == {}
+
+
+# --- two writers at once (2.3.3 queue) -------------------------------------------
+
+
+@pytest.mark.parametrize("which", ["remember", "forget_others"])
+def test_a_second_writer_waits_for_the_first_and_neither_change_is_lost(
+    tmp_path: Path, which: str
+) -> None:
+    """A read, a change and a write each, as `update_refusals` and
+    `playcover_handoff` were: unlocked, the app's `--devices` and
+    `--device-info` at once each wrote what it read, and the second dropped
+    the first's fact."""
+    import fcntl
+    import threading
+    import time
+
+    devices_seen.remember(tmp_path, UDID, developer_mode=True)
+    devices_seen.remember(tmp_path, OTHER, developer_mode=False)
+    if which == "remember":
+        write = lambda: devices_seen.remember(tmp_path, UDID, name="iPad")  # noqa: E731
+        expected = {UDID: {"developer_mode": True, "name": "iPad"}, OTHER: {"developer_mode": False}}
+    else:
+        write = lambda: devices_seen.forget_others(tmp_path, {UDID})  # noqa: E731
+        expected = {UDID: {"developer_mode": True}}
+    file = devices_seen.path(tmp_path)
+    before = file.read_bytes()
+    lock = os.open(tmp_path / f"{devices_seen.FILE}.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    try:
+        writer = threading.Thread(target=write)
+        writer.start()
+        time.sleep(0.3)
+        assert file.read_bytes() == before, "it wrote while another writer held the lock"
+    finally:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        os.close(lock)
+    writer.join(5)
+
+    assert devices_seen.load(tmp_path) == expected
+

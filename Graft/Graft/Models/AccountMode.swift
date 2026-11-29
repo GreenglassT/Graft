@@ -24,7 +24,7 @@ enum AccountMode: String, Decodable, Hashable {
     /// The Settings pane's Account row.
     var summary: String {
         switch self {
-        case .free: return "Free Apple ID: LiveContainer delivery only"
+        case .free: return "Free Apple ID: apps go into LiveContainer"
         case .paid: return "Paid Apple Developer account"
         }
     }
@@ -33,11 +33,12 @@ enum AccountMode: String, Decodable, Hashable {
     var detail: String {
         switch self {
         case .free:
-            return "Graft builds unsigned IPAs and LiveContainer signs them when you "
-                + "import them. With a paid Apple Developer membership, choose Add a paid account."
+            return "Graft sends each app into LiveContainer, which signs it when you import it. "
+                + "With a paid Apple Developer membership, Graft can install apps itself too: "
+                + "choose Add a paid account…"
         case .paid:
-            return "Graft signs with your certificate and profile, for sideload "
-                + "delivery and for installing LiveContainer."
+            return "Graft signs apps with your certificate and profile, to install them itself "
+                + "(Sideload) and to install LiveContainer."
         }
     }
 

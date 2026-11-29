@@ -199,12 +199,12 @@ def provide(
     final = cache_dir / staged_name(info.bundle_id, info.version, external_version_id)
     stage(source_path, final)
     # `stage` swaps the IPA at `final` but, as it does for
-    # `_do_decrypt`, leaves any `.stripped.json` sitting beside the old one
+    # `dump.result.dump_and_stage`, leaves any `.stripped.json` sitting beside the old one
     # untouched. A version staged earlier with `--strip-encrypted-extensions`
     # left exactly that note; providing a *complete* IPA of the same version
     # over it must clear it, or every later read of `final` — the add sheet's
     # `Prefill`, a build's own cache hit — keeps warning about extensions a
-    # tool never had the chance to fail to decrypt this time. `_do_decrypt`
+    # tool never had the chance to fail to decrypt this time. `dump.result.dump_and_stage`
     # earned this the same way: see its own comment beside `clear_stripped`.
     clear_stripped(final)
     return final, info

@@ -44,6 +44,20 @@ struct DeviceLiveContainerSection: View {
     var onSetUp: () -> Void = {}
 
     static let setUpLabel = "Set Up LiveContainer…"
+    /// What LiveContainer is for, under the title until its latest version
+    /// is known. It signs each app as you import it, which is how a guest
+    /// app runs (the README's LiveContainer section): not "without
+    /// re-signing them".
+    static let whatItDoes = "Runs the apps Graft sends it, each signed as you import it."
+
+    /// Under what's installed, when a build can go in: where builds go.
+    nonisolated static func readyLine(name: String) -> String {
+        "Ready: builds go into LiveContainer on \(name)."
+    }
+
+    /// The line under a copy signed with a wildcard profile.
+    static let wildcardLine = "Apps in this copy can't stay signed in: it was signed for any app, not "
+        + "for itself. Delete it on the device, then Set Up installs one where they can."
     static let removeItLabel = "Remove it"
     /// The SideStore or AltStore source's Copy, said in full for VoiceOver
     /// and its tooltip.
@@ -108,7 +122,7 @@ struct DeviceLiveContainerSection: View {
 
     private var subtitle: String {
         guard let latest = status?.latest else {
-            return "Runs apps without re-signing them, so their logins keep working."
+            return Self.whatItDoes
         }
         return "Latest: \(latest.version) (\(latest.channel))"
             + ((status?.updateAvailable ?? false) ? " — update available" : "")
@@ -206,9 +220,7 @@ struct DeviceLiveContainerSection: View {
                                 .font(AppFont.monoSmall)
                                 .foregroundStyle(Palette.text)
                             if instance.wildcardSigned {
-                                Text("Signed with a wildcard: guest apps can't keep a login. "
-                                     + "It has to be deleted on the device before Set Up can "
-                                     + "install over it.")
+                                Text(Self.wildcardLine)
                                     .font(AppFont.monoSmall)
                                     .foregroundStyle(Palette.warn)
                                     .lineLimit(3)
@@ -216,6 +228,11 @@ struct DeviceLiveContainerSection: View {
                             }
                         }
                     }
+                }
+                // Where builds go, once one can (2.4): a copy that isn't
+                // signed for any app.
+                if status.instances.contains(where: { !$0.wildcardSigned }) {
+                    dim(Self.readyLine(name: device.name))
                 }
             }
         }
@@ -324,9 +341,9 @@ struct DeviceLiveContainerSection: View {
         let wildcard = status.instances.filter(\.wildcardSigned).map(\.displayName)
         if !wildcard.isEmpty {
             notes.append(
-                "\(wildcard.joined(separator: ", ")) was signed with a wildcard and "
-                + "can't be upgraded in place: delete it on the device first, which "
-                + "loses its data, then install."
+                "\(wildcard.joined(separator: ", ")) can't be updated where it is, because of "
+                + "how it was signed: delete it on the device first, which loses its data, "
+                + "then install."
             )
         }
         return notes

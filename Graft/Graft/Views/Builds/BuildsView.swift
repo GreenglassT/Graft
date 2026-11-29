@@ -321,9 +321,12 @@ struct BuildsView: View {
             return MenuItem(title: "Install to Mac…", enabled: true)
         case .none:
             // Labeled for the target it *is*, so a failed Mac build never
-            // shows the phone verb even grayed out.
+            // shows the phone verb even grayed out. A build that stopped at
+            // the person's step built nothing, and didn't fail (D1): its
+            // Status says "Needs Developer Mode" (`status(for:)`).
             let verb = build.isForThisMac ? "Install to Mac…" : "Re-install…"
-            let why = build.success ? "archive not kept" : "build failed"
+            let why = build.success ? "archive not kept"
+                : build.stoppedAtNextStep ? "not built: needs Developer Mode" : "build failed"
             return MenuItem(title: "\(verb) (\(why))", enabled: false)
         }
     }
@@ -579,16 +582,34 @@ struct BuildsView: View {
         }
     }
 
+    /// What a row's Status column says. Static and pure, so a test pins it:
+    /// a `Table` cell is invisible to an NSView walk here
+    /// (`ClickHarness.backingTableView`).
+    enum RowStatus: Equatable {
+        case built
+        /// Stopped at the person's step (Developer Mode, D1): neutral.
+        case nextStep
+        /// Failed, with the first line of its error.
+        case failed(String)
+    }
+
+    static func status(for build: BuildRecord) -> RowStatus {
+        if build.success { return .built }
+        if build.stoppedAtNextStep { return .nextStep }
+        return .failed(build.error?.split(separator: "\n").first.map(String.init) ?? "Failed")
+    }
+
     @ViewBuilder
     private func statusView(for record: BuildRecord) -> some View {
-        if record.success {
+        switch Self.status(for: record) {
+        case .built:
             HStack(spacing: 6) {
                 Circle().fill(Palette.success).frame(width: 7, height: 7)
                 Text("Built")
                     .font(AppFont.body)
                     .foregroundStyle(Palette.textMuted)
             }
-        } else if record.stoppedAtNextStep {
+        case .nextStep:
             // The person's step (Developer Mode), not a failure: no red.
             HStack(spacing: 6) {
                 Circle().fill(Palette.accent).frame(width: 7, height: 7)
@@ -596,10 +617,10 @@ struct BuildsView: View {
                     .font(AppFont.body)
                     .foregroundStyle(Palette.textMuted)
             }
-        } else {
+        case let .failed(line):
             HStack(spacing: 6) {
                 Circle().fill(Palette.danger).frame(width: 7, height: 7)
-                Text(record.error?.split(separator: "\n").first.map(String.init) ?? "Failed")
+                Text(line)
                     .font(AppFont.body)
                     .foregroundStyle(Palette.textMuted)
                     .lineLimit(1)

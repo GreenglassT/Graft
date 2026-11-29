@@ -347,7 +347,7 @@ final class AppStoreStore: ObservableObject {
                 if case let .appStoreStatus(record) = event { return record }
                 return nil
             }
-            failure = record == nil ? "graft reported no App Store status" : nil
+            failure = record == nil ? "no answer came back about the App Store sign-in" : nil
         } catch {
             record = nil
             failure = error.localizedDescription
@@ -483,7 +483,7 @@ final class AppStoreStore: ObservableObject {
                 if case let .appStoreVersion(record) = event { return record }
                 return nil
             }
-            answer = heard ?? Self.couldNotTell(app, "graft reported no version")
+            answer = heard ?? Self.couldNotTell(app, "no version came back")
         } catch {
             answer = Self.couldNotTell(app, error.localizedDescription)
         }

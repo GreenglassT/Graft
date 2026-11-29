@@ -174,3 +174,16 @@ def test_an_unreadable_delivery_log_has_no_target_and_says_so(world, monkeypatch
 
     assert found.targets == [] and found.delivered is True
     assert found.unreadable is True
+
+
+def test_a_delivery_without_a_device_is_the_defaults_whatever_case_it_is_typed_in(world) -> None:
+    """The default as typed into config.yaml, in another case: the target is
+    the device Graft has seen, under its own spelling."""
+    _only_unrecorded(world)
+    devices_seen.remember(world.cfg.state_dir, PHONE, name="Example iPhone")
+    set_settings(world.cfg_path, default_device_udid=PHONE.lower())
+
+    found = _deliveries(world, "delta")
+
+    assert [(t.udid, t.kind) for t in found.targets] == [(PHONE, "current")]
+    assert found.unplaced is False

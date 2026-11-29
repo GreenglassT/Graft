@@ -152,6 +152,9 @@ enum CLIContract {
         static let keepEncryptedExtensions = "--keep-encrypted-extensions"
         static let decryptBackend = "--decrypt-backend"
         static let decryptCheck = "--decrypt-check"
+        /// Whether the device looks jailbroken: an SSH banner on its port 22,
+        /// read only, with no login (spec 2.4 §3.1). Emits `jailbreak-probe`.
+        static let jailbreakProbe = "--jailbreak-probe"
         /// Show the decrypt backend's own output as it runs.
         ///
         /// The backends are the opaque part of a dump: bagbak and
@@ -471,7 +474,7 @@ enum CLIContract {
             dropUpdateTarget,
             deviceApps, decrypt, decryptFrontmost,
             stripEncryptedExtensions, keepEncryptedExtensions, decryptBackend,
-            decryptCheck, verbose,
+            decryptCheck, jailbreakProbe, verbose,
             deleteTweak,
             repos, addRepo, removeRepo, repoPackages, refresh, fetch, fetchSha, fetchRepository,
             search,
@@ -495,7 +498,7 @@ enum CLIContract {
     /// The values `--decrypt-backend` accepts.
     ///
     /// Names, not flags, so they live beside the flag rather than in it. Both
-    /// are spelled by the CLI (`decrypt_runner.BAGBAK` / `.FRIDA`) and a typo
+    /// are spelled by the CLI (`dump.base.BAGBAK` / `.FRIDA`) and a typo
     /// here would be a backend the CLI rejects at parse time.
     ///
     /// They are not ranked. frida-ios-dump attaches to a running app and gets
@@ -670,20 +673,29 @@ enum CLIContract {
         /// (`DeviceDecryptSection.isUnavailable`). frida is no such signal:
         /// it answers on stock iOS 17+ phones too.
         static let ssh = "ssh"
+        /// "App on screen": never a row of "Set up jailbreak dumping", since
+        /// a dump opens the app itself (`SetupJailbreakDumpingSheet.rows`).
+        static let foreground = "foreground"
 
         /// The `ssh` check's `reason` (`decrypt_ready.SSH_*`). Only
-        /// `noServer` means the phone cannot be dumped from here; the other
-        /// two are a jailbroken phone with something fixable in the way.
+        /// `noServer` means the phone cannot be dumped from here; the others
+        /// are a jailbroken phone with something fixable in the way.
         /// Pinned from both sides: tests/test_decrypt_check_keys.py reads
         /// these literals, and `DecryptCheckContractTests` reads the Python.
         enum SSHReason {
             /// Nothing answered on the phone's port 22: no jailbreak, or
             /// OpenSSH stopped.
             static let noServer = "no_server"
-            /// This Mac has no `iproxy` (libimobiledevice).
-            static let noIproxy = "no_iproxy"
             /// OpenSSH answered and refused the stored root password.
             static let loginRejected = "login_rejected"
+            /// OpenSSH answered and refused the key `GRAFT_SSH_KEY` names. Its
+            /// fix is the key, so neither the card nor the setup sheet offers
+            /// Set root password… for it (`DeviceDecryptSection.passwordButton`).
+            static let keyRejected = "key_rejected"
+            /// No root password is stored for the device and no key is set,
+            /// so nothing logged in: the card puts Set root password… up
+            /// front (spec 2.4 §3.2).
+            static let noPassword = "no_password"
         }
 
         /// The `ssh` check's detail for `noServer`, from a CLI older than
@@ -903,6 +915,7 @@ enum CLIContract {
         "decrypt-start",
         "decrypt-end",
         "decrypt-check",
+        "jailbreak-probe",
         "build-start",
         "log",
         "build-end",

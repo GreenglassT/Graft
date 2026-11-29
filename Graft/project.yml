@@ -35,8 +35,8 @@ targets:
       path: Graft/Info.plist
       properties:
         CFBundleDisplayName: Graft
-        CFBundleShortVersionString: "2.3.3"
-        CFBundleVersion: "13"
+        CFBundleShortVersionString: "2.4"
+        CFBundleVersion: "14"
         CFBundleIdentifier: $(PRODUCT_BUNDLE_IDENTIFIER)
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
         NSPrincipalClass: NSApplication
@@ -83,6 +83,11 @@ targets:
         # defaults it to YES, which is why this stayed invisible to anyone
         # pressing ⌘U and fatal to anyone running xcodebuild.
         GENERATE_INFOPLIST_FILE: YES
+        # Made by XCTest as the bundle loads, before any test: it notes the
+        # owner's real logs and release preferences, and the last test checks
+        # that the suite left them alone (`OwnerFilesGuard`,
+        # NoRealDefaultsTests.swift).
+        INFOPLIST_KEY_NSPrincipalClass: GraftTestsOwnerFiles
     dependencies:
       - target: Graft
       - package: SnapshotTesting

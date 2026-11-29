@@ -112,8 +112,46 @@ final class DevicesStore: ObservableObject {
 
     let runner: CLIRunner
 
+    /// Says a device connecting or going to VoiceOver (2.4): the sidebar's
+    /// row appears or goes with nothing else saying so. A test listens.
+    /// Unpublished: a setting, drawn nowhere.
+    var announce: (String) -> Void = { VoiceOverAnnouncement.thisMac.post($0) }
+
+    /// What one listing found on the bus: each device's name, when one is
+    /// known (a device that turned locked keeps the name it had), and the
+    /// udids it couldn't read.
+    struct Bus: Equatable {
+        var named: [String: String] = [:]
+        var unreadable: Set<String> = []
+        var udids: Set<String> { Set(named.keys).union(unreadable) }
+    }
+
+    /// What the last completed listing found, or nil before the first: the
+    /// devices there at launch aren't news.
+    /// Unpublished: compared, never drawn.
+    private var lastBus: Bus?
+
     init(runner: CLIRunner) {
         self.runner = runner
+    }
+
+    /// What VoiceOver is told when the bus changes between two listings. A
+    /// device that turns locked, or answers again, is on the bus both times
+    /// and isn't said. Names come from the listing, else from `remembered`;
+    /// one Graft has no name for is "A device". One that connected and
+    /// couldn't be read says what to do, as its row does.
+    static func connectionAnnouncements(from old: Bus, to new: Bus, remembered: [SeenDeviceRecord] = []) -> [String] {
+        func name(_ udid: String, in bus: Bus) -> String {
+            if let named = bus.named[udid], !named.isEmpty { return named }
+            return remembered.first { $0.udid == udid }?.name ?? "A device"
+        }
+        let connected = new.udids.subtracting(old.udids).sorted().map { udid in
+            new.unreadable.contains(udid)
+                ? "\(name(udid, in: new)) connected. Unlock it and tap Trust."
+                : "\(name(udid, in: new)) connected."
+        }
+        let gone = old.udids.subtracting(new.udids).sorted().map { "\(name($0, in: old)) disconnected." }
+        return connected + gone
     }
 
     /// Drop the "already fetched" mark so the next `load`-if-needed actually
@@ -252,6 +290,19 @@ final class DevicesStore: ObservableObject {
         // Other phones, or none: the next one is read again at once.
         if unreadable != knownUnreadable { unreadablePolls = 0 }
         knownUnreadable = unreadable
+        var bus = Bus(
+            named: Dictionary(devices.map { ($0.udid, $0.name) }, uniquingKeysWith: { first, _ in first }),
+            unreadable: unreadable.subtracting(devices.map(\.udid))
+        )
+        // A device that turned locked is the one it was: it keeps its name,
+        // for when it goes.
+        for udid in bus.unreadable { bus.named[udid] = bus.named[udid] ?? lastBus?.named[udid] }
+        if let lastBus {
+            for line in Self.connectionAnnouncements(from: lastBus, to: bus, remembered: remembered) {
+                announce(line)
+            }
+        }
+        lastBus = bus
         return devices
     }
 

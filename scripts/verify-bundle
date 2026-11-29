@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import ctypes
+import hashlib
 import json
 import os
 import re
@@ -54,6 +55,7 @@ except ImportError:  # Python < 3.11: not the repo venv
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from graft_ipa import macho  # noqa: E402
+from graft_ipa.config import FREE_DEVICE_STEPS  # noqa: E402
 
 SANDBOX_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 
@@ -99,8 +101,9 @@ BUILT_FROM_SOURCE = {"openssl", "libplist", "ldid", "cctools", "insert_dylib", "
 FIXTURE_TEAM = "ABCDE12345"
 FIXTURE_PASSWORD = "verify-bundle-p12"
 FIXTURE_PASSWORD_ENV = "GRAFT_VERIFY_BUNDLE_P12_PW"
-#: What the bundled CLI imports.
-IMPORTS = "import graft_ipa, cryptography, pymobiledevice3, paramiko, yaml, rich"
+#: What the bundled CLI imports, and what the bundled frida-ios-dump's dump.py
+#: does besides (frida, scp, tqdm).
+IMPORTS = "import graft_ipa, cryptography, pymobiledevice3, paramiko, yaml, rich, frida, scp, tqdm"
 TIMEOUT = 180
 
 
@@ -491,6 +494,34 @@ def check_ios_code(app: Path, report: Report) -> None:
     problems = ios_code_problems(contents, ios, expected)
     report.check("iOS code is cyan's frameworks and PlayCover's stub, byte for byte, unsigned by us", not problems,
                  f"{len(ios)} files" if not problems else f"{len(problems)} wrong", output="\n".join(problems))
+
+
+def frida_ios_dump_problems(folder: Path, files: dict[str, str]) -> list[str]:
+    """What is wrong with Graft.app's frida-ios-dump, `folder`: it holds
+    exactly `files` (graft_bundle.FRIDA_IOS_DUMP_FILES: name -> SHA-256), each
+    the file pinned, and nothing in it is executable (Graft's Python runs
+    dump.py). Anything else there, a __pycache__ say, is a problem too."""
+    if folder.is_symlink() or not folder.is_dir():
+        return [f"{folder.name}/ is missing"]
+    problems = [f"{p.name} is not one of the files pinned" for p in sorted(folder.iterdir()) if p.name not in files]
+    for name, want in files.items():
+        path = folder / name
+        if path.is_symlink() or not path.is_file():
+            problems.append(f"{name} is missing")
+        elif (got := hashlib.sha256(path.read_bytes()).hexdigest()) != want:
+            problems.append(f"{name}'s SHA-256 is {got}, not the pinned {want}")
+        elif path.stat().st_mode & 0o111:
+            problems.append(f"{name} is executable")
+    return problems
+
+
+def check_frida_ios_dump(app: Path, report: Report) -> None:
+    """2.4: the frida-ios-dump Graft.app carries is its pinned commit's
+    dump.py, dump.js and LICENSE, byte for byte."""
+    gb = _stage_module()
+    problems = frida_ios_dump_problems(app / "Contents" / gb.FRIDA_IOS_DUMP, gb.FRIDA_IOS_DUMP_FILES)
+    report.check(f"{gb.FRIDA_IOS_DUMP} holds {', '.join(gb.FRIDA_IOS_DUMP_FILES)}, each the file pinned", not problems,
+                 f"{len(problems)} wrong" if problems else "", output="\n".join(problems))
 
 
 #: Every entitlement in the bundle, by Mach-O (path under Contents): ipatool's
@@ -1922,6 +1953,23 @@ def check_unfairplay_offline(app: Path, sb: Sandbox, report: Report) -> None:
                  output="\n".join(f"{k}: {v[2][-600:]}" for k, v in answers.items()))
 
 
+def frida_probe_problems(r: subprocess.CompletedProcess, want: str) -> list[str]:
+    """What is wrong with the embedded Python's answer to `frida_probe.py
+    version`: it must exit 0 with one JSON line, ok, whose frida is `want`."""
+    lines = [line for line in r.stdout.splitlines() if line.strip()]
+    try:
+        reply = json.loads(lines[-1]) if len(lines) == 1 else None
+    except ValueError:
+        reply = None
+    if not isinstance(reply, dict):
+        return [f"exit {r.returncode}, with no one-line JSON answer"]
+    if reply.get("ok") is not True or r.returncode != 0:
+        return [f"frida didn't answer (exit {r.returncode}): {reply.get('error')}"]
+    if reply.get("result") != want or reply.get("frida") != want:
+        return [f"frida {reply.get('result')}, not {want}"]
+    return []
+
+
 def runtime_checks(app: Path, sb: Sandbox, report: Report, arch: str = "arm64") -> None:
     """An x86_64 bundle's checks run on this Mac under Rosetta."""
     contents = app / "Contents"
@@ -1954,7 +2002,7 @@ def runtime_checks(app: Path, sb: Sandbox, report: Report, arch: str = "arm64") 
     report.check("--init --account free (the app's first-run setup) writes a free config, "
                  "from no config and no graft on PATH",
                  fresh and r.returncode == 0 and config.is_file() and done.get("account") == "free"
-                 and len(done.get("steps") or []) == 3,
+                 and done.get("steps") == list(FREE_DEVICE_STEPS),
                  f"exit {r.returncode}" if fresh else "not a fresh start", output=both(r))
     check_preflight(report, "free", sb.run([graft, "--check", "--json"]), ["cyan"])
 
@@ -2005,10 +2053,17 @@ def runtime_checks(app: Path, sb: Sandbox, report: Report, arch: str = "arm64") 
     r = sb.run([py, "-I", "-B", "-c", IMPORTS])
     report.check("the embedded Python (-I -B) imports what the CLI needs", r.returncode == 0,
                  IMPORTS.removeprefix("import "), output=both(r))
-    # Review #3: frida asks are frida-ios-dump's venv's (graft_ipa/frida_probe.py).
-    site = contents / "Resources" / "GraftPython" / "lib" / "python3.13" / "site-packages"
-    frida = sorted(str(p.relative_to(contents)) for p in site.glob("[Ff]rida*"))
-    report.check("the embedded Python has no frida", not frida, ", ".join(frida))
+    # 2.4: frida is bundled, for frida-ios-dump, and Graft asks its own frida
+    # questions with this Python (graft_ipa/frida_probe.py). `version` asks no
+    # device anything: it loads frida's native module, signed with the app,
+    # under the hardened runtime, and says which frida that is.
+    gb = _stage_module()
+    frida = gb.lock_hashes(gb.runtime_lock(arch))["frida"][0]
+    probe = contents / "Resources/GraftPython/lib/python3.13/site-packages/graft_ipa/frida_probe.py"
+    r = sb.run([py, "-I", "-B", probe, "version"])
+    problems = frida_probe_problems(r, frida)
+    report.check(f"the embedded Python's frida is {frida}, the lock's, and loads in the app (frida_probe.py version)",
+                 not problems, "; ".join(problems), output=both(r))
     r = sb.run([py, "-I", "-B", "-c", EXTENSIONS])
     report.check("every compiled extension module loads", r.returncode == 0,
                  r.stdout.splitlines()[0] if r.stdout else "", output=both(r))
@@ -2059,6 +2114,7 @@ def verify_app(app: Path, report: Report, work: Path, *, gatekeeper_accepted: bo
         check_no_unfairplay(app, report)
     check_go_modules(app, report, work, arch=arch)
     check_ios_code(app, report)
+    check_frida_ios_dump(app, report)
     check_architectures(app, report, arch=arch)
     check_bundle_arch(app, report, arch=arch)
     check_minimum_macos(app, report, arch=arch)

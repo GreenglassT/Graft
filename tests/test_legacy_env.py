@@ -57,10 +57,10 @@ def test_an_empty_old_variable_is_not_set(monkeypatch: pytest.MonkeyPatch) -> No
 def test_the_old_value_is_not_honoured(monkeypatch: pytest.MonkeyPatch) -> None:
     """Warned about, not quietly used: a fallback would keep the old name
     working forever and nobody would ever move off it."""
-    from graft_ipa import decrypt_runner
+    from graft_ipa.dump import frida_venv
 
     monkeypatch.setenv("TB_FRIDA_IOS_DUMP", "/old/place")
-    assert str(decrypt_runner.frida_dump_home()) != "/old/place"
+    assert str(frida_venv.home()) != "/old/place"
 
 
 def _config(tmp_path, monkeypatch):

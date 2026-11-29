@@ -27,21 +27,40 @@ enum UpdatePlanFixture {
     /// over HTTPS, with a published checksum (2.3.1 A1); `reason` says why
     /// not. `confirmed` is `verified` unless given (`--trust-tweak`). An
     /// unchecked one has no source, as the CLI writes it.
+    ///
+    /// Why an unchecked one is (2.4 F1): `lookupFailed` (canister.me
+    /// couldn't be asked), `staleIndex` (its repo's index is over a day old)
+    /// and `lookupError` (canister.me's unusable answer). Each is left out
+    /// when nil, as a 2.3.3 CLI leaves it.
     static func tweak(
         _ filename: String, name: String? = nil, from: String = "1.0", to: String? = "1.1",
         unchecked: Bool = false, also: [String] = [], source: String? = tweakSource,
         verified: Bool = true, reason: String? = nil, confirmed: Bool? = nil, confirmKey: String? = nil,
-        trustChanged: Bool = false, checksum: Bool = true
+        trustChanged: Bool = false, checksum: Bool = true, lookupFailed: Bool? = nil, staleIndex: Bool? = nil,
+        lookupError: String? = nil
     ) -> [String: Any] {
         let known = !unchecked && to != nil
-        return ["filename": filename, "name": name as Any? ?? NSNull(), "from": from,
-                "to": to as Any? ?? NSNull(), "unchecked": unchecked, "also_affects": also,
-                "source": (known ? source : nil) as Any? ?? NSNull(), "verified": known && verified,
-                "unverified_reason": reason as Any? ?? NSNull(),
-                "confirmed": known && (confirmed ?? verified),
-                "confirm_key": (known ? confirmKey ?? key(filename) : nil) as Any? ?? NSNull(),
-                "trust_changed": trustChanged,
-                "checksum": (known ? checksum : nil) as Any? ?? NSNull()]
+        var tweak: [String: Any] = [
+            "filename": filename, "name": name as Any? ?? NSNull(), "from": from,
+            "to": to as Any? ?? NSNull(), "unchecked": unchecked, "also_affects": also,
+            "source": (known ? source : nil) as Any? ?? NSNull(), "verified": known && verified,
+            "unverified_reason": reason as Any? ?? NSNull(),
+            "confirmed": known && (confirmed ?? verified),
+            "confirm_key": (known ? confirmKey ?? key(filename) : nil) as Any? ?? NSNull(),
+            "trust_changed": trustChanged,
+            "checksum": (known ? checksum : nil) as Any? ?? NSNull(),
+        ]
+        if let lookupFailed { tweak["lookup_failed"] = lookupFailed }
+        if let staleIndex { tweak["stale_index"] = staleIndex }
+        if let lookupError { tweak["lookup_error"] = lookupError }
+        return tweak
+    }
+
+    /// One entry of an app's `attached_tweaks`: its library file, package id
+    /// and version, as this CLI writes it.
+    static func attachment(_ filename: String, version: String? = "1.0") -> [String: Any] {
+        let stem = filename.split(separator: ".").first.map(String.init) ?? filename
+        return ["filename": filename, "package_id": "com.example.\(stem)", "version": version as Any? ?? NSNull()]
     }
 
     /// One device an app is on. `waiting`: the sentence when it isn't
@@ -77,13 +96,19 @@ enum UpdatePlanFixture {
     /// `delivery`, `install`, `installSkipped`, `manualInstall`, `waiting`
     /// and `blocked`; none for an app never delivered. `nothingToDo` and
     /// `actionable` are worked out as the CLI does unless given.
+    ///
+    /// `storeLookupFailed`, when given: the App Store couldn't be asked now
+    /// (`store.lookup_failed`, 2.4 F1), as this CLI says it, which writes
+    /// `attached_tweaks` too: `attached`, or else each of `tweaks` at its
+    /// `from`. Without either, both are left out, as a 2.3.3 CLI leaves them.
     static func app(
         _ name: String, displayName: String? = nil, from: String? = "1.0", to: String? = nil,
         skipped: String? = nil, tweaks: [[String: Any]] = [], install: Bool = true,
         installSkipped: String? = nil, manualInstall: Bool = false, blocked: String? = nil,
         waiting: String? = nil, readiness: String = "likely", readinessNote: String? = nil,
         device: String? = "Example iPhone", delivery: String = "livecontainer", nothingToDo: Bool? = nil,
-        targets given: [[String: Any]]? = nil, actionable: Bool? = nil
+        targets given: [[String: Any]]? = nil, actionable: Bool? = nil, storeLookupFailed: Bool? = nil,
+        attached: [[String: Any]]? = nil
     ) -> [String: Any] {
         let targets = given ?? (installSkipped == CLIContract.Update.notInstalledYet ? [] : [
             target(device, delivery: delivery, install: install, installSkipped: installSkipped,
@@ -106,10 +131,12 @@ enum UpdatePlanFixture {
         let blockedReason = !targets.isEmpty && ready.isEmpty
             ? targets.compactMap { text($0, "waiting") ?? text($0, "blocked_reason") }.joined(separator: "; ")
             : nil
-        return [
+        var store: [String: Any] = ["from": from as Any? ?? NSNull(), "to": to as Any? ?? NSNull(),
+                                    "skipped_reason": skipped as Any? ?? NSNull()]
+        if let storeLookupFailed { store["lookup_failed"] = storeLookupFailed }
+        var payload: [String: Any] = [
             "app": name, "display_name": displayName as Any? ?? NSNull(),
-            "store": ["from": from as Any? ?? NSNull(), "to": to as Any? ?? NSNull(),
-                      "skipped_reason": skipped as Any? ?? NSNull()],
+            "store": store,
             "tweaks": tweaks, "install": targets.contains { flag($0, "install") },
             "install_skipped_reason": installSkipped as Any? ?? NSNull(),
             "manual_install": targets.contains { flag($0, "manual_install") },
@@ -120,6 +147,12 @@ enum UpdatePlanFixture {
             "needs_confirmation": awaiting,
             "actionable": actionable ?? ready.contains { flag($0, "install") },
         ]
+        if storeLookupFailed != nil || attached != nil {
+            payload["attached_tweaks"] = attached ?? tweaks.map {
+                attachment($0["filename"] as? String ?? "", version: $0["from"] as? String)
+            }
+        }
+        return payload
     }
 
     static func line(_ payload: [String: Any]) -> String {

@@ -501,7 +501,7 @@ struct AddAppSheet: View {
                 text: $appStoreURL,
                 onSubmit: submit
             )
-            Text("Graft will look up the app's bundle ID and version via iTunes.")
+            Text("Graft looks the app up on the App Store.")
                 .font(AppFont.monoSmall).foregroundStyle(Palette.textDim)
             deliveryPicker(selection: $urlDelivery)
         }
@@ -509,9 +509,9 @@ struct AddAppSheet: View {
 
     private var manualForm: some View {
         VStack(alignment: .leading, spacing: 12) {
-            field("Name (shortname)", text: $manualName, placeholder: "example")
+            field("Name in Graft", text: $manualName, placeholder: "example")
             field("Bundle ID", text: $manualBundleId, placeholder: "com.example.app")
-            field("Display Name (optional)", text: $manualDisplayName, placeholder: "Example")
+            field("Name in the sidebar (optional)", text: $manualDisplayName, placeholder: "Example")
             if let prefill {
                 // A drop zone here would ask the user to answer a question
                 // the cache already answered — this IPA is already staged, so

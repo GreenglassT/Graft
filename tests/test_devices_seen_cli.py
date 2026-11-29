@@ -266,3 +266,62 @@ def test_the_refusal_remembers_what_the_session_called_the_device(
         developer_mode.require_on(tmp_path, IPAD)
 
     assert devices_seen.name_of(tmp_path, IPAD) == "iPad Air"
+
+
+# --- a default written in another case (2.3.3 queue) -------------------------------
+
+#: A UDID with letters in it, as usbmux spells it, and the default as someone
+#: typed it into config.yaml.
+LETTERED = "00008030-FAKE0000000PHONE7"
+TYPED = LETTERED.lower()
+
+
+def test_a_default_typed_in_another_case_is_the_connected_default(temp_config_env: Path) -> None:
+    """Only `resolve_target` matched it: `--devices` marked the phone not the
+    default, and added a row for the typed spelling, as if it were unplugged."""
+    cfg = load_config(temp_config_env)
+    cfg.default_device_udid = TYPED
+
+    events = _devices(cfg, _ipad(udid=LETTERED))
+
+    assert [(e["type"], e.get("udid"), e.get("is_default")) for e in events] == [
+        ("device", LETTERED, True), ("devices-end", None, None),
+    ]
+
+
+def test_an_absent_default_typed_in_another_case_is_named_once(temp_config_env: Path) -> None:
+    cfg = load_config(temp_config_env)
+    cfg.default_device_udid = TYPED
+    devices_seen.remember(cfg.state_dir, LETTERED, name="Example iPhone")
+
+    seen = [e for e in _devices(cfg, _ipad()) if e["type"] == "device-seen"]
+
+    assert [(e["udid"], e["name"], e["is_default"]) for e in seen] == [
+        (LETTERED, "Example iPhone", True),
+    ]
+
+
+def test_a_default_typed_in_another_case_is_not_forgotten(temp_config_env: Path) -> None:
+    """`_forget_strangers` kept the typed spelling, so the name Graft had
+    for the default, under usbmux's, was forgotten while it was unplugged."""
+    cfg = load_config(temp_config_env)
+    cfg.default_device_udid = TYPED
+    devices_seen.remember(cfg.state_dir, LETTERED, name="Example iPhone")
+
+    _devices(cfg, _ipad())
+
+    assert devices_seen.name_of(cfg.state_dir, LETTERED) == "Example iPhone"
+
+
+def test_a_device_carries_the_last_developer_mode_reading(temp_config_env: Path) -> None:
+    """The app's build bar says Developer Mode is off before a build stops on
+    it: from the last reading Graft has, opening no session. Null when it has
+    none."""
+    cfg = load_config(temp_config_env)
+
+    (first,) = [e for e in _devices(cfg, _ipad()) if e["type"] == "device"]
+    assert first["developer_mode"] is None
+
+    devices_seen.remember(cfg.state_dir, IPAD, developer_mode=False)
+    (read,) = [e for e in _devices(cfg, _ipad()) if e["type"] == "device"]
+    assert read["developer_mode"] is False

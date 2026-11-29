@@ -707,7 +707,7 @@ def mark_stripped(
     can be*. `lost_capabilities` and `extension_importance` both read each
     `.appex`'s own Info.plist, and the caller deletes those bundles seconds
     later — so every later reader can name files and nothing else, which
-    `_do_decrypt`'s own comment calls the wrong unit for a capability that
+    `dump.result.dump_and_stage`'s own comment calls the wrong unit for a capability that
     stops being offered silently.
 
     `lost=None` and `lost=[]` are different claims and are written

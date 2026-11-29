@@ -446,8 +446,8 @@ _FOLDERS: tuple[tuple[str, Callable[[], Path], str, str], ...] = (
     ),
     (
         "data", data_dirs.xdg_data_home, "Tools installed for Graft",
-        "frida-ios-dump, for decrypting on a jailbroken device, and tools a pipx install of "
-        "Graft uses.",
+        "Tools a pipx install of Graft uses, frida-ios-dump among them, for decrypting on a "
+        "jailbroken device. Graft.app carries its own.",
     ),
 )
 

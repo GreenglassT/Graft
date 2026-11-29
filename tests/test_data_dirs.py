@@ -18,8 +18,9 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from graft_ipa import cli, config, data_dirs, decrypt_runner
+from graft_ipa import cli, config, data_dirs
 from graft_ipa.data_dirs import LEGACY_DIRNAME, migrate_legacy_dir, migrate_legacy_dirs
+from graft_ipa.dump import frida_venv
 
 from .config_fixtures import write_test_config
 
@@ -572,14 +573,14 @@ def test_every_default_path_follows_the_directory_in_use(
     assert artwork.artwork_dir() == k / "artwork"
     assert config.AppStoreToolsConfig().unfairplay == d / "unfairplay" / "unfairplay"
     monkeypatch.delenv("GRAFT_FRIDA_IOS_DUMP", raising=False)
-    assert decrypt_runner.frida_dump_home() == d / "frida-ios-dump"
+    assert frida_venv.home() == d / "frida-ios-dump"
 
 
 def test_the_frida_ios_dump_override_still_wins(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("GRAFT_FRIDA_IOS_DUMP", str(tmp_path / "mine"))
-    assert decrypt_runner.frida_dump_home() == tmp_path / "mine"
+    assert frida_venv.home() == tmp_path / "mine"
 
 
 # --- the CLI runs it -------------------------------------------------------

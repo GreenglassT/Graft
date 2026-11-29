@@ -270,12 +270,16 @@ struct ContentView: View {
     /// PlayCover's page. `GraftApp` passes LaunchServices and the browser; the
     /// default, which every test here takes, finds no PlayCover and opens
     /// nothing.
+    /// `stagedIPAFiles` is the Decrypt card's Show in Finder and Save IPA…
+    /// for a dump's IPA. `GraftApp` passes Finder and the Save panel; the
+    /// default, which every test here takes, shows nothing and saves nothing.
     init(
         store: ConfigStore, selection: SidebarItem? = nil, adminShell: PrivilegedShell,
         updates: UpdateStore? = nil,
         appUpdates: AppUpdatesStore? = nil,
         openApp: @escaping @MainActor (URL) -> Void = { _ in },
-        playCover: PlayCover = .inert
+        playCover: PlayCover = .inert,
+        stagedIPAFiles: StagedIPAFiles = .inert
     ) {
         self._store = ObservedObject(wrappedValue: store)
         self._selection = State(initialValue: selection)
@@ -291,7 +295,7 @@ struct ContentView: View {
         self._artworkStore = KeptState(wrappedValue: ArtworkStore(runner: store.runner))
         self._deviceInfoStore = KeptState(wrappedValue: DeviceInfoStore(runner: store.runner))
         self._deviceDeliveryStore = KeptState(wrappedValue: DeviceDeliveryStore(runner: store.runner))
-        self._deviceAppsStore = KeptState(wrappedValue: DeviceAppsStore(runner: store.runner))
+        self._deviceAppsStore = KeptState(wrappedValue: DeviceAppsStore(runner: store.runner, files: stagedIPAFiles))
         self._liveContainerStore = KeptState(wrappedValue: LiveContainerStore(runner: store.runner))
         self._firstListing = KeptState(wrappedValue: FirstDeviceListing())
         self._stagedIPAStore = StateObject(wrappedValue: StagedIPAStore(runner: store.runner))
@@ -327,7 +331,10 @@ struct ContentView: View {
                 // may be the fix for whatever is on screen. Quiet, like the
                 // tools notice, and below it.
                 .safeAreaInset(edge: .bottom, spacing: 0) {
-                    if let updates, let notice = updates.notice {
+                    if let updates, UpdateCheckingNotice.shows(checking: updates.checkingByHand,
+                                                               over: updates.notice) {
+                        UpdateCheckingNotice()
+                    } else if let updates, let notice = updates.notice {
                         UpdateNotice(
                             notice: notice,
                             onUpdate: { updates.update() },
@@ -701,6 +708,16 @@ struct ContentView: View {
         // update waiting for that device can run now (spec §11.3). The store
         // reads the plan again only then, and at most every 10 minutes.
         .onChangeWithPrevious(of: devicesStore.hasLoaded ? Set(devicesStore.devices.map(\.udid)) : nil) { previous, current in
+            // Each device that connected, the first listing's included: is it
+            // jailbroken? Read only, an SSH banner with no login (spec 2.4
+            // §3.1), and not again within five minutes of an answer
+            // (`DeviceAppsStore.connectCooldown`); the device page asks again
+            // whenever it opens.
+            if let current {
+                for udid in current.subtracting(previous ?? []) {
+                    Task { await deviceAppsStore.detectJailbreakOnConnect(udid: udid) }
+                }
+            }
             guard previous != nil, current != nil else { return }
             Task { await appUpdates?.deviceSetChanged() }
         }
@@ -1287,6 +1304,41 @@ struct MissingToolsNotice: View {
             Rectangle().fill(Palette.line).frame(height: 1)
         }
         .accessibilityElement(children: .contain)
+    }
+}
+
+/// "Checking for Graft updates…": Help › Check for Updates…, while its
+/// answer isn't in (2.4). Up to a minute went by with nothing on screen.
+struct UpdateCheckingNotice: View {
+    /// Whether it shows in place of the banner: while a check by hand runs,
+    /// over no banner or one the check may change (an offer, a failure, a
+    /// newer macOS needed), never over a download, its check or an install
+    /// under way, which say more.
+    static func shows(checking: Bool, over notice: UpdateStore.Notice?) -> Bool {
+        guard checking else { return false }
+        switch notice?.state {
+        case nil, .available?, .failed?, .needsNewerMacOS?: return true
+        case .downloading?, .verifying?, .ready?, .installing?: return false
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: Metrics.controlGap) {
+            ProgressView().controlSize(.small)
+                .accessibilityHidden(true)
+            Text(UpdateStore.checkingLine)
+                .font(AppFont.body)
+                .foregroundStyle(Palette.text)
+            Spacer(minLength: Metrics.controlGap)
+        }
+        .padding(.horizontal, Metrics.paneGutter)
+        .padding(.vertical, Metrics.innerPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Palette.surface)
+        .overlay(alignment: .top) {
+            Rectangle().fill(Palette.line).frame(height: 1)
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 

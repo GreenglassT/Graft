@@ -9,7 +9,8 @@ Once a day while it's open (or when you choose Help › Check for Updates…),
 Graft asks GitHub whether a newer version is out. If one is, it downloads it
 in the background, then shows **Restart to Update** in a banner at the bottom
 of the main window. If you don't restart, it installs the update when you quit
-Graft.
+Graft. While Check for Updates… asks, the banner says "Checking for Graft
+updates…".
 - Each download updates from its own zip: `Graft.zip` for Apple silicon,
   `Graft-Intel.zip` for the Intel build. A release without yours has no
   update for your Mac yet, and Graft never installs the other one.
@@ -81,4 +82,4 @@ by itself once, the first time a new version of Graft starts, on what's new
 since the version you used before. **Show earlier releases** adds the rest. The
 [Changelog](../../CHANGELOG.md) has every release.
 
-![The What's New window showing the newest release's notes: Security, Changed and Fixes.](img/whats-new.png "Help › What's New…")
+![The What's New window showing the newest release's notes, from Jailbreak dumping on.](img/whats-new.png "Help › What's New…")
