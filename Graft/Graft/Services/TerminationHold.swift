@@ -16,9 +16,12 @@ extension ProcessInfo: TerminationControl {}
 /// work is and how to stop it, so a quit that is asked for can be answered
 /// (`QuitGuard`).
 ///
-/// Info.plist says Graft supports sudden and automatic termination, which is
-/// true while it is idle: macOS may then kill it at logout, or quit it once
-/// its window is closed, without asking. In the middle of a build or a
+/// Info.plist doesn't opt in to sudden or automatic termination (2.3.3). It
+/// did from 2.0.2 to 2.3.2, on the reasoning that an idle Graft can be killed
+/// without asking; but a quit then skipped `applicationShouldTerminate`, and
+/// with it the handover that installs a checked update, so none installed.
+/// Without the opt-in macOS asks before ending Graft, and these holds make
+/// sure it keeps asking even if the keys come back. In the middle of a build or a
 /// re-install, an App Store get, drop or Get (free), an `--init` setup, an
 /// enrollment, a LiveContainer install or a decrypt dump, that killed the app
 /// and orphaned the CLI, which then aborted on a broken pipe halfway through

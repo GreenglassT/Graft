@@ -16,6 +16,10 @@ struct SelfUpdateHost {
     /// Quit, through the app's delegate (`QuitGuard`), which hands the quit
     /// to `UpdateStore.handOver`. `GraftApp` passes `NSApp.terminate`.
     let terminate: @MainActor () -> Void
+    /// What holds sudden and automatic termination off while a checked
+    /// update waits to install on the way out (`UpdateStore.ready`). A test
+    /// passes its own.
+    var termination: TerminationControl = ProcessInfo.processInfo
 }
 
 /// Whether a newer Graft is out, and getting it: the main window's banner,
@@ -410,7 +414,22 @@ final class UpdateStore: ObservableObject, QuitHandover {
     private(set) var generation = 0
     /// The checked download, and the download it came from.
     /// Unpublished: a change to it alone redraws nothing.
-    private var ready: (generation: Int, version: String, appPath: String)?
+    ///
+    /// While there is one, macOS mustn't end Graft without asking: the quit's
+    /// handover (`handOver`, from `applicationShouldTerminate`) is what
+    /// installs it. From 2.0.2 to 2.3.2 Info.plist opted in to sudden
+    /// termination, so a quit with nothing held ended Graft at once and no
+    /// update ever installed (2.3.3).
+    private var ready: (generation: Int, version: String, appPath: String)? {
+        didSet { holdTermination(ready != nil) }
+    }
+    /// Whether this store holds sudden and automatic termination off for
+    /// `ready`. Its own, never `host.hold`: `handOver` refuses while that
+    /// holds, and this must not stop the install it is there to protect.
+    /// Unpublished: a change to it alone redraws nothing.
+    private var holdsTermination = false
+    /// The reason `ready`'s hold gives macOS.
+    static let stagedUpdateReason = "An update is waiting to install when Graft quits"
     /// The download now running was asked for (Update): restart into it
     /// when it's ready, and install it on any quit.
     /// Unpublished: a change to it alone redraws nothing.
@@ -1037,6 +1056,18 @@ final class UpdateStore: ObservableObject, QuitHandover {
         guard let host, let ready, ready.generation == generation, !installPending else { return }
         relaunchRequested = true
         host.terminate()
+    }
+
+    private func holdTermination(_ staged: Bool) {
+        guard staged != holdsTermination, let control = host?.termination else { return }
+        holdsTermination = staged
+        if staged {
+            control.disableSuddenTermination()
+            control.disableAutomaticTermination(Self.stagedUpdateReason)
+        } else {
+            control.enableSuddenTermination()
+            control.enableAutomaticTermination(Self.stagedUpdateReason)
+        }
     }
 
     func installArguments(appPath: String, host: SelfUpdateHost, relaunch: Bool) -> [String] {

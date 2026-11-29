@@ -35,13 +35,15 @@ targets:
       path: Graft/Info.plist
       properties:
         CFBundleDisplayName: Graft
-        CFBundleShortVersionString: "2.3.2"
-        CFBundleVersion: "12"
+        CFBundleShortVersionString: "2.3.3"
+        CFBundleVersion: "13"
         CFBundleIdentifier: $(PRODUCT_BUNDLE_IDENTIFIER)
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
         NSPrincipalClass: NSApplication
-        NSSupportsAutomaticTermination: true
-        NSSupportsSuddenTermination: true
+        # No NSSupportsSuddenTermination or NSSupportsAutomaticTermination:
+        # with either on and nothing held, a quit ends Graft without
+        # applicationShouldTerminate, and a checked update never installs
+        # (2.3.3; tests/test_app_termination_keys.py).
     settings:
       base:
         # Release, which scripts/graft-release builds, is the id every Graft

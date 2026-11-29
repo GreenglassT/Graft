@@ -3,6 +3,17 @@
 What changed in each release of Graft, newest first. Each release's download
 is on [GitHub Releases](https://github.com/GreenglassT/Graft/releases).
 
+## 2.3.3 (2026-11-28)
+
+### Fixed
+
+- Updates install again. From 2.0.2 through 2.3.2, Restart to Update,
+  Update and installing on quit each closed Graft without installing the
+  update it had downloaded, so it downloaded the same update again at the
+  next launch. If you're on one of those versions, download 2.3.3 from
+  GitHub Releases once and replace Graft.app; from then on, updates install
+  themselves.
+
 ## 2.3.2 (2026-11-28)
 
 ### Security

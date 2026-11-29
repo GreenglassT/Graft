@@ -520,6 +520,8 @@ final class UpdateStoreTests: XCTestCase {
 
     private let control = TerminationHoldTests.FakeControl()
     private lazy var hold = TerminationHold(control: control)
+    /// The host's own: what `UpdateStore` holds off while an update is staged.
+    private let termination = TerminationHoldTests.FakeControl()
     private var terminated = 0
     private static let appPath = "/private/var/empty/Example/Graft.app"
 
@@ -533,10 +535,42 @@ final class UpdateStoreTests: XCTestCase {
             updateLog: updateLog,
             host: SelfUpdateHost(
                 appPath: Self.appPath, pid: 4242, hold: hold,
-                terminate: { [weak self] in self?.terminated += 1 }
+                terminate: { [weak self] in self?.terminated += 1 },
+                termination: termination
             ),
             support: support, macOSVersion: macOSVersion
         )
+    }
+
+    // --- 2.3.3: a quit must reach the handover -----------------------------------------
+
+    /// From 2.0.2 to 2.3.2 Info.plist opted in to sudden termination, and
+    /// AppKit ended Graft on a quit without `applicationShouldTerminate`: the
+    /// handover never ran, and no update installed. The test host is the
+    /// built Graft.app, so this reads what ships.
+    func test_the_app_opts_in_to_neither_sudden_nor_automatic_termination() {
+        let info = Bundle.main.infoDictionary ?? [:]
+        XCTAssertEqual(Bundle.main.bundleIdentifier?.hasPrefix("com.greenglasst.graft"), true,
+                       "the test host is Graft.app")
+        XCTAssertNotEqual(info["NSSupportsSuddenTermination"] as? Bool, true)
+        XCTAssertNotEqual(info["NSSupportsAutomaticTermination"] as? Bool, true)
+    }
+
+    /// And while a checked update is staged, macOS is told not to end Graft
+    /// without asking, whatever Info.plist says, and is let go once it isn't.
+    func test_a_staged_update_holds_termination_off_until_it_is_gone() async throws {
+        let cli = try UpdateCLI(test: self)
+        let sut = try await readyStore(cli, defaults: try throwawayDefaults())
+        XCTAssertTrue(termination.isHeld(UpdateStore.stagedUpdateReason))
+        XCTAssertTrue(control.isBalanced, "not through the work hold, which would stop the install")
+        try cli.write("install", Self.installed(ok: false, message: "The update couldn't be installed."))
+        sut.restartToUpdate()
+        var replies: [Bool] = []
+        XCTAssertTrue(sut.handOver { replies.append($0) })
+        await eventually({ !replies.isEmpty })
+        await eventually({ self.termination.isLetGo(UpdateStore.stagedUpdateReason) },
+                         "a failed install drops the staged update, and the hold with it")
+        XCTAssertTrue(termination.isBalanced)
     }
 
     private static let downloadArgs = "--json --download-update --current-version 2.0 --app-path \(appPath)"
