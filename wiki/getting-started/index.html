@@ -86,12 +86,12 @@ On an Intel Mac, download <code>Graft-Intel.zip</code> instead (a test build; se
 <p>Graft.app carries everything it needs:</p>
 <ul>
 <li>the <code>graft</code> CLI, with its own Python;</li>
-<li>cyan, zsign, ldid, ipatool, UnfairPlay and the other helpers.</li>
+<li>cyan, zsign, ldid, ipatool, UnfairPlay and the other helpers;</li>
+<li>frida-ios-dump and frida 16.6.6, for dumping from a jailbroken device.</li>
 </ul>
-<p>You don't need Homebrew, pipx, Python, Go, Xcode or libimobiledevice. The
-one exception is decrypting on a jailbroken device, which still needs
-libimobiledevice's <code>iproxy</code> and tools you install yourself (see
-<a href="/wiki/getting-an-ipa/#decrypt-on-a-jailbroken-device">Decrypt on a jailbroken device</a>).</p>
+<p>You don't need Homebrew, pipx, Python, Go, Xcode or libimobiledevice.
+There's nothing to install on the Mac, for dumping from a jailbroken device
+too (see <a href="/wiki/getting-an-ipa/#decrypt-on-a-jailbroken-device">Decrypt on a jailbroken device</a>).</p>
 <h2 id="requirements">Requirements</h2>
 <ul>
 <li>
@@ -154,11 +154,11 @@ profile is simplest) that includes your device.</li>
 </tr>
 <tr>
 <td>Install or update LiveContainer from Graft</td>
-<td>A paid membership and an App Store Connect API key.</td>
+<td>A paid membership and an App Store Connect API key, set up in Settings › App Store Connect.</td>
 </tr>
 <tr>
 <td>Make each app's provisioning profile automatically</td>
-<td>A paid membership and an App Store Connect API key.</td>
+<td>A paid membership and an App Store Connect API key, set up in Settings › App Store Connect.</td>
 </tr>
 <tr>
 <td>Search the App Store</td>
@@ -174,7 +174,7 @@ profile is simplest) that includes your device.</li>
 </tr>
 <tr>
 <td>Decrypt on a jailbroken device</td>
-<td>A jailbroken iPhone or iPad with frida-server 16.x and OpenSSH, plus tools you install yourself (see <a href="/wiki/getting-an-ipa/#decrypt-on-a-jailbroken-device">Decrypt on a jailbroken device</a>).</td>
+<td>A jailbroken iPhone or iPad with OpenSSH and frida-server 16, connected by USB. Nothing to install on this Mac (see <a href="/wiki/getting-an-ipa/#decrypt-on-a-jailbroken-device">Decrypt on a jailbroken device</a>).</td>
 </tr>
 <tr>
 <td>Run a build on this Mac</td>
@@ -193,7 +193,7 @@ profile is simplest) that includes your device.</li>
 <li><a href="/wiki/building-and-delivery/">Build and install</a></li>
 </ol>
 <p>After that, Graft checks your apps for updates at launch and once a day while
-it's open. An app with something to update shows an arrow mark in the
+it's open. An app with something to update shows an Update chip in the
 sidebar; see <a href="/wiki/building-and-delivery/#updating-your-apps">Updating your apps</a>.</p>
 <nav class="pager"><a rel="prev" href="/wiki/">← Graft Docs</a><a rel="next" href="/wiki/apple-account/">Your Apple Account →</a></nav>
 </main>

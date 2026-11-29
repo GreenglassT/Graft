@@ -123,6 +123,10 @@
 <td>Check the device's Decrypt card. Usually the frida majors differ, SSH to the device is down, or the app couldn't be brought to the foreground.</td>
 </tr>
 <tr>
+<td>A device's page has no Decrypt card</td>
+<td>Turn on Dump apps from a jailbroken device in Settings › Jailbreak. With it off, the card shows only on a device where an SSH server answers, which Graft checks over USB.</td>
+</tr>
+<tr>
 <td><code>no LiveContainer found on the device</code></td>
 <td>LiveContainer isn't installed, or not under a bundle id starting <code>com.kdt.livecontainer</code>. With a free Apple ID, install it through SideStore or iloader; see <a href="/wiki/apple-account/#free-apple-id">Set up your Apple account</a>. With a paid account, Graft can install it too.</td>
 </tr>
@@ -141,6 +145,10 @@
 <tr>
 <td>Settings › Preflight, or <code>graft --check</code>, says the device is &quot;not connected&quot;</td>
 <td>No iPhone or iPad is connected. That's information, not a failure: a check installs nothing, so it needs no device. A build that installs still needs one: plug it in with a USB cable and trust this Mac.</td>
+</tr>
+<tr>
+<td>Settings › Preflight counts a row as Waiting</td>
+<td>The device is locked, or Developer Mode is off on it: nothing failed, and the row says what to do on the device. Unlock it and keep it on the home screen, or turn on Developer Mode in Settings › Privacy &amp; Security › Developer Mode; if it isn't listed there, press Build &amp; Install once: Graft makes it appear. Then press Re-run.</td>
 </tr>
 <tr>
 <td><code>couldn't reach usbmuxd</code></td>
@@ -163,8 +171,8 @@
 <td>The config has no <code>signing:</code> section, so it is set up for a free Apple ID, and the action needs a paid one. Use LiveContainer delivery, or, with a paid membership, Settings › Add a paid account…; it keeps your apps.</td>
 </tr>
 <tr>
-<td>Settings › App Store says &quot;signed in by another ipatool (Graft 1's?): sign in again&quot;, or, with your own ipatool set in <code>config.yaml</code>, &quot;a sign-in this ipatool can't read (another ipatool's?): sign in again&quot;</td>
-<td>Your sign-in was made by an ipatool this one can't read: with Graft's own, one from another version of Graft; with your own, Graft.app's or another. Press Sign In….</td>
+<td>Settings › App Store says &quot;a sign-in Graft can't read: sign in again&quot;, or, with your own ipatool set in <code>config.yaml</code>, &quot;a sign-in this ipatool can't read (another ipatool's?): sign in again&quot;</td>
+<td>Your sign-in was made by an ipatool this one can't read: with Graft's own, one you use in Terminal, or another version of Graft's; with your own, Graft.app's or another. Press Sign In….</td>
 </tr>
 <tr>
 <td>A decrypt fails as the wrong model or the wrong Apple ID</td>
@@ -176,7 +184,7 @@
 </tr>
 <tr>
 <td>The first sign-in, or the first App Store action, fails with &quot;Apple no longer serves the macOS 27.0.1 (26A434) restore image that ipatool 2.8.0 takes them from&quot;</td>
-<td>A known issue since 2.0. The bundled ipatool takes the App Store's frameworks from one macOS restore image, at a fixed Apple address, and checks every file it takes against its source's pins, so no other image can stand in. If Apple removes that file, a Mac that hasn't downloaded them yet can't get them; Apple's server then answers &quot;403 Forbidden&quot; (or &quot;404 Not Found&quot;), which the error's details show. A Mac whose ipatool already did (in <code>~/Library/Caches/ipatool</code>) isn't affected. Graft's update notice, or Help › Check for Updates…, says whether a later Graft is out (or look on <a href="https://github.com/GreenglassT/Graft/releases">GitHub Releases</a>); a later Graft's ipatool will use an image Apple still serves.</td>
+<td>The bundled ipatool takes the App Store's frameworks from one macOS restore image, at a fixed Apple address, and checks every file it takes against its source's pins, so no other image can stand in. If Apple removes that file, a Mac that hasn't downloaded them yet can't get them; Apple's server then answers &quot;403 Forbidden&quot; (or &quot;404 Not Found&quot;), which the error's details show. A Mac whose ipatool already did (in <code>~/Library/Caches/ipatool</code>) isn't affected. Graft's update notice, or Help › Check for Updates…, says whether a later Graft is out (or look on <a href="https://github.com/GreenglassT/Graft/releases">GitHub Releases</a>); a later Graft's ipatool will use an image Apple still serves.</td>
 </tr>
 <tr>
 <td>Settings › App Store says &quot;couldn't tell… your login keychain is locked&quot;</td>

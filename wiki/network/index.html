@@ -263,8 +263,14 @@
 <td>Commands and files for the device</td>
 </tr>
 <tr>
+<td>A device that may be jailbroken, its SSH port</td>
+<td>CLI: <code>--jailbreak-probe</code> (through macOS's usbmuxd, over USB, with no local port)</td>
+<td>When a device connects (not again within 5 minutes of an answer), and when you open its page</td>
+<td>Nothing: it reads the SSH server's greeting, if one answers, and closes. No login, no password.</td>
+</tr>
+<tr>
 <td>A jailbroken device, over SSH and frida</td>
-<td>CLI: <code>--decrypt</code>, <code>--decrypt-frontmost</code>, <code>--decrypt-check</code> (SSH through a local <code>iproxy</code> port forward, frida over USB)</td>
+<td>CLI: <code>--decrypt</code>, <code>--decrypt-frontmost</code>, <code>--decrypt-check</code> (SSH through macOS's usbmuxd, over USB: Graft's own logins with no local port, frida-ios-dump's through a port on 127.0.0.1 open for that one dump; frida over USB), and <code>--usbmux-connect</code>, which ssh runs for the frida-server commands you copy</td>
 <td>When you dump an app, or the Decrypt card checks the device</td>
 <td>Commands to the device, and the <strong>device's SSH password</strong>, sent only to the device</td>
 </tr>
@@ -294,7 +300,7 @@
 <p>The library's own network code isn't on any path Graft calls: personalization (TSS to <code>gs.apple.com</code>), developer disk image downloads, restore, activation and tunnels. Graft never mounts a developer image.</p>
 </li>
 <li>
-<p><strong>frida:</strong> not bundled. Graft asks frida-ios-dump's own frida (<code>graft_ipa/frida_probe.py</code>) about local and USB devices only. Graft never uses remote frida.</p>
+<p><strong>frida 16.6.6 and frida-ios-dump:</strong> for dumping from a jailbroken device. Graft asks frida (<code>graft_ipa/frida_probe.py</code>) about a USB device only, never frida's local device (this Mac), and never uses remote frida.</p>
 </li>
 <li>
 <p><strong>Python and the other packages:</strong> nothing connects on import, and nothing checks for updates.</p>

@@ -131,8 +131,12 @@ real build first makes the switch appear in Settings › Privacy &amp; Security 
 Developer Mode, which iOS hides until a development app is installed: turn it
 on there, and confirm after the device restarts. The app's pane then shows
 a &quot;Turn on Developer Mode&quot; card that says where the switch is and to press
-Build &amp; Install again. The device's page shows whether it's on. Ad hoc and
-enterprise profiles don't need it, nor do the apps
+Build &amp; Install again. While one of your Sideload apps is signed with a
+development profile, each device's pane shows whether Developer Mode is on,
+Settings › Preflight has a row for each connected device, and the bar under
+an app's header says when it's off on the device the build goes to, from
+Graft's last reading.
+Ad hoc and enterprise profiles don't need it, nor do the apps
 you import into LiveContainer. A LiveContainer Graft installs does: it's signed
 with a development profile. Set Up LiveContainer… shows whether Developer Mode
 is on.</p>
@@ -166,9 +170,12 @@ archive retention.</li>
 <p><strong>Stop</strong> ends the build where it is. A stopped build shows as Stopped, not as
 a failure, and adds no row to Builds.</p>
 <h3 id="which-device-a-build-goes-to">Which device a build goes to</h3>
-<p>With nothing picked, a build goes to the default device when it's connected,
-else to the only other device connected. With several connected and none of
-them the default, the app pane's bar asks you to pick one, and Build &amp; Install
+<p>The bar under the app pane's header says where Build &amp; Install sends the app:
+&quot;Sends to LiveContainer on iPhone 15 Pro&quot; for a LiveContainer app, which you
+then import in LiveContainer, or &quot;Installs on iPhone 15 Pro&quot; for a Sideload
+app. With nothing picked, a build goes to the default device when it's
+connected, else to the only other device connected. With several connected and
+none of them the default, the bar asks you to pick one, and Build &amp; Install
 waits until you do. <strong>Change</strong> on the bar lists the connected devices, with
 their iOS version and, for a LiveContainer app, whether LiveContainer is on
 them. Picking one sends the next Build &amp; Install there only (&quot;Next Build &amp;
@@ -239,28 +246,34 @@ something different from what was last delivered.</p>
 <p>On every delivery Graft records a SHA-256 over what determines the build: the
 source IPA's bundle id and version, each tweak's filename and contents, the
 cyan options and the delivery mode. Comparing that with what the config would
-produce now gives one of:</p>
+produce now gives one of these. An app's pane shows the first column's words
+under <strong>On device</strong>, and <code>--delivery-state</code> the second's:</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th>State</th>
+<th>On device</th>
+<th><code>--delivery-state</code></th>
 <th>Means</th>
 </tr>
 </thead>
 <tbody>
 <tr>
+<td>not yet</td>
 <td><code>never</code></td>
-<td>Nothing has been delivered for this app. Its pane says &quot;Not sent to a device yet.&quot; with no mark: every app starts here.</td>
+<td>Nothing has been delivered for this app. Its pane says &quot;Not sent to a device yet.&quot; with no mark: every app starts here. A device's page says &quot;Not sent to this iPhone yet.&quot; (or iPad) for an app sent to other devices and not to that one.</td>
 </tr>
 <tr>
+<td>out of date</td>
 <td><code>stale</code></td>
-<td>Something changed since the last delivery; the reasons say what (for example <code>some-tweak.deb rebuilt since delivery</code> or <code>app version changed: 1.2.3 → 1.3.0</code>).</td>
+<td>Something changed since the last delivery; the reasons say what (for example <code>some-tweak.deb rebuilt since delivery</code> or <code>app version changed: 1.2.3 → 1.3.0</code>). The app list marks it with a dot.</td>
 </tr>
 <tr>
+<td>up to date</td>
 <td><code>current</code></td>
 <td>Matches the last delivery.</td>
 </tr>
 <tr>
+<td>unknown</td>
 <td><code>unknown</code></td>
 <td>Graft can't tell (for example a tweak file it can't read, or no staged IPA), and says so instead of guessing.</td>
 </tr>
@@ -280,17 +293,17 @@ says which (&quot;Checked iPad mini — the record still stands&quot;). It leave
 sideload apps alone.</li>
 <li>A re-install of an archive that a recorded push shipped, byte for byte
 (usually the newest build), is compared like that push. Any other
-re-installed archive reads <code>stale</code>, because what went into it wasn't
-recorded.</li>
+re-installed archive reads out of date (<code>stale</code>), because what went into it
+wasn't recorded.</li>
 </ul>
 <p>None of this blocks a build.</p>
 <h2 id="updating-your-apps">Updating your apps</h2>
 <p>Graft checks your apps for updates at launch and once a day while it's open:
 a newer version on the App Store, a newer build of a tweak an app uses, or a
 build that changed since it was last installed. An app with something to
-update shows an arrow mark in the sidebar, and its pane says what: &quot;Update
+update shows an Update chip in the sidebar, and its pane says what: &quot;Update
 available: App Store 1.2.0 · 1 tweak&quot;.</p>
-<figure class="wiki-shot"><img src="/wiki/img/update-line.png" alt="An app pane whose update line says Update available: App Store 4.2.0 · 1 tweak, installs on iPhone 15 Pro and iPad mini, with Update &amp; Install. The sidebar has Update All (2) above the apps, and arrow marks on two of them." width="1600" height="1040" loading="lazy"><figcaption>An app with an update: the pane says what, and Update All is above the apps.</figcaption></figure>
+<figure class="wiki-shot"><img src="/wiki/img/update-line.png" alt="An app pane whose update line says Update available: App Store 4.2.0 · 1 tweak, installs on iPhone 15 Pro and iPad mini, with Update &amp; Install. The sidebar has Update All (2) above the apps, and an Update chip on two of them." width="1600" height="1040" loading="lazy"><figcaption>An app with an update: the pane says what, and Update All is above the apps.</figcaption></figure>
 <ul>
 <li><strong>Update &amp; Install</strong> (or <strong>Update Tweaks &amp; Install</strong>, or <strong>Install
 Update</strong>) shows what will change, app by app, and each device it installs

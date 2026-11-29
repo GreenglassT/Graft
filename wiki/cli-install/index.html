@@ -138,6 +138,11 @@ you use yourself:</p>
 <td>A Go program, built from source to <code>~/.local/share/graft/unfairplay/unfairplay</code>. <code>graft --appstore-status</code> prints the clone, checkout and <code>go build</code> commands.</td>
 </tr>
 <tr>
+<td><a href="https://github.com/AloneMonkey/frida-ios-dump">frida-ios-dump</a> at <code>56e99b2</code>, its last commit for frida 16</td>
+<td>dumping from a jailbroken device</td>
+<td>Cloned to <code>~/.local/share/graft/frida-ios-dump</code>, with a <code>.venv</code> there holding frida 16, paramiko, scp and tqdm. <code>graft --decrypt-check</code> prints the command that sets it up.</td>
+</tr>
+<tr>
 <td>Full Xcode, selected (<code>sudo xcode-select -s /Applications/Xcode.app/Contents/Developer</code>)</td>
 <td>a PlayCover build whose tweak links an iOS private framework</td>
 <td>The stand-in framework is compiled with Xcode's iOS SDK, which the Command Line Tools don't have. Only such a build needs it, and only at that step; <code>--check</code> doesn't look for it.</td>
@@ -156,6 +161,9 @@ Graft reads binaries and installs apps itself, through pymobiledevice3.</p>
 <ul>
 <li><strong>cyan and zsign:</strong> Graft.app's own copy, then your PATH. config.yaml has no
 setting for either.</li>
+<li><strong>frida-ios-dump:</strong> <code>GRAFT_FRIDA_IOS_DUMP</code> when it's set, then Graft.app's
+own copy, run with Graft.app's Python and its frida 16.6.6, then
+<code>~/.local/share/graft/frida-ios-dump</code>.</li>
 <li><strong>ipatool and UnfairPlay:</strong> a path you set in config.yaml, then Graft.app's
 copy, then their usual install location, then your PATH (so a Homebrew
 ipatool is found too).
