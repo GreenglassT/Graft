@@ -118,12 +118,23 @@ installed app with a Watch companion.</li>
 <li>Clearer errors when the device no longer trusts this Mac, is locked, or
 won't open the app (not installed, offloaded, or limited by Screen Time),
 and when bagbak hands back a binary it didn't decrypt.</li>
+<li>When frida-server isn't running on the device, the Decrypt card says so,
+with the fix for a device that restarted (jailbreak it again) and for
+frida-server alone stopping (restart it), in place of frida's own message,
+cut off, and a fix for one jailbreak.</li>
+<li>A dump cut short by the device being unplugged or locked says the
+connection was lost and to reconnect it, in place of the end of
+frida-ios-dump's traceback. Any other crash Graft can't name says
+frida-ios-dump stopped with an error; Verbose shows what it printed.</li>
 <li>A dump works with other iPhones or iPads plugged in: frida-ios-dump now
 dumps the device you picked.</li>
 <li>Without <code>--device</code>, the decrypt check and <code>--set-ssh-password</code> use the
 device a dump would reach, and a password is never stored under a guess
 when two devices are connected.</li>
-<li>A Stop during a dump removes its temporary files.</li>
+<li>A Stop during a dump removes its temporary files, including the
+decrypted app frida-ios-dump unpacks into the temporary folder. Each
+dump now gets a folder of its own, so a failed one leaves nothing
+there either, and two dumps on different devices no longer share one.</li>
 </ul>
 <h3 id="changed">Changed</h3>
 <ul>
