@@ -24,8 +24,8 @@ import asyncio
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 
-from . import artwork
-from .device_session import PAIR_TIMEOUT_SECONDS, closing_best_effort
+from . import artwork, device_session
+from .device_session import PAIR_TIMEOUT_SECONDS, Teardown, closing_best_effort, read_within
 
 
 @dataclass(frozen=True)
@@ -81,9 +81,16 @@ async def _list_installed_apps_async(udid: str | None) -> list[InstalledApp]:
     # listing of 67 apps into exactly the connection error that docstring is
     # about. A failure from the body still propagates, which is the half that
     # docstring actually promises. See `device_session`.
-    async with closing_best_effort(lock):
+    #
+    # Bounded (`device_session.read_within`), the close too (`Teardown`): a
+    # Wi-Fi phone that dropped mid-listing with the connection half-open held
+    # `--device-apps` until a Stop. Out of time it raises, in words, which
+    # is still not an empty phone.
+    async with closing_best_effort(lock, within=Teardown()):
         proxy = InstallationProxyService(lockdown=lock)
-        raw = await proxy.get_apps(application_type="User")
+        raw = await read_within(
+            proxy.get_apps(application_type="User"), "while Graft listed its apps"
+        )
 
     apps = [app for app in (_to_app(meta) for meta in raw.values()) if app is not None]
     front = _frontmost_bundle_id(udid)
@@ -270,13 +277,18 @@ async def _icons_from_device_async(
     # written to the artwork cache either, so the next run paid the 4s again.
     # A failure from the body still propagates, so a phone that never answered
     # still reaches that catch and still costs the icons. See `device_session`.
-    async with closing_best_effort(lock):
+    async with closing_best_effort(lock, within=Teardown()):
         # One service for the whole batch. `SpringBoardServicesService` starts a
         # service on the phone; constructing one per id would pay that setup 67
         # times over on the listing this was measured against, on top of a
         # lockdown session each.
         service = SpringBoardServicesService(lockdown=lock)
-        return await artwork.icons_over_service(service, bundle_ids)
+        # Bounded one icon at a time (`deadline`), not around the batch: out
+        # of time, the icons read so far come back and `icons_for` caches
+        # them, so a slow link gains icons each listing instead of losing
+        # them all every time.
+        deadline = asyncio.get_running_loop().time() + device_session.READ_SECONDS
+        return await artwork.icons_over_service(service, bundle_ids, deadline=deadline)
 
 
 def _frontmost_bundle_id(udid: str | None) -> str | None:

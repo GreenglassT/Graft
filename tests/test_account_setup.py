@@ -1890,3 +1890,42 @@ def test_security_run_while_signals_are_held_gets_them_unblocked(tmp_path, monke
                                       text=True, timeout=30)
         assert signal.SIGTERM in signal.pthread_sigmask(signal.SIG_BLOCK, []), "premise: held here"
     assert proc.stdout.strip() == "[]"
+
+
+# --- a profile for one App ID (2.4.2) -------------------------------------------
+
+
+def test_a_profile_for_one_app_id_is_warned_about(
+    cfg_path: Path, tmp_path: Path, fake_keychain: FakeSecurity
+) -> None:
+    """It installs only that bundle id: every other app the person adds
+    would build for minutes and then be refused by the device."""
+    ident = make_identity(tmp_path, extra={
+        "Entitlements": {"application-identifier": f"{TEAM}.com.example.app"}})
+
+    dry = _paid(cfg_path, ident, dry_run=True)
+    result = _paid(cfg_path, ident)
+
+    said = [w for w in result.fields()["warnings"] if "com.example.app" in w]
+    assert said and "wildcard" in said[0], result.fields()["warnings"]
+    assert said[0] in dry.fields()["warnings"], "the review screen says it before"
+
+
+def test_a_wildcard_profile_isnt_warned_about(
+    cfg_path: Path, tmp_path: Path, fake_keychain: FakeSecurity
+) -> None:
+    result = _paid(cfg_path, make_identity(tmp_path))
+
+    assert not any("wildcard" in w for w in result.fields()["warnings"])
+
+
+def test_the_one_app_id_warning_says_what_profile_to_use(
+    cfg_path: Path, tmp_path: Path, fake_keychain: FakeSecurity
+) -> None:
+    ident = make_identity(tmp_path, extra={
+        "Entitlements": {"application-identifier": f"{TEAM}.com.example.app"}})
+
+    result = _paid(cfg_path, ident)
+
+    (said,) = [w for w in result.fields()["warnings"] if "com.example.app" in w]
+    assert said.endswith("Use a profile whose App ID is *, or one covering the apps' bundle IDs.")

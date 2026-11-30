@@ -616,3 +616,47 @@ def test_nothing_is_cleared_when_the_sign_in_is_refused_before_ipatool(
     monkeypatch.setattr(keychain, "_run", fake)
     _run(bundled_cfg, Stdin(EMAIL, None))
     assert (appstore_account.IPATOOL_SERVICE, "account") in fake.items
+
+
+# --- a refusal is the old Apple ID's (2.4.2) -------------------------------------
+
+
+def _refused(cfg) -> None:
+    from graft_ipa import update_refusals
+
+    update_refusals.remember(cfg.state_dir, cfg.get_app(next(iter(cfg.apps))), "2.0")
+
+
+def _still_refused(cfg) -> str | None:
+    from graft_ipa import update_refusals
+
+    return update_refusals.refused_version(cfg.state_dir, cfg.get_app(next(iter(cfg.apps))))
+
+
+def test_signing_in_forgets_the_versions_an_apple_id_was_refused(cfg, fakes: FakeTools) -> None:
+    """Another Apple ID, or the same one after a purchase, may have the app:
+    "Your Apple ID doesn't have 2.0" was the last one's answer."""
+    _refused(cfg)
+    assert _still_refused(cfg) == "2.0", "premise"
+
+    outcome, _events = _run(cfg, Stdin(EMAIL, PASSWORD, CODE))
+
+    assert outcome == FAKE_EMAIL
+    assert _still_refused(cfg) is None
+
+
+def test_a_failed_sign_in_keeps_them(cfg, fakes: FakeTools) -> None:
+    _refused(cfg)
+    fakes.set(login_error="account is disabled")
+
+    _run(cfg, Stdin(EMAIL, PASSWORD))
+
+    assert _still_refused(cfg) == "2.0"
+
+
+def test_signing_out_forgets_them(cfg, fakes: FakeTools) -> None:
+    _refused(cfg)
+
+    appstore_login.sign_out(cfg, emitter=None, say=lambda _: None)
+
+    assert _still_refused(cfg) is None

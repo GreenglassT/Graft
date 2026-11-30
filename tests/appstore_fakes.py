@@ -619,6 +619,7 @@ def make_ipa(
     version: str = "21.46.3",
     encrypted: bool | None = None,
     marker: str = "",
+    minimum_os: str | None = None,
 ) -> Path:
     """A minimal IPA. `encrypted=None` gives a non-Mach-O main binary, the
     shape every pre-existing `--provide-ipa` fixture has; True/False give a
@@ -633,6 +634,7 @@ def make_ipa(
             "CFBundleVersion": version,
             "CFBundleName": "App",
             "CFBundleExecutable": "App",
+            **({"MinimumOSVersion": minimum_os} if minimum_os else {}),
         }))
         zf.writestr("Payload/App.app/App", binary)
         zf.writestr("Payload/App.app/marker.txt", marker)

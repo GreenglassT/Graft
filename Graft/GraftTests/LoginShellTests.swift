@@ -513,6 +513,88 @@ final class LoginShellTests: XCTestCase {
         XCTAssertNil(value)
     }
 
+    // MARK: - The roots kept between launches (2.4.2)
+
+    /// Preferences of the test's own, removed afterwards: never the app's.
+    private func scratchDefaults() throws -> UserDefaults {
+        let suite = "LoginShellTests.roots.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        return defaults
+    }
+
+    /// A launch whose shell times out keeps the config folder the last
+    /// answer named. Before 2.4.2 the CLI fell back to `~/.config/graft`,
+    /// found no config there and the app showed first-run setup.
+    func test_a_launch_whose_shell_times_out_keeps_the_last_answers_roots() async throws {
+        let roots = ShellRoots(defaults: try scratchDefaults())
+        let earlier = ShellEnvironment(roots: roots) {
+            ["PATH": "/shell/bin:/usr/bin", "XDG_CONFIG_HOME": "/Users/x/dotfiles/config",
+             "XDG_STATE_HOME": "/Users/x/dotfiles/state"]
+        }
+        _ = await earlier.value
+
+        let timedOut = ShellEnvironment(roots: roots) { nil }
+        let env = await timedOut.value
+
+        XCTAssertEqual(env?["XDG_CONFIG_HOME"], "/Users/x/dotfiles/config")
+        XCTAssertEqual(env?["XDG_STATE_HOME"], "/Users/x/dotfiles/state")
+        let cli = ProcessEnvironment.forCLI(shell: env, process: ["PATH": "/usr/bin:/bin"], home: "/Users/x")
+        XCTAssertEqual(cli["XDG_CONFIG_HOME"], "/Users/x/dotfiles/config", "the CLI reads this config")
+    }
+
+    /// Only the four roots are kept: the shell's answer can hold secrets
+    /// (the `.p12` password variable), and a PATH from an earlier launch
+    /// isn't this one's.
+    func test_only_the_roots_are_kept_between_launches() async throws {
+        let defaults = try scratchDefaults()
+        let shell = ShellEnvironment(roots: ShellRoots(defaults: defaults)) {
+            ["PATH": "/shell/bin", "GRAFT_P12_PASSWORD": "secret", "XDG_CACHE_HOME": "/Volumes/Big/cache",
+             "XDG_RUNTIME_DIR": "/tmp/run", "XDG_DATA_HOME": "relative/not/a/root"]
+        }
+        _ = await shell.value
+
+        let stored = try XCTUnwrap(defaults.dictionary(forKey: ShellRoots.key) as? [String: String])
+        XCTAssertEqual(stored, ["XDG_CACHE_HOME": "/Volumes/Big/cache"])
+        let recalled = await ShellEnvironment(roots: ShellRoots(defaults: defaults)) { nil }.value
+        XCTAssertEqual(recalled, ["XDG_CACHE_HOME": "/Volumes/Big/cache"])
+    }
+
+    /// An answer that names no root forgets the ones kept: a root the user
+    /// removed from their startup files doesn't come back on a slow launch.
+    func test_an_answer_without_roots_forgets_the_ones_kept() async throws {
+        let roots = ShellRoots(defaults: try scratchDefaults())
+        _ = await ShellEnvironment(roots: roots) { ["XDG_CONFIG_HOME": "/Users/x/old"] }.value
+        _ = await ShellEnvironment(roots: roots) { ["PATH": "/usr/bin"] }.value
+
+        let timedOut = await ShellEnvironment(roots: roots) { nil }.value
+        XCTAssertNil(timedOut, "nothing kept, so no answer: today's fallback")
+    }
+
+    /// A refresh's answer is kept too, and a refresh with no answer still
+    /// keeps the whole last answer, not just its roots.
+    func test_a_refreshs_answer_is_kept_and_a_failed_one_keeps_the_whole_last_answer() async throws {
+        final class Answers: @unchecked Sendable {
+            let lock = NSLock()
+            var queue: [[String: String]?] = [
+                ["PATH": "/first", "XDG_CONFIG_HOME": "/Users/x/a"],
+                ["PATH": "/second", "XDG_CONFIG_HOME": "/Users/x/b"],
+                nil,
+            ]
+            func next() -> [String: String]? { lock.withLock { queue.removeFirst() } }
+        }
+        let answers = Answers()
+        let roots = ShellRoots(defaults: try scratchDefaults())
+        let shell = ShellEnvironment(minimumInterval: 0, roots: roots) { answers.next() }
+        _ = await shell.value
+        shell.refresh()
+        _ = await shell.value
+        shell.refresh()  // no answer
+        let kept = await shell.value
+        XCTAssertEqual(kept?["PATH"], "/second")
+        XCTAssertEqual(roots.recalled(), ["XDG_CONFIG_HOME": "/Users/x/b"])
+    }
+
     /// Whole-diff review, app-1: each ask runs the user's startup files, so
     /// a refresh sooner than `minimumInterval` after the last ask (launch
     /// included) asks nothing and keeps that answer; one after it asks.
@@ -823,6 +905,23 @@ final class LoginShellTests: XCTestCase {
 
         let result = try await runner.runOnce(arguments: [])
         XCTAssertEqual(result.stdout, "installed")
+    }
+
+    /// The CLI the app runs, on a launch whose shell timed out, reads the
+    /// config folder the last answer named (2.4.2).
+    func test_the_cli_keeps_its_config_folder_when_the_shell_times_out() async throws {
+        let graft = try fakeGraft(printing: "XDG_CONFIG_HOME")
+        let bin = graft.deletingLastPathComponent().path
+        let roots = ShellRoots(defaults: try scratchDefaults())
+        _ = await ShellEnvironment(roots: roots) { ["XDG_CONFIG_HOME": "/Users/x/dotfiles/config"] }.value
+
+        let runner = CLIRunner.forApp(
+            shell: ShellEnvironment(roots: roots) { nil },
+            process: ["PATH": "\(bin):/usr/bin:/bin"],
+            home: scratch.appendingPathComponent("home").path, isExecutable: scratchOnly()
+        )
+        let result = try await runner.runOnce(arguments: [])
+        XCTAssertEqual(result.stdout, "/Users/x/dotfiles/config")
     }
 
     /// No answer from the shell leaves the app where it was: the process's

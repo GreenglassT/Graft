@@ -152,6 +152,34 @@ final class DeviceAppsStore: ObservableObject {
     /// from a control that re-enables itself mid-dump.
     var isDumping: Bool { dumping != .idle }
 
+    // MARK: Stop
+
+    /// The run in progress, so Stop can cancel it: canceling the Task is what
+    /// reaches the subprocess (`CLIRunner`'s SIGTERM, then SIGKILL after
+    /// `cliStopGrace`), the same path a build's Stop takes.
+    /// Unpublished: a handle for Stop, which nothing draws; `dumping` and
+    /// `isStoppingDump` are what the card shows.
+    private var dumpWork: Task<CLIRunner.RunResult, Error>?
+    /// Stop was pressed for the run in progress: its non-zero end is the
+    /// person's doing, said as stopped, never as a failed dump.
+    @Published private(set) var isStoppingDump = false
+
+    /// Said in the card's notes when a dump was stopped.
+    static let stoppedNote = "Stopped. Nothing was staged."
+    /// Said instead when the Stop landed after the IPA was staged: the CLI
+    /// had already said `decrypt-end`, so the result stands.
+    static let stoppedAfterStagingNote = "Stopped after the decrypted IPA was staged."
+
+    /// Stop the dump in progress, a row's or the frontmost one. Nothing when
+    /// none is running. Before this the Decrypt card had no way to end a dump
+    /// that stopped making progress: it held every device's Decrypt until the
+    /// app quit.
+    func stopDump() {
+        guard isDumping, let work = dumpWork else { return }
+        isStoppingDump = true
+        work.cancel()
+    }
+
     /// The last successful dump, kept so the pane can say where it landed and
     /// that the app is now buildable.
     @Published private(set) var lastDecrypt: DecryptEndRecord?
@@ -537,34 +565,62 @@ final class DeviceAppsStore: ObservableObject {
         // However the run ends: what is still waiting to be published is
         // part of what it said.
         defer { dumpLog.flush() }
+        isStoppingDump = false
+        defer {
+            dumpWork = nil
+            isStoppingDump = false
+        }
         do {
             // `stream`, not `run`: the point of --verbose is seeing the
             // backend narrate *while* it works, and a collected result can only
             // ever show that after the fact.
             let runner = self.runner
-            let result = try await hold.holding(TerminationHold.decrypting) { [weak self] in
-                try await runner.stream(arguments: args) { [weak self] event in
-                    // Only the transcript comes through the callback, where
-                    // being a little late costs nothing. The *result* is read
-                    // from `result.events` below, which `CLIRunner` collects
-                    // synchronously — the callback's MainActor Tasks are not
-                    // guaranteed to have run by the time this await returns,
-                    // so a dump that really did stage an IPA could otherwise
-                    // report nothing at all.
-                    if case let .log(source, line) = event,
-                       source != CLIContract.startupLogSource {  // C-NOTICE: not the dump's
-                        if source == CLIContract.selfLogSource {
-                            self?.dumpLog.append(note: line)
-                        } else {
-                            self?.dumpLog.append(line: line)
+            let hold = self.hold
+            // A Task of its own, kept, so `stopDump` can cancel it.
+            let work = Task { @MainActor () throws -> CLIRunner.RunResult in
+                try await hold.holding(TerminationHold.decrypting) { [weak self] in
+                    try await runner.stream(arguments: args) { [weak self] event in
+                        // Only the transcript comes through the callback, where
+                        // being a little late costs nothing. The *result* is read
+                        // from `result.events` below, which `CLIRunner` collects
+                        // synchronously — the callback's MainActor Tasks are not
+                        // guaranteed to have run by the time this await returns,
+                        // so a dump that really did stage an IPA could otherwise
+                        // report nothing at all.
+                        if case let .log(source, line) = event,
+                           source != CLIContract.startupLogSource {  // C-NOTICE: not the dump's
+                            if source == CLIContract.selfLogSource {
+                                self?.dumpLog.append(note: line)
+                            } else {
+                                self?.dumpLog.append(line: line)
+                            }
                         }
                     }
                 }
+            }
+            dumpWork = work
+            let result = try await withTaskCancellationHandler {
+                try await work.value
+            } onCancel: {
+                work.cancel()
             }
             let record = result.events.compactMap { event -> DecryptEndRecord? in
                 if case let .decryptEnd(r) = event { return r }
                 return nil
             }.last
+            // A dump that finished before the Stop reached it keeps its
+            // result: only a run the Stop ended is said as stopped. One the
+            // Stop ended after the CLI said `decrypt-end` has its IPA staged
+            // all the same (checked before the event is sent), and keeps it.
+            if isStoppingDump && result.exitCode != 0 {
+                if let record {
+                    lastDecrypt = record
+                    dumpLog.append(note: Self.stoppedAfterStagingNote)
+                    return record
+                }
+                dumpLog.append(note: Self.stoppedNote)
+                return nil
+            }
             guard result.exitCode == 0 else {
                 throw CLIError.exited(
                     doing: failing, code: result.exitCode,
@@ -574,6 +630,10 @@ final class DeviceAppsStore: ObservableObject {
             if let record { lastDecrypt = record }
             return record
         } catch {
+            if isStoppingDump {
+                dumpLog.append(note: Self.stoppedNote)
+                return nil
+            }
             lastError = error.localizedDescription
             return nil
         }

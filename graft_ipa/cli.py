@@ -22,6 +22,7 @@ import uuid
 import zipfile
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
+from dataclasses import replace as dataclass_replace
 from datetime import UTC, datetime
 from enum import Enum, auto
 from pathlib import Path
@@ -51,6 +52,7 @@ from . import (
     ipatool,
     itunes,
     lc_runner,
+    min_ios,
     playcover,
     playcover_handoff,
     release_check,
@@ -76,23 +78,24 @@ from .config import (
     add_app,
     add_repo,
     app_key,
+    attach_tweak,
     default_built_dir,
     default_cache_dir,
     default_config_path,
     default_state_dir,
     default_tweaks_dir,
+    detach_tweak,
     load_config,
     paid_account_required,
     read_app_store_connect,
     read_settings,
     remove_app,
     remove_repo,
+    repoint_tweak,
     set_app_options,
-    set_app_tweaks,
     set_settings,
-    swapped_tweaks,
 )
-from .cyan_runner import run_cyan
+from .cyan_runner import injection_warnings, run_cyan
 from .data_dirs import (
     migrate_legacy_dirs,
     private_copy,
@@ -168,7 +171,7 @@ from .preflight import (
     run_free_account_checks,
 )
 from .retention import Archive, plan_prune
-from .signer import run_zsign
+from .signer import run_zsign, target_profile_udids
 from .trash import move_to_trash
 
 if TYPE_CHECKING:
@@ -1345,7 +1348,8 @@ def _reship(
                       "on the device")
         if emitter:
             emitter.emit("stage", name="install", status="start")
-        ir = install(ipa, udid=udid, transport=transport, dry_run=False)
+        ir = install(ipa, udid=udid, transport=transport, dry_run=False,
+                     app=min_ios.app_label(app_cfg), device=where)
         if emitter:
             emitter.emit("stage", name="install", status="end")
         _emit_log_lines(emitter, "install", ir.stdout)
@@ -4182,11 +4186,16 @@ def _do_attach_tweak(
     # `-f <path> <path>`, the delivery badge reports the tweak as listed more
     # than once, and detach — which correctly drops every spelling — removes
     # both rows when the user clicks either.
-    if _lists_tweak(cfg, app, filename):
-        new_tweaks = list(app.tweaks)
-    else:
-        new_tweaks = [*app.tweaks, filename]
-    set_app_tweaks(cfg.path, app_name, new_tweaks)
+    #
+    # Read, changed and written as the list is on disk, under the config lock
+    # (`attach_tweak`): built from `app.tweaks`, as loaded when this process
+    # started, it undid a tweak another process attached since (2.4.2).
+    new_tweaks = attach_tweak(cfg.path, app_name, filename, key=cfg.tweak_key)
+    # What cyan would do with the tweaks without a word: a .deb with nothing
+    # to inject, two tweaks with the same file name. Said now, as well as at
+    # each build, and attached all the same.
+    for line in injection_warnings(cfg, dataclass_replace(app, tweaks=new_tweaks)):
+        _warn(emitter, line)
     if emitter:
         emitter.emit(
             "tweak-attached",
@@ -4208,7 +4217,7 @@ def _do_detach_tweak(
     filename: str,
     emitter: JsonEmitter | None = None,
 ) -> None:
-    app = cfg.get_app(app_name)  # raises ConfigError if unknown
+    cfg.get_app(app_name)  # raises ConfigError if unknown
     # Identity, not string equality — the same identity the delete guard uses.
     # An exact-string filter can't remove a path-form entry
     # (/tweaks/some-tweak.deb) or a mis-cased one (SOME-TWEAK.deb) when the user detaches by
@@ -4216,10 +4225,9 @@ def _do_detach_tweak(
     # change nothing, and leave --delete-tweak's "detach it from those apps
     # first" hint permanently unsatisfiable. Note this drops *every* spelling
     # of the same file, so a config listing it twice loses both entries.
-    key = cfg.tweak_key(filename)
-    new_tweaks = [t for t in app.tweaks if cfg.tweak_key(t) != key]
-    if new_tweaks != app.tweaks:
-        set_app_tweaks(cfg.path, app_name, new_tweaks)
+    # As the list is on disk, under the config lock (`detach_tweak`), not
+    # `app.tweaks` as this process first read it (2.4.2).
+    new_tweaks = detach_tweak(cfg.path, app_name, filename, key=cfg.tweak_key)
     if emitter:
         emitter.emit(
             "tweak-detached",
@@ -5598,30 +5606,21 @@ def _verb_tweak_updates(*, cfg: Config, json_mode: bool, **_: Any) -> None:
     _do_tweak_updates(cfg, emitter=JsonEmitter() if json_mode else None)
 
 
-def _repoint(
-    cfg: Config, apps: list[str], old_key: object, new_filename: str, done: list[str]
-) -> None:
-    """Point every app in `apps` at `new_filename` instead of the old tweak.
+def _repoint(cfg: Config, old_key: object, new_filename: str) -> list[str]:
+    """Point every app that lists the old tweak at `new_filename`, where it
+    stands in each list, and return the apps changed.
 
-    Appends to `done` as it goes, so a caller whose write fails partway can
-    report which apps were actually changed rather than describing the whole
-    update as having not happened.
+    One write, of the lists as they are on disk, under the config lock
+    (`config.repoint_tweak`). It used to write each app's list from
+    `cfg.get_app(...).tweaks`, the config as this process loaded it at start,
+    one write per app: a tweak another process attached in between was undone
+    (2.4.2), and a write that failed partway left some apps re-pointed.
 
-    Substitute first, then collapse by identity. Checking "is the new name
-    already in the list I am building" only sees entries already emitted — so
-    an app listing the new file *after* the old one (the user fetched it
-    through Canister and attached it alongside) got the new name twice, and
-    cyan was handed the same .deb twice. Deduping the finished list has no such
-    ordering dependency, and keys on `tweak_key` so a path-form entry beside a
-    bare one counts as one tweak: the identity rule `_lists_tweak` applies on
-    attach.
+    Substitute first, then collapse by identity (`config.swapped_tweaks`), so
+    an app listing the new file after the old one gets it once, and a
+    path-form entry beside a bare one counts as one tweak.
     """
-    for app_name in apps:
-        app = cfg.get_app(app_name)
-        swapped = swapped_tweaks(app.tweaks, key=cfg.tweak_key, old_key=old_key,
-                                 new_filename=new_filename)
-        set_app_tweaks(cfg.path, app_name, swapped)
-        done.append(app_name)
+    return repoint_tweak(cfg.path, key=cfg.tweak_key, old_key=old_key, new_filename=new_filename)
 
 
 def _do_update_tweak(
@@ -5723,7 +5722,7 @@ def _do_update_tweak(
         # the end of a list whose order is the order cyan injects in.
         old_key = cfg.tweak_key(filename)
         try:
-            _repoint(cfg, apps, old_key, dest.name, repointed)
+            repointed = _repoint(cfg, old_key, dest.name)
         except GraftError as e:
             # The download landed and some apps may already be re-pointed, so
             # this is not "the update failed" — it is an update that got part
@@ -8836,6 +8835,19 @@ def _export_tweaked(
         )
 
 
+def _signs_with_auto_profile(cfg: Config, app_cfg: AppConfig) -> bool:
+    """Whether an App Store Connect profile is what signs `app_cfg`
+    (`signer.plan_profile_for_app`, which an app's own `profile:` comes
+    first in). False when no profile can be named: pre-flight says so."""
+    from .errors import SigningError
+    from .signer import PROFILE_SOURCE_AUTO, plan_profile_for_app
+
+    try:
+        return plan_profile_for_app(cfg, app_cfg).source == PROFILE_SOURCE_AUTO
+    except SigningError:
+        return False
+
+
 def _require_developer_mode(
     cfg: Config, planned: Target, emitter: JsonEmitter | None, *, reveal: bool
 ) -> None:
@@ -9034,6 +9046,22 @@ def _build_one(
                 with _refusing_for_the_device(outcome):
                     _require_developer_mode(cfg, planned, emitter, reveal=not dry_run)
 
+            # A device App Store Connect doesn't have, before minutes of work
+            # stage 4 would refuse when it makes the profile: asked as
+            # `--lc-install` asks it (`target_profile_udids`), re-reading the
+            # registered devices when the saved list predates this device,
+            # which saves them, and says so. Not on a dry run, which changes
+            # nothing. Only when an automatic profile is what signs it
+            # (`_signs_with_auto_profile`): an app's own `profile:` comes
+            # first, and asking for it stopped a working build when App
+            # Store Connect couldn't be reached.
+            if (planned is not None and not dry_run and app_cfg.delivery == "sideload"
+                    and not cfg.free_account and _signs_with_auto_profile(cfg, app_cfg)):
+                with _refusing_for_the_device(outcome):
+                    target_profile_udids(
+                        cfg, planned.udid, note=lambda line: _say_decided(emitter, line),
+                    )
+
             # Stage 2: acquire IPA
             console.print("→ stage 2: acquiring IPA")
             if emitter:
@@ -9075,6 +9103,16 @@ def _build_one(
                     "stage", name="acquire", status="end", path=str(cached.path),
                     version=cached.version,
                 )
+
+            # The device's iOS against the app's minimum, before minutes of
+            # work that installd would refuse at stage 5 (`min_ios`). Sideload
+            # only; unknown never stops a build. Read live, on the device
+            # stage 5 installs on, a dry run included, as Developer Mode is.
+            if planned is not None and min_ios.applies(app_cfg):
+                with _refusing_for_the_device(outcome):
+                    min_ios.refuse_if_below(
+                        cfg, app_cfg, cached.path, planned.udid, device=planned.label,
+                    )
 
             # Stage 2.5: decryption verification
             if not skip_decrypt_check:
@@ -9126,6 +9164,11 @@ def _build_one(
                 # cyan's own unpacked copy: 3 s for a real app, past the Mac
                 # app's grace before SIGKILL. It is not read again.
                 shutil.rmtree(extract_dir, ignore_errors=True)
+
+            # What cyan would do without a word: a .deb with nothing to
+            # inject, two tweaks with the same file name (`injection_warnings`).
+            for line in injection_warnings(cfg, app_cfg):
+                _warn(emitter, line)
 
             # Fail fast: the push's refusals, before the injection runs.
             if app_cfg.delivery == "livecontainer" and not skip_install and not dry_run:
@@ -9390,6 +9433,8 @@ def _build_one(
                         udid=report.udid,
                         transport=transport,
                         dry_run=dry_run,
+                        app=min_ios.app_label(app_cfg),
+                        device=planned.label,
                     )
                     if dry_run:
                         console.print(f"   [dim]{ir.stdout}[/dim]")

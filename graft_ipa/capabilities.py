@@ -18,12 +18,14 @@ LiveContainer's source (which isn't in this repo), hence "usually" in the
 warning, and only for App Groups: LiveContainer can't give a guest app push,
 iCloud or any of the others.
 
-Two kinds of gap, warned differently (`warnings`). App Groups and iCloud
+Three kinds of gap, warned differently (`warnings`). App Groups and iCloud
 containers are looked up at launch, and an app that gets nil back usually
 traps: "it will probably crash at launch". Push, Associated Domains, Sign in
 with Apple and HealthKit fail when the feature is used, and nearly every App
 Store binary asks for push, which no wildcard profile can grant: one line
 saying "those features won't work", so the crash warning keeps its weight.
+The memory entitlements (`MEMORY`) have a sentence of their own: iOS closes
+an app that runs without them soon after it opens.
 
 App Groups are checked group by group: a profile that grants some groups but
 not the app's own still leaves the app without its container, and the
@@ -74,6 +76,8 @@ CAPABILITIES: dict[str, tuple[str, ...]] = {
     "Associated Domains": ("com.apple.developer.associated-domains",),
     "HealthKit": ("com.apple.developer.healthkit",),
     "Sign in with Apple": ("com.apple.developer.applesignin",),
+    "Increased Memory Limit": ("com.apple.developer.kernel.increased-memory-limit",),
+    "Extended Virtual Addressing": ("com.apple.developer.kernel.extended-virtual-addressing",),
 }
 APP_GROUPS = "App Groups"
 GROUPS_KEY = "com.apple.security.application-groups"
@@ -91,6 +95,11 @@ ON_THE_WATCH = "for its Watch app"
 #: The capabilities an app looks up at launch and usually can't run without.
 #: The rest lose a feature.
 LIKELY_CRASH = frozenset({APP_GROUPS, "iCloud"})
+#: The memory capabilities: an app that asks for them and runs without
+#: them is closed by iOS seconds after it opens, for using more memory than
+#: it may, with no reason shown (seen: killed 7 s after launch). A wildcard
+#: profile drops them. Said in a sentence of their own (`warnings`).
+MEMORY = frozenset({"Increased Memory Limit", "Extended Virtual Addressing"})
 #: How many missing groups a warning names before "and N more".
 MAX_GROUPS_NAMED = 4
 
@@ -340,8 +349,10 @@ def warnings(app_label: str, app_name: str, gaps: list[Gap]) -> list[str]:
     """The warnings for `gaps`: one for those the app will probably crash
     without, one for features that won't work. `app_label` is how the app
     reads in a sentence; `app_name` is its name in config.yaml."""
-    crash = [g for g in gaps if g.likely_crash]
-    feature = [g for g in gaps if not g.likely_crash]
+    memory = [g for g in gaps if g.name in MEMORY and not g.note]
+    rest = [g for g in gaps if g not in memory]
+    crash = [g for g in rest if g.likely_crash]
+    feature = [g for g in rest if not g.likely_crash]
     said = []
     if crash:
         text = (f"{app_label} asks for {_listed([g.label() for g in crash])}, which the "
@@ -354,6 +365,10 @@ def warnings(app_label: str, app_name: str, gaps: list[Gap]) -> list[str]:
                 f"or {APP_DELIVERY_PICKER}."
             )
         said.append(text)
+    if memory:
+        said.append(f"{app_label} asks for more memory than this profile allows, so iOS may close "
+                    "it soon after it opens. Use a profile for an App ID with "
+                    f"{_listed([g.name for g in memory])} turned on.")
     if feature:
         said.append(f"{app_label} asks for {_listed([g.label() for g in feature])}, which the "
                     "profile doesn't grant; those features won't work.")

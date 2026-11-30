@@ -211,6 +211,94 @@ extension DeviceAppsStoreTests {
         XCTAssertNil(rowDump, "a row dump ran alongside a frontmost dump")
     }
 
+    // MARK: Stop (2.4.2)
+
+    /// Stop ends a dump in progress, through the stop path a build's takes
+    /// (canceling the run: SIGTERM to graft), and says so as stopped, not
+    /// as a failed dump. Before, nothing could end a dump that stopped
+    /// making progress.
+    func test_stop_ends_a_dump_and_says_it_was_stopped() async {
+        let sut = DeviceAppsStore(runner: CLIRunner(executable: URL(fileURLWithPath: "/bin/sh")))
+        let started = Date()
+
+        async let running = sut.decryptFrontmost(argsOverride: ["-c", "sleep 30"])
+        try? await Task.sleep(for: .milliseconds(200))
+        XCTAssertTrue(sut.isDumping, "premise: the dump is running")
+        sut.stopDump()
+        XCTAssertTrue(sut.isStoppingDump, "the button says Stopping… until it ends")
+        let result = await running
+
+        XCTAssertLessThan(Date().timeIntervalSince(started), 15, "the dump ran on past its Stop")
+        XCTAssertNil(result)
+        XCTAssertNil(sut.lastError, "a Stop isn't a failed dump")
+        XCTAssertFalse(sut.isDumping)
+        XCTAssertFalse(sut.isStoppingDump)
+        XCTAssertEqual(sut.dumpLog.notes.last, DeviceAppsStore.stoppedNote)
+    }
+
+    /// A row's dump too: the card's Stop is for whichever dump is running.
+    func test_stop_ends_a_row_dump() async {
+        let sut = DeviceAppsStore(runner: CLIRunner(executable: URL(fileURLWithPath: "/bin/sh")))
+        let started = Date()
+
+        async let running = sut.decrypt(encApp("com.x"), argsOverride: ["-c", "sleep 30"])
+        try? await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(sut.decrypting, "com.x", "premise: the row's dump is running")
+        sut.stopDump()
+        let result = await running
+
+        XCTAssertLessThan(Date().timeIntervalSince(started), 15, "the row's dump ran on past its Stop")
+        XCTAssertNil(result)
+        XCTAssertNil(sut.lastError)
+        XCTAssertNil(sut.decrypting)
+        XCTAssertEqual(sut.dumpLog.notes.last, DeviceAppsStore.stoppedNote)
+    }
+
+    /// A Stop that lands after the IPA was staged (`decrypt-end` already
+    /// received) keeps that result: the IPA is in the cache, and "Nothing
+    /// was staged" would be false (2.4.2 review).
+    func test_a_stop_after_the_ipa_was_staged_keeps_the_result() async {
+        let end = #"{"type":"decrypt-end","bundle_id":"com.x","version":"2.0","path":"/c/com.x_2.0.ipa","binaries":7}"#
+        let sut = DeviceAppsStore(runner: CLIRunner(executable: URL(fileURLWithPath: "/bin/sh")))
+
+        async let running = sut.decrypt(encApp("com.x"), argsOverride: ["-c", "printf '\(end)\\n'; sleep 30"])
+        try? await Task.sleep(for: .milliseconds(400))
+        sut.stopDump()
+        let result = await running
+
+        XCTAssertEqual(result?.path, "/c/com.x_2.0.ipa")
+        XCTAssertEqual(sut.lastDecrypt, result)
+        XCTAssertNil(sut.lastError)
+        XCTAssertEqual(sut.dumpLog.notes.last, DeviceAppsStore.stoppedAfterStagingNote)
+        XCTAssertNotEqual(sut.dumpLog.notes.last, DeviceAppsStore.stoppedNote)
+    }
+
+    /// With nothing running, Stop does nothing, and the next dump runs as
+    /// usual: a Stop never carries over.
+    func test_stop_with_no_dump_running_does_nothing() async {
+        let end = #"{"type":"decrypt-end","bundle_id":"com.x","version":"2.0","path":"/c/com.x_2.0.ipa","binaries":7}"#
+        let sut = DeviceAppsStore(runner: CLIRunner(executable: URL(fileURLWithPath: "/bin/sh")))
+
+        sut.stopDump()
+        XCTAssertFalse(sut.isStoppingDump)
+        let result = await sut.decrypt(encApp("com.x"), argsOverride: ["-c", "printf '\(end)\\n'"])
+
+        XCTAssertEqual(result?.version, "2.0")
+    }
+
+    /// A failure that isn't a Stop is still a failure after a stopped dump.
+    func test_a_failure_after_a_stopped_dump_is_still_reported() async {
+        let sut = DeviceAppsStore(runner: CLIRunner(executable: URL(fileURLWithPath: "/bin/sh")))
+        async let running = sut.decrypt(encApp("com.x"), argsOverride: ["-c", "sleep 30"])
+        try? await Task.sleep(for: .milliseconds(200))
+        sut.stopDump()
+        _ = await running
+
+        _ = await sut.decrypt(encApp("com.x"), argsOverride: ["-c", "echo 'it broke' >&2; exit 3"])
+
+        XCTAssertNotNil(sut.lastError)
+    }
+
     /// The reverse of the exclusion above, and the direction the frontmost-first
     /// test can't reach: a row dump in flight refuses a frontmost dump. The
     /// frontmost candidate is given args that would succeed, so a nil result

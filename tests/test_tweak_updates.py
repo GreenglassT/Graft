@@ -570,16 +570,17 @@ def test_an_update_leaves_a_rollback(temp_config_env: Path, monkeypatch):
     assert rollback.parent != cfg.tweaks_dir
 
 
-def test_a_write_that_fails_partway_reports_which_apps_changed(
+def test_a_write_that_fails_reports_that_no_app_changed(
     temp_config_env: Path, monkeypatch
 ):
-    """The download landed and some configs are already rewritten. Calling that
-    "the update failed" describes a state nobody is in."""
+    """The download landed; the re-point is one write under the config lock
+    (`config.repoint_tweak`, 2.4.2), so a write that fails changes no app,
+    and the event says so rather than "the update failed". It used to write
+    one app at a time and could stop partway."""
     from graft_ipa import cli as cli_mod
     from graft_ipa.config import load_config
     from graft_ipa.errors import ConfigError
 
-    # Two apps, so there is a "partway" to fail at.
     raw = yaml.safe_load(temp_config_env.read_text())
     first = next(iter(raw["apps"]))
     raw["apps"][first]["tweaks"] = ["old.deb"]
@@ -591,24 +592,21 @@ def test_a_write_that_fails_partway_reports_which_apps_changed(
     _from_source(cfg, "old.deb")
     _publish(monkeypatch)
     _serves(monkeypatch)
-    apps = [first, "second"]
 
-    calls: list[str] = []
+    def _fails(*_a, **_k):
+        raise ConfigError("another graft process is editing the config")
 
-    def _fail_on_second(path, app_name, tweaks):
-        calls.append(app_name)
-        if len(calls) > 1:
-            raise ConfigError("config.yaml changed underneath us")
-
-    monkeypatch.setattr(cli_mod, "set_app_tweaks", _fail_on_second)
+    monkeypatch.setattr(cli_mod, "repoint_tweak", _fails)
 
     out = StringIO()
     cli_mod._do_update_tweak(cfg, "old.deb", emitter=JsonEmitter(stream=out))
     event = _last_event(out)
 
     assert event["updated"] is True, "the download landed; this is not a failed update"
-    assert event["apps"] == [apps[0]], "the event must name what actually changed"
-    assert "changed underneath" in event["error"]
+    assert event["apps"] == [], "the event must name what actually changed: nothing"
+    assert "editing the config" in event["error"]
+    after = load_config(temp_config_env)
+    assert [after.apps[a].tweaks for a in (first, "second")] == [["old.deb"], ["old.deb"]]
 
 
 def test_exactly_the_compared_build_is_downloaded_against_its_hash(temp_config_env: Path, monkeypatch):

@@ -769,6 +769,16 @@ struct DeviceDecryptSection: View {
             .disabled(!ready || deviceApps.isDumping)
             .help(ready ? "Dump the app currently on screen"
                         : "Fix the items above first")
+            // Any dump, this button's or a row's below: one store runs one
+            // dump, and until 2.4.2 nothing could end one that stopped
+            // making progress (`DeviceAppsStore.stopDump`).
+            if deviceApps.isDumping {
+                Button(Self.stopLabel(stopping: deviceApps.isStoppingDump)) {
+                    deviceApps.stopDump()
+                }
+                .disabled(deviceApps.isStoppingDump)
+                .help("Stop the dump. Nothing is staged.")
+            }
             Toggle("Keep every extension (fail instead of dropping)", isOn: $keepExtensions)
                 .toggleStyle(.checkbox)
                 .font(AppFont.monoSmall)
@@ -780,6 +790,11 @@ struct DeviceDecryptSection: View {
                 .help("Show bagbak / frida-ios-dump output as the dump runs")
             Spacer(minLength: 0)
         }
+    }
+
+    /// The Stop button's label: "Stop", then "Stopping…" until the dump ends.
+    static func stopLabel(stopping: Bool) -> String {
+        stopping ? "Stopping…" : "Stop"
     }
 
     /// The file a finished dump's Show in Finder and Save IPA… act on: the

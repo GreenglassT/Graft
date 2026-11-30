@@ -114,6 +114,11 @@ class DeveloperModeOffError(PreflightError):
     next_step = "developer-mode"
 
 
+class DeviceIOSTooOldError(PreflightError):
+    """The app's `MinimumOSVersion` is above the iOS of the device a Sideload
+    build installs on, so installd would refuse it (`min_ios`)."""
+
+
 class IPANotFoundError(GraftError):
     """Raised when a build has no decrypted IPA to start from in the cache."""
 
@@ -179,6 +184,13 @@ class DeviceNotConnectedError(InstallError):
         super().__init__(f"requested device {udid} not connected", hint=hint)
         self.udid = udid
         self.label = label or udid
+
+
+class DeviceStoppedAnsweringError(InstallError):
+    """A device verb's lockdown session opened, and then the device said
+    nothing more within `device_session.READ_SECONDS`: a Wi-Fi-paired phone
+    that dropped off the network with the connection half-open, or a locked
+    one. Raised where a verb has no quieter answer (`--device-apps`)."""
 
 
 class RepoError(GraftError):

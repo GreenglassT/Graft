@@ -1361,6 +1361,17 @@ struct UpdateNotice: View {
     static let buttonTitle = "Release Page"
     static let updateTitle = "Update"
     static let restartTitle = "Restart to Update"
+    static let tryAgainTitle = "Try Again"
+
+    /// Whether the strip offers Try Again: after a failed update that trying
+    /// again can help (`UpdateStore.retryHelps`: offline, asleep, Apple's
+    /// rate limit). Before 2.4.2 it said Graft would try again and offered
+    /// only Release Page, and a background download that failed wasn't
+    /// tried again that session.
+    static func offersTryAgain(_ state: UpdateStore.Notice.State) -> Bool {
+        if case .failed(_, retryable: true) = state { return true }
+        return false
+    }
 
     static func text(version: String) -> String {
         "Graft \(version) is available"
@@ -1460,6 +1471,13 @@ struct UpdateNotice: View {
                 .foregroundStyle(Palette.accent)
                 .help("Quit Graft, put the new version in its place, and open it")
         case .failed:
+            if Self.offersTryAgain(notice.state) {
+                Button(Self.tryAgainTitle, action: onUpdate)
+                    .buttonStyle(.borderless)
+                    .font(AppFont.body)
+                    .foregroundStyle(Palette.accent)
+                    .help("Download it again, check it, and restart into it")
+            }
             pageButton
         case .needsNewerMacOS:
             pageButton

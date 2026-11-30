@@ -20,6 +20,7 @@ file under ~/.config by hand.
 
 from __future__ import annotations
 
+import fnmatch
 import plistlib
 import re
 from collections.abc import Iterable
@@ -270,6 +271,32 @@ def app_id_prefix(plist: dict, fallback: str = "") -> str:
     profile (`cache_problem`) and signing with one (`lc_sign`).
     """
     return (plist.get("ApplicationIdentifierPrefix") or plist.get("TeamIdentifier") or [fallback])[0]
+
+
+def app_id_pattern(plist: dict) -> str | None:
+    """The bundle ids a decoded profile signs for: its
+    `application-identifier` without the App ID prefix (`com.example.*`,
+    `com.example.app`, `*`), or None when it names none."""
+    entitlements = plist.get("Entitlements")
+    value = entitlements.get("application-identifier") if isinstance(entitlements, dict) else None
+    if not isinstance(value, str):
+        return None
+    _prefix, dot, pattern = value.partition(".")
+    return pattern if dot and pattern else None
+
+
+def covers(pattern: str, bundle_id: str) -> bool:
+    """Whether a profile for `pattern` (`app_id_pattern`) covers `bundle_id`.
+
+    A wildcard App ID's `*` takes any ending, dots included; case is not
+    told apart. `com.example.*` is also taken to cover `com.example` itself:
+    whether the device agrees isn't known, and this decides a refusal, which
+    must never stop a build that would work.
+    """
+    pattern, bundle_id = pattern.casefold(), bundle_id.casefold()
+    if fnmatch.fnmatchcase(bundle_id, pattern):
+        return True
+    return pattern.endswith(".*") and bundle_id == pattern[:-2]
 
 
 def serial_value(serial: str) -> int | None:

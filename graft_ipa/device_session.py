@@ -148,6 +148,39 @@ class Teardown:
             await asyncio.wait_for(step, max(0.0, self._deadline - loop.time()))
 
 
+# ---------- reads that cannot hang ----------
+
+#: How long a device verb's reads may take once its lockdown session is open,
+#: all of them together: `--devices`' LiveContainer listing, `--device-info`'s
+#: domains, `--device-apps`' listing and the icon reads. Before this a
+#: Wi-Fi-paired phone that dropped off the network mid-listing, with the
+#: connection half-open, held the verb with no word until a Stop, and the
+#: app's sidebar waited on it. Each of these takes a second or two on USB;
+#: `device_install.SILENCE_SECONDS`, the longest graft already waits on a
+#: phone, is room for a slow Wi-Fi one.
+READ_SECONDS = 60.0
+
+STOPPED_ANSWERING_HINT = (
+    "wake and unlock the device and try again; a USB cable is steadier than Wi-Fi"
+)
+
+
+async def read_within(step: Awaitable[T], what: str) -> T:
+    """`step`'s result, or `DeviceStoppedAnsweringError` once it has taken
+    `READ_SECONDS`. `what` says what Graft was reading ("while Graft listed
+    its apps")."""
+    from .errors import DeviceStoppedAnsweringError
+
+    seconds = READ_SECONDS
+    try:
+        return await asyncio.wait_for(step, seconds)
+    except TimeoutError:
+        raise DeviceStoppedAnsweringError(
+            f"the device stopped answering {what} (nothing for {seconds:.0f} s)",
+            hint=STOPPED_ANSWERING_HINT,
+        ) from None
+
+
 # ---------- a Stop that lands at an await ----------
 
 _STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP)

@@ -53,7 +53,7 @@ from pathlib import Path
 from typing import Any
 
 from . import data_dirs, host
-from .device_session import PAIR_TIMEOUT_SECONDS, closing_best_effort
+from .device_session import PAIR_TIMEOUT_SECONDS, Teardown, closing_best_effort, read_within
 from .itunes import lookup_by_bundle_id
 
 #: Which rung answered. Recorded in the sidecar and reported to the GUI, so a
@@ -621,7 +621,9 @@ def icon_from_device(bundle_id: str, *, udid: str) -> bytes | None:
 _ABSENT_BUNDLE_ID = "com.graft.probe.absent-app-id"
 
 
-async def icons_over_service(service: Any, bundle_ids: Iterable[str]) -> dict[str, bytes]:
+async def icons_over_service(
+    service: Any, bundle_ids: Iterable[str], *, deadline: float | None = None,
+) -> dict[str, bytes]:
     """Home-screen icons for `bundle_ids`, over one already-open SpringBoard
     service. Ids the device has no icon for are absent from the result.
 
@@ -649,8 +651,30 @@ async def icons_over_service(service: Any, bundle_ids: Iterable[str]) -> dict[st
 
     Acquisition only, per the rung contract in the module docstring —
     `_looks_like_an_image` belongs to the callers, outside their catches.
+
+    `deadline` (the event loop's clock) bounds the batch one icon at a time:
+    past it, what was read is returned and the rest are left. Wrapped around
+    the whole batch instead, a slow Wi-Fi link that ran out of time threw
+    every icon away, so none was cached and every listing ran out of time
+    again (2.4.2 review). A probe that doesn't answer in time reads nothing.
     """
-    placeholder = await service.get_icon_pngdata(_ABSENT_BUNDLE_ID)
+    loop = asyncio.get_running_loop()
+
+    async def asked(bundle_id: str) -> Any:
+        step = service.get_icon_pngdata(bundle_id)
+        if deadline is None:
+            return await step
+        left = deadline - loop.time()
+        if left <= 0:
+            if asyncio.iscoroutine(step):
+                step.close()  # never started: no "was never awaited"
+            raise TimeoutError
+        return await asyncio.wait_for(step, left)
+
+    try:
+        placeholder = await asked(_ABSENT_BUNDLE_ID)
+    except TimeoutError:
+        return {}
     # Some iOS version could plausibly answer an unrecognized id with no
     # `pngData` at all rather than a placeholder — in which case there is
     # nothing to compare against. Trusting every answer beats rejecting every
@@ -660,7 +684,10 @@ async def icons_over_service(service: Any, bundle_ids: Iterable[str]) -> dict[st
     icons: dict[str, bytes] = {}
     for bundle_id in bundle_ids:
         try:
-            data = await service.get_icon_pngdata(bundle_id)
+            data = await asked(bundle_id)
+        except TimeoutError:
+            # Out of time: what was read is kept, and cached by the caller.
+            break
         except Exception:
             # Per id, and `continue` rather than `break`: a phone that goes away
             # mid-listing must yield fewer icons, not a failed listing, and one
@@ -709,7 +736,11 @@ async def _icon_from_device_async(bundle_id: str, udid: str) -> bytes | None:
     # A failure from the body still propagates and still reaches
     # `icon_from_device`'s catch, which is the behavior that rung's docstring
     # describes: a locked phone, a refused handshake, an expired pairing record.
-    async with closing_best_effort(lockdown):
+    #
+    # The read and the close are bounded (`read_within`, `Teardown`): a Wi-Fi
+    # phone that dropped mid-read with the connection half-open held the
+    # artwork lookup until a Stop.
+    async with closing_best_effort(lockdown, within=Teardown()):
         service = SpringBoardServicesService(lockdown=lockdown)
         # One connection, two calls — not two lockdown sessions. Both calls, and
         # the placeholder comparison between them, live in `icons_over_service`:
@@ -717,7 +748,9 @@ async def _icon_from_device_async(bundle_id: str, udid: str) -> bytes | None:
         # the one thing that must never exist twice is the `_ABSENT_BUNDLE_ID`
         # probe. A batch of one, so the probe is paid on every call to this rung
         # exactly as it was before the extraction.
-        icons = await icons_over_service(service, [bundle_id])
+        icons = await read_within(
+            icons_over_service(service, [bundle_id]), "while Graft read its icon"
+        )
         return icons.get(bundle_id)
 
 

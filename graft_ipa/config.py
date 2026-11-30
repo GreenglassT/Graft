@@ -1626,6 +1626,44 @@ def set_app_tweaks(path: Path, name: str, tweaks: list[str]) -> None:
     _commit_apps(path, raw, apps)
 
 
+@_locked
+def attach_tweak(path: Path, name: str, filename: str, *, key: Callable[[str], object]) -> list[str]:
+    """Add `filename` to app `name`'s tweaks as they are on disk, in one
+    read-modify-write under `config.yaml.lock`, and return the list as
+    written. Nothing is written when the app already lists it (`key` is
+    `Config.tweak_key`, so a path-form or mis-cased entry counts).
+
+    Not `set_app_tweaks` with a list built from a `Config` loaded earlier:
+    that wrote the whole list as this process first read it, undoing a tweak
+    another process attached in between.
+    """
+    raw, apps = _load_apps(path)
+    entry = _require_app_mapping(apps, name, path)
+    tweaks = _names(entry.get("tweaks"), where=f"app '{name}': tweaks")
+    wanted = key(filename)
+    if any(key(t) == wanted for t in tweaks):
+        return tweaks
+    entry["tweaks"] = [*tweaks, filename]
+    _commit_apps(path, raw, apps)
+    return list(entry["tweaks"])
+
+
+@_locked
+def detach_tweak(path: Path, name: str, filename: str, *, key: Callable[[str], object]) -> list[str]:
+    """Drop every entry for `filename` (by `key`) from app `name`'s tweaks
+    as they are on disk, in one locked read-modify-write; return the list as
+    written. Nothing is written when it isn't listed."""
+    raw, apps = _load_apps(path)
+    entry = _require_app_mapping(apps, name, path)
+    tweaks = _names(entry.get("tweaks"), where=f"app '{name}': tweaks")
+    unwanted = key(filename)
+    kept = [t for t in tweaks if key(t) != unwanted]
+    if kept != tweaks:
+        entry["tweaks"] = kept
+        _commit_apps(path, raw, apps)
+    return kept
+
+
 def swapped_tweaks(
     entries: list[str], *, key: Callable[[str], object], old_key: object, new_filename: str,
 ) -> list[str]:

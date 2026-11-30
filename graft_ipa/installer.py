@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import device_install, devices_seen
+from . import device_install, devices_seen, min_ios
 from .errors import (
     DeviceNotConnectedError,
     InstallError,
@@ -162,11 +162,17 @@ def install(
     transport: str = "usb",
     *,
     dry_run: bool = False,
+    app: str | None = None,
+    device: str | None = None,
 ) -> InstallResult:
     """Install `ipa` on `udid` (USB or Wi-Fi; usbmux reaches both).
 
     `transport` is accepted for the callers' sake and no longer changes
     anything: there is no `--network` switch to pass.
+
+    `app` and `device` are what to call them if installd refuses the app's
+    minimum iOS: then the failure is `min_ios.too_old`'s sentence, as the
+    build's own check says it, not installd's text with its staging path.
     """
     if dry_run:
         return InstallResult(
@@ -177,6 +183,13 @@ def install(
     try:
         device_install.install_ipa(ipa, udid=udid)
     except device_install.DeviceInstallError as e:
+        too_low = min_ios.from_installd(e.output)
+        if too_low is not None:
+            have, need = too_low
+            raise InstallError(
+                min_ios.too_old(app or "This app", need, device or "the device", have),
+                hint=min_ios.hint(need),
+            ) from e
         raise InstallError("installing on the device failed", hint=_install_hint(e.output)) from e
     return InstallResult(udid=udid, stdout="Install: Complete", stderr="")
 

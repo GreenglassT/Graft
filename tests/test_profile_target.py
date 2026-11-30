@@ -469,7 +469,8 @@ def test_pre_flight_and_check_ask_app_store_connect_nothing(
     profile = tmp_path / "cached.mobileprovision"
     profile.write_bytes(b"x")
     monkeypatch.setattr(preflight, "planned_profile",
-                        lambda cfg, app: SimpleNamespace(path=profile, created_on_demand=True))
+                        lambda cfg, app: SimpleNamespace(path=profile, created_on_demand=True,
+                                                         source=signer.PROFILE_SOURCE_AUTO))
     monkeypatch.setattr(preflight, "parse_mobileprovision", lambda path: {})
     monkeypatch.setattr(preflight.mobileprovision, "provisioned_devices", lambda data: [PHONE])
     monkeypatch.setattr(preflight, "list_connected_devices", lambda: [IPAD])

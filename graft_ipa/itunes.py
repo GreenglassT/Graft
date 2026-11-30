@@ -51,6 +51,10 @@ class ITunesApp:
     price: float | None = None
     #: The price as the store writes it ("Free", "$2.99"), or None.
     formatted_price: str | None = None
+    #: The minimum iOS the listing's version needs (`minimumOsVersion`), or
+    #: None when it doesn't say: what `--update`'s plan checks a Sideload
+    #: device's iOS against before it gets the version (`min_ios`).
+    minimum_os: str | None = None
 
 
 #: The hosts an App Store link is on: today's, the legacy one Apple still
@@ -199,6 +203,7 @@ def _app_from_result(item: dict, *, described: str) -> ITunesApp:
     artwork_url = item.get("artworkUrl512") or item.get("artworkUrl100")
     price = _price(item.get("price"))
     formatted = item.get("formattedPrice")
+    minimum = item.get("minimumOsVersion")
     return ITunesApp(
         track_id=track_id,
         bundle_id=str(item["bundleId"]),
@@ -207,6 +212,7 @@ def _app_from_result(item: dict, *, described: str) -> ITunesApp:
         artwork_url=artwork_url if isinstance(artwork_url, str) and artwork_url else None,
         price=price,
         formatted_price=formatted if isinstance(formatted, str) and formatted else None,
+        minimum_os=minimum if isinstance(minimum, str) and minimum.strip() else None,
     )
 
 

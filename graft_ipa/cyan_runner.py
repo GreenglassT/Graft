@@ -128,6 +128,158 @@ def build_command(
     return cmd
 
 
+#: What cyan takes out of a .deb, by file name (`tbhutils.extract_deb`).
+_CYAN_TAKES = (".dylib", ".framework", ".appex", ".bundle")
+#: Of those, what does something in the app: injected (`.dylib`,
+#: `.framework`) or an app extension (`.appex`). A `.bundle` is copied in
+#: and nothing loads it.
+_DOES_SOMETHING = (".dylib", ".framework", ".appex")
+
+
+def _taken_from_deb(names: list[str]) -> set[str]:
+    """The file names cyan takes from a .deb whose data is `names` (regular
+    files only: `deb.data_names` leaves links out, and cyan skips them).
+
+    cyan globs every `.dylib`, `.appex`, `.bundle` and `.framework` at any
+    depth and skips one whose path has `.bundle` or `.framework` twice (a
+    bundle inside another): each component of each file's path is asked the
+    same.
+    """
+    taken: set[str] = set()
+    for name in names:
+        parts = name.split("/")
+        for i, part in enumerate(parts):
+            if not part.endswith(_CYAN_TAKES):
+                continue
+            prefix = "/".join(parts[: i + 1])
+            if prefix.count(".bundle") > 1 or prefix.count(".framework") > 1:
+                continue
+            taken.add(part)
+    return taken
+
+
+def injection_warnings(cfg: Config, app: AppConfig) -> list[str]:
+    """What cyan would do with `app`'s tweaks without a word, said.
+
+    - A .deb that brings nothing that does something in the app (a theme,
+      a package of only dependencies, a tweak whose dylib is a link): cyan
+      injects nothing from it, and the build was green.
+    - Two tweaks bringing the same file name: cyan keeps one by name, so the
+      app gets only one of them.
+
+    A .deb whose data can't be read (`deb.data_names` None) says nothing:
+    that's "can't tell". Warnings, not refusals: a build with one of these
+    still builds what it can.
+    """
+    from . import deb
+
+    owners: dict[str, list[str]] = {}
+    out: list[str] = []
+    for entry in app.tweaks:
+        path = cfg.tweak_path(entry)
+        # Not a regular file (a FIFO, a folder, a missing one): skipped, and
+        # left to `build_command`'s refusal. Opened, a FIFO blocks until
+        # something writes to it.
+        if not path.is_file():
+            continue
+        if path.suffix == ".deb":
+            names = deb.data_names(path)
+            if names is None:
+                continue
+            label = deb.control_fields(path).get("name") or path.name
+            taken = _taken_from_deb(names)
+            if not any(t.endswith(_DOES_SOMETHING) for t in taken):
+                out.append(
+                    f"{label} has nothing Graft can inject: it has no .dylib or .framework, so "
+                    "it does nothing in the app (a theme or a package of only dependencies "
+                    "doesn't)."
+                )
+        elif path.suffix in (".dylib", ".framework"):
+            label, taken = path.name, {path.name}
+        else:
+            continue
+        for name in sorted(taken):
+            if label not in owners.setdefault(name, []):
+                owners[name].append(label)
+    for name, labels in owners.items():
+        if len(labels) > 1:
+            who = ", ".join(labels[:-1]) + f" and {labels[-1]}"
+            each = "both" if len(labels) == 2 else "all"
+            out.append(f"{who} {each} have {name}: the app gets only one of them.")
+    return out
+
+
+def renamed_bundle_id(app: AppConfig) -> str:
+    """The bundle id cyan gives the app: the last `-b` in `extra_args`,
+    which come after Graft's own options and so win (`cyan_flags`); else its
+    own with Keep bundle id on, else `new_bundle_id`, else `<bundle id>.plus`
+    (`build_command`'s `-b`)."""
+    from . import cyan_flags
+
+    opts = app.cyan
+    given = cyan_flags.last_value(opts.extra_args, "-b")
+    if given:
+        return given
+    if opts.keep_bundle_id:
+        return app.bundle_id
+    return opts.new_bundle_id or f"{app.bundle_id}.plus"
+
+
+def bundle_ids_unknowable(app: AppConfig) -> bool:
+    """Whether `extra_args` may set a bundle id Graft can't read: a .cyan
+    file (`-z`, `--cyan`), a plist merged into Info.plist (`-l`), or a `-b`
+    with no value."""
+    from . import cyan_flags
+
+    args = app.cyan.extra_args
+    return cyan_flags.given(args, "-z", "-l") or any(
+        not v for v in cyan_flags.values(args, "-b")
+    )
+
+
+def written_bundle_ids(app: AppConfig, ipa: Path | None) -> list[str]:
+    """Every bundle id a build of `app` from `ipa` will have, which the
+    signing profile must cover: the app's (`renamed_bundle_id`), then each
+    app extension's (`Payload/X.app/*/*.appex`, where cyan's `-b` renames
+    them, swapping the app's old id for the new one), unless they are
+    stripped (`-e`). The extensions only when `ipa` can be read."""
+    import plistlib
+    import zipfile
+
+    from . import cyan_flags
+
+    main = renamed_bundle_id(app)
+    out = [main]
+    # `-e` in any spelling cyan takes (`--remove-extensions`, `-ue`), and
+    # `-g`, which removes the encrypted ones: which those are can't be told
+    # here, so none is counted rather than refuse over one cyan removes.
+    stripped = app.cyan.strip_extensions or cyan_flags.given(app.cyan.extra_args, "-e", "-g")
+    if ipa is None or stripped:
+        return out
+    try:
+        with zipfile.ZipFile(ipa) as zf:
+            infos = zf.infolist()
+            own = next((i for i in infos if i.filename.startswith("Payload/")
+                        and i.filename.endswith(".app/Info.plist") and i.filename.count("/") == 2),
+                       None)
+            original = plistlib.loads(zf.read(own)).get("CFBundleIdentifier") if own else None
+            for info in infos:
+                parts = info.filename.split("/")
+                if (len(parts) == 5 and parts[0] == "Payload" and parts[1].endswith(".app")
+                        and parts[3].endswith(".appex") and parts[4] == "Info.plist"
+                        and info.file_size <= 1024 * 1024):
+                    bundle_id = plistlib.loads(zf.read(info)).get("CFBundleIdentifier")
+                    if not isinstance(bundle_id, str) or not bundle_id:
+                        continue
+                    if main != app.bundle_id and isinstance(original, str) and original:
+                        bundle_id = bundle_id.replace(original, main)
+                    if bundle_id not in out:
+                        out.append(bundle_id)
+    except Exception:
+        return [main]
+    return out
+
+
 def removes_watch(opts: CyanOptions) -> bool:
     """Whether cyan is told to remove the Watch app (`-w`): for a renamed
     bundle id (`keep_bundle_id: false`, `build_command`), or by the user in

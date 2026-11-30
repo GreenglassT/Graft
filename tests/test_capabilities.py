@@ -376,7 +376,7 @@ def test_three_or_more_are_listed_with_commas() -> None:
 def test_every_capability_is_in_the_one_constant() -> None:
     assert list(capabilities.CAPABILITIES) == [
         "App Groups", "Push Notifications", "iCloud", "Associated Domains", "HealthKit",
-        "Sign in with Apple",
+        "Sign in with Apple", "Increased Memory Limit", "Extended Virtual Addressing",
     ]
     patterns = [p for ps in capabilities.CAPABILITIES.values() for p in ps]
     assert "keychain-access-groups" not in patterns
@@ -492,3 +492,50 @@ def test_only_the_containers_the_profile_lacks_are_named(tmp_path: Path) -> None
     })
     (gap,) = capabilities.missing_for(ipa, profile)
     assert gap.groups == ("iCloud.com.vendor.docs", "iCloud.com.vendor.shared")
+
+
+# --- the memory entitlements (2.4.2) ----------------------------------------------------
+
+MORE_MEMORY = {"com.apple.developer.kernel.increased-memory-limit": True}
+MORE_ADDRESSES = {"com.apple.developer.kernel.extended-virtual-addressing": True}
+
+
+def test_a_wildcard_profile_lacks_the_memory_entitlements_the_app_asks_for(tmp_path: Path) -> None:
+    """A wildcard profile drops them, and iOS closes an app that needs them
+    seconds after it opens, saying nothing about why."""
+    ipa = make_ipa(tmp_path / "x.ipa", {**REWRITTEN, **MORE_MEMORY, **MORE_ADDRESSES})
+    assert names(capabilities.missing_for(ipa, wildcard_profile(tmp_path))) == [
+        "Increased Memory Limit", "Extended Virtual Addressing",
+    ]
+
+
+def test_a_profile_that_grants_them_lacks_nothing(tmp_path: Path) -> None:
+    ipa = make_ipa(tmp_path / "x.ipa", {**REWRITTEN, **MORE_MEMORY, **MORE_ADDRESSES})
+    profile = profile_granting(tmp_path, {**MORE_MEMORY, **MORE_ADDRESSES})
+    assert names(capabilities.missing_for(ipa, profile)) == []
+
+
+def test_asked_for_as_false_is_not_asked_for(tmp_path: Path) -> None:
+    ipa = make_ipa(tmp_path / "x.ipa", {**REWRITTEN,
+                                        "com.apple.developer.kernel.increased-memory-limit": False})
+    assert names(capabilities.missing_for(ipa, wildcard_profile(tmp_path))) == []
+
+
+def test_the_memory_warning_says_ios_may_close_it_and_what_profile_fixes_it() -> None:
+    assert _warnings(["Increased Memory Limit", "Extended Virtual Addressing"]) == [
+        "Example asks for more memory than this profile allows, so iOS may close it soon after "
+        "it opens. Use a profile for an App ID with Increased Memory Limit and Extended Virtual "
+        "Addressing turned on."
+    ]
+    assert _warnings(["Extended Virtual Addressing"]) == [
+        "Example asks for more memory than this profile allows, so iOS may close it soon after "
+        "it opens. Use a profile for an App ID with Extended Virtual Addressing turned on."
+    ]
+
+
+def test_the_memory_warning_is_its_own_line_with_no_command_in_it() -> None:
+    crash, memory, feature = _warnings(["App Groups", "Increased Memory Limit", "Push Notifications"])
+    assert "crash at launch" in crash
+    assert memory.startswith("Example asks for more memory")
+    assert "graft" not in memory and "--" not in memory
+    assert feature.endswith("those features won't work.")

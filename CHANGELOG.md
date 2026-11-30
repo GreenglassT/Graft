@@ -3,6 +3,53 @@
 What changed in each release of Graft, newest first. Each release's download
 is on [GitHub Releases](https://github.com/GreenglassT/Graft/releases).
 
+## 2.4.2 (2026-11-30)
+
+### Fixed
+
+- A Sideload build for a device whose iOS is older than the app needs now
+  stops before building, and says which iOS the app needs and which the
+  device has. Update skips that device the same way, and an install the
+  device refuses for it says the same, without the device's own message.
+- Before a Sideload build, a check now makes sure the provisioning profile
+  covers every bundle id the build will have, its app extensions included.
+  A profile for one App ID used to build for minutes before the device
+  refused the install with a hint about something else. Setup also warns
+  when the profile chosen isn't a wildcard one.
+- A build now warns when the app asks for more memory than its profile
+  allows (Increased Memory Limit or Extended Virtual Addressing), since iOS
+  may close such an app soon after it opens. Before, the app just closed.
+- A tweak package with nothing to inject (a theme, or a package of only
+  dependencies) and two tweaks with a file of the same name are now said,
+  when you attach the tweak and in each build. Before, the build finished
+  without a word, and the app didn't have the tweak, or had only one of the
+  two files.
+- Attaching, detaching or updating a tweak no longer undoes a change to the
+  same app's tweaks made at the same time, such as another tweak attached
+  from the app while Terminal updated one.
+- Removing a file on another drive, such as a cache folder kept on an
+  external disk, now moves it to that drive's Trash instead of copying it
+  onto the startup disk. A copy that runs out of space no longer leaves a
+  partial file in the Trash.
+- A Sideload build with automatic profiles, to a device that isn't
+  registered in your developer account, now stops before it starts, as
+  installing LiveContainer from Graft does. It used to stop only at
+  signing, after the tweaks were injected.
+- Signing in or out of the App Store now clears Update's "Your Apple ID
+  doesn't have this version", so another Apple ID, or one that has since
+  bought the app, gets the update offered again.
+- When your login shell is slow to answer as Graft opens, Graft now keeps
+  using the config folder your shell set the last time (XDG_CONFIG_HOME
+  and the folders beside it), instead of showing first-run setup.
+- The Decrypt card has a Stop button while a dump runs, for a dump that
+  stops making progress.
+- When a Graft update fails to download for a reason that may pass, such as
+  no internet connection, the banner now has Try Again.
+- A device that stops answering after Graft connects to it, such as a
+  Wi-Fi-paired phone that drops off the network, no longer holds the device
+  list, a device's storage and battery, or its app list. Graft gives up after
+  a minute and says so.
+
 ## 2.4.1 (2026-11-30)
 
 ### Updating Graft

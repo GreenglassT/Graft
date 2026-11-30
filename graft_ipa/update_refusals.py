@@ -7,8 +7,10 @@ ID doesn't have <version>; get it in the App Store" instead of a get
 (`update_plan.store_step`). The tweak and install parts are still offered.
 
 Forgotten by a later successful get of that app, by Update or by
-`--appstore-get` (`forget`), and by the plan once the App Store has a newer
-version than the one refused. Keyed by the app's name in Graft, and only while
+`--appstore-get` (`forget`), by the plan once the App Store has a newer
+version than the one refused, and all at once by a sign-in or a sign-out
+(`forget_all`): another Apple ID, or the same one after a purchase, may have
+the app. Keyed by the app's name in Graft, and only while
 its bundle id is the same. Nothing here names the Apple ID.
 
 `update-refusals.json` in the state folder: read leniently (a missing,
@@ -80,5 +82,16 @@ def forget(state_dir: Path, app_name: str) -> None:
             apps = _load(state_dir)
             if apps.pop(app_name, None) is not None:
                 _save(state_dir, apps)
+    except OSError:
+        pass
+
+
+def forget_all(state_dir: Path) -> None:
+    """Forget every refusal: they were the signed-in Apple ID's answers, and
+    a sign-in or a sign-out ends them (`appstore_login`)."""
+    try:
+        with data_dirs.locked(_path(state_dir)):
+            if _load(state_dir):
+                _save(state_dir, {})
     except OSError:
         pass

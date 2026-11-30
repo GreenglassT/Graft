@@ -159,6 +159,9 @@ class SigningIdentity:
     # traceback's locals or a log line must never carry the private key.
     p12_bytes: bytes = field(repr=False)
     profile_bytes: bytes = field(repr=False)
+    #: The bundle ids the profile signs for (`mobileprovision.app_id_pattern`):
+    #: `com.example.*`, or one App ID, which `_warnings` warns about.
+    app_id: str | None = None
 
 
 def printable(text: str) -> str:
@@ -354,6 +357,7 @@ def read_identity(p12_path: Path, profile_path: Path, password: str) -> SigningI
         certificate_listed=listed is not None,
         p12_bytes=p12_bytes,
         profile_bytes=profile_bytes,
+        app_id=mobileprovision.app_id_pattern(plist),
     )
 
 
@@ -926,6 +930,11 @@ def _warnings(
     asc: bool,
 ) -> tuple[str, ...]:
     said: list[str] = []
+    if identity.app_id and "*" not in identity.app_id:
+        said.append(f"The profile is for one App ID, {printable(identity.app_id)}, not a wildcard: "
+                    "apps with any other bundle id, or with a bundle id Graft changes, won't "
+                    "install with it. Use a profile whose App ID is *, or one covering the "
+                    "apps' bundle IDs.")
     if not identity.certificate_listed:
         said.append("The profile lists no certificates, so the certificate wasn't checked "
                     "against it.")

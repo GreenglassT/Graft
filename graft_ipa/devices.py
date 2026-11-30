@@ -6,7 +6,7 @@ import asyncio
 import re
 from dataclasses import dataclass
 
-from .device_session import PAIR_TIMEOUT_SECONDS, closing_best_effort
+from .device_session import PAIR_TIMEOUT_SECONDS, Teardown, closing_best_effort, read_within
 
 
 @dataclass
@@ -178,7 +178,9 @@ async def _describe_device(mux_dev, udid: str) -> DeviceInfo:
     # this file exists to end, reintroduced one line from the end of the
     # function that fixed it.
     lockdown = await create_using_usbmux(serial=udid, pair_timeout=PAIR_TIMEOUT_SECONDS)
-    async with closing_best_effort(lockdown):
+    # The close on a budget (`Teardown`): a phone that stopped answering
+    # answers no close either.
+    async with closing_best_effort(lockdown, within=Teardown()):
         name = name_from_lockdown(lockdown, udid)
         model = _safe_attr(lockdown, "product_type") or "unknown"
         ios_version = _safe_attr(lockdown, "product_version") or "unknown"
@@ -299,8 +301,14 @@ async def _livecontainer_on_device_async(lockdown) -> tuple[str | None, bool]:
     # other half of that leak. Measured under `-X dev` against the test phone,
     # one `list_devices()` call: five unclosed resources before either fix,
     # three with the lockdown closed alone, none with both.
+    #
+    # Bounded (`read_within`): a Wi-Fi phone that drops mid-listing with the
+    # connection half-open is described from what lockdown said, with
+    # LiveContainer unknown, instead of holding `--devices` until a Stop.
     try:
-        installed = await lc_discovery.installed_bundle_ids(lockdown)
+        installed = await read_within(
+            lc_discovery.installed_bundle_ids(lockdown), "while Graft listed its apps"
+        )
     except Exception:
         return None, False
     if not installed:

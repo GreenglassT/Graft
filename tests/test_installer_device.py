@@ -82,3 +82,36 @@ def test_dry_run_installs_nothing(tmp_path, monkeypatch):
                         lambda *a, **k: pytest.fail("installed during a dry run"))
     r = installer.install(tmp_path / "a.ipa", udid="u1", dry_run=True)
     assert "a.ipa" in r.stdout and "u1" in r.stdout
+
+
+INSTALLD_TOO_LOW = (
+    "AppInstallError: DeviceOSVersionTooLow: The system version is lower than the minimum OS "
+    "version specified for bundle at path /var/installd/Library/Caches/com.apple.mobile."
+    "installd.staging/temp.x/extracted/Payload/App.app. Have 26.1; need 27.0"
+)
+
+
+def test_installds_minimum_ios_refusal_is_said_as_the_build_says_it(tmp_path, monkeypatch):
+    """`min_ios.too_old`'s sentence, not installd's text with its staging
+    path (2.4.2): the build's own check says the same before cyan runs."""
+    def refuse(*a, **k):
+        raise device_install.DeviceInstallError(INSTALLD_TOO_LOW)
+    monkeypatch.setattr(installer.device_install, "install_ipa", refuse)
+    ipa = tmp_path / "a.ipa"
+    ipa.write_bytes(b"PK")
+    with pytest.raises(InstallError) as e:
+        installer.install(ipa, udid="u1", app="Example", device="iPhone")
+    assert e.value.message == "Example needs iOS 27.0; iPhone has iOS 26.1."
+    assert "staging" not in e.value.message + (e.value.hint or "")
+    assert "27.0" in e.value.hint
+
+
+def test_without_names_the_sentence_still_reads(tmp_path, monkeypatch):
+    def refuse(*a, **k):
+        raise device_install.DeviceInstallError(INSTALLD_TOO_LOW)
+    monkeypatch.setattr(installer.device_install, "install_ipa", refuse)
+    ipa = tmp_path / "a.ipa"
+    ipa.write_bytes(b"PK")
+    with pytest.raises(InstallError) as e:
+        installer.install(ipa, udid="u1")
+    assert e.value.message == "This app needs iOS 27.0; the device has iOS 26.1."

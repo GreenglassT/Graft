@@ -184,6 +184,8 @@ class World:
         self.tools = tools
         self.tmp = tmp
         self.store: dict[str, str] = {}
+        #: The minimum iOS the App Store lists for its version, by bundle id.
+        self.store_minimum: dict[str, str] = {}
         self.lookups: list[tuple[list[str], str | None]] = []
         self.lookup_error: str | None = None
         self.published: dict[str, str] = {}
@@ -227,10 +229,10 @@ class World:
 
     # --- the cache, the delivery log ---------------------------------------
 
-    def stage(self, app: str, version: str) -> Path:
+    def stage(self, app: str, version: str, *, minimum_os: str | None = None) -> Path:
         cfg = self.cfg
         return make_ipa(cfg.cache_dir / f"{BUNDLES[app]}_{version}.ipa", bundle_id=BUNDLES[app],
-                        version=version, encrypted=False)
+                        version=version, encrypted=False, minimum_os=minimum_os)
 
     def offer_get(self, version: str) -> None:
         """The next App Store get of `example` stages `version`."""
@@ -292,7 +294,8 @@ class World:
         if self.lookup_error is not None:
             # What `itunes._get_json` raises when nothing answers.
             raise itunes.ITunesRequestError(self.lookup_error, reason=itunes.OFFLINE)
-        return {b: itunes.ITunesApp(track_id=1, bundle_id=b, name=b, version=self.store[b])
+        return {b: itunes.ITunesApp(track_id=1, bundle_id=b, name=b, version=self.store[b],
+                                    minimum_os=self.store_minimum.get(b))
                 for b in bundle_ids if b in self.store}
 
     def _offers(self, package_id: str, _repositories=None) -> list[Offer]:

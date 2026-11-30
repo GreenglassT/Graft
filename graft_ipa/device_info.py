@@ -93,24 +93,35 @@ async def _read_async(udid: str) -> DeviceInfoRecord:
     # correctly. An exception from the body still propagates, so an unreachable
     # phone still reaches that catch and still becomes None. See
     # `device_session`.
-    async with closing_best_effort(lockdown):
-        disk = await _domain_dict(lockdown, _DISK)
-        battery = await _domain_dict(lockdown, _BATTERY)
-        return DeviceInfoRecord(
-            udid=udid,
-            total_bytes=_as_int(disk.get("TotalDiskCapacity")),
-            free_bytes=_as_int(disk.get("AmountDataAvailable")),
-            battery_percent=_as_int(battery.get("BatteryCurrentCapacity")),
-            battery_charging=_as_bool(battery.get("BatteryIsCharging")),
-            developer_mode=await _developer_mode(lockdown),
-            # The listing's name (`devices.name_from_lockdown`), without the
-            # UDID it falls back to: no name is better kept than that one.
-            name=name_from_lockdown(lockdown),
-            model=_said(lockdown, "product_type"),
-            # From the session's values, not `product_version`, which says
-            # "1.0" for a phone that didn't answer.
-            ios_version=_text(_values(lockdown).get("ProductVersion")),
+    #
+    # The reads share one budget (`device_session.read_within`) and the close
+    # has its own (`Teardown`): a Wi-Fi phone that dropped mid-read with the
+    # connection half-open held `--device-info` until a Stop. Out of time,
+    # the phone is unreachable, as for any read that failed.
+    async with closing_best_effort(lockdown, within=Teardown()):
+        return await device_session.read_within(
+            _record(lockdown, udid), "while Graft read its storage and battery"
         )
+
+
+async def _record(lockdown, udid: str) -> DeviceInfoRecord:
+    disk = await _domain_dict(lockdown, _DISK)
+    battery = await _domain_dict(lockdown, _BATTERY)
+    return DeviceInfoRecord(
+        udid=udid,
+        total_bytes=_as_int(disk.get("TotalDiskCapacity")),
+        free_bytes=_as_int(disk.get("AmountDataAvailable")),
+        battery_percent=_as_int(battery.get("BatteryCurrentCapacity")),
+        battery_charging=_as_bool(battery.get("BatteryIsCharging")),
+        developer_mode=await _developer_mode(lockdown),
+        # The listing's name (`devices.name_from_lockdown`), without the
+        # UDID it falls back to: no name is better kept than that one.
+        name=name_from_lockdown(lockdown),
+        model=_said(lockdown, "product_type"),
+        # From the session's values, not `product_version`, which says
+        # "1.0" for a phone that didn't answer.
+        ios_version=_text(_values(lockdown).get("ProductVersion")),
+    )
 
 
 @dataclass(frozen=True)

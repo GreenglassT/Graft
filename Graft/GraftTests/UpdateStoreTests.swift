@@ -2164,6 +2164,58 @@ final class UpdateStoreTests: XCTestCase {
         XCTAssertEqual(cli.runs(of: "--download-update").count, 2)
     }
 
+    /// The banner offers Try Again too, after a background download that
+    /// failed where trying again can help, and it downloads again (2.4.2):
+    /// before, the strip had only Release Page, and nothing tried again that
+    /// session.
+    func test_the_banner_offers_try_again_after_a_retryable_failed_download() async throws {
+        let cli = try UpdateCLI(test: self)
+        let why = "Couldn't download the new Graft. Check this Mac's internet connection, then try again."
+        try cli.write("check", line())
+        try cli.write("download1.sh", Self.prints(Self.notDownloaded("offline", why), status: 1))
+        try cli.write("download2.sh", Self.prints(Self.downloaded()))
+        let sut = updatingStore(cli, defaults: try throwawayDefaults())
+        await sut.checkIfDue()
+        await eventually({ sut.phase == .failed(version: "2.0.1", message: why, retryable: true) }, "failed")
+
+        XCTAssertTrue(UpdateNotice.offersTryAgain(try XCTUnwrap(sut.notice).state))
+        sut.update()  // the banner's Try Again
+        await eventually({ cli.runs(of: "--download-update").count == 2 }, "downloaded again")
+    }
+
+    /// On screen: the strip after a retryable failure shows a Try Again
+    /// button beside Release Page, and after one that can't be helped it
+    /// doesn't (2.4.2 review). Not pressed here: an accessibility press
+    /// from the test runs SwiftUI's action off the main thread, which traps.
+    func test_the_strip_shows_try_again_on_screen_only_when_it_can_help() throws {
+        try AccessibilityTree.requireServed()
+        func buttons(_ state: UpdateStore.Notice.State) throws -> [String] {
+            let shown = hosted(UpdateNotice(
+                notice: UpdateStore.Notice(version: "2.0.1", state: state),
+                onUpdate: {}, onRestart: {}, onOpenPage: {}
+            ), width: 640)
+            settle(shown)
+            return try AccessibilityTree.nodes(in: shown.window)
+                .filter { $0.role == kAXButtonRole }.map(\.name)
+        }
+
+        let retryable = try buttons(.failed("GitHub didn't answer in time.", retryable: true))
+        XCTAssertTrue(retryable.contains(UpdateNotice.tryAgainTitle), "\(retryable)")
+        XCTAssertTrue(retryable.contains(UpdateNotice.buttonTitle), "Release Page stays: \(retryable)")
+
+        let final = try buttons(.failed("No.", retryable: false))
+        XCTAssertFalse(final.contains(UpdateNotice.tryAgainTitle), "\(final)")
+        XCTAssertTrue(final.contains(UpdateNotice.buttonTitle), "\(final)")
+    }
+
+    /// Not where trying again can't help, and not on any other strip.
+    func test_the_banner_offers_try_again_only_after_a_retryable_failure() {
+        XCTAssertFalse(UpdateNotice.offersTryAgain(.failed("No.", retryable: false)))
+        XCTAssertFalse(UpdateNotice.offersTryAgain(.available(canUpdate: true)))
+        XCTAssertFalse(UpdateNotice.offersTryAgain(.ready(installsOnQuit: true)))
+        XCTAssertTrue(UpdateNotice.offersTryAgain(.failed("GitHub didn't answer in time.", retryable: true)))
+    }
+
     /// Try Again only where trying again can help. Not after a download
     /// refused for what it is (this copy having no team to trust, a
     /// signature that doesn't check out), nor for where this copy is

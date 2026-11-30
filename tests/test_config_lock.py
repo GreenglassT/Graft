@@ -132,3 +132,25 @@ def test_a_filesystem_that_cannot_lock_still_lets_the_edit_through(
     assert load_config(path).get_app("example").tweaks == ["a.deb"]
     # And nothing claims a lock that was never taken: "held" means held.
     assert held_during_write == [False]
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda path, key: config_mod.attach_tweak(path, "example", "b.deb", key=key),
+    lambda path, key: config_mod.detach_tweak(path, "example", "a.deb", key=key),
+], ids=["attach_tweak", "detach_tweak"])
+def test_attach_and_detach_take_the_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mutate) -> None:
+    """Their read, change and write is one step another writer can't land
+    inside (2.4.2): held elsewhere, they wait, and refuse, writing nothing."""
+    path = _config(tmp_path)
+    set_app_tweaks(path, "example", ["a.deb"])
+    before = path.read_bytes()
+    monkeypatch.setattr(config_mod, "_LOCK_TIMEOUT", 0.3)
+    holder = _HeldElsewhere(path)
+    try:
+        finished, box = _in_thread(lambda: mutate(path, str))
+    finally:
+        holder.release()
+
+    assert finished
+    assert isinstance(box.get("error"), ConfigError), box
+    assert path.read_bytes() == before

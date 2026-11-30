@@ -386,6 +386,87 @@ def _approx_duration(seconds: float) -> str:
     return "under a minute"
 
 
+BUNDLE_IDS_CHECK_NAME = "profile covers the bundle id"
+
+
+def check_bundle_ids_covered(cfg: Config, app: AppConfig | None) -> list[CheckResult]:
+    """Whether the profile that signs `app` covers every bundle id the build
+    will have (`cyan_runner.written_bundle_ids`): its `application-identifier`
+    fnmatched against each.
+
+    A profile for one App ID, a renamed bundle id (Keep bundle id off), an
+    app extension, an `exact_app_id` auto profile beside a rename, a per-app
+    profile kept after a rename: each built for minutes before the device
+    refused it with a hint about something else.
+
+    Sideload only, which signs. An auto profile is judged by the App ID
+    Graft makes it for (`signer.plan_profile_for_app`), on disk or not; any
+    other by the file, and nothing when it can't be read (the parse row says
+    so) or names no App ID. Extensions come from the staged IPA, when there
+    is one.
+    """
+    from . import apple_portal, cyan_flags
+    from .cyan_runner import bundle_ids_unknowable, written_bundle_ids
+    from .ipa_cache import find_in_cache
+    from .signer import PROFILE_SOURCE_AUTO
+
+    if app is None or app.delivery != "sideload":
+        return []
+    # `extra_args` that may set a bundle id unseen (a .cyan file, a merged
+    # plist, a `-b` with no value): no claim, so no refusal.
+    if bundle_ids_unknowable(app):
+        return []
+    plan = planned_profile(cfg, app)
+    if plan is None:
+        return []
+    if plan.source == PROFILE_SOURCE_AUTO:
+        pattern: str | None = (
+            app.bundle_id if app.exact_app_id else apple_portal.derive_wildcard_for(app.bundle_id)
+        )
+    else:
+        try:
+            pattern = mobileprovision.app_id_pattern(mobileprovision.decode(plan.path))
+        except (PreflightError, OSError):
+            return []
+    if not pattern:
+        return []
+    try:
+        cached = find_in_cache(cfg, app)
+    except Exception:
+        cached = None
+    ids = written_bundle_ids(app, cached.path if cached else None)
+    uncovered = [i for i in ids if not mobileprovision.covers(pattern, i)]
+    if not uncovered:
+        return [CheckResult(name=BUNDLE_IDS_CHECK_NAME, ok=True,
+                            detail=f"{pattern} covers {', '.join(ids)}")]
+    # Only what would fix it. Keep bundle id, when Graft's own rename is
+    # what the profile doesn't cover and the app's own id is covered (a `-b`
+    # in extra_args would still win); making the automatic profile for a
+    # wildcard App ID, when it's being made for this app's exact id.
+    fixes: list[str] = []
+    renamed_by_graft = not app.cyan.keep_bundle_id and not cyan_flags.last_value(
+        app.cyan.extra_args, "-b"
+    )
+    if ids[0] in uncovered and renamed_by_graft and mobileprovision.covers(pattern, app.bundle_id):
+        fixes.append("turn on Keep bundle id")
+    if any(i in uncovered for i in ids[1:]):
+        fixes.append("turn on Strip extensions")
+    if plan.source == PROFILE_SOURCE_AUTO:
+        if app.exact_app_id:
+            fixes.append("have Graft make the automatic profile for a wildcard App ID, "
+                         "not this app's own bundle id")
+    else:
+        fixes.append("use a wildcard profile, one whose App ID ends in .*, that covers "
+                     + ("them" if len(uncovered) > 1 else "it"))
+    if not fixes:
+        fixes.append(f"use a bundle id that {pattern} covers")
+    return [CheckResult(
+        name=BUNDLE_IDS_CHECK_NAME, ok=False,
+        detail=f"the profile is for {pattern}, and this build would have {', '.join(uncovered)}",
+        hint=", or ".join(fixes),
+    )]
+
+
 def list_connected_devices() -> list[str]:
     """Return UDIDs of all paired iOS devices (USB and Wi-Fi)."""
     return [udid for udid, _conn in list_connected_devices_with_transport()]
@@ -670,6 +751,8 @@ def run_all_checks(
     if sideloads or deliveries is not None:
         results.extend(check_signing_files(cfg, app=app))
         results.extend(check_profile_contents(cfg, app=app))
+    if sideloads:
+        results.extend(check_bundle_ids_covered(cfg, app))
     if will_install:
         results.extend(check_devices(cfg, check_profile=sideloads, app=app,
                                      required=device_required, target=target))

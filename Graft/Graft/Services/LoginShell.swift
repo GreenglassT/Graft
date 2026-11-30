@@ -24,10 +24,12 @@ import Foundation
 /// flag, so they get `-i -c`; see `arguments(_:shell:)`.)
 ///
 /// **Silent on failure, by design.** A shell that hangs, exits non-zero,
-/// prints no markers or prints garbage leaves the app exactly as it behaved
-/// before this existed: launchd's environment plus the fixed tool directories
-/// (`ProcessEnvironment.augmented`). Nothing here is worth an alert — the user
-/// did not ask for it, and the app still works without it.
+/// prints no markers or prints garbage leaves the app as it behaved before
+/// this existed: launchd's environment plus the fixed tool directories
+/// (`ProcessEnvironment.augmented`), with one thing kept from the last answer
+/// that came, the `XDG_*` roots (`ShellRoots`), since those decide which
+/// config the CLI reads. Nothing here is worth an alert — the user did not
+/// ask for it, and the app still works without it.
 enum LoginShell {
     /// How long the shell gets once it is running. An interactive zsh with a
     /// prompt theme and a conda hook measured well under a second here; five
@@ -410,6 +412,7 @@ final class ShellEnvironment: @unchecked Sendable {
     private let resolve: @Sendable () async -> [String: String]?
     private let minimumInterval: TimeInterval
     private let now: @Sendable () -> TimeInterval
+    private let roots: ShellRoots?
     private let lock = NSLock()
     private var task: Task<[String: String]?, Never>
     /// When the shell was last asked, on `now`'s clock.
@@ -418,24 +421,40 @@ final class ShellEnvironment: @unchecked Sendable {
     private var tooSoon = false
 
     /// `now` and `minimumInterval` are for the tests of the interval.
+    /// `roots` keeps the `XDG_*` roots of each answer for a launch whose
+    /// shell doesn't answer (`ShellRoots`); nil keeps nothing.
     init(
         minimumInterval: TimeInterval = ShellEnvironment.minimumRefreshInterval,
         now: @escaping @Sendable () -> TimeInterval = { ShellEnvironment.monotonicNow() },
+        roots: ShellRoots? = nil,
         resolve: @escaping @Sendable () async -> [String: String]?
     ) {
         self.resolve = resolve
         self.minimumInterval = minimumInterval
         self.now = now
+        self.roots = roots
         askedAt = now()
-        task = Self.start(resolve)
+        task = Self.start(resolve, roots: roots)
     }
 
     /// Detached: started from the main actor at launch, and it must not run
     /// there. The child process and its pipe are read on GCD queues.
+    ///
+    /// **No answer at launch falls back to the roots the last one named**
+    /// (`ShellRoots`). The shell is asked under a timeout, and a cold start
+    /// with slow startup files can miss it. Without them the CLI used its
+    /// default folders, so anyone whose `XDG_CONFIG_HOME` says otherwise saw
+    /// first-run setup, and finishing it wrote a second config.
     private static func start(
-        _ resolve: @escaping @Sendable () async -> [String: String]?
+        _ resolve: @escaping @Sendable () async -> [String: String]?, roots: ShellRoots?
     ) -> Task<[String: String]?, Never> {
-        Task.detached(priority: .userInitiated) { await resolve() }
+        Task.detached(priority: .userInitiated) {
+            if let fresh = await resolve() {
+                roots?.remember(fresh)
+                return fresh
+            }
+            return roots?.recalled()
+        }
     }
 
     /// The environment the shell reported, or nil when it could not be read.
@@ -461,6 +480,7 @@ final class ShellEnvironment: @unchecked Sendable {
     @discardableResult
     func refresh() -> Bool {
         let resolve = self.resolve
+        let roots = self.roots
         return lock.withLock {
             let at = now()
             let since = at - askedAt
@@ -471,7 +491,10 @@ final class ShellEnvironment: @unchecked Sendable {
             askedAt = at
             let previous = task
             task = Task.detached(priority: .userInitiated) { () -> [String: String]? in
-                if let fresh = await resolve() { return fresh }
+                if let fresh = await resolve() {
+                    roots?.remember(fresh)
+                    return fresh
+                }
                 return await previous.value
             }
             return true
@@ -485,8 +508,54 @@ final class ShellEnvironment: @unchecked Sendable {
 
     /// The app's one resolution, started the first time anything asks —
     /// `GraftApp.init`, so it runs while the window is still being built.
-    static let shared = ShellEnvironment {
+    static let shared = ShellEnvironment(roots: ShellRoots(defaults: .standard)) {
         await LoginShell.resolve(shell: LoginShell.userShell(), run: LoginShell.runProcess)
+    }
+}
+
+/// The `XDG_*` roots the login shell's last answer named, kept in the app's
+/// preferences for a launch whose shell doesn't answer in time.
+///
+/// They decide which config folder the CLI reads (`data_dirs.py`), so losing
+/// them is not a quiet degradation like a missing PATH entry: the CLI found
+/// no config in its default folder and the app showed first-run setup over a
+/// working install. Only these four, and only paths: nothing else the shell
+/// reports is kept, because some of it is the user's secrets (the `.p12`
+/// password variable `signing.cert_password_env` names).
+///
+/// An answer that names none of them is remembered too, as none, so a root
+/// the user has since removed from their startup files doesn't linger.
+final class ShellRoots: @unchecked Sendable {
+    static let key = "LoginShellXDGRoots"
+    /// The roots the CLI reads: `XDG_CONFIG_HOME` and the three beside it.
+    static let names = ["XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME"]
+
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults) {
+        self.defaults = defaults
+    }
+
+    /// Keep the roots `answer` names, and forget any it doesn't.
+    func remember(_ answer: [String: String]) {
+        defaults.set(Self.roots(in: answer), forKey: Self.key)
+    }
+
+    /// The roots the last answer named, or nil when it named none or there
+    /// was none: then nothing is laid over the app's environment.
+    func recalled() -> [String: String]? {
+        guard let stored = defaults.dictionary(forKey: Self.key) else { return nil }
+        let roots = Self.roots(in: stored.compactMapValues { $0 as? String })
+        return roots.isEmpty ? nil : roots
+    }
+
+    /// The four roots in `env` that are absolute paths, as the CLI reads them.
+    private static func roots(in env: [String: String]) -> [String: String] {
+        var roots: [String: String] = [:]
+        for name in names {
+            if let value = env[name], value.hasPrefix("/") { roots[name] = value }
+        }
+        return roots
     }
 }
 

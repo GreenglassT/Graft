@@ -48,6 +48,7 @@ from . import (
     devices_seen,
     host,
     itunes,
+    min_ios,
     preflight,
     tweak_sources,
     update_readiness,
@@ -114,6 +115,8 @@ class StoreAnswer:
     version: str | None
     error: str | None = None
     unreachable: bool = False
+    #: The minimum iOS the App Store lists for `version`, or None.
+    minimum_os: str | None = None
 
 
 Ask = Callable[[list[str], str], dict[str, itunes.ITunesApp]]
@@ -165,7 +168,7 @@ def store_versions(apps: list[AppConfig], *, ask: Ask | None = None) -> dict[str
                 break
             hit = answer.get(app.bundle_id)
             if hit is not None:
-                result = StoreAnswer(hit.version)
+                result = StoreAnswer(hit.version, minimum_os=hit.minimum_os)
                 break
         out[app.name] = result
     return out
@@ -741,13 +744,22 @@ def plan(
             attached_tweaks=_attached(cfg, app, by_key),
         ))
 
-    asked = [(cfg.get_app(p.app), t) for p in plans for t in p.targets if t.work]
-    ready = update_readiness.readiness_for(cfg, [(app, t.udid) for app, t in asked], probe)
-    for app, t in asked:
+    asked = [(cfg.get_app(p.app), p, t) for p in plans for t in p.targets if t.work]
+    ready = update_readiness.readiness_for(cfg, [(app, t.udid) for app, _p, t in asked], probe)
+    minimums: dict[str, str | None] = {}
+    for app, p, t in asked:
         r = ready[(app.name, t.udid)]
         t.device_name = r.target.device_name or t.device_name
         t.lc_bundle_id = r.target.lc_bundle_id
         t.waiting, t.blocked_reason, t.readiness_note = r.waiting, r.blocked_reason, r.note
+        if t.ready and min_ios.applies(app):
+            if app.name not in minimums:
+                minimums[app.name] = _minimum_to_install(cfg, app, p.store, answers.get(app.name))
+            too_old = _too_old(cfg, app, minimums[app.name], t)
+            if too_old is not None and probe.blocks:
+                t.blocked_reason = too_old
+            elif too_old is not None:
+                t.readiness_note = "; ".join(n for n in (t.readiness_note, too_old) if n)
     # One usbmux listing, and only when there's a target to say it of: no
     # lockdown session, nothing asked of any device.
     if any(p.targets for p in plans):
@@ -768,6 +780,31 @@ def plan(
                 if u != p.app and u not in running and facts_for(u).targets
             )
     return plans
+
+
+def _minimum_to_install(cfg: Config, app: AppConfig, store: StoreStep,
+                        answer: StoreAnswer | None) -> str | None:
+    """The minimum iOS of the build this run would install (`min_ios`): for
+    a version it gets, what `cyan.extra_args` sets, else the App Store's
+    listing; else the staged file's own. None when nothing says."""
+    if store.planned:
+        if min_ios.minimum_unreadable(app.cyan.extra_args):
+            return None
+        listed = answer.minimum_os if answer is not None else None
+        return min_ios.cyan_minimum(app.cyan.extra_args) or (
+            listed if min_ios.parse(listed) is not None else None)
+    cached = find_in_cache(cfg, app)
+    return min_ios.effective_minimum(cached.path, app) if cached is not None else None
+
+
+def _too_old(cfg: Config, app: AppConfig, minimum: str | None, target: TargetPlan) -> str | None:
+    """The build's sentence when `target`'s device, as Graft last saw it (a
+    full plan's listing has just looked), has an older iOS than `minimum`."""
+    ios = min_ios.device_ios(cfg.state_dir, target.udid, live=False)
+    if minimum is None or min_ios.below(ios, minimum) is not True:
+        return None
+    assert ios is not None
+    return min_ios.too_old(min_ios.app_label(app), minimum, target.label, ios)
 
 
 def _attached(cfg: Config, app: AppConfig, by_key: Mapping[Any, dict]) -> list[dict[str, str | None]]:

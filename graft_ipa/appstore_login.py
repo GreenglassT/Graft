@@ -64,7 +64,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import appstore_account, ipatool, keychain, secret_input
+from . import appstore_account, ipatool, keychain, secret_input, update_refusals
 from .errors import AppStoreError, Stopped
 from .json_output import JsonEmitter
 from .secret_input import SecretLine, SecretTooLong, drop_spaces, is_six_digits, redact
@@ -906,6 +906,9 @@ def run(
             emitter=emitter, say=say, progress=progress, version=found_version,
         )
         _record(source)
+        # The last Apple ID's "doesn't have <version>" (`update_refusals`)
+        # isn't this sign-in's answer.
+        update_refusals.forget_all(cfg.state_dir)
     except LoginFailed as e:
         _report(emitter, say, STATE_FAILED, reason=e.reason, message=e.message, hint=e.hint)
         raise
@@ -946,6 +949,8 @@ def sign_out(cfg: Config, *, emitter: JsonEmitter | None, say: Say) -> None:
     tools_cfg = cfg.appstore
     ipatool.revoke(ipatool.locate(tools_cfg.ipatool, explicit="ipatool" in tools_cfg.explicit))
     appstore_account.signed_out()
+    # Its refusals went with it (`update_refusals`).
+    update_refusals.forget_all(cfg.state_dir)
     if emitter is not None:
         emitter.emit("appstore-logout", signed_out=True)
     else:
