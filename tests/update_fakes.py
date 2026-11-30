@@ -394,15 +394,17 @@ def confirm_keys(world: World, names: list[str]) -> dict[str, str]:
 
 
 def plan_of(world: World, names: list[str], *, quick: bool = False,
-            with_affected: bool = False, trusted: dict[str, str] | None = None) -> dict[str, dict]:
-    """The `update-plan` payload's apps, by name."""
+            with_affected: bool = False, trusted: dict[str, str] | None = None,
+            delivery: Callable[[str], update_plan.AppDeliveries] | None = None) -> dict[str, dict]:
+    """The `update-plan` payload's apps, by name. `delivery` stands in for
+    `cli._delivery_targets`' answers, when a test needs facts it can't make."""
     from graft_ipa import cli as cli_mod
 
     cfg = world.cfg
     probe = QuickProbe(cfg.state_dir) if quick else FullProbe(cfg.state_dir)
     plans = update_plan.plan(cfg, names, quick=quick, with_affected=with_affected, probe=probe,
                              tweak_records=cli_mod._collect_tweak_records,
-                             delivery=cli_mod._delivery_targets(cfg), trusted=trusted or {})
+                             delivery=delivery or cli_mod._delivery_targets(cfg), trusted=trusted or {})
     return {a["app"]: a for a in update_plan.payload(plans, quick=quick)["apps"]}
 
 

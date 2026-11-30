@@ -32,6 +32,7 @@ FACTS = {
     "space_needed": "3000", "space_free": "200",
     "bagbak_for": "bagbak 4.x (`npm install -g bagbak@4.0.3`) for frida-server 16",
     "device": "Example iPad", "udid": "PLACEHOLDER-UDID-2",
+    "backend": "frida-ios-dump", "stalled_for": "5 minutes",
 }
 
 #: bagbak 4.0.3's per-binary progress line (bin/bagbak.js: `[decrypt]`), naming
@@ -373,6 +374,8 @@ NAMED = [
     Named("pull-installed-twice", "installed twice on the device (/a and /b)"),
     Named("pull-failed", "failed: tar exited 1"),
     Named("overlay-mismatch", "don't match com.example.app as copied"),
+    # Graft's own watch on a backend's output (`base.run_streaming`).
+    Named("dump-stalled", "frida-ios-dump printed nothing for 5 minutes"),
 ]
 
 COVERED = {c.key for c in OUTPUTS if c.key} | {n.key for n in NAMED}
@@ -484,3 +487,52 @@ def test_a_tail_that_is_no_traceback_is_still_the_hint():
     knows, as before."""
     e = diagnose.explain(FRIDA, APP, 1, "*** Caught exception: <class 'KeyError'>: 'app'")
     assert e.hint == "*** Caught exception: <class 'KeyError'>: 'app'" and e.cli_hint is None
+
+
+# --- a dump that went quiet (`base.Stalled`) -------------------------------------------
+
+#: dump.py's own lines, then nothing: it waits for the device's next message.
+QUIET_AFTER = (
+    f"Start the target app {APP}\n"
+    "Dumping Example to /var/folders/xx/T/graft-fid-placehld\n"
+    "start dump /var/containers/Bundle/Application/X/Example.app/Example\n"
+)
+
+
+def test_a_stalled_dump_names_the_next_step_in_the_app_s_words_and_terminal_s():
+    """What a person can do about it: unlock the device and keep it awake,
+    open the app, try again. The app's words name the Verbose checkbox, and
+    Terminal's the flag (`cli._in_terminals_words`)."""
+    e = diagnose.explain(FRIDA, APP, 0, QUIET_AFTER, stalled_after=300)
+
+    assert e.failure == "dump-stalled"
+    assert e.message == (
+        f"the dump of {APP} stalled: frida-ios-dump printed nothing for 5 minutes, "
+        "so Graft stopped it"
+    )
+    for shown in (e.hint, e.cli_hint):
+        assert shown.startswith(
+            "unlock the device and keep it awake, open the app on it, then dump again"), shown
+    assert "Verbose on the Decrypt card" in e.hint and "--" not in e.hint
+    assert "--verbose" in e.cli_hint and "Decrypt card" not in e.cli_hint
+
+
+def test_a_dump_that_went_quiet_after_a_failure_a_rule_knows_is_that_failure():
+    """dump.py printed scp's traceback for an unplugged device, then waited
+    for good: what it said is the better answer than its silence."""
+    e = diagnose.explain(FRIDA, APP, 0, UNPLUGGED, stalled_after=300)
+
+    assert e.failure == "connection-lost"
+
+
+def test_a_stall_lets_the_other_backend_try():
+    """A tool that hangs (bagbak, with a frida a minor version off the
+    device's) may be one the other gets past, and a device that locked
+    meanwhile is said at once by the other's own launch."""
+    from graft_ipa.dump import flow
+
+    e = diagnose.explain(BAGBAK, APP, 0, "", stalled_after=300)
+
+    assert e.failure == "dump-stalled"
+    assert flow.next_backend(e, BAGBAK, {BAGBAK}, [BAGBAK, FRIDA]) == (
+        FRIDA, f"{e.message} — trying {FRIDA}")

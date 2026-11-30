@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import os
 import re
+import signal
 import subprocess
 import threading
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -79,9 +81,22 @@ echo "source=Notarized Developer ID" >&2
         )
 
     def _tool(self, name: str, body: str) -> None:
+        """A stand-in that logs its argv, then, while `block-<name>` is in
+        `answers`, says it got there (`reached-<name>`) and waits to be
+        killed: a step a test ends the helper's session in."""
         path = self.bin / name
-        path.write_text(f'#!/bin/sh\necho "{name} $*" >> "{self.calls}"\n{body}\nexit 0\n')
+        path.write_text(
+            f'#!/bin/sh\necho "{name} $*" >> "{self.calls}"\n'
+            f'if [ -e "$ANSWERS/block-{name}" ]; then : > "$ANSWERS/reached-{name}"; exec /bin/sleep 30; fi\n'
+            f'{body}\nexit 0\n'
+        )
         path.chmod(0o755)
+
+    def block(self, name: str) -> Path:
+        """Hold the stand-in `name` at its first run; returns the file that
+        says it got there."""
+        (self.answers / f"block-{name}").write_text("")
+        return self.answers / f"reached-{name}"
 
     def env(self, *, pid: int, relaunch: bool = True, version: str = "2.0.2",
             flavor: str = app_update.ARM64, wait_ticks: int = 50) -> dict[str, str]:
@@ -96,6 +111,22 @@ echo "source=Notarized Developer ID" >&2
     def run(self, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
         return subprocess.run(app_update.HELPER_ARGV, env=env, capture_output=True, text=True,
                               timeout=60, check=False)
+
+    def start(self, env: dict[str, str]) -> subprocess.Popen:
+        """The helper in a session of its own, as `spawn_detached` starts
+        it, for a test to end the way a logout does (`end_session`)."""
+        return subprocess.Popen(app_update.HELPER_ARGV, env=env, start_new_session=True,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def wait_for(self, done: Callable[[], bool], helper: subprocess.Popen, what: str) -> None:
+        deadline = time.monotonic() + 20
+        while not done():
+            assert helper.poll() is None, f"the helper ended before {what}: {self.log_text()}"
+            assert time.monotonic() < deadline, f"never {what}: {self.log_text()}"
+            time.sleep(0.02)
+
+    def log_text(self) -> str:
+        return self.log.read_text() if self.log.exists() else ""
 
     def tool_calls(self) -> list[str]:
         return self.calls.read_text().splitlines() if self.calls.exists() else []
@@ -429,3 +460,154 @@ def test_the_helper_names_no_path_of_its_own() -> None:
     assert ".Trash" not in app_update.HELPER
     assert "HOME" not in app_update.HELPER
     assert os.path.isabs(app_update.HELPER_ARGV[0])
+
+
+# --- Ended partway (2.4.1) -------------------------------------------------------
+#
+# A logout, restart or shutdown ends every process the user runs, the
+# helper too, with a SIGTERM; so does the app taking its quit back
+# (`UpdateStore.handOver`). `end_session` does what a logout does, to the
+# helper's session alone: SIGTERM to it and to the tool it is waiting on.
+# Before 2.4.1 the helper had no trap: it died where it was, and left a
+# hidden copy of the new Graft beside the old one, or no Graft.app at all,
+# and the next launch said the install had failed.
+
+
+def end_session(helper: subprocess.Popen) -> int:
+    os.killpg(helper.pid, signal.SIGTERM)
+    return helper.wait(timeout=30)
+
+
+def test_the_helper_says_its_pid_as_it_starts(rig: Rig, gone_pid: int) -> None:
+    """Its first line: the app's next launch, when it comes within seconds of
+    the quit, waits for this pid before it judges the install
+    (`UpdateStore.verdict`)."""
+    helper = rig.start(rig.env(pid=gone_pid))
+    assert helper.wait(timeout=60) == 0, rig.log_text()
+    first = rig.log.read_text().splitlines()[0]
+    assert HELPER_LINE.match(first), first
+    assert first[26:] == f"started installing Graft 2.0.2 as pid {helper.pid}"
+
+
+def test_a_helper_ended_while_it_waits_moves_nothing_and_says_interrupted(
+    rig: Rig, running: subprocess.Popen
+) -> None:
+    helper = rig.start(rig.env(pid=running.pid))
+    try:
+        rig.wait_for(lambda: "waiting for Graft" in rig.log_text(), helper, "it waited")
+        assert end_session(helper) != 0
+    finally:
+        helper.kill()
+
+    assert rig.marker(rig.app) == "old"
+    assert rig.marker(rig.staged) == "new", "the download stays where it was"
+    assert rig.leftovers_beside_the_app() == []
+    log = rig.log.read_text()
+    assert "interrupted installing Graft 2.0.2: nothing was moved\n" in log, log
+    assert "not installed" not in log, "an interruption, not a failure"
+    assert not [c for c in rig.tool_calls() if c.startswith("fake-open")], "nothing reopened"
+
+
+def test_a_helper_ended_during_its_checks_puts_the_download_back_and_hides_nothing(
+    rig: Rig, gone_pid: int
+) -> None:
+    """The copy beside the app is the ~338 MB hidden `.Graft-update-*.app`
+    a logout left behind: it goes back where it was downloaded, with one
+    rename."""
+    reached = rig.block("codesign")
+    helper = rig.start(rig.env(pid=gone_pid))
+    try:
+        rig.wait_for(reached.exists, helper, "it checked the copy")
+        assert any("/Applications/.Graft-update-" in p for p in map(str, rig.apps.iterdir()))
+        assert end_session(helper) != 0
+    finally:
+        helper.kill()
+
+    assert rig.marker(rig.app) == "old"
+    assert rig.marker(rig.staged) == "new"
+    assert rig.leftovers_beside_the_app() == [], "nothing hidden beside the app"
+    assert not (rig.trash / "Graft.app").exists()
+    log = rig.log.read_text()
+    assert "interrupted installing Graft 2.0.2: the download is back where it was\n" in log, log
+    assert "not installed" not in log
+
+
+def test_a_helper_ended_between_the_renames_puts_the_old_graft_back(rig: Rig, gone_pid: int) -> None:
+    """The old app is in the Trash and the new one not yet in its place: no
+    Graft.app at all, until the trap moves the old one back."""
+    reached = rig.root / "reached-swap"
+    mv = rig.bin / "mv"
+    mv.write_text(f'''#!/bin/sh
+case "$1" in */.Graft-update-*) [ "$2" = "{rig.app}" ] && {{ : > "{reached}"; exec /bin/sleep 30; }} ;; esac
+exec /bin/mv "$@"
+''')
+    mv.chmod(0o755)
+    env = rig.env(pid=gone_pid)
+    env["GRAFT_UPDATE_MV"] = str(mv)
+    helper = rig.start(env)
+    try:
+        rig.wait_for(reached.exists, helper, "it swapped")
+        assert not rig.app.exists(), "the moment with no Graft.app"
+        assert end_session(helper) != 0
+    finally:
+        helper.kill()
+
+    assert rig.marker(rig.app) == "old", "the old Graft is back in its place"
+    assert not (rig.trash / "Graft.app").exists()
+    assert rig.marker(rig.staged) == "new"
+    assert rig.leftovers_beside_the_app() == []
+    log = rig.log.read_text()
+    assert f"put the old Graft back at {rig.app}\n" in log, log
+    assert "interrupted installing Graft 2.0.2: the download is back where it was\n" in log
+    assert "not installed" not in log
+
+
+def test_a_helper_ended_after_the_swap_says_it_installed(rig: Rig, gone_pid: int) -> None:
+    """The new Graft is in place: only Launch Services and the word for it
+    were left. It says it installed, as it did, and puts nothing back."""
+    reached = rig.block("lsregister")
+    helper = rig.start(rig.env(pid=gone_pid))
+    try:
+        rig.wait_for(reached.exists, helper, "it registered")
+        assert end_session(helper) == 0
+    finally:
+        helper.kill()
+
+    assert rig.marker(rig.app) == "new"
+    assert rig.marker(rig.trash / "Graft.app") == "old"
+    assert rig.leftovers_beside_the_app() == []
+    log = rig.log.read_text()
+    assert f" installed Graft 2.0.2 at {rig.app}; the old one is in the Trash at " in log, log
+    assert "interrupted" not in log
+
+
+def test_the_swift_tests_read_the_lines_an_ended_helper_writes(rig: Rig, running: subprocess.Popen) -> None:
+    """As `test_the_swift_tests_read_the_line_the_helper_writes`, for the
+    two lines the app's verdict reads besides "installed"
+    (`UpdateStoreTests.helperStartedLine`, `helperInterruptedLine`): the
+    same words, the same offset; another second, and another pid."""
+    source = strip_swift_comments(SWIFT_TESTS.read_text())
+    fixtures = {}
+    for name in ("helperStartedLine", "helperInterruptedLine"):
+        found = re.search(rf'static let {name} = "([^"\\]*)"\n', source)
+        assert found, f"{name} is gone from UpdateStoreTests.swift, or isn't a plain literal"
+        fixtures[name] = found.group(1)
+
+    helper = rig.start(rig.env(pid=running.pid))
+    try:
+        rig.wait_for(lambda: "waiting for Graft" in rig.log_text(), helper, "it waited")
+        end_session(helper)
+    finally:
+        helper.kill()
+    lines = rig.log.read_text().splitlines()
+    [started] = [line for line in lines if " started installing " in line]
+    [stopped] = [line for line in lines if " interrupted installing " in line]
+
+    for fixture, written in ((fixtures["helperStartedLine"], started),
+                             (fixtures["helperInterruptedLine"], stopped)):
+        assert HELPER_LINE.match(fixture), fixture
+        datetime.strptime(fixture[:25], "%Y-%m-%d %H:%M:%S %z")
+        assert fixture[19:25] == written[19:25], "the fixture's offset is the helper's, in Rig.TZ"
+    assert re.sub(r"[0-9]+$", "<pid>", fixtures["helperStartedLine"][26:]) \
+        == re.sub(r"[0-9]+$", "<pid>", started[26:])
+    assert fixtures["helperInterruptedLine"][26:] == stopped[26:]

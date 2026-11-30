@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from graft_ipa import ipa_inspect
-from graft_ipa.errors import IPAInspectionError
+from graft_ipa.errors import IPAInspectionError, IPAValidationError
 from graft_ipa.ipa_inspect import (
     normalize_exec_bits,
     read_info_plist,
@@ -612,25 +612,30 @@ class TestExtractionStaysInsideItsDirectory:
     ):
         """The loop rebuilds paths from the *raw* archive name, which extractall
         has already refused to honour — so this entry named a file outside the
-        tree that the loop would have deleted."""
+        tree that the loop would have deleted. Such a link is refused now
+        before anything is extracted (`archive_links`)."""
         outside = tmp_path / "precious.txt"
         outside.write_text("do not delete me")
         ipa = self._zip_with(
             tmp_path / "evil.ipa", "../precious.txt",
             mode=stat.S_IFLNK | 0o777, data=b"/etc/passwd",
         )
-        ipa_inspect.extract_ipa(ipa, tmp_path / "out")
+        with pytest.raises(IPAValidationError):
+            ipa_inspect.extract_ipa(ipa, tmp_path / "out")
         assert outside.exists(), "a file outside the extraction directory was removed"
         assert outside.read_text() == "do not delete me"
+        assert not any((tmp_path / "out").iterdir()), "refused, yet extracted"
 
     def test_a_traversing_entry_does_not_raise_a_bare_oserror(self, tmp_path: Path):
         """The milder shape of the same bug: the path does not exist, and only
-        BadZipFile is caught here, so the CLI showed a traceback."""
+        BadZipFile is caught here, so the CLI showed a traceback. A Graft
+        error now, the link's refusal, never a bare OSError."""
         ipa = self._zip_with(
             tmp_path / "evil2.ipa", "../../nowhere/x",
             mode=stat.S_IFLNK | 0o777, data=b"target",
         )
-        ipa_inspect.extract_ipa(ipa, tmp_path / "out2")  # must not raise
+        with pytest.raises(IPAValidationError):
+            ipa_inspect.extract_ipa(ipa, tmp_path / "out2")
 
 
 class TestSymlinksAreNotWalkedTwice:

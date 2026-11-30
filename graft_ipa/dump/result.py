@@ -14,6 +14,7 @@ check the build does is done here too, at the moment there is someone to tell.
 
 from __future__ import annotations
 
+import os
 import shutil
 import tempfile
 from collections.abc import Callable
@@ -23,6 +24,7 @@ from rich.markup import escape
 
 from .. import provide_ipa
 from ..ipa_inspect import (
+    STRIPPED_SUFFIX,
     appex_of,
     clear_stripped,
     extension_importance,
@@ -73,6 +75,31 @@ def drop_watch_placeholders(extract_dir: Path) -> list[str]:
             continue
         gone.append(placeholder.relative_to(extract_dir).as_posix())
     return gone
+
+
+def complete_copy_staged(final: Path, bundle_id: str, version: str) -> bool:
+    """Whether `final` already holds a complete IPA of `bundle_id` at `version`.
+
+    A dump that had to strip extensions lands under the same name a complete
+    IPA does (an App Store get, a provided IPA, or an earlier complete dump),
+    and `stage` replaces whatever is there: so a dump of an app already staged
+    complete silently swapped it for one missing its extensions. A stripped
+    dump is staged over a file only when this says no.
+
+    Complete means no stripped note beside it, of any kind (one that can't be
+    read still marks a file that was stripped once), and its own Info.plist says
+    this app and this version: a file that can't be read is no copy to keep.
+    """
+    if os.path.lexists(final.with_name(final.name + STRIPPED_SUFFIX)):
+        return False
+    try:
+        staged = read_info_plist(final)
+    except Exception:
+        # Every way `read_info_plist` refuses a file, as `IPAInfoMemo.info_for`
+        # takes them: none there, not a zip, no Info.plist, a plist that
+        # won't parse.
+        return False
+    return (staged.bundle_id, staged.version) == (bundle_id, version)
 
 
 def extensions_to_strip(still_encrypted: list, extract_dir: Path) -> set[Path]:
@@ -350,24 +377,41 @@ def dump_and_stage(
         if final.resolve().parent != cache_dir.resolve():
             raise diagnose.error("unsafe-name", what="the staged name", value=final.name)
         cache_dir.mkdir(parents=True, exist_ok=True)
-        # Staged like a drop or a get, not moved: a dump copies the bundle off
-        # the device with its `SC_Info/` licenses in it, and `stage` is what
-        # leaves those (and any iTunesMetadata.plist) behind, owner-only.
-        provide_ipa.stage(result.ipa_path, final)
-        # A stripped dump lands under the same canonical name a complete one
-        # does, and nothing inside it reads differently, so the fact is recorded
-        # beside it, or every later build silently reuses an app missing its
-        # extensions while reporting an ordinary cache hit.
-        #
-        # Cleared as deliberately as it is written: `stage` replaces the IPA but
-        # not the note beside it, so a *complete* re-dump of the same version
-        # would otherwise inherit the previous run's note.
-        if stripped:
-            mark_stripped(final, stripped, lost=lost, importance=importance)
+        # A stripped dump never replaces a complete copy of the same version:
+        # the complete one stays, and this dump goes with the temp folder.
+        # A complete dump replaces whatever is there, as before.
+        kept = bool(stripped) and complete_copy_staged(final, info.bundle_id, info.version)
+        if kept:
+            plural = len(stripped) > 1
+            talk.decided(
+                f"A complete copy of {info.bundle_id} {info.version} is already staged, "
+                f"so Graft kept it. This dump came back without {len(stripped)} app "
+                f"{'extensions' if plural else 'extension'}, and Graft discarded it."
+            )
         else:
-            clear_stripped(final)
+            # Staged like a drop or a get, not moved: a dump copies the bundle off
+            # the device with its `SC_Info/` licenses in it, and `stage` is what
+            # leaves those (and any iTunesMetadata.plist) behind, owner-only.
+            provide_ipa.stage(result.ipa_path, final)
+            # A stripped dump lands under the same canonical name a complete one
+            # does, and nothing inside it reads differently, so the fact is recorded
+            # beside it, or every later build silently reuses an app missing its
+            # extensions while reporting an ordinary cache hit.
+            #
+            # Cleared as deliberately as it is written: `stage` replaces the IPA but
+            # not the note beside it, so a *complete* re-dump of the same version
+            # would otherwise inherit the previous run's note.
+            if stripped:
+                mark_stripped(final, stripped, lost=lost, importance=importance)
+            else:
+                clear_stripped(final)
 
-    if on_staged is not None:
+    if kept:
+        # Nothing new is in the cache, and what is staged is complete: no
+        # warning about extensions it has, and nothing for the config to make
+        # of a new file (`on_staged`).
+        stripped = []
+    elif on_staged is not None:
         on_staged(info.bundle_id, info.version)
 
     if stripped:

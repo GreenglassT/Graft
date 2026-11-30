@@ -23,6 +23,7 @@ from ..base import (
     DecryptError,
     DecryptResult,
     DeviceFacts,
+    Stalled,
     StillEncryptedError,
     run_streaming,
 )
@@ -302,11 +303,14 @@ def _version_skew_note(client: str | None, server: str | None) -> str | None:
     )
 
 
-def name_failure(bundle_id: str, returncode: int, output: str) -> DecryptError:
-    """What a failed bagbak run means, from the table of known failures."""
+def name_failure(
+    bundle_id: str, returncode: int, output: str, *, stalled_after: float | None = None,
+) -> DecryptError:
+    """What a failed bagbak run means, from the table of known failures;
+    `stalled_after` for one that went quiet and was ended (`base.Stalled`)."""
     frida = bundled_frida_version()
     return diagnose.explain(
-        NAME, bundle_id, returncode, output,
+        NAME, bundle_id, returncode, output, stalled_after=stalled_after,
         bagbak_major=major() or "?", bagbak_frida=frida or "?",
         bagbak_its_frida=f"its frida ({frida})" if frida else "its bundled frida",
         # The phone refused this bagbak's own frida, so not that major's bagbak.
@@ -369,6 +373,8 @@ def run(
         )
     except FileNotFoundError as e:
         raise DecryptError("bagbak not found in PATH") from e
+    except Stalled as stalled:
+        raise name_failure(bundle_id, 0, stalled.output, stalled_after=stalled.seconds) from None
 
     # `.ipa` and `.zip`: bagbak's `all` mode writes a `.ipa`, but `main` mode
     # names its archive `<bundle>-<version>-main.zip`. Both are zip containers;

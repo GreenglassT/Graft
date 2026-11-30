@@ -8,13 +8,21 @@ from __future__ import annotations
 import contextlib
 import shutil
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from ... import data_dirs, devices_seen, stop_deferral
 from ...child_env import child_env
 from .. import compat, diagnose, frida_client, frida_venv, launch, tunnel
-from ..base import FRIDA, BackendStatus, DecryptError, DecryptResult, DeviceFacts, run_streaming
+from ..base import (
+    FRIDA,
+    BackendStatus,
+    DecryptError,
+    DecryptResult,
+    DeviceFacts,
+    Stalled,
+    run_streaming,
+)
 
 NAME = FRIDA
 
@@ -39,6 +47,18 @@ UDID_ENV = "GRAFT_DUMP_UDID"
 #: With neither a password nor `-K`, dump.py would log in with its own default,
 #: the stock password: the launcher refuses instead, whatever its caller did.
 #:
+#: That default is also a module global (`Password = 'alpine'`), replaced only
+#: by `-P`, and dump.py hands it to `paramiko.SSHClient.connect` beside the
+#: key: so a key-only dump tried the key, then the stock password. And
+#: paramiko's own defaults (`allow_agent`, `look_for_keys`) offered the agent's
+#: keys and every `~/.ssh/id_*` before the password entered, which can use up
+#: the device's MaxAuthTries or ask 1Password or Secretive mid-dump. dump.py's
+#: globals are set as `runpy` runs it, so they can't be changed beforehand;
+#: the launcher wraps `connect` instead, before dump.py runs. Every call gets
+#: the password entered, or None (never dump.py's default), and the key named
+#: alone, as `tunnel.over_ssh` connects: `allow_agent=False`,
+#: `look_for_keys=False`.
+#:
 #: dump.py has no device option either. Its `get_usb_iphone()` takes the first
 #: of frida's USB devices (`frida.get_device_manager().enumerate_devices()`,
 #: then `devices[0]`), so with two plugged in it dumped whichever frida listed
@@ -56,6 +76,13 @@ LAUNCHER = (
     f"udid = os.environ.pop({UDID_ENV!r}, None)\n"
     "if password is None and '-K' not in sys.argv:\n"
     "    sys.exit('graft: no SSH key or password was given, and dump.py would try its default')\n"
+    "import inspect, paramiko\n"
+    "connect = paramiko.SSHClient.connect\n"
+    "def connect_with_what_was_entered(*args, **kwargs):\n"
+    "    call = inspect.signature(connect).bind(*args, **kwargs)\n"
+    "    call.arguments.update(password=password, allow_agent=False, look_for_keys=False)\n"
+    "    return connect(*call.args, **call.kwargs)\n"
+    "paramiko.SSHClient.connect = connect_with_what_was_entered\n"
     "if udid:\n"
     "    import frida\n"
     "    class OneDevice:\n"
@@ -189,9 +216,24 @@ def refuse_unless_frida_sees(udid: str | None) -> None:
     )
 
 
-def name_failure(bundle_id: str, returncode: int, output: str) -> DecryptError:
-    """What a failed dump.py run means, from the table of known failures."""
-    return diagnose.explain(NAME, bundle_id, returncode, output)
+def zipping(out_ipa: Path) -> Callable[[str], bool]:
+    """Whether a line of dump.py's is the one it prints before zipping the
+    app into `out_ipa`: `Generating "<-o less .ipa>.ipa"` (its
+    `generate_ipa`), which names `out_ipa` itself. After it, dump.py runs
+    `zip -qr` on this Mac and says nothing until it ends: minutes for a large
+    app, and nothing there waits on the device, so `run_streaming`'s watch
+    is off for it (`quiet_after`). The end of the line, since stderr glues
+    tqdm's bar, left with no newline, in front of it."""
+    said = f'Generating "{out_ipa}"'
+    return lambda line: line.rstrip().endswith(said)
+
+
+def name_failure(
+    bundle_id: str, returncode: int, output: str, *, stalled_after: float | None = None,
+) -> DecryptError:
+    """What a failed dump.py run means, from the table of known failures;
+    `stalled_after` for one that went quiet and was ended (`base.Stalled`)."""
+    return diagnose.explain(NAME, bundle_id, returncode, output, stalled_after=stalled_after)
 
 
 def run(
@@ -220,8 +262,13 @@ def run(
     def build_cmd(port: int | str) -> list[str]:
         # Graft.app's own Python runs isolated and writes nothing into the
         # app (frida_venv.command); a clone's virtualenv's runs as it always has.
+        # `-u`, for either: dump.py narrates with print(), which Python holds
+        # in a block buffer when stdout is a pipe (and `-I` ignores
+        # PYTHONUNBUFFERED), so its lines reached `run_streaming` in chunks,
+        # late, and the stall watch (`base.STALL_SECONDS`) timed a silence
+        # that wasn't there. dump.py's alone: frida's questions answer once.
         argv = [
-            *frida_venv.command(python), "-c", LAUNCHER, str(script),
+            *frida_venv.command(python), "-u", "-c", LAUNCHER, str(script),
             "-o", str(out_ipa),
             # The forwarder's own address, not `localhost`, which may be ::1,
             # where nothing listens.
@@ -262,10 +309,13 @@ def run(
             returncode, combined = run_streaming(
                 build_cmd(port), cwd=str(frida_venv.home()),
                 env=child_env({**launcher_env, **{name: str(tmp) for name in TEMP_ENV}}),
-                on_line=on_line,
+                on_line=on_line, quiet_after=zipping(out_ipa),
             )
     except tunnel.PortRefused:
         raise diagnose.error("ssh-unreachable", bundle_id=bundle_id) from None
+    except Stalled as stalled:
+        # dump.py is gone by now, and so is its temp folder (above).
+        raise name_failure(bundle_id, 0, stalled.output, stalled_after=stalled.seconds) from None
 
     produced = sorted(output_dir.glob("*.ipa"))
     if returncode != 0 or not produced:

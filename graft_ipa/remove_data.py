@@ -12,7 +12,8 @@ looking at the disk:
   the XDG roots or their defaults, each with the `tweak-build` link the
   rename left beside it. A `tweak-build` folder from before the rename that
   still sits beside `graft` (`data_dirs.migrate_legacy_dir` leaves one when
-  both hold something) is an item of its own, off by default.
+  both hold something) is an item of its own, off by default, unless
+  something Graft uses is in it (`_legacy_folders`).
 - The App Store sign-in: ipatool's three items in the login keychain
   (`appstore_account.IPATOOL_ITEMS`, service `ipatool-auth.service`), and its
   session cookies in its state folder. ipatool 2.8.0's
@@ -48,7 +49,8 @@ the signing files, the App Store Connect key and its profiles), a model
 folder set in config.yaml or by `UNFAIRPLAY_MODEL_DIR`, a frida-ios-dump set
 by `GRAFT_FRIDA_IOS_DUMP`, a `graft` folder that is a link the user made, and
 a `~/.local/bin/graft` that isn't Graft.app's. Those are places the user
-chose, and may hold more than Graft put there.
+chose, and may hold more than Graft put there. So is a `tweak-build` folder
+any of them, config.yaml, or a `graft` folder is in, links resolved.
 
 Keychain items are found and removed by service and account only:
 `keychain.find_item` and `keychain.first_account` read attributes, never a
@@ -497,22 +499,72 @@ def _graft_folders(kept: list[Item]) -> list[Item]:
     return items
 
 
-def _legacy_folders() -> Item:
+def _legacy_folders(in_use: list[tuple[Path, str]], kept: list[Item]) -> Item:
     """`tweak-build` folders from before the rename that aren't in use: each
     sits beside a `graft` that is (`data_dirs.migrate_legacy_dir`'s "both
-    exist")."""
+    exist").
+
+    Not one that something Graft uses is in, links resolved (`in_use`): a
+    `graft` that is a link into it, which Graft accepts, config.yaml, or a
+    path config.yaml names, such as the .p12. Removing the folder would
+    remove those, so it is listed as kept instead, saying why.
+    """
     paths = []
-    for root in (data_dirs.xdg_config_home(), data_dirs.xdg_cache_home(),
-                 data_dirs.xdg_state_home(), data_dirs.xdg_data_home()):
+    for (item_id, root_of, _title, _detail) in _FOLDERS:
+        root = root_of()
         old = root / data_dirs.LEGACY_DIRNAME
-        if _is_real_dir(old) and data_dirs.app_dir(root) != old:
-            paths.append(old)
+        if not _is_real_dir(old) or data_dirs.app_dir(root) == old:
+            continue
+        used = next((why for path, why in in_use if _inside(path, old)), None)
+        if used is not None:
+            kept.append(_kept(
+                f"legacy-{item_id}", "A folder from before the rename to Graft, still in use", old,
+                f"{used} is in it, so Graft leaves it for you to remove.",
+            ))
+            continue
+        paths.append(old)
     return Item(
         id="legacy", group=GROUP_FILES, title="Folders from before the rename to Graft",
         detail="tweak-build folders Graft found beside its own and left alone, because both "
         "held files. Anything you still needed from them should already be in Graft's.",
         paths=paths, present=bool(paths), default=False,
     )
+
+
+def _in_use(raw: dict[str, Any], config_path: Path, kept: list[Item]) -> list[tuple[Path, str]]:
+    """Every path Graft uses that may sit in a folder it otherwise offers to
+    remove, with how to say it: its four folders, config.yaml, each path
+    config.yaml or the environment names (whether or not it is outside
+    Graft's folders, unlike `_chosen`), and what is already kept."""
+    in_use: list[tuple[Path, str]] = [
+        (data_dirs.app_dir(root_of()), f"Graft's folder {data_dirs.app_dir(root_of())}")
+        for _id, root_of, _title, _detail in _FOLDERS
+    ]
+    in_use.append((config_path, f"Graft's config.yaml ({config_path})"))
+    signing = _section(raw, "signing")
+    asc = _section(raw, "app_store_connect")
+    appstore = _section(raw, "appstore")
+    named: list[tuple[Any, str]] = [(raw.get(key), f"config.yaml's {key}") for key, _title in _CHOSEN]
+    named += [(signing.get(key), f"config.yaml's signing.{key}") for key in ("cert", "profile")]
+    named += [(asc.get(key), f"config.yaml's app_store_connect.{key}")
+              for key in ("key_file", "profile_cache_dir")]
+    named += [(appstore.get(key), f"config.yaml's appstore.{key}")
+              for key in ("ipatool", "unfairplay", "unfairplay_models")]
+    apps = raw.get("apps")
+    for name, app in (apps.items() if isinstance(apps, dict) else ()):
+        if not isinstance(app, dict):
+            continue
+        named.append((app.get("profile"), f"config.yaml's profile for {name}"))
+        tweaks = app.get("tweaks")
+        named += [(tweak, f"a tweak of {name}'s in config.yaml")
+                  for tweak in (tweaks if isinstance(tweaks, list) else ())]
+    named += [(os.environ.get(var), var) for var in ("GRAFT_FRIDA_IOS_DUMP", "UNFAIRPLAY_MODEL_DIR")]
+    for value, why in named:
+        path = _path_value(value)
+        if path is not None:
+            in_use.append((path, f"{why} ({path})"))
+    in_use += [(path, item.title) for item in kept for path in item.paths]
+    return in_use
 
 
 def _appstore_signin(kc: _Keychain) -> Item:
@@ -795,7 +847,7 @@ def survey(config_path: Path) -> Survey:
     kc = _Keychain()
     kept: list[Item] = []
     items = _graft_folders(kept)
-    items.append(_legacy_folders())
+    legacy_at = len(items)
     items.append(_appstore_signin(kc))
     items.append(_ipatool_cache())
     items.append(_unfairplay_model(raw, kept))
@@ -804,7 +856,11 @@ def survey(config_path: Path) -> Survey:
     items.append(_app_settings())
     items.append(_update_log())
     items.append(_temp_leftovers())
-    items += kept + _chosen(raw)
+    chosen = _chosen(raw)
+    # Once everything kept is known: a folder from before the rename that
+    # any of it is in is kept too (`_legacy_folders`).
+    items.insert(legacy_at, _legacy_folders(_in_use(raw, config_path, kept + chosen), kept))
+    items += kept + chosen
     for item in items:
         if item.paths:
             item.size_bytes = sum(size_of(p) for p in item.paths)

@@ -222,6 +222,136 @@ class TestWhatTheSidecarRecords:
         assert len(warned) == 1 and "Siri and Shortcuts will not work" in warned[0]
 
 
+class TestAStrippedDumpNeverReplacesACompleteCopy:
+    """A dump that had to strip extensions lands under the same
+    `<bundle_id>_<version>.ipa` a complete IPA does (an App Store get, a
+    provided IPA), and staging replaced it unconditionally: dumping an app
+    already staged complete swapped it for one missing its extensions. Now a
+    stripped dump over a complete copy keeps the copy and says so; anything
+    else replaces as before.
+
+    Each staged file carries a marker entry the dump never has, so "kept" and
+    "replaced" are told apart by what is in the file, not by its name.
+    """
+
+    bundle_id = "com.example.books"
+    point = "com.apple.intents-service"  # major: stripped unasked, the IPA stages
+    removed: typing.ClassVar[list[str]] = ["Payload/X.app/PlugIns/Intents.appex"]
+    kept_line = (
+        "A complete copy of com.example.books 1.0 is already staged, so Graft kept it. "
+        "This dump came back without 1 app extension, and Graft discarded it."
+    )
+
+    @pytest.fixture
+    def cache(self, tmp_path):
+        return tmp_path / "cache"
+
+    @pytest.fixture
+    def final(self, cache):
+        return cache / f"{self.bundle_id}_1.0.ipa"
+
+    def _staged_copy(self, final: pathlib.Path, *, version: str = "1.0", marker: str = "marker-staged"):
+        """A complete IPA of the app (its extension included) at `final`,
+        with `marker` in it."""
+        made = final.parent.parent / f"made-{marker}"
+        _app_with_one_extension(made, self.bundle_id, self.point, "Intents")
+        app = made / "extracted" / "Payload/X.app"
+        (app / marker).write_text("staged before this dump")
+        if version != "1.0":
+            with (app / "Info.plist").open("wb") as fh:
+                plistlib.dump({"CFBundleIdentifier": self.bundle_id, "CFBundleExecutable": "X",
+                               "CFBundleShortVersionString": version}, fh)
+        final.parent.mkdir(parents=True, exist_ok=True)
+        ipa_inspect.repack_ipa(made / "extracted", final)
+        return final.read_bytes()
+
+    def _dump(self, monkeypatch, cache, *, complete: bool = False):
+        """One dump of the app at 1.0 with strip on: the extension comes back
+        encrypted and is stripped, or, `complete`, nothing does. What it said."""
+        monkeypatch.setattr(
+            frida_ios_dump, "run",
+            lambda bundle_id, out_dir, **_kw: _app_with_one_extension(
+                out_dir, bundle_id, self.point, "Intents"),
+        )
+        if complete:
+            monkeypatch.setattr(result, "verify_decrypted", lambda d: [
+                SimpleNamespace(binary=b, cryptids=[0], is_decrypted=True)
+                for b in ipa_inspect.list_macho_in_extract(d)
+            ])
+        else:
+            _only_extensions_encrypted(monkeypatch)
+        from graft_ipa.dump.base import Narration
+
+        said = SimpleNamespace(events=[], warned=[], staged=[])
+        emitter = SimpleNamespace(emit=lambda kind, **fields: said.events.append({"type": kind, **fields}))
+        result.dump_and_stage(
+            cache, self.bundle_id, udid="U", backend=FRIDA, strip=True,
+            talk=Narration(emitter=emitter, warn=said.warned.append),
+            on_staged=lambda *a: said.staged.append(a),
+        )
+        return said
+
+    @staticmethod
+    def _entries(ipa: pathlib.Path) -> set[str]:
+        import zipfile
+
+        with zipfile.ZipFile(ipa) as zf:
+            return set(zf.namelist())
+
+    def test_a_complete_copy_is_kept_and_the_stripped_dump_discarded(self, monkeypatch, cache, final):
+        before = self._staged_copy(final)
+        said = self._dump(monkeypatch, cache)
+        assert final.read_bytes() == before, "the complete copy was replaced"
+        assert ipa_inspect.stripped_note(final) is None
+        assert list(cache.iterdir()) == [final], "the stripped dump was left in the cache"
+        logs = [e["line"] for e in said.events if e["type"] == "log" and e["source"] == "graft"]
+        assert logs == [self.kept_line]
+        (end,) = [e for e in said.events if e["type"] == "decrypt-end"]
+        assert end["path"] == str(final) and end["stripped"] == []
+        assert said.warned == [], "warned of extensions the staged copy has"
+        assert said.staged == [], "nothing new was staged"
+
+    def test_a_stripped_copy_is_replaced_by_a_stripped_dump(self, monkeypatch, cache, final):
+        self._staged_copy(final)
+        ipa_inspect.mark_stripped(final, ["Payload/X.app/PlugIns/Old.appex"])
+        said = self._dump(monkeypatch, cache)
+        assert "Payload/X.app/marker-staged" not in self._entries(final), "the stripped copy was kept"
+        assert ipa_inspect.stripped_extensions(final) == self.removed
+        assert self.kept_line not in str(said.events)
+        assert len(said.warned) == 1
+        assert said.staged == [(self.bundle_id, "1.0")]
+
+    def test_with_nothing_staged_the_stripped_dump_is(self, monkeypatch, cache, final):
+        said = self._dump(monkeypatch, cache)
+        assert "Payload/X.app/PlugIns/Intents.appex/Intents" not in self._entries(final)
+        assert ipa_inspect.stripped_extensions(final) == self.removed
+        assert said.staged == [(self.bundle_id, "1.0")]
+        assert len(said.warned) == 1
+
+    def test_a_complete_dump_replaces_a_complete_copy(self, monkeypatch, cache, final):
+        self._staged_copy(final)
+        said = self._dump(monkeypatch, cache, complete=True)
+        entries = self._entries(final)
+        assert "Payload/X.app/marker-staged" not in entries, "the complete dump was discarded"
+        assert "Payload/X.app/PlugIns/Intents.appex/Intents" in entries
+        assert ipa_inspect.stripped_note(final) is None
+        assert self.kept_line not in str(said.events)
+        assert said.staged == [(self.bundle_id, "1.0")]
+
+    def test_an_unreadable_file_at_the_name_is_no_copy_to_keep(self, monkeypatch, cache, final):
+        cache.mkdir()
+        final.write_bytes(b"not an ipa")
+        self._dump(monkeypatch, cache)
+        assert ipa_inspect.stripped_extensions(final) == self.removed
+        assert final.read_bytes() != b"not an ipa"
+
+    def test_a_file_whose_own_version_differs_is_no_copy_to_keep(self, monkeypatch, cache, final):
+        self._staged_copy(final, version="0.9")
+        self._dump(monkeypatch, cache)
+        assert "Payload/X.app/marker-staged" not in self._entries(final)
+        assert ipa_inspect.stripped_extensions(final) == self.removed
+
+
 def test_a_dump_of_the_wrong_app_is_refused(monkeypatch, tmp_path):
     """Its own Info.plist decides the staged name, and a mismatch is refused."""
     monkeypatch.setattr(

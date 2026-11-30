@@ -358,3 +358,118 @@ class TestNamesThatCouldEscapeOrPassForAnOption:
         with pytest.raises(DecryptError) as e:
             flow.dump(tmp_path / "cache", "-x", udid="UDID-1", backend=FRIDA)
         assert e.value.failure == "unsafe-name"
+
+
+class TestStaleTempFolders:
+    """A dump's temp folders (`graft-decrypt-*`, and frida-ios-dump's
+    `graft-fid-*`) go however it ends but a SIGKILL: the app's Force Stop, a
+    force-quit, a crash. What a killed dump left, a decrypted app among it,
+    is swept as the next dump starts, once it's an hour old, so a dump that
+    is still running is never touched."""
+
+    @staticmethod
+    def aged(path, hours: float, *, inside: str = "Payload/Example.app/Example"):
+        import os
+        import time
+
+        made = path / inside
+        made.parent.mkdir(parents=True)
+        made.write_text("a decrypted app")
+        then = time.time() - hours * 3600
+        for p in [made, *made.parents]:
+            os.utime(p, (then, then))
+            if p == path:
+                break
+        return path
+
+    def test_stale_folders_of_a_dump_are_swept_and_nothing_else(self, tmp_path):
+        import os
+
+        stale = [self.aged(tmp_path / "graft-decrypt-ab12cd34", 3),
+                 self.aged(tmp_path / "graft-fid-zz99yy88", 3)]
+        fresh = self.aged(tmp_path / "graft-decrypt-now12345", 0.01)  # a dump running now
+        others = [self.aged(tmp_path / "somebody-elses-ab12cd34", 3),
+                  self.aged(tmp_path / "graft-zsign-ab12cd34", 3),  # not a dump's
+                  self.aged(tmp_path / "graft-decrypt-", 3)]  # not a name mkdtemp makes
+        a_file = tmp_path / "graft-fid-aaaabbbb"
+        a_file.write_text("not a folder")
+        os.utime(a_file, (0, 0))
+
+        removed = flow.sweep_stale_temp(tmp_path)
+
+        assert sorted(removed) == sorted(stale)
+        assert not any(p.exists() for p in stale)
+        assert fresh.exists() and all(p.exists() for p in others) and a_file.exists()
+
+    def test_a_folder_with_anything_changed_inside_it_is_in_use(self, tmp_path):
+        """dump.py copies into `Payload/<app>.app/…`, which changes none of
+        the folders above it: a long dump's folder looks old from outside."""
+        import os
+        import time
+
+        busy = self.aged(tmp_path / "graft-fid-busy1234", 3)
+        app = busy / "Payload" / "Example.app"
+        (app / "Frameworks").mkdir()
+        (app / "Frameworks" / "copied-just-now").write_text("x")
+        then = time.time() - 3 * 3600
+        os.utime(app, (then, then))  # as old as the folders above it
+
+        assert flow.sweep_stale_temp(tmp_path) == []
+        assert busy.exists()
+
+    def test_a_link_is_never_followed(self, tmp_path):
+        """A link with a dump's name, to a folder elsewhere: neither goes."""
+        import os
+
+        elsewhere = self.aged(tmp_path / "elsewhere", 3)
+        root = tmp_path / "tmp"
+        root.mkdir()
+        link = root / "graft-decrypt-link1234"
+        link.symlink_to(elsewhere, target_is_directory=True)
+        os.utime(link, (0, 0), follow_symlinks=False)
+
+        assert flow.sweep_stale_temp(root) == []
+        assert link.is_symlink() and (elsewhere / "Payload" / "Example.app" / "Example").exists()
+
+    def test_it_looks_in_the_user_s_temp_folder(self, tmp_path, monkeypatch):
+        """Where `mkdtemp` made them: `tempfile.gettempdir()`, read when the
+        sweep runs. The suite points `TEMP_ROOT` elsewhere (conftest)."""
+        import tempfile
+
+        assert flow.TEMP_ROOT is not None and flow.TEMP_ROOT != tmp_path
+        monkeypatch.setattr(flow, "TEMP_ROOT", None)
+        monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+        stale = self.aged(tmp_path / "graft-decrypt-ab12cd34", 3)
+
+        assert flow.sweep_stale_temp() == [stale]
+
+    def test_a_dump_sweeps_as_it_starts(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(flow, "TEMP_ROOT", tmp_path / "tmp")
+        stale = self.aged(tmp_path / "tmp" / "graft-fid-ab12cd34", 3)
+        seen: list[bool] = []
+        monkeypatch.setattr(result, "dump_and_stage", lambda *_a, **_k: seen.append(stale.exists()))
+
+        flow.dump(tmp_path / "cache", "com.x", udid="UDID-1", backend=FRIDA)
+
+        assert seen == [False], "swept before the dump ran"
+
+    def test_the_names_are_the_ones_the_dump_makes(self, tmp_path, monkeypatch):
+        """Tied to the code that makes them, so a renamed folder can't slip
+        past the sweep."""
+        import tempfile
+
+        from graft_ipa.dump.backends import frida_ios_dump
+
+        monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+        with frida_ios_dump.private_tmp() as tmp:
+            assert flow.TEMP_NAME.fullmatch(tmp.name), tmp.name
+        made: list[str] = []
+
+        def backend_run(_bundle_id, dump_dir, **_k):
+            made.append(dump_dir.parent.name)
+            raise DecryptError("stop here")
+
+        monkeypatch.setattr(backends.get(FRIDA), "run", backend_run)
+        with pytest.raises(DecryptError):
+            result.dump_and_stage(tmp_path / "cache", "com.x", udid="UDID-1", backend=FRIDA)
+        assert len(made) == 1 and flow.TEMP_NAME.fullmatch(made[0]), made

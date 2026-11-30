@@ -348,3 +348,152 @@ def test_bagbak_5_with_no_binary_in_its_zip_stops_before_the_copy(standins: Stan
         dump(tmp_path)
     assert e.value.failure == "overlay-mismatch" and "decrypted nothing" in e.value.message
     assert standins.ran() == ["bagbak"], "the app was never copied"
+
+
+# --- a dump that goes quiet (2.4.1: `base.STALL_SECONDS`) ---------------------------
+
+
+@pytest.fixture
+def quiet_limit(monkeypatch, tmp_path):
+    """A stall is a second of silence here, and the dump's temp folders are
+    made in a folder of the test's own, never the user's."""
+    import tempfile
+
+    from graft_ipa.dump import base
+
+    monkeypatch.setattr(base, "STALL_SECONDS", 1.0)
+    users_tmp = tmp_path / "users-tmp"
+    users_tmp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(users_tmp))
+    return users_tmp
+
+
+def _alive(pid: int) -> bool:
+    import os
+
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+@pytest.mark.parametrize("backend", [FRIDA, BAGBAK])
+def test_a_dump_that_goes_quiet_is_ended_and_lets_go_of_the_device(
+    standins: StandIns, monkeypatch, tmp_path, quiet_limit, backend
+):
+    """As a Stop ends one: the tool's process, its temp folders, and the
+    device's dump lock, so the next dump can start. The hint is the next
+    step, plainly."""
+    if backend == FRIDA:
+        standins.frida_ios_dump("Start the target app\nDumping Example\n", hangs=True)
+    else:
+        standins.bagbak("[info] app bundle downloaded\n", hangs=True)
+
+    with pytest.raises(DecryptError) as e:
+        dump(tmp_path, backend=backend)
+
+    assert e.value.failure == "dump-stalled"
+    assert "unlock the device and keep it awake, open the app on it" in (e.value.hint or "")
+    assert standins.ran() == [backend]
+    assert not _alive(standins.hung(backend)), "the stalled tool was left running"
+    assert list(quiet_limit.iterdir()) == [], "a temp folder was left behind"
+    with flow.device_dump_lock(tmp_path / "cache" / ".locks" / f"{UDID}.lock", UDID):
+        pass  # the device is free for the next dump
+
+
+def test_after_a_stall_the_other_backend_gets_its_try(
+    standins: StandIns, monkeypatch, tmp_path, quiet_limit
+):
+    opens_with(monkeypatch, FRIDA)
+    standins.frida_ios_dump("Start the target app\n", hangs=True)
+    said = io.StringIO()
+
+    dump(tmp_path, talk=Narration(emitter=JsonEmitter(stream=said)))
+
+    assert standins.ran() == ["frida-ios-dump", "bagbak"]
+    assert staged(tmp_path) == [f"{APP}_1.0.ipa"]
+    decided = [e["line"] for e in map(json.loads, said.getvalue().splitlines())
+               if e["type"] == "log" and e["source"] == "graft"]
+    assert len(decided) == 1 and "stalled" in decided[0] and decided[0].endswith(f"trying {BAGBAK}")
+
+
+# --- dump.py's zip, after its `Generating` line: quiet, and not a stall ------------
+
+
+@pytest.fixture
+def zip_limit(monkeypatch, quiet_limit):
+    """`quiet_limit`, at two seconds: the stand-in's start, before its first
+    line, must not pass for a stall in a test about what comes after."""
+    from graft_ipa.dump import base
+
+    monkeypatch.setattr(base, "STALL_SECONDS", 2.0)
+    return quiet_limit
+
+
+def test_dump_py_s_zip_after_its_generating_line_is_not_a_stall(
+    standins: StandIns, monkeypatch, tmp_path, zip_limit
+):
+    """dump.py prints `Generating "…"` and then zips the app on this Mac
+    without a word: minutes for a large app, and a local zip can't hang on
+    the device. Quiet past the limit, the dump still finishes."""
+    standins.frida_ios_dump("Start the target app\nDumping Example\n", zips_for=4.5)
+
+    dump(tmp_path, backend=FRIDA)
+
+    assert standins.ran() == ["frida-ios-dump"]
+    assert staged(tmp_path) == [f"{APP}_1.0.ipa"]
+
+
+def test_a_generating_line_for_another_file_is_still_a_stall(
+    standins: StandIns, monkeypatch, tmp_path, zip_limit
+):
+    """Only dump.py's own line, naming the IPA it was told to write: a
+    `Generating` line that names another file doesn't switch the watch off."""
+    standins.frida_ios_dump('Dumping Example\nGenerating "/elsewhere/Example.ipa"\n', hangs=True)
+
+    with pytest.raises(DecryptError) as e:
+        dump(tmp_path, backend=FRIDA)
+
+    assert e.value.failure == "dump-stalled"
+    assert not _alive(standins.hung(FRIDA))
+
+
+def test_a_stop_still_ends_a_dump_zipping_after_its_generating_line(
+    standins: StandIns, monkeypatch, tmp_path, zip_limit, stop_safety_net
+):
+    """The watch off, a Stop (SIGTERM) arriving past the limit that would
+    have ended it still ends dump.py, removes the temp folders and frees the
+    device."""
+    import os
+    import signal
+    import threading
+    import time
+
+    from graft_ipa import lc_manage
+    from graft_ipa.errors import Stopped
+
+    standins.frida_ios_dump("Dumping Example\n", zips_for=0, hangs=True)
+    hung = standins.clone / "dump.pid"
+    done = threading.Event()
+
+    def stop_once_well_past_the_limit() -> None:
+        # dump.pid is written after the Generating line is flushed.
+        while not hung.exists() and not done.is_set():
+            time.sleep(0.05)
+        if not done.wait(4.0):
+            os.kill(os.getpid(), signal.SIGTERM)
+
+    stopper = threading.Thread(target=stop_once_well_past_the_limit, daemon=True)
+    stopper.start()
+    try:
+        with lc_manage.exit_on_termination(), pytest.raises(Stopped):
+            dump(tmp_path, backend=FRIDA)
+    finally:
+        done.set()
+        stopper.join()
+
+    assert not _alive(standins.hung(FRIDA)), "the Stop left dump.py running"
+    assert list(zip_limit.iterdir()) == [], "a temp folder was left behind"
+    with flow.device_dump_lock(tmp_path / "cache" / ".locks" / f"{UDID}.lock", UDID):
+        pass  # the device is free for the next dump

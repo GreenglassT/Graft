@@ -18,6 +18,7 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 
+from .archive_links import refuse_ipa
 from .errors import IPAInspectionError, IPAValidationError
 from .ipa_cache import staged_name
 from .ipa_inspect import account_data_in, clear_stripped, read_info_plist, strip_account_data
@@ -39,7 +40,8 @@ def validate_ipa(path: Path, expected_bundle_id: str) -> ValidatedIPA:
 
     Checks (in order): file exists, .ipa extension, readable zip with an
     Info.plist that carries CFBundleIdentifier + CFBundleShortVersionString,
-    and that the bundle id equals `expected_bundle_id`.
+    that the bundle id equals `expected_bundle_id`, and that no link in it
+    could lead outside the app (`archive_links.refuse_ipa`).
     """
     if not path.exists() or not path.is_file():
         raise IPAValidationError(f"file not found: {path}")
@@ -71,6 +73,7 @@ def validate_ipa(path: Path, expected_bundle_id: str) -> ValidatedIPA:
                 "bundle_id in config.yaml"
             ),
         )
+    refuse_ipa(path)
     return ValidatedIPA(
         bundle_id=info.bundle_id,
         version=info.version,
@@ -96,7 +99,9 @@ def stage(source: Path, final: Path, *, keep: Collection[str] = ()) -> list[str]
     half-written file at the canonical name. Unique rather than fixed since the
     App Store work: a drop and a get of the same version can stage at once,
     and a shared temp name let the second truncate the first's file under it.
-    The temp file goes on *any* exception, an interrupt included.
+    The temp file goes on *any* exception, an interrupt included. Nor is an
+    IPA with a link that could lead outside its app staged
+    (`archive_links.refuse_ipa`).
 
     `keep` names account-data entries to leave in (`ipa_inspect.
     sealed_account_data`: what a signed archive's signature seals); the rest
@@ -122,6 +127,9 @@ def stage(source: Path, final: Path, *, keep: Collection[str] = ()) -> list[str]
                 f"{source.name} still holds account data after staging: {', '.join(left)}",
                 hint="nothing was staged; please report this",
             )
+        # What reaches the cache, checked as it is: a drop, a get and a dump
+        # all come through here.
+        refuse_ipa(tmp)
         os.replace(tmp, final)
     except OSError as e:
         tmp.unlink(missing_ok=True)

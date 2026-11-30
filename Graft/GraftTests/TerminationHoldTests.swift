@@ -161,6 +161,9 @@ final class TerminationHoldTests: XCTestCase {
         /// What the wait after Quit Anyway said, in order; nil when it came down.
         private(set) var notices: [String?] = []
         private(set) var quitGuard: QuitGuard!
+        /// The Apple event the next quit arrives with (`quitEvent(_:)`), as
+        /// `SessionEndingQuit.current` would find it; nil for ⌘Q.
+        var quitEvent: NSAppleEventDescriptor?
 
         @MainActor
         init() {
@@ -180,7 +183,8 @@ final class TerminationHoldTests: XCTestCase {
                     self.repliedAt = self.now
                 },
                 schedule: { [unowned self] delay, block in self.after(delay, block) },
-                notice: { [unowned self] note in self.notices.append(note) }
+                notice: { [unowned self] note in self.notices.append(note) },
+                endsSession: { [unowned self] in SessionEndingQuit.ends(self.quitEvent) }
             )
         }
 
@@ -614,6 +618,96 @@ final class TerminationHoldTests: XCTestCase {
         XCTAssertEqual(handover.offers, 1)
         handover.done?(true)
         XCTAssertEqual(h.replies, [true])
+    }
+
+    // MARK: A logout, restart or shutdown (2.4.1)
+
+    /// The quit Apple event loginwindow sends, built here and never sent:
+    /// `reason` as an attribute, as loginwindow puts it, or as a parameter;
+    /// an enumeration, or a type code.
+    static func quitEvent(
+        _ reason: OSType?, asParameter: Bool = false, asType: Bool = false,
+        eventID: AEEventID = AEEventID(kAEQuitApplication)
+    ) -> NSAppleEventDescriptor {
+        let event = NSAppleEventDescriptor(
+            eventClass: AEEventClass(kCoreEventClass), eventID: eventID, targetDescriptor: nil,
+            returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID)
+        )
+        if let reason {
+            let why = asType ? NSAppleEventDescriptor(typeCode: reason) : NSAppleEventDescriptor(enumCode: reason)
+            if asParameter {
+                event.setParam(why, forKeyword: AEKeyword(kAEQuitReason))
+            } else {
+                event.setAttribute(why, forKeyword: AEKeyword(kAEQuitReason))
+            }
+        }
+        return event
+    }
+
+    /// Each reason a quit that ends the session can give.
+    static let sessionEndings: [(String, OSType)] = [
+        ("log out", OSType(kAEReallyLogOut)), ("log out, asking", OSType(kAELogOut)),
+        ("restart", OSType(kAERestart)), ("restart, asking", OSType(kAEShowRestartDialog)),
+        ("shut down", OSType(kAEShutDown)), ("shut down, asking", OSType(kAEShowShutdownDialog)),
+        ("quit all", OSType(kAEQuitAll)),
+    ]
+
+    func test_a_logout_restart_or_shutdown_quit_reads_as_one_and_nothing_else_does() {
+        for (name, reason) in Self.sessionEndings {
+            XCTAssertTrue(SessionEndingQuit.ends(Self.quitEvent(reason)), name)
+            XCTAssertTrue(SessionEndingQuit.ends(Self.quitEvent(reason, asParameter: true)), "\(name), as a parameter")
+            XCTAssertTrue(SessionEndingQuit.ends(Self.quitEvent(reason, asType: true)), "\(name), as a type code")
+        }
+        XCTAssertFalse(SessionEndingQuit.ends(nil), "⌘Q: no Apple event")
+        XCTAssertFalse(SessionEndingQuit.ends(Self.quitEvent(nil)), "a quit with no reason: another app's, a script's")
+        XCTAssertFalse(SessionEndingQuit.ends(Self.quitEvent(OSType(kAESleep))), "sleep ends no session")
+        XCTAssertFalse(SessionEndingQuit.ends(Self.quitEvent(OSType(kAEReallyLogOut), eventID: AEEventID(kAEOpenDocuments))),
+                       "not a quit")
+    }
+
+    /// A logout's, restart's or shutdown's quit, with nothing held: Graft
+    /// quits at once, and offers nothing to the handover, so no install
+    /// helper is started for the session's end to kill (U1).
+    func test_a_logout_restart_or_shutdown_hands_nothing_over() {
+        for (name, reason) in Self.sessionEndings {
+            let h = QuitHarness()
+            let handover = FakeHandover()
+            h.quitGuard.handover = handover
+            h.quitEvent = Self.quitEvent(reason)
+            XCTAssertEqual(h.quitGuard.shouldTerminate(), .terminateNow, name)
+            XCTAssertEqual(handover.offers, 0, name)
+            XCTAssertEqual(h.replies, [], name)
+        }
+        let others: [(String, NSAppleEventDescriptor?)] = [("⌘Q", nil), ("a quit with no reason", Self.quitEvent(nil))]
+        for (name, event) in others {
+            let h = QuitHarness()
+            let handover = FakeHandover()
+            h.quitGuard.handover = handover
+            h.quitEvent = event
+            XCTAssertEqual(h.quitGuard.shouldTerminate(), .terminateLater, name)
+            XCTAssertEqual(handover.offers, 1, "\(name) still installs")
+        }
+    }
+
+    /// Asked while work runs, a logout's quit is answered later, by which
+    /// time its Apple event is gone: what it was is kept for that quit. The
+    /// next quit, ⌘Q's, hands over again.
+    func test_a_logout_while_work_runs_hands_nothing_over_when_the_work_ends() {
+        let h = QuitHarness()
+        let handover = FakeHandover()
+        h.quitGuard.handover = handover
+        h.quitEvent = Self.quitEvent(OSType(kAEReallyLogOut))
+        let ticket = h.hold.begin(TerminationHold.decrypting, stop: nil)
+        XCTAssertEqual(h.quitGuard.shouldTerminate(), .terminateLater)
+        h.quitEvent = nil
+        h.step()
+        h.hold.end(ticket)
+        h.runDown()
+        XCTAssertEqual(h.replies, [true], "the logout goes on")
+        XCTAssertEqual(handover.offers, 0, "with nothing handed over")
+
+        XCTAssertEqual(h.quitGuard.shouldTerminate(), .terminateLater)
+        XCTAssertEqual(handover.offers, 1, "⌘Q, later, installs")
     }
 
     /// The question names what runs, in plain words, each once.

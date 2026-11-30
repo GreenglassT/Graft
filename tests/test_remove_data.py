@@ -214,6 +214,129 @@ def test_an_unmigrated_pre_rename_folder_is_the_folder_in_use(security: FakeSecu
     assert not _item(found, "legacy").present
 
 
+def _setup_in(folder: Path) -> dict[str, Path]:
+    """What a setup keeps in its config folder: config.yaml, a tweak and the .p12."""
+    return {
+        "config": _write(folder / "config.yaml"),
+        "tweak": _write(folder / "tweaks" / "Example.deb"),
+        "p12": _write(folder / "signing" / "cert.p12"),
+    }
+
+
+def test_a_graft_folder_that_links_to_the_pre_rename_one_keeps_it(security: FakeSecurity) -> None:
+    """`graft -> tweak-build`, a link the user made, which Graft accepts: the
+    pre-rename folder is the one in use. Offered as "Folders from before the
+    rename", ticking it removed config.yaml, the tweaks and the .p12."""
+    old = data_dirs.xdg_config_home() / data_dirs.LEGACY_DIRNAME
+    files = _setup_in(old)
+    (data_dirs.xdg_config_home() / data_dirs.APP_DIRNAME).symlink_to(data_dirs.LEGACY_DIRNAME)
+    assert _config_path().resolve() == files["config"].resolve(), "premise: config.yaml is read through the link"
+
+    found = _survey()
+
+    legacy = _item(found, "legacy")
+    assert legacy.paths == [] and not legacy.present
+    kept = _item(found, "kept-legacy-config")
+    assert kept.paths == [old] and not kept.removable and kept.group == remove_data.GROUP_KEPT
+    remove_data.remove(remove_data.choose(found, "legacy"), dry_run=False)
+    assert all(path.is_file() for path in files.values())
+
+
+def test_a_cache_folder_that_links_to_the_pre_rename_one_keeps_it(security: FakeSecurity) -> None:
+    """The same in a folder config.yaml isn't in: only the link leads there."""
+    old = data_dirs.xdg_cache_home() / data_dirs.LEGACY_DIRNAME
+    ipa = _write(old / "com.example.app_1.0.ipa")
+    (data_dirs.xdg_cache_home() / data_dirs.APP_DIRNAME).symlink_to(data_dirs.LEGACY_DIRNAME)
+
+    found = _survey()
+
+    assert not _item(found, "legacy").present
+    assert _item(found, "kept-legacy-cache").paths == [old]
+    remove_data.remove(remove_data.choose(found, "legacy"), dry_run=False)
+    assert ipa.is_file()
+
+
+def test_a_pre_rename_folder_another_kept_item_leads_into_is_kept(security: FakeSecurity) -> None:
+    """Whatever "Not removed" lists stays, wherever it is: here a graft for
+    Terminal that isn't Graft.app's, linked into an old data folder."""
+    _write(data_dirs.data_dir() / "f")
+    old = data_dirs.xdg_data_home() / data_dirs.LEGACY_DIRNAME
+    theirs = _write(old / "venv" / "bin" / "graft")
+    remove_data.graft_link().parent.mkdir(parents=True)
+    remove_data.graft_link().symlink_to(theirs)
+
+    found = _survey()
+
+    assert _item(found, "kept-graft-link").paths == [remove_data.graft_link()], "premise"
+    assert not _item(found, "legacy").present
+    assert _item(found, "kept-legacy-data").paths == [old]
+
+
+def test_a_pre_rename_folder_holding_the_p12_config_yaml_names_is_kept(security: FakeSecurity) -> None:
+    """`graft` is a folder of its own, but config.yaml's signing.cert is in
+    the old one: removing it would remove the .p12 every build signs with."""
+    (data_dirs.xdg_config_home() / data_dirs.APP_DIRNAME).mkdir(parents=True)
+    old = data_dirs.xdg_config_home() / data_dirs.LEGACY_DIRNAME
+    p12 = _write(old / "cert.p12")
+    _write_config({"signing": {"cert": str(p12)}})
+    assert _config_path().parent.name == data_dirs.APP_DIRNAME, "premise: config.yaml is in graft"
+
+    found = _survey()
+
+    assert not _item(found, "legacy").present
+    kept = _item(found, "kept-legacy-config")
+    assert kept.paths == [old]
+    assert kept.detail == f"config.yaml's signing.cert ({p12}) is in it, so Graft leaves it for you to remove."
+
+
+def test_a_pre_rename_folder_holding_a_tweak_config_yaml_names_is_kept(security: FakeSecurity) -> None:
+    _write(data_dirs.cache_dir() / "f")
+    old = data_dirs.xdg_cache_home() / data_dirs.LEGACY_DIRNAME
+    tweak = _write(old / "Example.deb")
+    _write_config({"apps": {"example": {"bundle_id": "com.example.app", "tweaks": [str(tweak)]}}})
+
+    found = _survey()
+
+    assert not _item(found, "legacy").present
+    assert _item(found, "kept-legacy-cache").paths == [old]
+
+
+def test_a_pre_rename_folder_holding_the_config_in_use_is_kept(security: FakeSecurity) -> None:
+    """A config.yaml Graft was pointed at, in the old folder."""
+    _write(data_dirs.config_dir() / "config.yaml")
+    old = data_dirs.xdg_config_home() / data_dirs.LEGACY_DIRNAME
+    config = _write(old / "config.yaml")
+
+    found = remove_data.survey(config)
+
+    assert not _item(found, "legacy").present
+    assert _item(found, "kept-legacy-config").paths == [old]
+
+
+def test_a_separate_pre_rename_folder_is_still_offered(security: FakeSecurity, tmp_path: Path) -> None:
+    """Everything config.yaml names is in `graft` or elsewhere: the old folder
+    holds nothing in use."""
+    p12 = _write(data_dirs.config_dir() / "cert.p12")
+    elsewhere = _write(tmp_path / "Documents" / "IPAs" / "a.ipa").parent
+    _write_config({"signing": {"cert": str(p12)}, "cache_dir": str(elsewhere)})
+    old = _write(data_dirs.xdg_config_home() / data_dirs.LEGACY_DIRNAME / "config.yaml").parent
+
+    found = _survey()
+
+    assert _item(found, "legacy").paths == [old]
+    assert not [i.id for i in found.items if i.id.startswith("kept-legacy")]
+
+
+def test_an_unmigrated_pre_rename_folder_is_not_also_listed_as_kept(security: FakeSecurity) -> None:
+    """In use in place of `graft`, it is Graft's folder, listed as such once."""
+    old = _write(data_dirs.xdg_config_home() / data_dirs.LEGACY_DIRNAME / "config.yaml").parent
+
+    found = _survey()
+
+    assert _item(found, "config").paths == [old]
+    assert not [i.id for i in found.items if i.id.startswith("kept-legacy")]
+
+
 def test_the_app_store_sign_in_graft_made_is_on(security: FakeSecurity) -> None:
     service = appstore_account.IPATOOL_SERVICE
     made = {name: security.add(service, name) for name in ("account", "anisette-v4")}

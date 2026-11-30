@@ -299,7 +299,8 @@ final class GraftAppDelegate: NSObject, NSApplicationDelegate {
         present: QuitAlert.present,
         reply: { NSApp.reply(toApplicationShouldTerminate: $0) },
         schedule: QuitAlert.afterDelay,
-        notice: QuitAlert.notice
+        notice: QuitAlert.notice,
+        endsSession: SessionEndingQuit.current
     )
     /// `SheetsAllowQuit`, for the app's life.
     private var sheetsAllowQuit: NSObjectProtocol?

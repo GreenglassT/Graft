@@ -290,6 +290,9 @@ class Staged:
 class Scheduled:
     version: str
     log: Path
+    #: The helper's pid, which the app stops if it takes its quit back
+    #: (`UpdateStore.handOver`); None from a stand-in spawn that gives none.
+    helper_pid: int | None = None
 
 
 @dataclass(frozen=True)
@@ -1102,6 +1105,9 @@ def download_update(current: str, app: Path, *, progress: Progress, run: Run | N
     run = run or run_tool
     macos = running_macos()
     check_installable(app)
+    # A copy an install left beside the app when its helper was killed: this
+    # download is that install's next try (`UpdateStore.verdict`).
+    sweep_stale_copies(app)
     # Before anything is downloaded: a Graft that can't say whose updates to
     # trust has no use for one.
     team = own_team(run)
@@ -1222,6 +1228,11 @@ staged=$GRAFT_UPDATE_STAGED
 version=$GRAFT_UPDATE_VERSION
 parent=$(dirname "$app")
 copy="$parent/.Graft-update-$$.app"
+trashed=
+# How far it has got, for `stopped`: waiting, checking (the copy is beside
+# the app), swapping (from the old app's move to the Trash to the new one's
+# move into its place), installed.
+step=waiting
 
 # Each line's time has its offset from UTC: the app reads the log at its next
 # launch (UpdateStore.installLogged), and this script's zone is the CLI's,
@@ -1242,12 +1253,58 @@ reopen() {
 }
 
 give_up() {
+  # Its own cleanup is finished even if a signal comes now.
+  trap '' HUP INT TERM
   say "not installed: $*"
   if [ -e "$copy" ] || [ -L "$copy" ]; then rm -rf "$copy"; fi
   reopen
   exit 1
 }
 
+# Ended partway (2.4.1): a logout, restart or shutdown ends this script with
+# the rest of the session (SIGTERM, or a hang-up), and so does the app taking
+# its quit back (UpdateStore.handOver). Whatever was half done is put back:
+# the old app into its place, the copy back where it was downloaded (one
+# rename, where deleting ~338 MB could itself be cut off); then "interrupted",
+# which the app's next launch reads as a try to make again, not a failure
+# (UpdateStore.verdict). A swap that is done is said as installed. The
+# shell runs this once the tool it is waiting on has ended: a session's
+# SIGTERM ends that tool too. A SIGKILL can't be caught: what it leaves
+# beside the app, the next download or install sweeps
+# (app_update.sweep_stale_copies).
+stopped() {
+  trap '' HUP INT TERM
+  if [ "$step" = installed ]; then exit 0; fi
+  if [ "$step" = swapping ]; then
+    if [ ! -e "$copy" ] && [ ! -L "$copy" ] && [ -d "$app" ]; then
+      say "installed Graft $version at $app; the old one is in the Trash at $trashed"
+      exit 0
+    fi
+    if [ ! -e "$app" ] && [ ! -L "$app" ] && [ -d "$trashed" ]; then
+      if "$GRAFT_UPDATE_MV" "$trashed" "$app" >>"$log" 2>&1; then
+        say "put the old Graft back at $app"
+      else
+        say "couldn't put the old Graft back: it is in the Trash at $trashed"
+      fi
+    fi
+  fi
+  what="nothing was moved"
+  if [ "$step" != waiting ] && { [ -e "$copy" ] || [ -L "$copy" ]; }; then
+    if [ ! -e "$staged" ] && [ ! -L "$staged" ] && "$GRAFT_UPDATE_MV" "$copy" "$staged" >>"$log" 2>&1; then
+      what="the download is back where it was"
+    else
+      rm -rf "$copy"
+      what="the copy beside $app is deleted"
+    fi
+  fi
+  say "interrupted installing Graft $version: $what"
+  exit 1
+}
+trap stopped HUP INT TERM
+
+# Its pid, first: a launch of Graft within seconds of the quit waits for it
+# to end before it says whether the install took (UpdateStore.verdict).
+say "started installing Graft $version as pid $$"
 say "waiting for Graft (pid $GRAFT_UPDATE_PID) to quit, to install Graft $version at $app"
 ticks=0
 while kill -0 "$GRAFT_UPDATE_PID" 2>/dev/null; do
@@ -1263,6 +1320,7 @@ done
 # Beside the old app first: the checks then run on the copy that is
 # installed, and the swap below is one rename in one folder.
 if [ -e "$copy" ] || [ -L "$copy" ]; then give_up "$copy is in the way"; fi
+step=checking
 "$GRAFT_UPDATE_MV" "$staged" "$copy" >>"$log" 2>&1 || give_up "couldn't move the download beside $app"
 "$GRAFT_UPDATE_CODESIGN" --verify --deep --strict -R "=$GRAFT_UPDATE_REQUIREMENT" "$copy" >>"$log" 2>&1 \
   || give_up "it isn't signed as Graft by Graft's developer"
@@ -1286,6 +1344,7 @@ while [ -e "$trashed" ] || [ -L "$trashed" ]; do
   n=$((n + 1))
   trashed="$GRAFT_UPDATE_TRASH/Graft $n.app"
 done
+step=swapping
 "$GRAFT_UPDATE_MV" "$app" "$trashed" >>"$log" 2>&1 || give_up "couldn't move $app to the Trash"
 if ! "$GRAFT_UPDATE_MV" "$copy" "$app" >>"$log" 2>&1; then
   if [ ! -e "$app" ] && "$GRAFT_UPDATE_MV" "$trashed" "$app" >>"$log" 2>&1; then
@@ -1315,6 +1374,7 @@ fi
 "$GRAFT_UPDATE_LSREGISTER" -f "$app" >>"$log" 2>&1 || say "Launch Services didn't register $app"
 rmdir "$(dirname "$staged")" "$(dirname "$(dirname "$staged")")" 2>/dev/null
 say "installed Graft $version at $app; the old one is in the Trash at $trashed"
+step=installed
 reopen
 exit 0
 """
@@ -1369,26 +1429,80 @@ def helper_env(*, pid: int, app: Path, staged: Path, version: str, flavor: str, 
 #: it replaces, and a name for `ps`.
 HELPER_ARGV = ["/bin/sh", "-c", HELPER, "graft-update-helper"]
 
-Spawn = Callable[[list[str], dict[str, str]], None]
+Spawn = Callable[[list[str], dict[str, str]], int | None]
 
 
-def spawn_detached(argv: list[str], env: dict[str, str]) -> None:
+def spawn_detached(argv: list[str], env: dict[str, str]) -> int:
     """Start `argv` so it outlives this CLI and Graft: its own session, no
     inherited descriptors, and nothing on the standard streams. The app
     reads the CLI's stdout to its end, so a helper still holding it open
     would keep the app waiting for a helper that is waiting for the app.
-    `env` goes over the environment without Graft's secrets (`child_env`)."""
-    subprocess.Popen(
+    `env` goes over the environment without Graft's secrets (`child_env`).
+    Returns its pid, which leads its session and process group."""
+    return subprocess.Popen(
         argv, env=child_env(env), cwd="/", stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
         close_fds=True,
-    )
+    ).pid
+
+
+#: The name the helper gives the copy it checks beside the app (`HELPER`'s
+#: `copy`): a dot, so Finder doesn't show it, then the helper's pid. Nine
+#: digits at most: macOS's pids stop at 99999 (PID_MAX), so that leaves
+#: room, and every nine-digit number fits a pid_t (at most 2147483647),
+#: which `os.kill` needs. A longer one is no pid, and no copy the helper made.
+_COPY_RE = re.compile(r"\.Graft-update-([1-9][0-9]{0,8})\.app", re.ASCII)
+
+
+def sweep_stale_copies(app: Path, *, alive: Callable[[int], bool] | None = None) -> list[Path]:
+    """Delete the copies of Graft that killed install helpers left beside
+    `app` (2.4.1), and return them. The helper puts back what it moved when
+    it is ended (`HELPER`'s `stopped`), but a SIGKILL can't be caught, and
+    before 2.4.1 nothing caught a logout's SIGTERM either: each left a
+    hidden ~338 MB `.Graft-update-<pid>.app` in the app's folder.
+
+    Only what the helper makes: in `app`'s own folder, never below or
+    beside it, an entry named exactly as the helper names its copy
+    (`_COPY_RE`) that is a folder and not a link, whose Contents is a
+    folder and not a link, and whose Info.plist names Graft's bundle id.
+    Not one whose helper (the pid in its name) is still running: it may be
+    checking it right now (`alive` is `_alive` unless a test passes its
+    own). Deleted without following a link inside it (`shutil.rmtree`,
+    which removes a link and never what it names), best effort: what can't
+    be deleted stays for the next sweep."""
+    alive = alive or _alive
+    swept: list[Path] = []
+    try:
+        entries = list(os.scandir(app.parent))
+    except OSError:
+        return swept
+    for entry in entries:
+        found = _COPY_RE.fullmatch(entry.name)
+        if found is None:
+            continue
+        copy = Path(entry.path)
+        try:
+            if not entry.is_dir(follow_symlinks=False):
+                continue
+            contents = copy / "Contents"
+            if contents.is_symlink() or not contents.is_dir():
+                continue
+        except OSError:
+            continue
+        if bundle_info(copy).bundle_id != BUNDLE_ID or alive(int(found.group(1))):
+            continue
+        shutil.rmtree(copy, ignore_errors=True)
+        if not copy.exists() and not copy.is_symlink():
+            swept.append(copy)
+    return swept
 
 
 def _alive(pid: int) -> bool:
+    """Whether a process `pid` is running. One no pid_t can hold
+    (OverflowError) or `os.kill` won't take (ValueError) isn't."""
     try:
         os.kill(pid, 0)
-    except ProcessLookupError:
+    except (ProcessLookupError, OverflowError, ValueError):
         return False
     except PermissionError:
         return True
@@ -1433,10 +1547,12 @@ def schedule_install(staged: Path, app: Path, *, pid: int, relaunch: bool,
     check_architecture(staged, flavor=flavor)
     if pid <= 1 or not _alive(pid):
         raise UpdateError(f"No process {pid} is running to wait for.", reason=HELPER_FAILED)
+    # A copy an earlier helper left in the way when it was killed.
+    sweep_stale_copies(app)
     log = log_path()
     try:
         log.parent.mkdir(parents=True, exist_ok=True)
-        spawn(HELPER_ARGV, helper_env(
+        helper_pid = spawn(HELPER_ARGV, helper_env(
             pid=pid, app=app, staged=staged, version=new.version, flavor=flavor, relaunch=relaunch,
             log=log, trash=default_trash_dir(), team=team,
         ))
@@ -1444,18 +1560,21 @@ def schedule_install(staged: Path, app: Path, *, pid: int, relaunch: bool,
         raise UpdateError(
             f"Couldn't start the installer: {e.strerror or e}.", reason=HELPER_FAILED,
         ) from e
-    return Scheduled(version=new.version, log=log)
+    return Scheduled(version=new.version, log=log,
+                     helper_pid=helper_pid if isinstance(helper_pid, int) else None)
 
 
 def install_event(*, version: str | None = None, log: Path | None = None, relaunch: bool,
-                  error: UpdateError | None = None) -> dict[str, Any]:
-    """The `update-install` event's fields: the same keys either way."""
+                  helper_pid: int | None = None, error: UpdateError | None = None) -> dict[str, Any]:
+    """The `update-install` event's fields: the same keys either way.
+    `helper_pid` is the helper's (`Scheduled.helper_pid`), null on a
+    failure, when none was started."""
     if error is not None:
         return {
             "ok": False, "version": None, "log": None, "relaunch": relaunch,
-            "url": error.url, "reason": error.reason, "message": error.message,
+            "url": error.url, "reason": error.reason, "message": error.message, "helper_pid": None,
         }
     return {
         "ok": True, "version": version, "log": str(log) if log else None, "relaunch": relaunch,
-        "url": None, "reason": None, "message": None,
+        "url": None, "reason": None, "message": None, "helper_pid": helper_pid,
     }

@@ -9,7 +9,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import tools
+from . import archive_links, tools, tweak_sources
 from .child_env import BUNDLED_OPENSSL_CONF, child_env
 from .config import AppConfig, Config, CyanOptions
 from .errors import CyanError
@@ -144,7 +144,12 @@ def run_cyan(
     *,
     dry_run: bool = False,
 ) -> CyanResult:
-    """Run cyan and return its output. Translates known errors into hints."""
+    """Run cyan and return its output. Translates known errors into hints.
+
+    Refuses first, before cyan runs (not on a dry run, which runs nothing):
+    an IPA with a link that could lead outside its app (`IPAValidationError`),
+    or a .deb with one that could lead outside it (`TweakFileError`).
+    """
     cmd = build_command(cfg, app, input_ipa, output_ipa)
     if dry_run:
         return CyanResult(output_ipa=output_ipa, stdout=" ".join(cmd), stderr="")
@@ -155,6 +160,16 @@ def run_cyan(
     # libcrypto: no OpenSSL configuration file for it (review 2.0, bundle #7).
     # A cyan from PATH runs its own tools, with the user's environment.
     openssl = BUNDLED_OPENSSL_CONF if resolved.source == tools.SOURCE_BUNDLED else {}
+
+    # cyan's unzip and tar restore the links in what they unpack, and cyan
+    # then copies, moves and zips through them, so each is checked here,
+    # right before cyan, whatever checked it on its way in: an IPA staged and
+    # a tweak added before Graft looked at their links are covered too.
+    archive_links.refuse_ipa(input_ipa)
+    for t in app.tweaks:
+        path = cfg.tweak_path(t)
+        if archive_links.is_deb(path):
+            tweak_sources.refuse_unsafe_deb(path, path.name)
 
     output_ipa.parent.mkdir(parents=True, exist_ok=True)
     # cyan unpacks the IPA into a `tempfile.TemporaryDirectory()`, which is

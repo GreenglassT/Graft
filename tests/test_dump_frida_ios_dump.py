@@ -19,6 +19,7 @@ import pytest
 from graft_ipa.dump import frida_client, frida_venv, launch, tunnel
 from graft_ipa.dump.backends import frida_ios_dump
 from graft_ipa.dump.base import AppWillNotRunError, DecryptError
+from tests.dump_standins import launcher_python
 from tests.usbmux_standins import usbmux_fixture  # noqa: F401  (the `usbmux` fixture)
 
 
@@ -223,6 +224,38 @@ def test_dump_py_gets_the_forwarder_s_port_for_the_device_asked(clone, monkeypat
     assert forwarded[-1] == "closed"
 
 
+@pytest.mark.parametrize("python", ["the clone's", "Graft.app's own"])
+def test_dump_py_s_output_is_not_held_back_in_a_buffer(clone, monkeypatch, forwarded, python):
+    """dump.py narrates with print(), on stdout, which Python buffers in
+    blocks into a pipe (and `-I` ignores PYTHONUNBUFFERED): its lines
+    reached the dump in chunks, long after they were printed, and the stall
+    watch (`base.STALL_SECONDS`) measured a silence that wasn't there. So
+    `-u`, among the interpreter's own options, before the launcher. Only for
+    dump.py: Graft's frida questions read one answer at the end."""
+    import sys
+
+    if python == "Graft.app's own":
+        monkeypatch.setattr(frida_venv, "python", lambda: Path(sys.executable))
+        monkeypatch.setattr(frida_venv, "uses_bundled", lambda: True)
+    # That Python has frida: nothing here may ask it for devices.
+    monkeypatch.setattr(frida_ios_dump, "refuse_unless_frida_sees", lambda _udid: None)
+    monkeypatch.setattr(launch, "ensure_frontmost", lambda *_a, **_k: launch.LAUNCH_OK)
+    monkeypatch.setattr(tunnel, "resolve_ssh_password", lambda _u: "entered-by-the-owner")
+    seen = []
+
+    def streaming(cmd, **_k):
+        seen.append(list(cmd))
+        return 1, "boom"
+
+    monkeypatch.setattr(frida_ios_dump, "run_streaming", streaming)
+    with pytest.raises(DecryptError):
+        frida_ios_dump.run("com.x", clone / "out", udid="U")
+
+    (cmd,) = seen
+    assert "-u" in cmd[1:cmd.index("-c")], cmd
+    assert "-u" not in frida_venv.GRAFT_PYTHON_FLAGS, "dump.py's alone, not every Python Graft starts"
+
+
 def test_the_dump_port_is_opened_after_the_app_is_on_screen(clone, monkeypatch, forwarded):
     """Getting the app on screen can spend eighteen seconds, and a connection
     held open meanwhile sits in the device's sshd's login grace time."""
@@ -393,7 +426,6 @@ def test_the_launcher_keeps_dump_py_s_compile_warnings_out_of_the_output(tmp_pat
     3.12+ warns about as it compiles it, on stderr: the warning and the line it
     quotes became the hint of a real failure on 2026-11-28."""
     import subprocess
-    import sys
 
     from graft_ipa.dump.backends import frida_ios_dump
 
@@ -402,7 +434,7 @@ def test_the_launcher_keeps_dump_py_s_compile_warnings_out_of_the_output(tmp_pat
     import os
 
     env = {**os.environ, frida_ios_dump.PASSWORD_ENV: "entered-by-the-owner"}
-    proc = subprocess.run([sys.executable, "-c", frida_ios_dump.LAUNCHER, str(script)],
+    proc = subprocess.run([str(launcher_python(tmp_path)), "-c", frida_ios_dump.LAUNCHER, str(script)],
                           capture_output=True, text=True, timeout=30, env=env)
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.strip() == "x"
@@ -430,15 +462,15 @@ def test_the_launcher_itself_refuses_with_no_key_and_no_password(tmp_path):
     in with its own default."""
     import os
     import subprocess
-    import sys
 
     script = tmp_path / "dump.py"
     script.write_text("print('dump.py ran')\n")
     env = {k: v for k, v in os.environ.items() if k != frida_ios_dump.PASSWORD_ENV}
-    proc = subprocess.run([sys.executable, "-c", frida_ios_dump.LAUNCHER, str(script), "-o", "x"],
+    python = str(launcher_python(tmp_path))
+    proc = subprocess.run([python, "-c", frida_ios_dump.LAUNCHER, str(script), "-o", "x"],
                           capture_output=True, text=True, timeout=30, env=env)
     assert proc.returncode != 0 and "dump.py ran" not in proc.stdout
-    keyed = subprocess.run([sys.executable, "-c", frida_ios_dump.LAUNCHER, str(script), "-K", "/k"],
+    keyed = subprocess.run([python, "-c", frida_ios_dump.LAUNCHER, str(script), "-K", "/k"],
                            capture_output=True, text=True, timeout=30, env=env)
     assert keyed.returncode == 0 and "dump.py ran" in keyed.stdout
 
@@ -658,13 +690,13 @@ def test_a_second_stop_waits_for_the_folder_to_be_gone(tmp_path, monkeypatch, st
 
 
 @pytest.fixture
-def real_dump_py(ready_to_dump, monkeypatch) -> Path:
+def real_dump_py(ready_to_dump, monkeypatch, tmp_path) -> Path:
     """dump.py standing in (`FAKE_DUMP_PY`), run for real by this Python
-    through the real launcher and `run_streaming`."""
-    import sys
-
+    (with `-S` and fakes of frida and paramiko, `launcher_python`) through
+    the real launcher and `run_streaming`."""
     (ready_to_dump / "dump.py").write_text(FAKE_DUMP_PY)
-    monkeypatch.setattr(frida_ios_dump, "installed", lambda: Path(sys.executable))
+    python = launcher_python(tmp_path)
+    monkeypatch.setattr(frida_ios_dump, "installed", lambda: python)
     return ready_to_dump
 
 
@@ -697,20 +729,21 @@ def test_a_payload_already_in_the_user_s_temp_folder_is_never_touched(
 
 
 #: The real CLI, `--decrypt` with frida-ios-dump, with the device's side
-#: standing in: frida-ios-dump set up in argv[2] and run by this Python, the
-#: app on screen, a password entered, a port that nothing listens on.
+#: standing in: frida-ios-dump set up in argv[2] and run by the Python in
+#: argv[3] (`launcher_python`), the app on screen, a password entered, a
+#: port that nothing listens on.
 _STOP_DRIVER = r'''
 import contextlib, sys
 from pathlib import Path
 
-repo, home = sys.argv[1:3]
+repo, home, python = sys.argv[1:4]
 sys.path.insert(0, repo)
 from graft_ipa import cli
 from graft_ipa.dump import frida_venv, launch, tunnel
 from graft_ipa.dump.backends import frida_ios_dump
 
 frida_venv.FIXED_HOME = Path(home)
-frida_ios_dump.installed = lambda: Path(sys.executable)
+frida_ios_dump.installed = lambda: Path(python)
 frida_ios_dump.refuse_unless_frida_sees = lambda _udid: None
 launch.ensure_frontmost = lambda *_a, **_k: launch.LAUNCH_OK
 tunnel.resolve_ssh_password = lambda _udid: "entered-by-the-owner"
@@ -722,7 +755,7 @@ def forward_once(_udid):
 
 
 tunnel.forward_once = forward_once
-sys.exit(cli.app(args=sys.argv[3:], prog_name="graft"))
+sys.exit(cli.app(args=sys.argv[4:], prog_name="graft"))
 '''
 
 
@@ -762,7 +795,7 @@ def test_a_real_stop_mid_dump_leaves_no_decrypted_files(temp_config_env, tmp_pat
     driver.write_text(_STOP_DRIVER)
     ready = tmp_path / "dump-ready.json"
     proc = subprocess.Popen(
-        [sys.executable, str(driver), str(REPO_ROOT), str(home),
+        [sys.executable, str(driver), str(REPO_ROOT), str(home), str(launcher_python(tmp_path)),
          "--json", "--decrypt", "com.example.app", "--decrypt-backend", "frida-ios-dump",
          "--device", "PLACEHOLDER-DEVICE"],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=REPO_ROOT,

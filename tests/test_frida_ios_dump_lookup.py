@@ -125,7 +125,7 @@ def test_dump_py_is_the_app_s_and_runs_with_graft_s_own_python(places, monkeypat
     monkeypatch.setenv("GRAFT_SSH_PASS", "not-a-real-password")
     monkeypatch.delenv("GRAFT_SSH_KEY", raising=False)
     shown = frida_ios_dump.run("com.example.app", tmp_path / "out", udid=None, dry_run=True).stdout
-    assert shown.startswith(f"{sys.executable} -I -B {places['bundled'] / 'dump.py'} -o ")
+    assert shown.startswith(f"{sys.executable} -I -B -u {places['bundled'] / 'dump.py'} -o ")
 
 
 # ---------------------------------------- what's said when the app's copy fails

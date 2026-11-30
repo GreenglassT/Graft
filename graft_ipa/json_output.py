@@ -638,8 +638,10 @@ EVENT_TYPES: frozenset[str] = frozenset(
         "update-download-end",
         # `--install-update`'s answer, exactly once: `ok`; `version` and
         # `log` (the helper's log file) once the helper is started, which
-        # waits for Graft to quit; `relaunch`; and on a failure, when nothing
-        # was started, `url`, `reason` and `message`.
+        # waits for Graft to quit; `helper_pid`, its pid (null when none was
+        # started), which the app stops if it takes its quit back; `relaunch`;
+        # and on a failure, when nothing was started, `url`, `reason` and
+        # `message`.
         # `app_update.install_event` builds it.
         "update-install",
         # `graft --update`'s plan (`update_plan.payload`), first and once:

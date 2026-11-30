@@ -7,8 +7,9 @@ refuses as a device with nothing listening there does. Installed over
 `list_devices`, the one call Graft's pinned connect makes (`tunnel.connect`),
 so the pinning under test is Graft's, not the stand-in's.
 
-The autouse `_no_real_usbmuxd` guard stays underneath: anything that gets past
-this stand-in meets a usbmuxd socket nothing listens on.
+The autouse `no_real_devices` guard stays underneath: anything that gets past
+this stand-in meets a usbmuxd socket nothing listens on, and the real usbmuxd
+is refused (tests/device_guard.py).
 """
 
 from __future__ import annotations

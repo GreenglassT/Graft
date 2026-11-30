@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from . import macho
+from .archive_links import refuse_ipa_zip
 from .errors import IPAInspectionError
 
 IPA_ZIP_MAGIC = b"PK\x03\x04"
@@ -344,11 +345,15 @@ def extract_ipa(ipa: Path, target_dir: Path) -> Path:
     one as a regular file containing its target path, so a round trip through
     here silently turns a link into a text file. iOS bundles are flat and
     rarely contain any, which is exactly why this would have gone unnoticed.
+    Only a link that points down inside its app is restored: an IPA with any
+    other is refused before anything is extracted (`archive_links`), since
+    what reads the tree afterwards follows its links.
     """
     verify_zip(ipa)
     target_dir.mkdir(parents=True, exist_ok=True)
     try:
         with zipfile.ZipFile(ipa) as zf:
+            refuse_ipa_zip(zf)
             zf.extractall(target_dir)
             root = target_dir.resolve()
             for info in zf.infolist():

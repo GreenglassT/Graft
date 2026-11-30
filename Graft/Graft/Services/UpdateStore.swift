@@ -65,8 +65,21 @@ struct SelfUpdateHost {
 ///   reported by a process that has quit. The attempt is written down before
 ///   the quit (`Key.attempt`), and a launch that finds itself still the old
 ///   version says the install didn't take, and links the release page;
-///   unless the helper's log says it installed it after the attempt
-///   (`installLogged`): then the old version was put back by hand since.
+///   unless the helper's log says otherwise since the attempt (`verdict`):
+///   that it installed it (the old version was put back by hand since),
+///   that it was interrupted (a logout, restart or shutdown ended it; it put
+///   back what it had moved, and the download is simply made again), or
+///   that it is still at it (a launch within seconds of the quit, which
+///   waits for it to end, saying only that the install is finishing:
+///   `finishing`, its own line, not the quit's `installing`). An install that ends
+///   while such a launch waits leaves this process the old copy, in the
+///   Trash: the banner says to quit and reopen Graft (`reopenToFinish`).
+///   A helper still running when that wait's patience is up is left to the
+///   next launch (`undecided`): no failure, and no download over its copy.
+/// - **The handover re-checks the hold** (2.4.1). Starting the helper
+///   takes the CLI 1 to 15 seconds, and work can begin in that time: then
+///   the quit is taken back, and the helper stopped (`stopHelper`), rather
+///   than the work cut off.
 ///
 /// **Check for Updates…'s alert** (`answerAlert`) says what the banner says
 /// about the release it found, as things stood once any download the check
@@ -166,6 +179,23 @@ final class UpdateStore: ObservableObject, QuitHandover {
         var at: Date?
     }
 
+    /// What the helper's log says became of an install handed over at a
+    /// quit (`verdict`).
+    enum InstallVerdict: Equatable {
+        /// It installed it: the old version was put back by hand since.
+        case installed
+        /// A logout, restart or shutdown (or this app taking the quit back)
+        /// ended it partway, and it put back what it had moved; or it was
+        /// killed without a word. Nothing is wrong with the update: it is
+        /// downloaded again, and installs at a later quit (2.4.1).
+        case interrupted
+        /// Its helper, this pid, is still at it: a launch within seconds of
+        /// the quit waits for it (2.4.1).
+        case running(Int32)
+        /// It didn't take.
+        case failed
+    }
+
     /// What Help › Check for Updates… found.
     enum Answer: Equatable {
         case upToDate
@@ -223,6 +253,18 @@ final class UpdateStore: ObservableObject, QuitHandover {
         case ready(version: String)
         /// Handed to the helper as Graft quits.
         case installing(version: String)
+        /// A launch within seconds of that quit, waiting for the helper
+        /// still at it (`InstallVerdict.running`) before it says how it went
+        /// (2.4.1). Not `installing`: this process isn't the one quitting.
+        case finishing(version: String)
+        /// Installed by the helper while this launch waited for it
+        /// (`reopenedEarly`): this process is the old copy, now in the
+        /// Trash, until Graft is quit and opened again (2.4.1).
+        case reopenToFinish(version: String)
+        /// The helper this launch waited for still runs past
+        /// `helperPatience`: nothing is decided, failed or downloaded this
+        /// launch, and the attempt is left for the next (2.4.1).
+        case undecided(version: String)
         /// The CLI's sentence; the banner links the release page.
         /// `retryable`: trying again can help (`retryHelps`), so Check for
         /// Updates… offers Try Again.
@@ -239,6 +281,13 @@ final class UpdateStore: ObservableObject, QuitHandover {
             /// `installsOnQuit`: quitting installs it (the switch, or Update).
             case ready(installsOnQuit: Bool)
             case installing
+            /// `Phase.finishing`: an early launch's wait for the helper.
+            case finishing
+            /// `Phase.reopenToFinish`: quit and reopen Graft to finish.
+            case reopenToFinish
+            /// `Phase.undecided`: it may still be installing, and the next
+            /// launch checks. Information, not a failure.
+            case undecided
             /// The sentence, and `Phase.failed`'s `retryable`.
             case failed(String, retryable: Bool)
             /// A newer release this Mac's macOS can't run, its line
@@ -365,6 +414,28 @@ final class UpdateStore: ObservableObject, QuitHandover {
     /// The helper's log, ~/Library/Logs/Graft/update.log (`app_update.log_path`
     /// in the CLI): read at launch only, when an attempt needs a verdict.
     private let updateLog: URL
+    /// Whether the process with this pid still runs (`isRunning`, or a
+    /// test's): the helper a launch's verdict waits for.
+    private let processRuns: (Int32) -> Bool
+    /// The launch's wait for a helper still at it (`InstallVerdict.running`),
+    /// for a test to wait on; nil when there was none.
+    /// Unpublished: a change to it alone redraws nothing.
+    private(set) var verdictTask: Task<Void, Never>?
+    /// How often that wait looks. A test shortens it.
+    /// Unpublished: a change to it alone redraws nothing.
+    var verdictPoll: Duration = .milliseconds(500)
+    /// How long it waits at most: the helper takes well under a minute once
+    /// Graft has quit. A pid that's still there past this may be a slow or
+    /// hung helper, or another process's by now, so nothing is decided this
+    /// launch (`Phase.undecided`): ruling it interrupted would download the
+    /// update again over the copy the helper may still be installing. The
+    /// attempt stays, and the next launch decides. A test shortens it.
+    /// Unpublished: a change to it alone redraws nothing.
+    var helperPatience: Duration = .seconds(180)
+    /// Stops the helper the handover started, when it takes the quit back
+    /// (`stopHelperProcess`, or a test's).
+    /// Unpublished: a change to it alone redraws nothing.
+    var stopHelper: (Int32) -> Void = UpdateStore.stopHelperProcess
 
     /// Settings › Updates' first switch: whether the daily check runs. On
     /// unless turned off. Off also takes the offer off the banner; Check for
@@ -480,9 +551,11 @@ final class UpdateStore: ObservableObject, QuitHandover {
         runner: CLIRunner, defaults: UserDefaults, now: @escaping () -> Date,
         appVersion: String, open: @escaping (URL) -> Void, updateLog: URL,
         host: SelfUpdateHost? = nil, support: MacSupport = .appleSilicon,
-        macOSVersion: [Int]? = nil
+        macOSVersion: [Int]? = nil,
+        processRuns: @escaping (Int32) -> Bool = UpdateStore.isRunning
     ) {
         self.runner = runner
+        self.processRuns = processRuns
         self.support = support
         let macOSVersion = macOSVersion ?? [support.macOSMajorVersion]
         self.macOSVersion = macOSVersion
@@ -526,18 +599,28 @@ final class UpdateStore: ObservableObject, QuitHandover {
         }
         dismissedFloor = defaults.string(forKey: Key.dismissedFloor).flatMap { Self.isPlainVersion($0) ? $0 : nil }
         if let data = defaults.data(forKey: Key.attempt) {
-            defaults.removeObject(forKey: Key.attempt)
-            // Still the version it was to replace: the helper didn't install
-            // it, unless its log says it did after the attempt, and this copy
-            // was put back by hand since (a downgrade). Any other version
-            // means it did, or someone else did. Its version goes in the
-            // banner and its link, so only a plain one.
+            // Still the version it was to replace: what the helper's log
+            // says since the attempt decides (`verdict`). Any other version
+            // means it installed it, or someone else did. Its version goes
+            // in the banner and its link, so only a plain one.
             if let attempt = try? JSONDecoder().decode(Attempt.self, from: data),
-               attempt.from == appVersion, Self.isPlainVersion(attempt.version),
-               !Self.installLogged(attempt, in: updateLog) {
-                defaults.set(attempt.version, forKey: Key.failedVersion)
-                // Its sentence says to download it by hand: no Try Again.
-                phase = .failed(version: attempt.version, message: Self.installDidNotTake(support), retryable: false)
+               attempt.from == appVersion, Self.isPlainVersion(attempt.version) {
+                switch Self.verdict(attempt, in: updateLog, running: processRuns) {
+                case let .running(helper):
+                    // Opened again within seconds of the quit (2.4.1): the
+                    // helper is still checking or swapping, so the banner
+                    // says only that the install is finishing until it ends
+                    // (its own line, not the quit's). The attempt stays
+                    // until then, for a launch after this one if this one
+                    // quits first.
+                    phase = .finishing(version: attempt.version)
+                    awaitHelper(helper, for: attempt)
+                case let verdict:
+                    defaults.removeObject(forKey: Key.attempt)
+                    settle(verdict, for: attempt, reopenedEarly: false)
+                }
+            } else {
+                defaults.removeObject(forKey: Key.attempt)
             }
         }
         // What the banner shows at launch isn't news; each change after it
@@ -575,6 +658,9 @@ final class UpdateStore: ObservableObject, QuitHandover {
         case .verifying: return "verifying"
         case let .ready(installsOnQuit): return "ready \(installsOnQuit)"
         case .installing: return "installing"
+        case .finishing: return "finishing"
+        case .reopenToFinish: return "reopen"
+        case .undecided: return "undecided"
         case let .failed(why, _): return "failed \(why)"
         case let .needsNewerMacOS(line): return "macOS \(line)"
         }
@@ -603,6 +689,124 @@ final class UpdateStore: ObservableObject, QuitHandover {
         }
     }
 
+    /// What the helper said became of `attempt`, from its log since the
+    /// attempt was written down (the lines `installLogged` reads, in the
+    /// same form), in this order:
+    /// - "installed Graft <version> at": `.installed`.
+    /// - "interrupted installing Graft <version>:", which its trap writes
+    ///   once it has put back what it moved: `.interrupted`.
+    /// - "not installed:", its every refusal: `.failed`.
+    /// - "started installing Graft <version> as pid <pid>", its first line,
+    ///   and nothing since: `.running(pid)` while `running` says that pid
+    ///   still runs; otherwise it was killed without a word (a SIGKILL,
+    ///   which no trap catches), `.interrupted`.
+    /// - Nothing: `.failed`, as is an attempt with no time, or no log.
+    ///
+    /// The helper that writes these lines is the one this version's own CLI
+    /// started, as for `installLogged`.
+    nonisolated static func verdict(_ attempt: Attempt, in log: URL, running: (Int32) -> Bool) -> InstallVerdict {
+        guard let at = attempt.at, let tail = tail(of: log) else { return .failed }
+        let earliest = at.timeIntervalSinceReferenceDate.rounded(.down)
+        let logLines = Self.lines(of: tail)
+        func said(_ words: String) -> [Substring] {
+            logLines.flatMap { line in
+                loggedSayings(in: line, saying: words).filter { $0.time.timeIntervalSinceReferenceDate >= earliest }
+                    .map(\.rest)
+            }
+        }
+        if !said(" installed Graft \(attempt.version) at ").isEmpty { return .installed }
+        if !said(" interrupted installing Graft \(attempt.version):").isEmpty { return .interrupted }
+        if !said(" not installed: ").isEmpty { return .failed }
+        let pids = said(" started installing Graft \(attempt.version) as pid ").compactMap { rest -> Int32? in
+            guard (1...10).contains(rest.count), rest.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+            return Int32(rest).flatMap { $0 > 1 ? $0 : nil }
+        }
+        guard let helper = pids.last else { return .failed }
+        return running(helper) ? .running(helper) : .interrupted
+    }
+
+    /// Whether the process `pid` runs and is this user's: the helper is, so
+    /// one that isn't (`kill` says EPERM) is another's.
+    nonisolated static func isRunning(_ pid: Int32) -> Bool {
+        pid > 1 && kill(pid, 0) == 0
+    }
+
+    /// Stop the helper `pid`, which `--install-update` started moments ago
+    /// and which waits for this process to quit, so has moved nothing: its
+    /// trap says "interrupted" and ends it. SIGTERM to its process group, so
+    /// its `sleep` too, and only while `pid` still leads its own session, as
+    /// the CLI starts it (`app_update.spawn_detached`): a number another
+    /// process has come to have isn't signaled. Never in a test host, whose
+    /// tests pass their own: a test's safety mustn't rest on the code it
+    /// tests.
+    nonisolated static func stopHelperProcess(_ pid: Int32) {
+        guard pid > 1, !AdminShell.insideTests, getsid(pid) == pid else { return }
+        killpg(pid, SIGTERM)
+    }
+
+    /// The launch's wait for `helper`, still at `attempt` (`verdict`): until
+    /// it ends, or `helperPatience` passes; then the verdict, from its log.
+    private func awaitHelper(_ helper: Int32, for attempt: Attempt) {
+        verdictTask = Task { [weak self, processRuns = self.processRuns] in
+            let began = ContinuousClock.now
+            while processRuns(helper) {
+                guard let self else { return }
+                guard began.duration(to: .now) < self.helperPatience else {
+                    // Still running past the patience (the 2.4.1 review):
+                    // not ruled interrupted, which would download the update
+                    // again over the copy it may still be installing.
+                    self.leaveUndecided(attempt)
+                    return
+                }
+                let poll = self.verdictPoll
+                try? await Task.sleep(for: poll)
+            }
+            guard let self else { return }
+            self.defaults.removeObject(forKey: Key.attempt)
+            // Gone: its word decides, and none (a SIGKILL) is an
+            // interruption, tried again.
+            self.settle(Self.verdict(attempt, in: self.updateLog, running: { _ in false }),
+                        for: attempt, reopenedEarly: true)
+        }
+    }
+
+    /// The helper for `attempt` still runs once `helperPatience` is up:
+    /// nothing is decided, failed or downloaded this launch, and the attempt
+    /// stays for the next launch's verdict (`Phase.undecided`).
+    private func leaveUndecided(_ attempt: Attempt) {
+        guard phase == .finishing(version: attempt.version) else { return }
+        phase = .undecided(version: attempt.version)
+    }
+
+    /// Act on a verdict about `attempt`. `reopenedEarly`: this launch came
+    /// while the helper still ran, and waited for it.
+    private func settle(_ verdict: InstallVerdict, for attempt: Attempt, reopenedEarly: Bool) {
+        if reopenedEarly {
+            guard phase == .finishing(version: attempt.version) else { return }
+            phase = .idle
+        }
+        switch verdict {
+        case .installed:
+            // Installed under this copy, which was opened before the helper
+            // was done: this process is the old copy, now in the Trash, so
+            // the banner says to quit and reopen (the 2.4.1 review), and it
+            // isn't downloaded again this launch. A launch after a downgrade
+            // by hand does download it again.
+            if reopenedEarly {
+                triedOnItsOwn.insert(attempt.version)
+                phase = .reopenToFinish(version: attempt.version)
+            }
+        case .interrupted, .running:
+            // Nothing said, and not marked as failed: downloaded again on
+            // its own (or by Update), and installed at a later quit.
+            if reopenedEarly { startDownloadIfWanted() }
+        case .failed:
+            defaults.set(attempt.version, forKey: Key.failedVersion)
+            // Its sentence says to download it by hand: no Try Again.
+            phase = .failed(version: attempt.version, message: Self.installDidNotTake(support), retryable: false)
+        }
+    }
+
     /// The length of the helper's time and offset ("2026-11-24 09:30:15
     /// +1400"), which come right before what it says.
     nonisolated static let stampLength = 25
@@ -615,16 +819,21 @@ final class UpdateStore: ObservableObject, QuitHandover {
     /// "installed" line ran on from it (the 2.3.1 review). Its 2.3.1 helper
     /// starts a line of its own whatever came before.
     nonisolated static func loggedTimes(in line: String, saying said: String) -> [Date] {
-        var times: [Date] = []
+        loggedSayings(in: line, saying: said).map(\.time)
+    }
+
+    /// As `loggedTimes`, with what follows `said` to the line's end.
+    nonisolated static func loggedSayings(in line: String, saying said: String) -> [(time: Date, rest: Substring)] {
+        var found: [(time: Date, rest: Substring)] = []
         var from = line.startIndex
-        while let found = line.range(of: said, range: from..<line.endIndex) {
-            if let start = line.index(found.lowerBound, offsetBy: -stampLength, limitedBy: line.startIndex),
+        while let match = line.range(of: said, range: from..<line.endIndex) {
+            if let start = line.index(match.lowerBound, offsetBy: -stampLength, limitedBy: line.startIndex),
                let when = loggedTime(of: String(line[start...]), saying: said) {
-                times.append(when)
+                found.append((when, line[match.upperBound...]))
             }
-            from = found.upperBound
+            from = match.upperBound
         }
-        return times
+        return found
     }
 
     /// When a line of the helper's log was written, if what follows its
@@ -773,6 +982,12 @@ final class UpdateStore: ObservableObject, QuitHandover {
             return Notice(version: version, state: .ready(installsOnQuit: autoInstall || userAsked))
         case let .installing(version):
             return Notice(version: version, state: .installing)
+        case let .finishing(version):
+            return Notice(version: version, state: .finishing)
+        case let .reopenToFinish(version):
+            return Notice(version: version, state: .reopenToFinish)
+        case let .undecided(version):
+            return Notice(version: version, state: .undecided)
         case let .failed(version, message, retryable):
             // Until a newer release than the one that failed is offered.
             if availableVersion == nil || availableVersion == version {
@@ -901,6 +1116,17 @@ final class UpdateStore: ObservableObject, QuitHandover {
                 )
             case .installing?:
                 return CheckAlert(title: "Installing Graft \(version)…", message: "Graft installs it as it quits.",
+                                  action: nil, release: nil, cancel: "OK")
+            case .finishing?:
+                return CheckAlert(title: "Finishing the install of Graft \(version)…",
+                                  message: "Graft says how it went once the install ends.",
+                                  action: nil, release: nil, cancel: "OK")
+            case .reopenToFinish?:
+                return CheckAlert(title: "Graft \(version) is installed", message: "Quit and reopen Graft to finish.",
+                                  action: nil, release: nil, cancel: "OK")
+            case .undecided?:
+                return CheckAlert(title: "Graft \(version) may still be installing",
+                                  message: "Graft checks again the next time it opens.",
                                   action: nil, release: nil, cancel: "OK")
             case let .failed(why, retryable)?:
                 return CheckAlert(title: "Graft couldn't update to \(version)", message: why,
@@ -1032,7 +1258,10 @@ final class UpdateStore: ObservableObject, QuitHandover {
                 restartToUpdate()
             }
             return nil
-        case .installing:
+        case .installing, .finishing, .reopenToFinish, .undecided:
+            // Nothing over an install: the one under way (this quit's, or
+            // the helper an early launch waits for), the one in place under
+            // this old copy, or one that may still be under way.
             return nil
         default:
             break
@@ -1149,6 +1378,14 @@ final class UpdateStore: ObservableObject, QuitHandover {
     /// the checked download on the way out, when it's this generation's and
     /// installing on quit is wanted (the switch, or Update, or Restart to
     /// Update), by starting the helper; then let the quit go on.
+    ///
+    /// **Unless work began meanwhile** (2.4.1). The CLI takes 1 to 15
+    /// seconds to start the helper, and the window is open all that time: a
+    /// build started then was cut off by the quit. So once the helper is
+    /// started, or the wait for it runs out, the hold is asked again, and
+    /// with work held the quit is taken back (`done(false)`), the helper
+    /// stopped (`stopHelper`, as soon as the CLI names it), and the update
+    /// is ready again for a later quit.
     func handOver(_ done: @escaping @MainActor (Bool) -> Void) -> Bool {
         guard let host, let ready, ready.generation == generation, !installPending,
               autoInstall || userAsked || relaunchRequested,
@@ -1168,39 +1405,72 @@ final class UpdateStore: ObservableObject, QuitHandover {
         }
         let args = installArguments(appPath: ready.appPath, host: host, relaunch: relaunch)
         let once = Once(done)
-        Task { [timeout = handoverTimeout] in
+        Task { [weak self, timeout = handoverTimeout] in
             try? await Task.sleep(for: timeout)
+            guard !once.called else { return }
+            // Work that began while the helper was being started.
+            if let self, host.hold.isHolding {
+                self.takeBack(ready.version)
+                return once.call(false)
+            }
             once.call(true)
         }
         Task { [weak self] in
             guard let self else { return once.call(true) }
-            guard let failure = await self.install(args) else { return once.call(true) }
-            // Too late: the quit went ahead without waiting.
-            guard !once.called else { return }
-            self.installPending = false
-            self.relaunchRequested = false
-            self.ready = nil
-            self.defaults.removeObject(forKey: Key.attempt)
-            self.defaults.set(ready.version, forKey: Key.failedVersion)
-            self.phase = .failed(version: ready.version, message: failure.message,
-                                 retryable: Self.retryHelps(failure.reason))
-            // A quit still quits. Restart to Update stays open, to say why.
-            once.call(!relaunch)
+            switch await self.install(args) {
+            case let .started(helper):
+                guard !once.called else {
+                    // The timeout answered first: if it took the quit back,
+                    // this helper mustn't install once Graft quits later.
+                    if once.answer == false, let helper { self.stopHelper(helper) }
+                    return
+                }
+                if host.hold.isHolding {
+                    self.takeBack(ready.version)
+                    if let helper { self.stopHelper(helper) }
+                    return once.call(false)
+                }
+                once.call(true)
+            case let .refused(message, reason):
+                // Too late: the quit went ahead without waiting.
+                guard !once.called else { return }
+                self.installPending = false
+                self.relaunchRequested = false
+                self.ready = nil
+                self.defaults.removeObject(forKey: Key.attempt)
+                self.defaults.set(ready.version, forKey: Key.failedVersion)
+                self.phase = .failed(version: ready.version, message: message,
+                                     retryable: Self.retryHelps(reason))
+                // A quit still quits. Restart to Update stays open, to say why.
+                once.call(!relaunch)
+            }
         }
         return true
+    }
+
+    /// The quit taken back for work that began during the handover: the
+    /// checked download is ready again, as before the quit, and no launch
+    /// needs a verdict.
+    private func takeBack(_ version: String) {
+        installPending = false
+        relaunchRequested = false
+        defaults.removeObject(forKey: Key.attempt)
+        phase = .ready(version: version)
     }
 
     /// The handover's `done`, called once: by the install, or by the timeout.
     @MainActor
     private final class Once {
         private let done: @MainActor (Bool) -> Void
-        private(set) var called = false
+        /// What it was called with; nil until then.
+        private(set) var answer: Bool?
+        var called: Bool { answer != nil }
 
         init(_ done: @escaping @MainActor (Bool) -> Void) { self.done = done }
 
         func call(_ quit: Bool) {
             guard !called else { return }
-            called = true
+            answer = quit
             done(quit)
         }
     }
@@ -1209,20 +1479,27 @@ final class UpdateStore: ObservableObject, QuitHandover {
         relaunchRequested = false
     }
 
-    /// Start the helper: nil once it's started, else why not, and the
-    /// CLI's reason when it gave one.
-    private func install(_ args: [String]) async -> (message: String, reason: String?)? {
+    /// What starting the helper came to.
+    private enum Handed {
+        /// Started; its pid, when the CLI said it.
+        case started(helper: Int32?)
+        /// Why not, and the CLI's reason when it gave one.
+        case refused(message: String, reason: String?)
+    }
+
+    /// Start the helper.
+    private func install(_ args: [String]) async -> Handed {
         do {
             let result = try await runner.runOnce(arguments: args)
             let record = result.stdout.buildEvents().lazy.compactMap { event -> UpdateInstallRecord? in
                 if case let .updateInstall(record) = event { return record }
                 return nil
             }.first
-            if let record, record.ok { return nil }
-            return (record?.message ?? (result.exitCode != 0 ? result.failureSummary : Answer.noAnswer),
-                    record?.reason)
+            if let record, record.ok { return .started(helper: record.helperPid) }
+            return .refused(message: record?.message ?? (result.exitCode != 0 ? result.failureSummary : Answer.noAnswer),
+                            reason: record?.reason)
         } catch {
-            return (error.localizedDescription, nil)
+            return .refused(message: error.localizedDescription, reason: nil)
         }
     }
 }

@@ -375,6 +375,16 @@ protocol QuitHandover: AnyObject {
 /// quit that Quit Anyway forces while work still holds hands nothing over:
 /// nothing is installed while work runs.
 ///
+/// **A logout, restart or shutdown hands nothing over** (2.4.1,
+/// `SessionEndingQuit`). The session ends right after its quit, and every
+/// process the user runs with it: the install helper, started there, was
+/// killed partway, and left a hidden copy beside the app, nothing
+/// installed, and a launch that said the install had failed. Whether the
+/// quit is one is read as it arrives (`endsSession`), from the Apple event
+/// that asked for it, and kept for that quit: by the time the question is
+/// answered, that event is gone. The checked update stays ready, and the
+/// next quit that isn't one installs it.
+///
 /// The question, the reply and the clock are all handed in, so a test drives
 /// every path without an alert or a real quit.
 @MainActor
@@ -427,8 +437,13 @@ final class QuitGuard {
     private let reply: @MainActor (Bool) -> Void
     private let schedule: Schedule
     private let notice: Notice
+    /// Whether the quit arriving now is a logout's, a restart's or a
+    /// shutdown's (`SessionEndingQuit.current`, or a test's).
+    private let endsSession: @MainActor () -> Bool
     /// What `notice` shows now.
     private var noticeShown: String?
+    /// The quit now pending ends the session: nothing is handed over.
+    private var sessionEnding = false
 
     /// The question on screen, until it is answered or taken down.
     private final class Asking {
@@ -445,19 +460,23 @@ final class QuitGuard {
     init(
         hold: TerminationHold, present: @escaping Present,
         reply: @escaping @MainActor (Bool) -> Void, schedule: @escaping Schedule,
-        notice: @escaping Notice
+        notice: @escaping Notice,
+        endsSession: @escaping @MainActor () -> Bool = SessionEndingQuit.current
     ) {
         self.hold = hold
         self.present = present
         self.reply = reply
         self.schedule = schedule
         self.notice = notice
+        self.endsSession = endsSession
     }
 
     func shouldTerminate() -> NSApplication.TerminateReply {
         // One question at a time: a second quit while one waits is refused,
         // and the first goes on waiting for its answer.
         guard !pending else { return .terminateCancel }
+        // Now, while its Apple event is the current one.
+        sessionEnding = endsSession()
         let reasons = hold.reasons
         guard !reasons.isEmpty else {
             // Pending before the offer, so its reply always finds it set.
@@ -541,16 +560,58 @@ final class QuitGuard {
         guard handOver() else { return finish(quit: true) }
     }
 
-    /// Offer the way out to the handover, with nothing held. True when it
-    /// took it, and will finish the quit itself.
+    /// Offer the way out to the handover, with nothing held, unless the
+    /// session is ending. True when it took it, and will finish the quit
+    /// itself.
     private func handOver() -> Bool {
-        guard !hold.isHolding, let handover else { return false }
+        guard !hold.isHolding, !sessionEnding, let handover else { return false }
         return handover.handOver { [weak self] quit in self?.finish(quit: quit) }
     }
 
     private func finish(quit: Bool) {
         pending = false
+        sessionEnding = false
         reply(quit)
+    }
+}
+
+/// A quit that a logout, a restart or a shutdown sends (2.4.1): the session
+/// ends right after it, and every process the user runs with it, so
+/// `QuitGuard` hands nothing over on one.
+///
+/// loginwindow sends the quit Apple event (`kAEQuitApplication`) with its
+/// reason as `kAEQuitReason`, an attribute (AppKit's own reading of it, and
+/// Apple's sample code). It's read as an attribute, then as a parameter,
+/// whose type is an enumeration or a type code. Each reason that ends or
+/// may end the session counts, the dialog-showing ones too; and "quit all",
+/// which a session ending may send. Counting one that doesn't end it costs
+/// nothing: the update installs at the next quit. Nothing here sends an
+/// event: a test builds its own and hands it to `ends`.
+enum SessionEndingQuit {
+    static let reasons: Set<OSType> = [
+        OSType(kAELogOut), OSType(kAEReallyLogOut),
+        OSType(kAEShowRestartDialog), OSType(kAERestart),
+        OSType(kAEShowShutdownDialog), OSType(kAEShutDown),
+        OSType(kAEQuitAll),
+    ]
+
+    /// Whether `event` is a quit whose reason ends the session.
+    static func ends(_ event: NSAppleEventDescriptor?) -> Bool {
+        guard let event, event.eventClass == AEEventClass(kCoreEventClass),
+              event.eventID == AEEventID(kAEQuitApplication)
+        else { return false }
+        let key = AEKeyword(kAEQuitReason)
+        guard let why = event.attributeDescriptor(forKeyword: key) ?? event.paramDescriptor(forKeyword: key)
+        else { return false }
+        return reasons.contains(why.typeCodeValue) || reasons.contains(why.enumCodeValue)
+    }
+
+    /// The quit being answered now: AppKit's current Apple event while
+    /// `applicationShouldTerminate` runs for one; nil for ⌘Q and every other
+    /// quit Graft itself asks for.
+    @MainActor
+    static func current() -> Bool {
+        ends(NSAppleEventManager.shared().currentAppleEvent)
     }
 }
 

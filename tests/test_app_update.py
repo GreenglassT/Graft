@@ -804,11 +804,16 @@ def test_the_update_modifiers_are_refused_beside_another_verb(
 
 
 class Spawned:
+    #: The pid the stand-in says it started: the app's to stop if it takes
+    #: the quit back (`UpdateStore.handOver`).
+    PID = 31337
+
     def __init__(self) -> None:
         self.calls: list[tuple[list[str], dict[str, str]]] = []
 
-    def __call__(self, argv: list[str], env: dict[str, str]) -> None:
+    def __call__(self, argv: list[str], env: dict[str, str]) -> int:
         self.calls.append((argv, env))
+        return self.PID
 
 
 @pytest.fixture
@@ -845,7 +850,7 @@ def test_install_update_starts_the_helper_and_says_so(
     log = Path.home() / "Library" / "Logs" / "Graft" / "update.log"
     assert _events(result) == [{
         "type": "update-install", "ok": True, "version": "2.0.2", "log": str(log),
-        "relaunch": True, "url": None, "reason": None, "message": None,
+        "relaunch": True, "url": None, "reason": None, "message": None, "helper_pid": Spawned.PID,
     }]
     assert log.parent.is_dir()
     ((argv, env),) = spawned.calls
@@ -878,6 +883,7 @@ def _refused(result: Any, reason: str, spawned: Spawned) -> None:
     (event,) = _events(result)
     assert (event["type"], event["ok"], event["reason"]) == ("update-install", False, reason)
     assert event["message"]
+    assert event["helper_pid"] is None
     assert spawned.calls == [], "nothing is started when the install is refused"
 
 
@@ -986,14 +992,14 @@ def test_the_real_spawn_detaches_and_holds_no_stream(tmp_path: Path) -> None:
     pid_file = tmp_path / "helper.pid"
     script = (
         "import sys; from graft_ipa import app_update; "
-        "app_update.spawn_detached(['/bin/sh', '-c', 'echo $$ $(ps -o pgid= -p $$) > \"$OUT\"; exec sleep 5'],"
-        " {'PATH': app_update.SYSTEM_PATH, 'OUT': sys.argv[1]}); print('started')"
+        "pid = app_update.spawn_detached(['/bin/sh', '-c', 'echo $$ $(ps -o pgid= -p $$) > \"$OUT\"; exec sleep 5'],"
+        " {'PATH': app_update.SYSTEM_PATH, 'OUT': sys.argv[1]}); print('started', pid)"
     )
     began = time.monotonic()
     done = subprocess.run([sys.executable, "-c", script, str(pid_file)], capture_output=True,
                           text=True, timeout=4, cwd=Path(__file__).parent.parent)
     assert done.returncode == 0, done.stderr
-    assert done.stdout == "started\n"
+    assert done.stdout.startswith("started ")
     assert time.monotonic() - began < 4
     for _ in range(100):
         if pid_file.exists() and len(pid_file.read_text().split()) == 2:
@@ -1001,6 +1007,7 @@ def test_the_real_spawn_detaches_and_holds_no_stream(tmp_path: Path) -> None:
         time.sleep(0.05)
     pid, group = (int(x) for x in pid_file.read_text().split())
     try:
+        assert done.stdout == f"started {pid}\n", "it says the helper's pid"
         assert group == pid, "the helper leads a process group (and session) of its own"
         os.kill(pid, 0)  # still sleeping: the CLI didn't wait for it
     finally:
@@ -1026,6 +1033,133 @@ def test_the_helper_gets_no_secret_and_its_own_variables_win(
             break
         time.sleep(0.05)
     assert out.read_text().split() == ["none", "/ours/Graft.app", app_update.SYSTEM_PATH]
+
+
+# --- Copies an install left beside the app (2.4.1) ------------------------------
+
+
+def _copy(where: Path, pid: int, *, bundle_id: str = app_update.BUNDLE_ID) -> Path:
+    """What the helper leaves beside the app when it is killed outright
+    after its first rename: the new Graft as `.Graft-update-<its pid>.app`."""
+    made = dummy_app(where / "tmp-copy", "2.0.2", bundle_id=bundle_id, marker="new")
+    copy = where / f".Graft-update-{pid}.app"
+    made.rename(copy)
+    (where / "tmp-copy").rmdir()
+    return copy
+
+
+@pytest.fixture
+def gone_pid() -> int:
+    done = subprocess.Popen(["/usr/bin/true"])
+    done.wait()
+    return done.pid
+
+
+def test_the_sweep_deletes_graft_s_own_stale_copies_beside_the_app(
+    installed: Path, gone_pid: int
+) -> None:
+    stale = _copy(installed.parent, gone_pid)
+
+    assert app_update.sweep_stale_copies(installed) == [stale]
+
+    assert not stale.exists()
+    assert (installed / "Contents/Resources/marker.txt").read_text() == "old"
+    assert sorted(p.name for p in installed.parent.iterdir()) == ["Graft.app"]
+
+
+def test_the_sweep_leaves_everything_that_is_not_one(
+    installed: Path, gone_pid: int, waiting_pid: int, tmp_path: Path
+) -> None:
+    """Only a folder by the helper's own name, holding Graft, that no
+    running helper may be checking; never through a link, and never
+    outside the app's own folder."""
+    where = installed.parent
+    outside = dummy_app(tmp_path / "Elsewhere", "2.0.2", marker="outside")
+    kept = {
+        # A running helper's: it may be checking it right now.
+        "live": _copy(where, waiting_pid),
+        # Not Graft.
+        "other": _copy(where, gone_pid + 100000, bundle_id="com.example.other"),
+        # A link by that name, to a Graft elsewhere: neither goes.
+        "link": where / f".Graft-update-{gone_pid + 200000}.app",
+        # Names a copy never has.
+        "no-pid": dummy_app(where / "n", "2.0.2").rename(where / ".Graft-update-x.app"),
+        "suffix": dummy_app(where / "s", "2.0.2").rename(where / f".Graft-update-{gone_pid}.app.bak"),
+        "visible": dummy_app(where / "v", "2.0.2").rename(where / f"Graft-update-{gone_pid}.app"),
+        # A file by that name.
+        "file": where / f".Graft-update-{gone_pid + 300000}.app",
+    }
+    kept["link"].symlink_to(outside)
+    kept["file"].write_text("not a bundle")
+    # A copy whose Contents is a link to a Graft elsewhere: not one Graft made.
+    linked = where / f".Graft-update-{gone_pid + 400000}.app"
+    linked.mkdir()
+    (linked / "Contents").symlink_to(outside / "Contents")
+    kept["linked"] = linked
+    for folder in ("n", "s", "v"):
+        (where / folder).rmdir()
+    # A copy in another folder, the Trash say: not where the app is.
+    trash = tmp_path / "Trash"
+    trash.mkdir()
+    kept["elsewhere"] = _copy(trash, gone_pid)
+
+    assert app_update.sweep_stale_copies(installed) == []
+
+    for name, path in kept.items():
+        assert path.is_symlink() or path.exists(), name
+    assert (outside / "Contents/Resources/marker.txt").read_text() == "outside"
+    assert (installed / "Contents/Resources/marker.txt").read_text() == "old"
+
+
+@pytest.mark.parametrize("pid", [9876543210, 12345678901234567890])
+def test_a_copy_named_for_a_pid_no_process_can_have_is_left_without_a_crash(
+    installed: Path, pid: int
+) -> None:
+    """A pid past what a pid_t holds made `os.kill` raise OverflowError, and
+    the sweep with it. The helper names its copy for its own pid, which on
+    macOS is at most 99999: a name past nine digits is no copy it made. Its
+    liveness, asked anyway, is "not alive", never "alive"."""
+    where = installed.parent
+    odd = dummy_app(where / "odd", "2.0.2").rename(where / f".Graft-update-{pid}.app")
+    (where / "odd").rmdir()
+    asked: list[int] = []
+
+    def alive(asked_pid: int) -> bool:
+        asked.append(asked_pid)
+        return app_update._alive(asked_pid)
+
+    assert app_update.sweep_stale_copies(installed, alive=alive) == []
+    assert app_update.sweep_stale_copies(installed) == []
+
+    assert asked == [], "a name no helper gives was taken for a copy"
+    assert odd.exists()
+    assert app_update._alive(pid) is False
+
+
+def test_install_update_sweeps_a_stale_copy_before_it_starts_the_helper(
+    spawned: Spawned, waiting_pid: int, gone_pid: int, tmp_path: Path, installed: Path
+) -> None:
+    stale = _copy(installed.parent, gone_pid)
+    staged = _stage(tmp_path)
+
+    result = _run(["--json", "--install-update", str(staged), "--app-path", str(installed),
+                   "--wait-pid", str(waiting_pid)])
+
+    assert result.exit_code == 0, result.output
+    assert not stale.exists()
+    assert len(spawned.calls) == 1
+
+
+def test_a_download_sweeps_a_stale_copy_beside_the_app(
+    server: FixtureServer, tools: FakeTools, tmp_path: Path, installed: Path, gone_pid: int
+) -> None:
+    """The retry after an interrupted install: the next launch's download."""
+    publish(server, tmp_path)
+    stale = _copy(installed.parent, gone_pid)
+
+    download(installed)
+
+    assert not stale.exists()
 
 
 # --- What the app reads -------------------------------------------------------

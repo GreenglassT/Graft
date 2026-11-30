@@ -38,6 +38,7 @@ from . import (
     app_update,
     appstore,
     appstore_search,
+    archive_links,
     artwork,
     canister,
     capabilities,
@@ -2584,6 +2585,7 @@ def _delivery_targets(cfg: Config) -> Callable[[str], Any]:
                 origin=row["origin"] if row is not None else None,
                 reconcile_missing=row is not None and row["reconcile_ok"] == 0,
                 udid=udid,
+                source_version=row["source_version"] if row is not None else None,
             ))
         return AppDeliveries(targets=targets, delivered=bool(ids) or unplaced,
                              unplaced=unplaced, dropped=dropped)
@@ -4169,6 +4171,10 @@ def _do_attach_tweak(
             f"tweak {filename!r} not found in {cfg.tweaks_dir}",
             hint="download it first via the Repos or Canister tab",
         )
+    # A .deb put in the library by hand, or fetched before Graft looked at
+    # the links in one, is checked as it's attached; the build checks again.
+    if archive_links.is_deb(src):
+        tweak_sources.refuse_unsafe_deb(src, filename)
     # Identity, not string equality — the same identity detach, the in-use
     # guard and `--tweaks` all key on. An exact-string check sees a path-form
     # entry (/tweaks/some-tweak.deb) or a mis-cased one (SOME-TWEAK.deb) as a different tweak
@@ -5338,6 +5344,7 @@ def _verb_install_update(
     if emitter:
         emitter.emit("update-install", **app_update.install_event(
             version=scheduled.version, log=scheduled.log, relaunch=again,
+            helper_pid=scheduled.helper_pid,
         ))
     else:
         _say_plain(

@@ -9,11 +9,12 @@ import pytest
 from graft_ipa.config import load_config
 from graft_ipa.json_output import JsonEmitter
 
+from .test_tweak_source_records import write_deb
+
 
 def _touch(path: Path) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b"\x00")
-    return path
+    """A .deb in the library: a real one, since attaching reads its links."""
+    return write_deb(path)
 
 
 def test_attach_tweak_appends_filename_and_emits_event(

@@ -64,6 +64,24 @@ acts on a real Apple ID or this Mac's enrollment). In this process for the
 whole session (`install`), and in every child the suite starts
 (`install_in_child`, from `tests/child_site`).
 
+And two about devices, beside `tests/device_guard.py`, which guards frida and
+pymobiledevice3 inside a process but can't reach a child started with `-I`
+(frida's questions are: `graft_ipa/frida_probe.py`): a device tool
+(`DEVICE_TOOLS`: bagbak, frida and its `frida-*` tools, iproxy, the
+`idevice*` tools...) that isn't a test's fake under the temp folder, as for
+ipatool; and a real Python, one that isn't a test's own file under the temp
+folder (Graft's own, the suite's, a frida-ios-dump virtualenv's), running a
+device's work: `dump.py` or `frida_probe.py` (`FRIDA_SCRIPTS`), `-c` code
+that names frida or is followed by one of those (the dump's launcher, `-c
+LAUNCHER dump.py`), or `-m frida…`. Let through when `-S` keeps
+site-packages, where a real frida is, off its path and nothing else on it
+(its script's folder, or for `-c` its working folder, and PYTHONPATH) holds
+a frida outside the temp folder: the launcher's own tests, which run it with
+a fake frida (`tests/test_frida_dump_device_pin.py`). What it can't see: a
+script of another name that imports frida, `-S` code that puts
+site-packages back itself, a PYTHONPATH a wrapper or the shell text sets,
+and a script fed on stdin.
+
 One exception, never by default: the opt-in real-keychain tests (marked
 `real_keychain`, run only with `GRAFT_REAL_KEYCHAIN_TESTS=1`, the owner
 watching) may start `security`, and nothing else on the list. Both must hold
@@ -109,6 +127,22 @@ FORBIDDEN_PATHS = frozenset({
 #: to Apple with the login keychain's sign-in, a real UnfairPlay decrypts
 #: with this Mac's enrollment.
 REAL_TOOLS = frozenset({"ipatool", "unfairplay"})
+#: Programs that reach a device, refused as `REAL_TOOLS` are, unless the copy
+#: is a test's fake under the temp folder: bagbak and frida's own tools ask a
+#: device through frida, iproxy forwards a port over usbmux, and
+#: pymobiledevice3's command, libimobiledevice's tools, devicectl and
+#: ios-deploy talk to the devices on this Mac. By basename, or its start.
+DEVICE_TOOLS = frozenset({"bagbak", "frida", "iproxy", "pymobiledevice3", "devicectl", "ios-deploy"})
+DEVICE_TOOL_PREFIXES = ("frida-", "idevice")
+#: Scripts that ask a device through frida, refused under a real Python:
+#: frida-ios-dump's, and Graft's questions to frida.
+FRIDA_SCRIPTS = frozenset({"dump.py", "frida_probe.py"})
+#: Modules that do, run with `-m` (their top-level package).
+FRIDA_MODULES = frozenset({"frida", "frida_tools"})
+#: A Python interpreter, by name: python, python3, python3.13, pythonw.
+_PYTHON = re.compile(r"python[0-9.]*w?")
+#: Python's own options that take an argument, attached or the next word.
+_PYTHON_TAKES = frozenset("cmWX")
 #: The file a child records its refusals in (`install_in_child`).
 CHILD_LOG_ENV = "GRAFT_TEST_PROGRAM_LOG"
 #: The owner's opt-in for the real-keychain tests ...
@@ -412,17 +446,149 @@ def _found(program: str, path: str | None, cwd: str | None = None) -> str | None
     return shutil.which(program, path=path)
 
 
+def _test_owned(path: str) -> bool:
+    """Whether `path`, links followed, is under the temp folder, where a
+    test's own files are."""
+    real = os.path.realpath(path)
+    return any(real == r or real.startswith(r.rstrip(os.sep) + os.sep) for r in _temp_roots())
+
+
+def _device_tool(base: str) -> bool:
+    return base in DEVICE_TOOLS or base.startswith(DEVICE_TOOL_PREFIXES)
+
+
 def _a_real_tool(program: str, path: str | None, cwd: str | None = None) -> bool:
-    """`ipatool` or `unfairplay` that isn't a test's fake under the temp
-    folder. By name only, it is looked up on `path` (the child's PATH), else
-    this process's."""
-    if _base(program) not in REAL_TOOLS:
+    """`ipatool`, `unfairplay` or a device tool (`DEVICE_TOOLS`) that isn't a
+    test's fake under the temp folder. By name only, it is looked up on
+    `path` (the child's PATH), else this process's. A folder of that name (a
+    word of shell text, `cd …/frida-ios-dump`) is no program."""
+    base = _base(program)
+    if base not in REAL_TOOLS and not _device_tool(base):
         return False
     found = _found(program, path, cwd)
     if found is None:
         return False  # nothing to run, or nothing a static look can place
+    if os.path.isdir(found):
+        return False
+    return not _test_owned(found)
+
+
+def _python_parts(args: list[str]) -> tuple[set[str], str | None, str | None, str | None, list[str]]:
+    """A Python command line's (one-letter flags, `-c` code, `-m` module,
+    script, the arguments after them), read as Python reads its options:
+    clustered (`-IBu`), `-W`/`-X` with their argument attached or not, up to
+    `-c` or `-m`, `--`, or the first word that isn't an option."""
+    flags: set[str] = set()
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            i += 1
+            break
+        if arg.startswith("--"):
+            i += 2 if arg == "--check-hash-based-pycs" else 1
+            continue
+        if not arg.startswith("-") or arg == "-":
+            break
+        for j, letter in enumerate(arg[1:], 1):
+            if letter in _PYTHON_TAKES:
+                value = arg[j + 1:]
+                taken = 1 if value else 2
+                if not value:
+                    value = args[i + 1] if i + 1 < len(args) else ""
+                if letter == "c":
+                    return flags, value, None, None, args[i + taken:]
+                if letter == "m":
+                    return flags, None, value, None, args[i + taken:]
+                i += taken
+                break
+            flags.add(letter)
+        else:
+            i += 1
+    return flags, None, None, (args[i] if i < len(args) else None), args[i + 1:]
+
+
+def _asks_a_device(code: str | None, module: str | None, script: str | None, rest: list[str]) -> str | None:
+    """What of a Python command line asks a device through frida, or None:
+    a frida module (`-m`), `-c` code that names frida or is followed by a
+    frida script (the dump's launcher, `-c LAUNCHER dump.py`), or a frida
+    script, or a device tool's own script, run as the script."""
+    if module is not None:
+        return f"-m {module}" if module.split(".")[0] in FRIDA_MODULES else None
+    if code is not None:
+        # The arguments too: shell text is read word by word, so `-c 'import
+        # frida'` there is `-c import frida`.
+        if re.search(r"\bfrida\b", " ".join([code, *rest])):
+            return "-c code that names frida"
+        return next((f"-c code, then {w}" for w in rest if _base(w) in FRIDA_SCRIPTS), None)
+    if script and script != "-" and (_base(script) in FRIDA_SCRIPTS or _device_tool(_base(script))):
+        return script
+    return None
+
+
+def _pythonpath(env: Any) -> str:
+    """The PYTHONPATH a child gets: from its own environment, else this
+    process's."""
+    env = os.environ if env is None else env
+    if not isinstance(env, Mapping):
+        return ""
+    return next((_text(v) for k, v in env.items() if _text(k) == "PYTHONPATH"), "")
+
+
+def _holds_frida(root: str) -> bool:
+    """Whether a folder on a child's path (not a test's own) holds a frida
+    to import; a file there (a zip) or one that can't be read might."""
+    if _test_owned(root):
+        return False
+    if not os.path.isdir(root):
+        return os.path.exists(root)
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return True
+    return any(n.casefold() in ("frida", "frida.py", "frida_tools") or n.startswith("_frida") for n in names)
+
+
+def _frida_out_of_reach(flags: set[str], script: str | None, cwd: str | None, env: Any) -> bool:
+    """Whether `-S` keeps a real frida off the child's path: site-packages
+    are left off, and what is left (its script's folder, or with no script
+    its working folder, and PYTHONPATH unless `-E` or `-I` ignore it) holds
+    no frida that isn't a test's own."""
+    if "S" not in flags:
+        return False
+    here = cwd or os.getcwd()
+    roots = [os.path.dirname(os.path.join(here, script)) if script else here]
+    if not flags & {"E", "I"}:
+        roots += [os.path.join(here, p) for p in _pythonpath(env).split(os.pathsep) if p]
+    return not any(_holds_frida(r) for r in roots)
+
+
+def _a_real_python(program: str, path: str | None, cwd: str | None) -> bool:
+    """A Python interpreter, by its name or the file it runs, that isn't a
+    test's own file under the temp folder (a stand-in `python` script)."""
+    found = _found(program, path, cwd)
+    if found is None:
+        return False
     real = os.path.realpath(found)
-    return not any(real == r or real.startswith(r.rstrip(os.sep) + os.sep) for r in _temp_roots())
+    if not (_PYTHON.fullmatch(_base(program)) or _PYTHON.fullmatch(_base(real))):
+        return False
+    return not _test_owned(real)
+
+
+def _python_asking_a_device(program: str, args: list[str], path: str | None, cwd: str | None,
+                            env: Any) -> str | None:
+    """What a real Python would run that asks a device through frida, unless
+    `-S` keeps every real frida out of its reach; else None."""
+    if not _a_real_python(program, path, cwd):
+        return None
+    flags, code, module, script, rest = _python_parts(args)
+    what = _asks_a_device(code, module, script, rest)
+    if what is None:
+        return None
+    if _frida_out_of_reach(flags, script if code is None and module is None and script != "-" else None,
+                           cwd, env):
+        return None
+    return what
 
 
 def _signs_with_an_identity(program: str, args: list[str]) -> bool:
@@ -478,13 +644,16 @@ def _forbidden_names(program: str, path: str | None, cwd: str | None = None) -> 
     return {_base(n) for n in names}
 
 
-def _refused(program: str, args: list[str], path: str | None, cwd: str | None = None) -> str | None:
+def _refused(program: str, args: list[str], path: str | None, cwd: str | None = None,
+             env: Any = None) -> str | None:
     if forbidden := _forbidden_names(program, path, cwd):
         if forbidden == {"security"} and real_keychain_allowed():
             return None
         return program
     if _a_real_tool(program, path, cwd):
         return f"{program} (a real one, not a test's fake)"
+    if what := _python_asking_a_device(program, args, path, cwd, env):
+        return f"{program} running {what} (a real Python, frida within reach: not a test's stand-in)"
     if _signs_with_an_identity(program, args):
         return f"{program} signing with an identity"
     if _base(program) == "xcode-select" and "--install" in args:
@@ -494,7 +663,7 @@ def _refused(program: str, args: list[str], path: str | None, cwd: str | None = 
 
 def offender(
     argv: Iterable[Any] | str | bytes, *, executable: Any = None, shell: bool = False,
-    path: str | None = None, cwd: Any = None,
+    path: str | None = None, cwd: Any = None, env: Any = None,
 ) -> str | None:
     """The forbidden program this would start, or None.
 
@@ -502,10 +671,11 @@ def offender(
     `xcrun`...), and every word of a shell command line (`shell=True`, `sh -c
     "..."`, `os.system`). With `executable=`, that is the program that runs,
     with argv's other words, and it is unwrapped the same way whatever argv[0]
-    says (delta audit #9). `path` is the child's PATH and `cwd` its folder.
-    Arguments to a program that isn't a shell or a wrapper (`grep -r su .`)
-    are not programs; they count only for the rules about them (`codesign -s
-    <identity>`, `xcode-select --install`).
+    says (delta audit #9). `path` is the child's PATH, `cwd` its folder and
+    `env` its environment (None: this process's). Arguments to a program that
+    isn't a shell or a wrapper (`grep -r su .`) are not programs; they count
+    only for the rules about them (`codesign -s <identity>`, `xcode-select
+    --install`, a Python's script and options).
     """
     commands: list[tuple[str, list[str], str | None]] = []
     if isinstance(argv, (str, bytes, os.PathLike)):
@@ -522,7 +692,8 @@ def offender(
         exe = _text(executable)
         commands[:0] = [(exe, [], path)] if shell else list(_commands([exe, *words[1:]], path))
     folder = _text(cwd) if cwd is not None else None
-    return next((hit for program, args, where in commands if (hit := _refused(program, args, where, folder))), None)
+    return next((hit for program, args, where in commands if (hit := _refused(program, args, where, folder, env))),
+                None)
 
 
 def _with_child_site(env: Any) -> Any:
@@ -580,7 +751,7 @@ def _guard(setattr_: Callable[..., Any], record: Callable[[str], None]) -> None:
                 pass
         return ForbiddenProgram(
             f"the test suite never runs {what!r} ({how}); fake it (FakeSecurity, a fake "
-            "AdminShell), and see tests/program_guard.py"
+            "AdminShell, a stand-in under tmp_path), and see tests/program_guard.py"
         )
 
     real_execute_child = subprocess.Popen._execute_child
@@ -597,7 +768,7 @@ def _guard(setattr_: Callable[..., Any], record: Callable[[str], None]) -> None:
         env = bound.get("env")
         path = env.get("PATH") if isinstance(env, dict) and isinstance(env.get("PATH"), str) else None
         if (hit := offender(argv, executable=executable, shell=shell is True, path=path,
-                            cwd=bound.get("cwd"))) is not None:
+                            cwd=bound.get("cwd"), env=env)) is not None:
             raise refuse(hit, "subprocess")
         return real_execute_child(*args, **kw)
 
@@ -614,7 +785,8 @@ def _guard(setattr_: Callable[..., Any], record: Callable[[str], None]) -> None:
             child_path = env.get("PATH") if isinstance(env, dict) else None
             words = list(argv)
             # The file is what runs, with argv's other words (delta audit #9).
-            if (hit := offender([path, *words[1:]], path=child_path) or offender(words, path=child_path)):
+            if (hit := offender([path, *words[1:]], path=child_path, env=env)
+                    or offender(words, path=child_path, env=env)):
                 raise refuse(hit, f"os.{_name}")
             if a:
                 a = (_with_child_site(a[0]), *a[1:])
@@ -648,7 +820,8 @@ def _guard(setattr_: Callable[..., Any], record: Callable[[str], None]) -> None:
             env = args[-1] if has_env and args else None
             child_path = env.get("PATH") if isinstance(env, Mapping) else None
             # The file is what runs, with argv's other words (delta audit #9).
-            if (hit := offender([file, *words[1:]], path=child_path) or offender(words, path=child_path)):
+            if (hit := offender([file, *words[1:]], path=child_path, env=env)
+                    or offender(words, path=child_path, env=env)):
                 raise refuse(hit, f"os.{_name}")
             if has_env:
                 return _real(file, *args[:-1], _with_child_site(env))
@@ -678,7 +851,8 @@ def _guard(setattr_: Callable[..., Any], record: Callable[[str], None]) -> None:
             # The file is what runs, with argv's other words (delta audit #9).
             # The child's exec goes through the wrappers above, which hand it
             # CHILD_SITE.
-            if (hit := offender([file, *words[1:]], path=child_path) or offender(words, path=child_path)):
+            if (hit := offender([file, *words[1:]], path=child_path, env=env)
+                    or offender(words, path=child_path, env=env)):
                 raise refuse(hit, f"os.{_name}")
             return _real(mode, file, *args)
 

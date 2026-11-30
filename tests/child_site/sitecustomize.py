@@ -3,7 +3,9 @@ folder on its PYTHONPATH): blocks the network as `tests/network_guard.py`
 blocks it in the suite's own process, and records what it refused in the
 file $GRAFT_TEST_NETWORK_LOG names, which the test's teardown reads. And,
 always, refuses to start `security`, `osascript`, `sudo` and the rest
-(`tests/program_guard.py`), recording that in $GRAFT_TEST_PROGRAM_LOG. And,
+(`tests/program_guard.py`), and to reach a device through frida or
+pymobiledevice3 (`tests/device_guard.py`), recording either in
+$GRAFT_TEST_PROGRAM_LOG. And,
 with $GRAFT_TEST_APPLE_SILICON set to 1, has a graft read this Mac as Apple
 silicon, as the suite's own process does (`_AppleSilicon`).
 
@@ -25,6 +27,14 @@ _pspec = importlib.util.spec_from_file_location(
 _programs = importlib.util.module_from_spec(_pspec)
 _pspec.loader.exec_module(_programs)
 _programs.install_in_child(os.environ.get("GRAFT_TEST_PROGRAM_LOG"))
+
+# And no child reaches a device through frida or pymobiledevice3
+# (`tests/device_guard.py`); its refusals go to the same log.
+_dspec = importlib.util.spec_from_file_location(
+    "_graft_test_device_guard", os.path.join(os.path.dirname(_here), "device_guard.py"))
+_devices = importlib.util.module_from_spec(_dspec)
+_dspec.loader.exec_module(_devices)
+_devices.install_in_child(os.environ.get("GRAFT_TEST_PROGRAM_LOG"))
 
 _log = os.environ.get("GRAFT_TEST_NETWORK_LOG")
 if _log:

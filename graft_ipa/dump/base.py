@@ -3,7 +3,9 @@ result, and the way a backend's output is read as it arrives."""
 
 from __future__ import annotations
 
+import queue
 import subprocess
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -169,9 +171,38 @@ class DeviceFacts:
     ssh_no_password: bool = False
 
 
+#: How long a backend may print nothing before its dump is ended as stalled
+#: (`Stalled`). Both tools print as they work: bagbak a line per file and
+#: per binary, dump.py a line per module and tqdm's bar through each copy.
+#: The longest quiet step on the device is bagbak pulling one large file
+#: without a line: ten minutes is some 20 GB at USB speed. dump.py zipping
+#: the app after its "Generating" line is quieter still, for as long as the
+#: app is large, but on this Mac, so the watch is off for it (`quiet_after`,
+#: `frida_ios_dump.zipping`). The tools' own frida timeouts end a run
+#: sooner, and their rules say more than a stall can. A stall has no end of
+#: its own: dump.py waits for a message from the device that never comes,
+#: with the device's dump lock held, until someone force-quits the app,
+#: which is what left the lock and the temp folders behind.
+STALL_SECONDS = 10 * 60
+
+
+class Stalled(Exception):
+    """A backend printed nothing for `seconds`, so `run_streaming` ended it.
+
+    Not a DecryptError: which rule explains it is the backend's to say, from
+    what it printed before it went quiet (`output`), as for a failed run
+    (`diagnose.explain`'s `stalled_after`)."""
+
+    def __init__(self, seconds: float, output: str) -> None:
+        super().__init__(f"no output for {seconds:g} seconds")
+        self.seconds = seconds
+        self.output = output
+
+
 def run_streaming(
     cmd: list[str], *, cwd: str | None = None, env: dict[str, str] | None = None,
-    on_line=None,
+    on_line=None, stall_seconds: float | None = None,
+    quiet_after: Callable[[str], bool] | None = None,
 ) -> tuple[int, str]:
     """Run `cmd`, handing each output line to `on_line` as it arrives.
 
@@ -184,7 +215,21 @@ def run_streaming(
     stderr is folded into stdout: both tools narrate on stderr and report
     results on stdout, interleaved, and reordering them would make the
     transcript harder to read than either stream alone.
+
+    A run that prints nothing for `stall_seconds` (`STALL_SECONDS` unless
+    given) raises `Stalled`, and is ended on the way out as a Stop ends it:
+    the `finally` below, then the caller's own clean-up as the exception
+    passes (the temp folders, the device's dump lock). The output is read on
+    a thread of its own so the wait can end; `on_line` is still called here,
+    on the caller's thread, so what it raises ends the run as before.
+
+    `quiet_after`: true of the line after which the run may say nothing to
+    its end (dump.py's `Generating`, before its zip on this Mac): the watch
+    is off from that line on. The wait is still the same timed one, so a
+    Stop still ends it as before.
     """
+    limit = STALL_SECONDS if stall_seconds is None else stall_seconds
+    watching = True
     proc = subprocess.Popen(
         # A caller that hands over credentials builds them into `child_env`
         # itself; with none, the child still gets the scrubbed environment.
@@ -199,11 +244,40 @@ def run_streaming(
     )
     collected: list[str] = []
     assert proc.stdout is not None
+    lines: queue.SimpleQueue[str | BaseException | None] = queue.SimpleQueue()
+
+    def read(stream) -> None:
+        # Each line, then None at the end, or what reading raised, for the
+        # caller's thread to raise. A daemon: a grandchild that keeps the pipe
+        # open after the child has gone must not keep the CLI from exiting.
+        try:
+            for line in stream:
+                lines.put(line)
+        except BaseException as e:
+            lines.put(e)
+        else:
+            lines.put(None)
+
+    threading.Thread(target=read, args=(proc.stdout,), name="run_streaming", daemon=True).start()
     try:
-        for line in proc.stdout:
-            collected.append(line)
+        while True:
+            try:
+                # Interrupted by a Stop: SIGTERM's `Stopped` is raised here
+                # as it was in the read this replaced.
+                item = lines.get(timeout=limit)
+            except queue.Empty:
+                if watching:
+                    raise Stalled(limit, "".join(collected)) from None
+                continue
+            if item is None:
+                break
+            if isinstance(item, BaseException):
+                raise item
+            collected.append(item)
+            if watching and quiet_after is not None and quiet_after(item.rstrip("\n")):
+                watching = False
             if on_line:
-                on_line(line.rstrip("\n"))
+                on_line(item.rstrip("\n"))
         proc.wait()
     finally:
         # Anything escaping the loop (a decode error, or `on_line` raising

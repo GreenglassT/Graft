@@ -28,6 +28,10 @@ updates…".
 - The old Graft.app goes to the Trash, so you can put it back.
 - Graft never installs while it's working (a build, an install, an App Store
   download and so on). It waits until that's done, or until you quit.
+- If you restart, log out or shut down with an update waiting, Graft installs
+  it the next time you quit.
+- If an install is interrupted, Graft tries again; you don't need to do
+  anything.
 - Your config, apps and builds carry over, and so does your App Store
   sign-in.
 - The Terminal command points into the app, so it updates too.

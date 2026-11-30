@@ -3,6 +3,54 @@
 What changed in each release of Graft, newest first. Each release's download
 is on [GitHub Releases](https://github.com/GreenglassT/Graft/releases).
 
+## 2.4.1 (2026-11-30)
+
+### Updating Graft
+
+- A logout, restart or shutdown with an update waiting no longer breaks the
+  update. Graft leaves the install for a later quit, instead of starting it
+  while the Mac logs out. Before, the install could be cut off partway, leave
+  a hidden copy of the new Graft in Applications, and say the update had
+  failed.
+- An install that's cut off anyway puts back what it had moved, and Graft
+  downloads the update again and installs it at a later quit, instead of
+  saying it couldn't replace itself. A hidden copy that an earlier cut-off
+  install left in Applications is deleted.
+- Opening Graft again within seconds of quitting to install an update no
+  longer says the update failed. The banner says Graft is installing until
+  the install has finished.
+- Starting a build while Graft is quitting to install an update no longer
+  cuts the build off. Graft stays open, and the update installs at a later
+  quit.
+
+### Fixed
+
+- A dump logs in with only the root password you entered, or the SSH key
+  you named. It never tries a default password, or other keys on the Mac.
+- A dump that had to leave out app extensions keeps a complete IPA of the
+  same version that's already staged, instead of replacing it.
+- Remove Graft's Data keeps a folder from before the rename when it holds
+  anything Graft still uses, such as your config, a signing certificate or a
+  tweak, and lists it under Not removed.
+- Graft won't use an IPA or a tweak that contains a link pointing outside
+  it. The message names the entry.
+- After you delete an app's staged IPA, Update no longer downloads the
+  version a device already has and installs it again. With nothing staged,
+  Update compares the App Store's version with the one each device was last
+  given.
+- A dump whose tool prints nothing for 10 minutes now stops on its own,
+  frees the device for the next dump and removes its temporary files. When
+  the other dump tool can run, Graft tries it next, as after a failed dump;
+  otherwise it says what to do: unlock the device and keep it awake, open
+  the app on it, then dump again.
+- Temporary folders left by a dump that was killed, as when Graft is
+  force-quit, are removed when the next dump starts, once they're an hour
+  old.
+- A Stop that ends Graft's command-line tool as it starts now reads as
+  Stopped, not "graft ended with an error: exit 15". Graft reads the status
+  of a command a signal ended as Terminal does: 143 for a Stop, 137 for a
+  Force Stop.
+
 ## 2.4 (2026-11-29)
 
 ### Jailbreak dumping

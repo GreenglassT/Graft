@@ -1318,7 +1318,8 @@ struct UpdateCheckingNotice: View {
         guard checking else { return false }
         switch notice?.state {
         case nil, .available?, .failed?, .needsNewerMacOS?: return true
-        case .downloading?, .verifying?, .ready?, .installing?: return false
+        case .downloading?, .verifying?, .ready?, .installing?, .finishing?, .reopenToFinish?, .undecided?:
+            return false
         }
     }
 
@@ -1383,6 +1384,12 @@ struct UpdateNotice: View {
             return "Graft \(version) is ready to install"
         case .installing:
             return "Installing Graft \(version)…"
+        case .finishing:
+            return "Finishing the install of Graft \(version)…"
+        case .reopenToFinish:
+            return "Graft \(version) is installed. Quit and reopen Graft to finish."
+        case .undecided:
+            return "Graft \(version) may still be installing. Graft checks again the next time it opens."
         case .failed:
             return "Graft couldn't update to \(version)"
         case let .needsNewerMacOS(line):
@@ -1422,11 +1429,11 @@ struct UpdateNotice: View {
     @ViewBuilder
     private var symbol: some View {
         switch notice.state {
-        case .downloading, .verifying, .installing:
+        case .downloading, .verifying, .installing, .finishing:
             ProgressView().controlSize(.small)
         case .failed:
             Symbols.attention.image(size: 12).foregroundStyle(Palette.warn)
-        case .needsNewerMacOS:
+        case .needsNewerMacOS, .undecided:
             // Information, not a warning: nothing went wrong.
             Symbols.advisory.image(size: 12).foregroundStyle(Palette.textMuted)
         default:
@@ -1463,7 +1470,12 @@ struct UpdateNotice: View {
             .buttonStyle(.plain)
             .help("Don't show this again for Graft \(notice.version)")
             .accessibilityLabel("Dismiss")
-        case .downloading, .verifying, .installing:
+        case .downloading, .verifying, .installing, .finishing, .undecided:
+            EmptyView()
+        case .reopenToFinish:
+            // No Restart button: Restart to Update's quit reopens Graft
+            // through the helper, from a checked download, and this launch
+            // has neither. A reopen of its own would be new quit logic.
             EmptyView()
         }
     }

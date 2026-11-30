@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import data_dirs, deb, repo
+from . import archive_links, data_dirs, deb, repo
 from .canister import CanisterError
 from .errors import ConfigError, RepoError
 
@@ -53,7 +53,10 @@ _KINDS = (REPO, CANISTER)
 
 class TweakFileError(CanisterError):
     """A download refused before it reached the library: not a .deb, not the
-    package or version asked for, or a different file already has its name."""
+    package or version asked for, a link in it that could lead outside it
+    (`archive_links`), or a different file already has its name. Also a .deb
+    refused for such a link when it's attached or built from
+    (`refuse_unsafe_deb`)."""
 
 
 class UntrustedSourceError(ConfigError):
@@ -204,6 +207,7 @@ def checked_name(downloaded: Path, tweaks_dir: Path, *, package_id: str | None =
                  version: str | None = None) -> str:
     """The library name `place` would give `downloaded`, after its checks:
     a .deb Graft can read, of `package_id` at `version` when they're given,
+    with no link that could lead outside it (`archive_links.deb_refusal`),
     whose name no different file in `tweaks_dir` has. Raises `TweakFileError`.
     """
     found = deb.identity(downloaded)
@@ -224,11 +228,69 @@ def checked_name(downloaded: Path, tweaks_dir: Path, *, package_id: str | None =
             f"the download is {package} {got_version}, not {version}, so it wasn't added",
             hint="the repo's index and its file disagree; nothing in your tweaks library changed",
         )
+    refusal = archive_links.deb_refusal(downloaded)
+    if refusal is not None and refusal.needs_zstd:
+        raise TweakFileError(
+            "the download is compressed with zstd, which this Python can't read, so its files "
+            "couldn't be checked and it wasn't added",
+            hint=f"{_NO_ZSTD_HINT}; nothing in your tweaks library changed",
+        )
+    if refusal is not None:
+        raise TweakFileError(
+            "the download's files couldn't be read to check them, so it wasn't added"
+            if refusal.entry is None else
+            f"the download contains a link that points outside the tweak ({refusal.shown}), "
+            "so it wasn't added",
+            hint=f"{_DEB_HINT}; nothing in your tweaks library changed",
+        )
     name = library_name(package, got_version, architecture)
     dest = tweaks_dir / name
     if (dest.exists() or dest.is_symlink()) and not _same_file(dest, downloaded):
         raise _taken(name)
     return name
+
+
+#: What a refusal for a link says to do (`archive_links`).
+_DEB_HINT = (
+    "Graft uses a tweak only when each link in it points down inside it, without going through "
+    "another link. Get it from the tweak's own repo or developer; if this one should work, "
+    "please report the entry named"
+)
+
+
+#: What to do about a zstd tweak this Python can't read (`Refusal.needs_zstd`):
+#: Graft.app carries backports.zstd; a pip or pipx install may not.
+_NO_ZSTD_HINT = (
+    "use Graft.app or the graft it installs for Terminal, which read zstd, or add "
+    "backports.zstd to the Python this graft runs on (for a pipx install: "
+    "pipx inject graft-ipa backports.zstd)"
+)
+
+
+def refuse_unsafe_deb(path: Path, shown: str) -> None:
+    """Raise `TweakFileError` when the .deb at `path`, called `shown`, has a
+    link that could lead outside it, or can't be read to tell
+    (`archive_links.deb_refusal`): what attaching it and a build say."""
+    refusal = archive_links.deb_refusal(path)
+    if refusal is None:
+        return
+    if refusal.needs_zstd:
+        raise TweakFileError(
+            f"{shown} is compressed with zstd, which this Python can't read, so Graft can't "
+            "check its files and won't use it",
+            hint=_NO_ZSTD_HINT,
+        )
+    if refusal.entry is None:
+        raise TweakFileError(
+            f"Graft couldn't read the files in {shown} to check them, so it won't use it",
+            hint="it may be damaged, or packed in a way Graft can't read: get it again from the "
+                 "tweak's own repo or developer",
+        )
+    raise TweakFileError(
+        f"{shown} contains a link that points outside the tweak ({refusal.shown}), "
+        "so Graft won't use it",
+        hint=_DEB_HINT,
+    )
 
 
 def _taken(name: str) -> TweakFileError:

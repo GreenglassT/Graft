@@ -620,6 +620,27 @@ final class CLIRunnerTests: XCTestCase {
         XCTAssertTrue(result.stdout.contains("hello"))
     }
 
+    // MARK: - A child a signal ended
+
+    /// 128 + the signal, as a shell's `$?` says it: 143 for a SIGTERM, 137
+    /// for a SIGKILL. `terminationStatus` alone is the signal's own number,
+    /// so a CLI a Stop ended early read as one that exited 15 ("ended with an
+    /// error: exit 15"), where the stores take 143 as a Stop. The stand-in
+    /// kills itself, so nothing here depends on a Stop's timing.
+    func test_a_child_a_signal_ended_reports_128_plus_the_signal() async throws {
+        let runner = CLIRunner(executable: URL(fileURLWithPath: "/bin/sh"))
+
+        let termed = try await runner.runOnce(arguments: ["-c", "kill -TERM $$"])
+        let killed = try await runner.runOnce(arguments: ["-c", "kill -KILL $$"])
+        let streamed = try await runner.stream(arguments: ["-c", "kill -TERM $$"]) { _ in }
+        let exited = try await runner.runOnce(arguments: ["-c", "exit 15"])
+
+        XCTAssertEqual(termed.exitCode, 143)
+        XCTAssertEqual(killed.exitCode, 137)
+        XCTAssertEqual(streamed.exitCode, 143, "a streamed run reads its status the same way")
+        XCTAssertEqual(exited.exitCode, 15, "a status the child exited with is passed on as it is")
+    }
+
     // MARK: - streamEvents' trailing closure
 
     /// An unlabeled trailing closure is `onEvent`, with no `refusal:` given.
@@ -1307,7 +1328,7 @@ final class CLIRunnerTests: XCTestCase {
             if case .log(_, "started") = event { stopper.stop() }
         }
 
-        XCTAssertEqual(result.exitCode, SIGKILL)
+        XCTAssertEqual(result.exitCode, 128 + SIGKILL)
         XCTAssertLessThan(Date().timeIntervalSince(started), 4.5)
         XCTAssertFalse(Self.said("finished", in: result.events))
     }
@@ -1428,7 +1449,7 @@ final class CLIRunnerTests: XCTestCase {
             if case .log(_, "started") = event { clock.started = Date(); stopper.stop() }
         }
 
-        XCTAssertEqual(result.exitCode, SIGKILL, "the install is done: a CLI that doesn't end is killed")
+        XCTAssertEqual(result.exitCode, 128 + SIGKILL, "the install is done: a CLI that doesn't end is killed")
         XCTAssertLessThan(Date().timeIntervalSince(try XCTUnwrap(clock.started)), 3)
         XCTAssertFalse(Self.said("finished", in: result.events))
         XCTAssertFalse(stopper.isKillHeld)
@@ -1447,7 +1468,7 @@ final class CLIRunnerTests: XCTestCase {
             if case .log(_, "started") = event { stopper.stop() }
         }
 
-        XCTAssertEqual(result.exitCode, SIGKILL)
+        XCTAssertEqual(result.exitCode, 128 + SIGKILL)
         XCTAssertFalse(Self.said("finished", in: result.events))
     }
 
@@ -1493,7 +1514,7 @@ final class CLIRunnerTests: XCTestCase {
         }
 
         let took = Date().timeIntervalSince(try XCTUnwrap(clock.started))
-        XCTAssertEqual(result.exitCode, SIGKILL)
+        XCTAssertEqual(result.exitCode, 128 + SIGKILL)
         XCTAssertFalse(Self.said("finished", in: result.events))
         XCTAssertGreaterThanOrEqual(took, 1.2, "the second Stop's grace, not the first's")
         XCTAssertLessThan(took, 3.5)
@@ -1523,7 +1544,7 @@ final class CLIRunnerTests: XCTestCase {
             }
         }
 
-        XCTAssertEqual(result.exitCode, SIGKILL)
+        XCTAssertEqual(result.exitCode, 128 + SIGKILL)
         XCTAssertLessThan(Date().timeIntervalSince(try XCTUnwrap(clock.started)), 2)
         XCTAssertTrue(stopper.wasForced)
     }

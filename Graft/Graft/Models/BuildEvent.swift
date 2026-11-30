@@ -1778,6 +1778,15 @@ struct UpdateInstallRecord: Codable, Hashable {
     let url: String?
     let reason: String?
     let message: String?
+    /// The helper's pid, which leads its own session (2.4.1): what
+    /// `UpdateStore.handOver` stops if work begins before the quit goes
+    /// ahead. Absent from an older CLI's, and null when none was started.
+    var helperPid: Int32? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case ok, version, log, relaunch, url, reason, message
+        case helperPid = "helper_pid"
+    }
 }
 
 /// `update-target-dropped`: `--drop-update-target` stopped `graft --update`

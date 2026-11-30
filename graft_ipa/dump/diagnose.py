@@ -19,7 +19,7 @@ reads (`flow.next_backend`):
 
 A rule with no `pattern` is raised by its key (`error`), from something Graft
 saw itself: its own frida questions, its own launch of the app, its own check
-of what a backend produced.
+of what a backend produced, its own watch on a backend that went quiet.
 
 Seen on one phone only, and kept working as they were until a second phone
 confirms or drops each: bagbak-no-frida-server, extension-reaped and
@@ -52,6 +52,9 @@ RESULT = "result"
 CREDENTIAL = "credential"
 #: Graft's own copy of an app's bundle over SSH, for bagbak 5.x (`pull`).
 PULL = "pull"
+#: Graft's own watch on a backend's output (`base.run_streaming`): a backend
+#: that printed nothing for `base.STALL_SECONDS`.
+WATCH = "watch"
 
 
 #: The fix when frida-server doesn't answer. Graft can't tell which jailbreak a
@@ -507,6 +510,25 @@ RULES: tuple[Rule, ...] = (
         "the app may have been updated or reinstalled during the dump; retry",
         TOOL,
     ),
+    # --- Graft's own watch on a backend's output (`base.run_streaming`) --------
+    # A backend that said nothing for `base.STALL_SECONDS`, ended as a Stop
+    # ends one: dump.py, for one, waits for good for a message from the device
+    # that doesn't come, most often because the device locked or slept, or the
+    # app left the screen. Raised only when what it printed before going quiet
+    # matches no other rule (`explain`'s `stalled_after`). TOOL: a tool that
+    # hangs (bagbak, with a frida a minor version off the device's) may be one
+    # the other gets past, and a device that locked meanwhile is said at once
+    # by the other backend's own launch.
+    Rule(
+        "dump-stalled", WATCH, None,
+        "the dump of {bundle_id} stalled: {backend} printed nothing for {stalled_for}, "
+        "so Graft stopped it",
+        "unlock the device and keep it awake, open the app on it, then dump again. If it "
+        "stalls again, turn on Verbose on the Decrypt card to see where it stops",
+        TOOL,
+        cli_hint="unlock the device and keep it awake, open the app on it, then dump again. "
+        "If it stalls again, run the dump with --verbose to see where it stops",
+    ),
     # --- Graft's own check of the result (`result.dump_and_stage`) -------------
     # The staged name is `<bundle_id>_<version>.ipa`, and the lock's is the
     # device id: a `/`, `\`, NUL or `..` would write outside Graft's folders, and
@@ -574,12 +596,32 @@ def error(key: str | Rule, **facts: object) -> DecryptError:
                cli_hint=r.cli_hint.format(**facts) if r.cli_hint else None)
 
 
-def explain(tool: str, bundle_id: str, returncode: int, output: str, **facts: object) -> DecryptError:
+def _duration(seconds: float) -> str:
+    """`seconds` as a stall's message says it: "10 minutes", "1 second"."""
+    if seconds >= 60:
+        n, unit = round(seconds / 60), "minute"
+    else:
+        n, unit = round(seconds), "second"
+    return f"{n} {unit}" if n == 1 else f"{n} {unit}s"
+
+
+def explain(
+    tool: str, bundle_id: str, returncode: int, output: str, *,
+    stalled_after: float | None = None, **facts: object,
+) -> DecryptError:
     """The error for a dump by `tool` that exited `returncode` printing `output`:
-    its rule's, or for a failure no rule knows, the tool's last error lines."""
+    its rule's, or for a failure no rule knows, the tool's last error lines.
+
+    `stalled_after`: the run printed nothing for that many seconds and was
+    ended (`base.Stalled`). What it said before it went quiet still comes
+    first, when a rule knows it: dump.py prints scp's error for a device
+    unplugged mid-copy and then waits for good. Otherwise it stalled."""
     r = match(tool, output)
     if r is not None:
         return error(r, bundle_id=bundle_id, **facts)
+    if stalled_after is not None:
+        return error("dump-stalled", bundle_id=bundle_id, backend=tool,
+                     stalled_for=_duration(stalled_after))
     tail = _evidence(tool, output) or [line for line in output.splitlines() if line.strip()]
     tail = tail[-8:]
     # dump.py exits 0 on a failure it caught, which "(exit 0)" made read as a

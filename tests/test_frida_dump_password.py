@@ -13,13 +13,13 @@ from __future__ import annotations
 import contextlib
 import json
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
 from graft_ipa.dump import frida_venv, launch, tunnel
 from graft_ipa.dump.backends import frida_ios_dump
+from tests.dump_standins import launcher_python
 
 SECRET = "the-devices-root-password"
 
@@ -46,7 +46,7 @@ def _dump(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict:
     monkeypatch.setattr(tunnel, "forward_once", _forward_once)
     seen: dict = {}
 
-    def streaming(cmd, *, cwd=None, env=None, on_line=None):
+    def streaming(cmd, *, cwd=None, env=None, on_line=None, quiet_after=None):
         seen["cmd"], seen["env"] = list(cmd), env
         (tmp_path / "out").mkdir(exist_ok=True)
         (tmp_path / "out" / "com.example.app.ipa").write_bytes(b"PK")
@@ -108,10 +108,11 @@ print(json.dumps({
 
 
 def test_the_launcher_hands_dump_py_the_password_in_process(tmp_path: Path) -> None:
-    """Against a real interpreter: what dump.py sees, against what `ps` sees."""
+    """Against a real interpreter (with `-S` and fakes of frida and paramiko,
+    `launcher_python`): what dump.py sees, against what `ps` sees."""
     fake = tmp_path / "dump.py"
     fake.write_text(_FAKE_DUMP % frida_ios_dump.PASSWORD_ENV)
-    argv = [sys.executable, "-c", frida_ios_dump.LAUNCHER, str(fake),
+    argv = [str(launcher_python(tmp_path)), "-c", frida_ios_dump.LAUNCHER, str(fake),
             "-o", "out.ipa", "-u", "root", "com.example.app"]
     proc = subprocess.run(
         argv, capture_output=True, text=True, cwd=tmp_path,
@@ -154,7 +155,7 @@ def test_dump_py_s_own_parser_reads_any_password(tmp_path: Path, password: str) 
     fake = tmp_path / "dump.py"
     fake.write_text(_PINNED_PARSER)
     proc = subprocess.run(
-        [sys.executable, "-c", frida_ios_dump.LAUNCHER, str(fake),
+        [str(launcher_python(tmp_path)), "-c", frida_ios_dump.LAUNCHER, str(fake),
          "-o", "out.ipa", "-H", "localhost", "-p", "2222", "-u", "root", "--", "com.example.app"],
         capture_output=True, text=True, cwd=tmp_path,
         env={"PATH": "/usr/bin:/bin", frida_ios_dump.PASSWORD_ENV: password},

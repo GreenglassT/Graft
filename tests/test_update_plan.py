@@ -1138,6 +1138,145 @@ def test_an_app_delivered_only_without_a_device_says_build_once(world) -> None:
     assert plan["targets"] == [] and plan["actionable"] is False
 
 
+# --- nothing staged: the devices' own versions (2.4.1 A1) ---------------------------
+
+
+def _unstage(world, app: str = "example") -> None:
+    """Every staged IPA of `app` deleted, as the Cache pane or a clean-up
+    deletes one: the delivery log still says what each device has."""
+    cfg = world.cfg
+    for staged in cfg.cache_dir.glob(f"{cfg.get_app(app).bundle_id}_*.ipa"):
+        staged.unlink()
+
+
+def _delivered_in_the_older_shape(world, app: str, version: str) -> None:
+    """A delivery row with only the columns the table began with: no device,
+    no origin, no build inputs. Such a row counts as the default device's
+    when Graft has seen it (`cli._update_target_ids`)."""
+    import contextlib
+    import sqlite3
+
+    cfg = world.cfg
+    with contextlib.closing(sqlite3.connect(cfg.state_dir / "log.sqlite")) as conn, conn:
+        conn.execute(
+            "INSERT INTO deliveries (timestamp, app, bundle_id, tweaks, source_version, delivery)"
+            " VALUES ('2026-08-04T00:00:00+00:00', ?, ?, '[]', ?, 'livecontainer')",
+            (app, cfg.get_app(app).bundle_id, version),
+        )
+
+
+def _delta_on_the_phone(world, shape: str) -> None:
+    """`delta`, 1.0 on the phone, its delivery recorded in `shape`."""
+    add_app(world.cfg_path, "delta", {"bundle_id": "com.delta.app", "delivery": "livecontainer", "tweaks": []})
+    devices_seen.remember(world.cfg.state_dir, PHONE, name="Example iPhone")
+    world.stage("delta", "1.0")
+    if shape == "recorded":
+        world.deliver("delta")
+    else:
+        _delivered_in_the_older_shape(world, "delta", "1.0")
+
+
+@pytest.mark.parametrize("shape", ["recorded", "older"])
+def test_with_nothing_staged_the_version_the_device_has_is_no_get_and_no_install(world, shape) -> None:
+    """The staged IPA was deleted, and the App Store still has the version
+    the phone was given: getting it again would download it only to
+    reinstall what is there."""
+    _delta_on_the_phone(world, shape)
+    _unstage(world, "delta")
+    world.store["com.delta.app"] = "1.0"
+
+    plan = plan_of(world, ["delta"])["delta"]
+
+    assert [t["udid"] for t in plan["targets"]] == [PHONE]
+    assert plan["store"] == {"from": None, "to": None, "skipped_reason": None, "lookup_failed": False}
+    assert (plan["install"], plan["actionable"], plan["nothing_to_do"]) == (False, False, True)
+
+
+@pytest.mark.parametrize("shape", ["recorded", "older"])
+def test_with_nothing_staged_a_newer_version_is_still_got_and_installed(world, shape) -> None:
+    _delta_on_the_phone(world, shape)
+    _unstage(world, "delta")
+    world.store["com.delta.app"] = "2.0"
+
+    plan = plan_of(world, ["delta"])["delta"]
+
+    assert plan["store"]["to"] == "2.0" and plan["store"]["skipped_reason"] is None
+    assert (plan["install"], plan["actionable"]) == (True, True)
+
+
+def test_with_nothing_staged_only_the_device_without_that_version_installs(world) -> None:
+    """The iPhone was given 2.0, the iPad 1.0, and both IPAs are gone: 2.0
+    is got for the iPad alone."""
+    _on_both(world)
+    world.stage("example", "2.0")
+    world.deliver("example")
+    _unstage(world)
+    world.store["com.example.app"] = "2.0"
+
+    plan = plan_of(world, ["example"])["example"]
+
+    assert plan["store"]["to"] == "2.0" and plan["store"]["skipped_reason"] is None
+    targets = _targets(plan)
+    assert (targets[PHONE]["install"], targets[OTHER_PHONE]["install"]) == (False, True)
+
+
+def test_with_nothing_staged_a_tweak_update_still_gets_an_ipa_to_build_from(world) -> None:
+    """The phone has the App Store's version, but the tweak update needs a
+    build, and a build needs an IPA."""
+    _unstage(world)
+    world.published["com.example.atweak"] = "1.1"
+
+    plan = plan_of(world, ["example"])["example"]
+
+    assert plan["store"]["to"] == "1.0" and plan["store"]["skipped_reason"] is None
+    assert (plan["install"], plan["actionable"]) == (True, True)
+
+
+def test_with_nothing_staged_a_device_stale_on_its_own_still_gets_an_ipa_to_build_from(world) -> None:
+    """The phone has the App Store's version, but its own delivery state
+    calls for an install, which is a build, and a build needs an IPA: with
+    the get dropped, the build found none (2.4.1 review). Today's delivery
+    state says `unknown`, not `stale`, with nothing staged, so the fact is
+    stood in for: the plan mustn't rest on that."""
+    import dataclasses
+
+    from graft_ipa import cli as cli_mod
+
+    _unstage(world)
+    real = cli_mod._delivery_targets(world.cfg)
+
+    def stale(name: str) -> update_plan.AppDeliveries:
+        found = real(name)
+        return dataclasses.replace(found, targets=[
+            dataclasses.replace(f, kind=update_plan.STALE, reasons=["tweaks differ"]) for f in found.targets])
+
+    plan = plan_of(world, ["example"], delivery=stale)["example"]
+
+    (target,) = plan["targets"]
+    assert target["kind"] == update_plan.STALE and target["install"] is True, "premise: a build for it"
+    assert plan["store"]["to"] == "1.0" and plan["store"]["skipped_reason"] is None
+
+
+@pytest.mark.parametrize("offered", ["reconcile_missing", "reinstall"])
+def test_with_nothing_staged_an_install_only_offered_plans_no_get_and_no_build(world, offered) -> None:
+    """A last install the device no longer has, or a Re-install of an older
+    build, with the version the App Store has: offered for the person to
+    press (spec §11.1), so nothing in the update builds for it, and a get
+    would download for nothing."""
+    if offered == "reinstall":
+        world.deliver("example", origin="reinstall")
+    else:
+        world.reconciled_missing(world.deliver("example"))
+    _unstage(world)
+
+    plan = plan_of(world, ["example"])["example"]
+
+    (target,) = plan["targets"]
+    assert (target["kind"], target["install"], target["manual_install"]) == (update_plan.STALE, False, True)
+    assert plan["store"]["to"] is None
+    assert (plan["install"], plan["actionable"]) == (False, False)
+
+
 def test_a_quick_plan_waits_per_device_from_memory(world) -> None:
     _on_both(world, connected=False)
     world.store["com.example.app"] = "2.0"

@@ -39,7 +39,7 @@ Nothing here reads the keychain or runs ipatool, with or without `quick`.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -205,12 +205,28 @@ class StoreStep:
         return self.to_version is not None and self.skipped_reason is None
 
 
-def store_step(cfg: Config, app: AppConfig, answer: StoreAnswer | None) -> StoreStep:
+def has_version(version: str, delivered: str | None) -> bool:
+    """Whether a device whose last delivery was built from `delivered` (its
+    `source_version`) already has the App Store's `version`, or newer."""
+    return delivered is not None and version_key(version) <= version_key(delivered)
+
+
+def store_step(
+    cfg: Config, app: AppConfig, answer: StoreAnswer | None, *,
+    delivered: Sequence[str | None] = (),
+) -> StoreStep:
     """The App Store step for `app`, given the lookup's `answer` (None: never
     asked, for Apple's own apps, which a get refuses).
 
     "Newer" is against the IPA a build would use (`find_in_cache`, which
     honors a held version), so a version already staged is no step at all.
+    With nothing staged, it is against the devices instead: `delivered` is
+    each target's last delivery's `source_version`, and a version every one
+    of them has is no step either (2.4.1 A1). A staged IPA deleted from the
+    Cache pane made Update download that version again, only to reinstall
+    what each device had. The caller passes none when a build needs an IPA
+    anyway (a tweak update).
+
     The checks after "is it newer" are in the order the spec's table gives:
     held, Apple silicon, a version the Apple ID was refused. A refusal is
     forgotten once the App Store has something newer than what was refused.
@@ -226,6 +242,8 @@ def store_step(cfg: Config, app: AppConfig, answer: StoreAnswer | None) -> Store
         local = _local_reason(cfg, app, current, None)
         return StoreStep(current, None, local or LOOKUP_FAILED, lookup_failed=answer.unreachable)
     if current is not None and version_key(answer.version) <= version_key(current):
+        return StoreStep(current, None, None)
+    if current is None and delivered and all(has_version(answer.version, v) for v in delivered):
         return StoreStep(current, None, None)
     return StoreStep(current, answer.version, _local_reason(cfg, app, current, answer.version))
 
@@ -262,13 +280,16 @@ class DeliveryFacts:
     """An app's delivery state on one target device (`cli._delivery_targets`):
     `kind` (`never`, `stale`, `current` or `unknown`) and its `reasons`, and
     from the last delivery there its `origin` and whether a reconcile didn't
-    find it on the device. `udid` is the target."""
+    find it on the device. `udid` is the target. `source_version`: the App
+    Store version that last delivery was built from, which says what the
+    device has when nothing is staged to compare with (`store_step`)."""
 
     kind: str
     reasons: list[str] = field(default_factory=list)
     origin: str | None = None
     reconcile_missing: bool = False
     udid: str | None = None
+    source_version: str | None = None
 
     @property
     def offered_only(self) -> str | None:
@@ -281,6 +302,11 @@ class DeliveryFacts:
         if self.origin == ORIGIN_REINSTALL:
             return REINSTALLED
         return None
+
+    @property
+    def stale_change(self) -> bool:
+        """Its delivery state alone calls for an install (`TargetPlan.stale_change`)."""
+        return self.kind == STALE and self.offered_only is None
 
 
 @dataclass(frozen=True)
@@ -673,13 +699,23 @@ def plan(
     plans: list[AppPlan] = []
     for app in apps:
         found = facts_for(app.name)
-        store = store_step(cfg, app, answers.get(app.name))
         changes = _changes(app.name, records, statuses, keys)
-        changes_something = store.planned or any(c.planned for c in changes)
+        tweak_change = any(c.planned for c in changes)
+        # A tweak update needs a build, and a build an IPA: then the App
+        # Store's version is got even for devices that have it. So does a
+        # device whose own delivery state calls for an install (2.4.1 review).
+        builds_anyway = tweak_change or any(f.stale_change for f in found.targets)
+        store = store_step(cfg, app, answers.get(app.name),
+                           delivered=() if builds_anyway else [f.source_version for f in found.targets])
         targets: list[TargetPlan] = []
         for f in found.targets:
             assert f.udid is not None
-            stale_change = f.kind == STALE and f.offered_only is None
+            # With nothing staged, the get changes the build only for a
+            # device that hasn't that version yet (2.4.1 A1).
+            store_change = store.planned and (
+                store.from_version is not None or not has_version(store.to_version, f.source_version))
+            changes_something = store_change or tweak_change
+            stale_change = f.stale_change
             targets.append(TargetPlan(
                 udid=f.udid,
                 device_name=devices_seen.name_of(cfg.state_dir, f.udid),

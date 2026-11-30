@@ -12,6 +12,11 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import os
+import re
+import shutil
+import stat
+import tempfile
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -24,6 +29,79 @@ from .base import (
     Narration,
     StillEncryptedError,
 )
+
+#: The temp folder a sweep looks in. None: the user's own (`tempfile.
+#: gettempdir()`, where the dump's `mkdtemp` calls made them), read when it
+#: runs. The test suite points it at a scratch folder for every test.
+TEMP_ROOT: Path | None = None
+
+#: A dump's temp folders, and no other names: `result.dump_and_stage`'s
+#: `graft-decrypt-` and frida-ios-dump's `graft-fid-` (`private_tmp`), each
+#: with `mkdtemp`'s eight random characters.
+TEMP_NAME = re.compile(r"(?:graft-decrypt-|graft-fid-)[a-z0-9_]{8}")
+
+#: How long nothing in one must have changed before it counts as left
+#: behind: `remove_data.STALE_SECONDS`, far past any dump still running,
+#: which prints as it goes or is ended within `base.STALL_SECONDS`, but for
+#: dump.py's zip after its "Generating" line, minutes even for a large app.
+STALE_TEMP_SECONDS = 60 * 60
+
+
+def _changed_since(folder: str, cutoff: float) -> bool:
+    """Whether `folder` or anything under it changed after `cutoff`: a dump
+    writes deep in its folder (`Payload/<app>.app/…`), which changes none of
+    the folders above. Links are looked at, never followed. A folder that
+    can't be read counts as changed, so it is left alone."""
+    try:
+        if os.lstat(folder).st_mtime >= cutoff:
+            return True
+        for top, dirs, files in os.walk(folder, onerror=_raise):
+            for name in dirs + files:
+                if os.lstat(os.path.join(top, name)).st_mtime >= cutoff:
+                    return True
+    except OSError:
+        return True
+    return False
+
+
+def _raise(error: OSError) -> None:
+    raise error
+
+
+def sweep_stale_temp(root: Path | None = None, *, older_than: float = STALE_TEMP_SECONDS) -> list[Path]:
+    """Remove the temp folders a killed dump left (`TEMP_NAME`) in the user's
+    temp folder, and return them.
+
+    A dump removes its own however it ends, a Stop and a stall included,
+    but not on a SIGKILL: the app's Force Stop, a force-quit, a crash. What
+    was left can be a whole decrypted app. Only this user's folders, named
+    as a dump names them, directly in the temp folder, untouched for
+    `older_than`; a link is never followed, nor removed. Run as each dump
+    starts (`dump`). Never raises.
+    """
+    if root is None:
+        root = TEMP_ROOT if TEMP_ROOT is not None else Path(tempfile.gettempdir())
+    cutoff = time.time() - older_than
+    removed: list[Path] = []
+    try:
+        entries = list(os.scandir(root))
+    except OSError:
+        return removed
+    for entry in entries:
+        try:
+            if not TEMP_NAME.fullmatch(entry.name):
+                continue
+            info = entry.stat(follow_symlinks=False)
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+                continue
+            if _changed_since(entry.path, cutoff):
+                continue
+            shutil.rmtree(entry.path, ignore_errors=True)
+            if not os.path.lexists(entry.path):
+                removed.append(Path(entry.path))
+        except OSError:
+            continue
+    return removed
 
 
 @contextlib.contextmanager
@@ -181,6 +259,8 @@ def dump(
     # It names the lock file, and is `-D`'s and `-u`'s value.
     result.refuse_unsafe_name("the device id", key, argument=True)
     with device_dump_lock(cache_dir / ".locks" / f"{key}.lock", udid):
+        # What a killed dump left in the temp folder, before this one adds its own.
+        sweep_stale_temp()
         candidates = [backend] if backend else plan(udid)
         current, tried = candidates[0], set()
         while True:

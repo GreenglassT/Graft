@@ -67,16 +67,20 @@ def _no_real_home_or_tools(
 def _no_real_temp_folder(
     tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Every test gets a scratch temp folder for `--remove-data` to look in.
+    """Every test gets a scratch temp folder for `--remove-data`, and the
+    sweep each dump starts with (`dump.flow.sweep_stale_temp`), to look in.
 
-    `--remove-data` removes what Graft's runs left in $TMPDIR, and the
-    suite's own TMPDIR is the developer's real one, where other runs' (and
-    other worktrees') temporary folders live. Beside tmp_path, not in it, for
+    Both remove what Graft's runs left in $TMPDIR, and the suite's own
+    TMPDIR is the developer's real one, where other runs' (and other
+    worktrees') temporary folders live. Beside tmp_path, not in it, for
     `_no_real_home_or_tools`' reason.
     """
     from graft_ipa import remove_data
+    from graft_ipa.dump import flow
 
-    monkeypatch.setattr(remove_data, "TEMP_ROOT", tmp_path_factory.mktemp("tmpdir"))
+    scratch = tmp_path_factory.mktemp("tmpdir")
+    monkeypatch.setattr(remove_data, "TEMP_ROOT", scratch)
+    monkeypatch.setattr(flow, "TEMP_ROOT", scratch)
 
 
 #: Set for every child of the suite (`children_offline`): its graft runs as
@@ -241,6 +245,16 @@ from . import program_guard  # noqa: E402
 PROGRAM_ATTEMPTS: list[str] = []
 program_guard.install(PROGRAM_ATTEMPTS.append)
 
+# --- No test reaches a device through frida or pymobiledevice3 ---------------
+# (`tests/device_guard.py`.) Likewise for the whole session, from before any
+# test module imports either; `no_real_devices` reads the record.
+
+from . import device_guard  # noqa: E402
+
+#: What the device guard refused in this process since the current test began.
+DEVICE_ATTEMPTS: list[str] = []
+device_guard.install(DEVICE_ATTEMPTS.append)
+
 
 class ProgramRefusals:
     """`forbidden_programs`'s yield: what was refused in this process
@@ -288,7 +302,8 @@ def forbidden_programs(request: pytest.FixtureRequest, monkeypatch: pytest.Monke
     found = [*PROGRAM_ATTEMPTS, *([refusals.children()] if refusals.children() else [])]
     PROGRAM_ATTEMPTS.clear()
     assert not found, (
-        f"{request.node.nodeid} tried to start a program the suite never runs:\n" + "\n".join(found)
+        f"{request.node.nodeid} tried to start a program the suite never runs (or, in a child, "
+        "to reach a device: lines marked `device:`):\n" + "\n".join(found)
     )
 
 
@@ -345,8 +360,20 @@ def children_offline(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyP
     assert not refused, f"{request.node.nodeid}: a process it started tried to reach the network:\n{refused}"
 
 
+class DeviceRefusals:
+    """`no_real_devices`' yield: what the device guard refused in this
+    process, for its own tests to clear after refusals they made on purpose.
+    (A child's refusals go to the program guard's log: `forbidden_programs`.)"""
+
+    def __init__(self) -> None:
+        self.attempts = DEVICE_ATTEMPTS
+
+    def clear(self) -> None:
+        self.attempts.clear()
+
+
 @pytest.fixture(autouse=True)
-def _no_real_usbmuxd(monkeypatch: pytest.MonkeyPatch) -> None:
+def no_real_devices(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
     """Every test, and every CLI it spawns, sees no usbmuxd and so no phone.
 
     Installs used to shell out to `ideviceinstaller`, which a test could fake
@@ -355,8 +382,19 @@ def _no_real_usbmuxd(monkeypatch: pytest.MonkeyPatch) -> None:
     whatever phone is plugged into the developer's Mac. pymobiledevice3 honours
     `USBMUXD_SOCKET_ADDRESS` at the socket layer, for every call site; tests
     that fake `create_using_usbmux` never get as far as the socket.
+
+    frida doesn't read that variable, and a test's safety can't rest on code
+    that does: so the device guard too, which fails any test during which
+    frida's device calls, or pymobiledevice3's usbmux aimed at the real
+    usbmuxd, were reached, even if the code under test swallowed the
+    refusal. No marker opts out; a test opts in with a fake.
     """
     monkeypatch.setenv("USBMUXD_SOCKET_ADDRESS", NO_USBMUXD)
+    DEVICE_ATTEMPTS.clear()
+    yield DeviceRefusals()
+    found = list(DEVICE_ATTEMPTS)
+    DEVICE_ATTEMPTS.clear()
+    assert not found, f"{request.node.nodeid} reached for a device the suite never touches:\n" + "\n".join(found)
 
 
 @pytest.fixture(autouse=True)

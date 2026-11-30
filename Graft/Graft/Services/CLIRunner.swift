@@ -537,6 +537,15 @@ final class CLIRunner {
         }
     }
 
+    /// A child's exit status as a shell's `$?` says it: 128 + the signal for
+    /// one a signal ended, its own status otherwise. `terminationStatus` alone
+    /// is the signal's number then, so a CLI a Stop's SIGTERM ended before it
+    /// could handle it read as one that exited 15 ("ended with an error: exit
+    /// 15"), where the stores take 143 as a Stop, and a SIGKILL read as 9.
+    static func exitStatus(reason: Process.TerminationReason, status: Int32) -> Int32 {
+        reason == .uncaughtSignal ? 128 + status : status
+    }
+
     /// What a launch runs: the executable and the environment it gets.
     struct Target: Sendable {
         let executable: URL
@@ -726,7 +735,7 @@ final class CLIRunner {
                     // The child is gone: a line sent now is a `false`, not a write.
                     input?.close()
                     handle.markFinished()
-                    let status = p.terminationStatus
+                    let status = CLIRunner.exitStatus(reason: p.terminationReason, status: p.terminationStatus)
                     // Off the termination queue: waiting there would block
                     // Process's own bookkeeping.
                     //

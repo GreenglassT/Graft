@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import Graft
 
@@ -507,10 +508,16 @@ final class UpdateStoreTests: XCTestCase {
         return json(payload)
     }
 
-    private static func installed(ok: Bool = true, message: String? = nil, reason: String = "not-writable") -> String {
-        json(["type": "update-install", "ok": ok, "version": ok ? "2.0.1" : nil,
-              "log": ok ? "/logs/update.log" : nil, "relaunch": false, "url": nil,
-              "reason": ok ? nil : reason, "message": message])
+    private static func installed(
+        ok: Bool = true, message: String? = nil, reason: String = "not-writable", helperPid: Int? = nil
+    ) -> String {
+        var payload: [String: Any?] = [
+            "type": "update-install", "ok": ok, "version": ok ? "2.0.1" : nil,
+            "log": ok ? "/logs/update.log" : nil, "relaunch": false, "url": nil,
+            "reason": ok ? nil : reason, "message": message,
+        ]
+        if let helperPid { payload["helper_pid"] = helperPid }
+        return json(payload)
     }
 
     /// `download.sh`'s text: print `lines` and exit `status`.
@@ -527,9 +534,10 @@ final class UpdateStoreTests: XCTestCase {
 
     private func updatingStore(
         _ cli: UpdateCLI, defaults: UserDefaults, appVersion: String = "2.0",
-        support: MacSupport = .appleSilicon, macOSVersion: [Int]? = nil
+        support: MacSupport = .appleSilicon, macOSVersion: [Int]? = nil,
+        processRuns: @escaping (Int32) -> Bool = { _ in false }
     ) -> UpdateStore {
-        UpdateStore(
+        let sut = UpdateStore(
             runner: cli.runner, defaults: defaults, now: { [clock] in clock.now },
             appVersion: appVersion, open: { [weak self] in self?.opened.append($0) },
             updateLog: updateLog,
@@ -538,9 +546,16 @@ final class UpdateStoreTests: XCTestCase {
                 terminate: { [weak self] in self?.terminated += 1 },
                 termination: termination
             ),
-            support: support, macOSVersion: macOSVersion
+            support: support, macOSVersion: macOSVersion,
+            processRuns: processRuns
         )
+        // No test's helper is a real process: none is ever signaled.
+        sut.stopHelper = { [weak self] in self?.stoppedHelpers.append($0) }
+        return sut
     }
+
+    /// The helpers the store stopped (`UpdateStore.stopHelper`).
+    private var stoppedHelpers: [Int32] = []
 
     // --- 2.3.3: a quit must reach the handover -----------------------------------------
 
@@ -920,6 +935,359 @@ final class UpdateStoreTests: XCTestCase {
     /// writes it after its time (tests/test_app_update_helper.py pins it).
     private static func installedLine(_ version: String = "2.0.1") -> String {
         "installed Graft \(version) at \(appPath); the old one is in the Trash at /private/var/empty/Example/Trash/Graft.app"
+    }
+
+    /// Its first line, with its pid (2.4.1).
+    private static func startedLine(pid: Int32 = 4321, _ version: String = "2.0.1") -> String {
+        "started installing Graft \(version) as pid \(pid)"
+    }
+
+    /// What its trap says once it has put back what it moved (2.4.1).
+    private static func interruptedLine(_ version: String = "2.0.1") -> String {
+        "interrupted installing Graft \(version): the download is back where it was"
+    }
+
+    private static func waitingLine(_ version: String = "2.0.1") -> String {
+        "waiting for Graft (pid 4242) to quit, to install Graft \(version) at \(appPath)"
+    }
+
+    /// The helper's pid, as the store asks after it: running until a test
+    /// says otherwise, or for `looksBeforeItEnds` looks, and each pid asked
+    /// about.
+    private final class HelperProcess {
+        var runs = true
+        var looksBeforeItEnds = Int.max
+        private(set) var looks = 0
+        private(set) var asked: Set<Int32> = []
+        func check(_ pid: Int32) -> Bool {
+            asked.insert(pid)
+            looks += 1
+            return runs && looks <= looksBeforeItEnds
+        }
+    }
+
+    // MARK: Ended partway (2.4.1, U1)
+
+    /// A logout, restart or shutdown ended the helper partway, and its trap
+    /// put back what it had moved: no failure, nothing marked as failed, and
+    /// the update is downloaded again on its own, to install at a later quit.
+    /// Its word decides, even when its pid has come to be another running
+    /// process's since: nothing waits on that.
+    func test_an_interrupted_install_is_tried_again_not_called_a_failure() async throws {
+        let defaults = try throwawayDefaults()
+        let cli = try UpdateCLI(test: self)
+        try cli.write("check", line())
+        try cli.write("download.sh", Self.prints(Self.downloaded()))
+        let at = clock.now
+        try attempt(at: at, in: defaults)
+        try writeLog([
+            logged(Self.startedLine(), at: at + 1),
+            logged(Self.waitingLine(), at: at + 1),
+            logged(Self.interruptedLine(), at: at + 3),
+        ])
+
+        let sut = updatingStore(cli, defaults: defaults, processRuns: { _ in true })
+
+        XCTAssertEqual(sut.phase, .idle)
+        XCTAssertNil(sut.verdictTask, "nothing waited on")
+        XCTAssertNil(sut.notice)
+        XCTAssertNil(defaults.data(forKey: UpdateStore.Key.attempt), "read once")
+        XCTAssertNil(defaults.string(forKey: UpdateStore.Key.failedVersion), "not marked as failed")
+        await sut.checkIfDue()
+        await eventually({ sut.phase == .ready(version: "2.0.1") }, "downloaded again on its own")
+    }
+
+    /// Killed outright, by a SIGKILL no trap catches: it began, said
+    /// nothing since, and its pid is gone. An interruption too.
+    func test_a_helper_killed_without_a_word_is_tried_again() throws {
+        let defaults = try throwawayDefaults()
+        let at = clock.now
+        try attempt(at: at, in: defaults)
+        try writeLog([logged(Self.startedLine(), at: at + 1), logged(Self.waitingLine(), at: at + 1)])
+        let helper = HelperProcess()
+        helper.runs = false
+
+        let sut = updatingStore(try UpdateCLI(test: self), defaults: defaults, processRuns: helper.check)
+
+        XCTAssertEqual(helper.asked, [4321])
+        XCTAssertEqual(sut.phase, .idle)
+        XCTAssertNil(defaults.string(forKey: UpdateStore.Key.failedVersion))
+    }
+
+    /// Only this attempt's helper counts: a start or an interruption before
+    /// the attempt, or for another version, says nothing about it, and a
+    /// refusal after its start is a refusal. Each is still a failure, and no
+    /// launch waits on it, however long its pid runs.
+    func test_only_this_attempt_s_start_or_interruption_counts() throws {
+        let at = clock.now
+        let refused = "not installed: it has no notarization ticket"
+        let logs: [(String, [String])] = [
+            ("a start before the attempt", [logged(Self.startedLine(), at: at - 1)]),
+            ("another version's start", [logged(Self.startedLine("2.0.10"), at: at + 1)]),
+            ("an interruption before the attempt", [logged(Self.interruptedLine(), at: at - 1)]),
+            ("another version's interruption", [logged(Self.interruptedLine("2.0.10"), at: at + 1)]),
+            ("refused after it began", [logged(Self.startedLine(), at: at + 1), logged(refused, at: at + 2)]),
+            ("a start with no pid", [logged("started installing Graft 2.0.1 as pid x1", at: at + 1)]),
+            ("not the helper's line", ["x started installing Graft 2.0.1 as pid 4321",
+                                       "x interrupted installing Graft 2.0.1: nothing was moved"]),
+        ]
+        for (name, lines) in logs {
+            let defaults = try throwawayDefaults()
+            try attempt(at: at, in: defaults)
+            try writeLog(lines)
+
+            let sut = updatingStore(try UpdateCLI(test: self), defaults: defaults, processRuns: { _ in true })
+
+            XCTAssertEqual(sut.phase, .failed(version: "2.0.1", message: UpdateStore.installDidNotTake(.appleSilicon),
+                                              retryable: false), name)
+            XCTAssertEqual(defaults.string(forKey: UpdateStore.Key.failedVersion), "2.0.1", name)
+            XCTAssertNil(sut.verdictTask, name)
+        }
+    }
+
+    // MARK: Opened again within seconds (2.4.1, U3)
+
+    /// Opened again within seconds of an installing quit: the helper is
+    /// still checking or swapping, so nothing is said, and nothing is
+    /// downloaded, until it ends. Then what it said: installed (under this
+    /// copy, so not downloaded again this launch, and quit and reopen to
+    /// finish), or a refusal.
+    func test_a_launch_while_the_helper_still_runs_waits_for_its_word() async throws {
+        for (name, outcome, fails) in [
+            ("installed", Self.installedLine(), false),
+            ("refused", "not installed: it has no notarization ticket", true),
+        ] {
+            let defaults = try throwawayDefaults()
+            let cli = try UpdateCLI(test: self)
+            try cli.write("check", line())
+            try cli.write("download.sh", Self.prints(Self.downloaded()))
+            let at = clock.now
+            try attempt(at: at, in: defaults)
+            let began = [logged(Self.startedLine(), at: at + 1), logged(Self.waitingLine(), at: at + 1)]
+            try writeLog(began)
+            let helper = HelperProcess()
+
+            let sut = updatingStore(cli, defaults: defaults, processRuns: helper.check)
+            sut.verdictPoll = .milliseconds(20)
+
+            XCTAssertEqual(sut.phase, .finishing(version: "2.0.1"), name)
+            XCTAssertEqual(sut.notice?.state, .finishing, name)
+            XCTAssertNil(defaults.string(forKey: UpdateStore.Key.failedVersion), "\(name): no false failure")
+            XCTAssertNotNil(defaults.data(forKey: UpdateStore.Key.attempt), "\(name): kept until it's settled")
+            await sut.checkIfDue()
+            XCTAssertEqual(cli.runs(of: "--download-update"), [], "\(name): nothing downloaded while it installs")
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(sut.phase, .finishing(version: "2.0.1"), "\(name): still waiting")
+
+            try writeLog(began + [logged(outcome, at: at + 4)])
+            helper.runs = false
+            await eventually({ sut.phase != .finishing(version: "2.0.1") }, "\(name): settled once it ends")
+
+            XCTAssertEqual(helper.asked, [4321], name)
+            XCTAssertNil(defaults.data(forKey: UpdateStore.Key.attempt), name)
+            if fails {
+                XCTAssertEqual(sut.phase, .failed(version: "2.0.1", message: UpdateStore.installDidNotTake(.appleSilicon),
+                                                  retryable: false), name)
+                XCTAssertEqual(defaults.string(forKey: UpdateStore.Key.failedVersion), "2.0.1", name)
+            } else {
+                XCTAssertEqual(sut.phase, .reopenToFinish(version: "2.0.1"), name)
+                XCTAssertNil(defaults.string(forKey: UpdateStore.Key.failedVersion), name)
+                sut.startDownloadIfWanted()
+                XCTAssertEqual(sut.phase, .reopenToFinish(version: "2.0.1"),
+                               "\(name): it's in place: not downloaded again")
+                try await Task.sleep(for: .milliseconds(200))
+                XCTAssertEqual(cli.runs(of: "--download-update"), [], name)
+            }
+        }
+    }
+
+    /// Installed while an early launch waited (the 2.4.1 review): this
+    /// process is the old copy, now in the Trash, so the banner says to quit
+    /// and reopen, and nothing is downloaded, not even by Update. Check for
+    /// Updates… says the same. No Restart button: there is no checked
+    /// download, and no helper left to reopen Graft.
+    func test_an_install_that_ends_under_an_early_launch_says_to_quit_and_reopen() async throws {
+        let defaults = try throwawayDefaults()
+        let cli = try UpdateCLI(test: self)
+        try cli.write("check", line())
+        try cli.write("download.sh", Self.prints(Self.downloaded()))
+        let at = clock.now
+        try attempt(at: at, in: defaults)
+        let began = [logged(Self.startedLine(), at: at + 1)]
+        try writeLog(began)
+        let helper = HelperProcess()
+        let sut = updatingStore(cli, defaults: defaults, processRuns: helper.check)
+        sut.verdictPoll = .milliseconds(20)
+
+        try writeLog(began + [logged(Self.installedLine(), at: at + 4)])
+        helper.runs = false
+        await sut.verdictTask?.value
+
+        XCTAssertEqual(sut.phase, .reopenToFinish(version: "2.0.1"))
+        let notice = try XCTUnwrap(sut.notice)
+        XCTAssertEqual(notice, UpdateStore.Notice(version: "2.0.1", state: .reopenToFinish))
+        XCTAssertEqual(UpdateNotice.text(notice), "Graft 2.0.1 is installed. Quit and reopen Graft to finish.")
+        XCTAssertFalse(UpdateCheckingNotice.shows(checking: true, over: notice))
+        XCTAssertNil(defaults.data(forKey: UpdateStore.Key.attempt), "settled")
+        XCTAssertNil(defaults.string(forKey: UpdateStore.Key.failedVersion))
+
+        await sut.checkNow()
+        XCTAssertEqual(sut.answerAlert, UpdateStore.CheckAlert(
+            title: "Graft 2.0.1 is installed", message: "Quit and reopen Graft to finish.",
+            action: nil, release: nil, cancel: "OK"
+        ))
+        sut.update()
+        sut.restartToUpdate()
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(cli.runs(of: "--download-update"), [], "nothing downloaded over it")
+        XCTAssertEqual(sut.phase, .reopenToFinish(version: "2.0.1"))
+        XCTAssertEqual(terminated, 0, "nothing quits on its own")
+    }
+
+    /// A launch that wasn't early never says to reopen: the new version's
+    /// own, or the old version's after a logged install (put back by hand),
+    /// with the helper long gone.
+    func test_a_launch_after_an_install_that_was_not_early_does_not_say_to_reopen() throws {
+        for (name, version) in [("the new version's launch", "2.0.1"), ("the old version's, put back", "2.0")] {
+            let defaults = try throwawayDefaults()
+            let at = clock.now
+            try attempt(at: at, in: defaults)
+            try writeLog([logged(Self.startedLine(), at: at + 1), logged(Self.installedLine(), at: at + 4)])
+            let helper = HelperProcess()
+            helper.runs = false
+
+            let sut = updatingStore(try UpdateCLI(test: self), defaults: defaults, appVersion: version,
+                                    processRuns: helper.check)
+
+            XCTAssertEqual(sut.phase, .idle, name)
+            XCTAssertNil(sut.notice, name)
+            XCTAssertNil(sut.verdictTask, "\(name): nothing waited on")
+            XCTAssertNil(defaults.data(forKey: UpdateStore.Key.attempt), name)
+        }
+    }
+
+    /// An early launch's wait has its own line (the 2.4.1 review). It reused
+    /// the quit's: "Installing…", and Check for Updates…'s "Graft installs it
+    /// as it quits", which this process isn't doing. The quit's own banner
+    /// and alert are as they were.
+    func test_an_early_launch_s_wait_says_it_is_finishing_the_install() async throws {
+        let defaults = try throwawayDefaults()
+        let cli = try UpdateCLI(test: self)
+        try cli.write("check", line())
+        let at = clock.now
+        try attempt(at: at, in: defaults)
+        try writeLog([logged(Self.startedLine(), at: at + 1)])
+
+        let sut = updatingStore(cli, defaults: defaults, processRuns: { _ in true })
+
+        XCTAssertEqual(sut.phase, .finishing(version: "2.0.1"))
+        let notice = try XCTUnwrap(sut.notice)
+        XCTAssertEqual(notice, UpdateStore.Notice(version: "2.0.1", state: .finishing))
+        XCTAssertEqual(UpdateNotice.text(notice), "Finishing the install of Graft 2.0.1…")
+        XCTAssertFalse(UpdateCheckingNotice.shows(checking: true, over: notice))
+        await sut.checkNow()
+        XCTAssertEqual(sut.answerAlert, UpdateStore.CheckAlert(
+            title: "Finishing the install of Graft 2.0.1…", message: "Graft says how it went once the install ends.",
+            action: nil, release: nil, cancel: "OK"
+        ))
+        XCTAssertEqual(cli.runs(of: "--download-update"), [], "nothing downloaded while it waits")
+
+        // The quit's own: unchanged.
+        let quitCLI = try UpdateCLI(test: self)
+        let quitting = try await readyStore(quitCLI, defaults: try throwawayDefaults())
+        try quitCLI.write("install", Self.installed())
+        XCTAssertTrue(quitting.handOver { _ in })
+        XCTAssertEqual(quitting.phase, .installing(version: "2.0.1"))
+        let installing = try XCTUnwrap(quitting.notice)
+        XCTAssertEqual(installing, UpdateStore.Notice(version: "2.0.1", state: .installing))
+        XCTAssertEqual(UpdateNotice.text(installing), "Installing Graft 2.0.1…")
+        XCTAssertEqual(quitting.alert(for: .available(try XCTUnwrap(quitting.lastAnswer))), UpdateStore.CheckAlert(
+            title: "Installing Graft 2.0.1…", message: "Graft installs it as it quits.",
+            action: nil, release: nil, cancel: "OK"
+        ))
+    }
+
+    /// A pid that still runs when the patience is up (the helper is slow
+    /// or hung, or the number is another process's by now) is waited for
+    /// only so long, and isn't ruled interrupted (the 2.4.1 review): that
+    /// downloaded the update again over the copy the helper may still be
+    /// installing. Nothing is decided: no failure, no download, not even by
+    /// Update, and the attempt is kept. The next launch decides: the helper
+    /// gone without a word by then is an interruption, tried again.
+    func test_a_helper_still_running_past_the_patience_is_left_to_the_next_launch() async throws {
+        let defaults = try throwawayDefaults()
+        let cli = try UpdateCLI(test: self)
+        try cli.write("check", line())
+        try cli.write("download.sh", Self.prints(Self.downloaded()))
+        let at = clock.now
+        try attempt(at: at, in: defaults)
+        try writeLog([logged(Self.startedLine(), at: at + 1)])
+        let helper = HelperProcess()
+
+        let sut = updatingStore(cli, defaults: defaults, processRuns: helper.check)
+        sut.verdictPoll = .milliseconds(20)
+        sut.helperPatience = .milliseconds(300)
+        XCTAssertEqual(sut.phase, .finishing(version: "2.0.1"))
+        await sut.checkIfDue()
+        await sut.verdictTask?.value
+
+        XCTAssertTrue(helper.runs, "premise: it still runs")
+        XCTAssertEqual(sut.phase, .undecided(version: "2.0.1"))
+        let notice = try XCTUnwrap(sut.notice)
+        XCTAssertEqual(notice, UpdateStore.Notice(version: "2.0.1", state: .undecided))
+        XCTAssertEqual(UpdateNotice.text(notice),
+                       "Graft 2.0.1 may still be installing. Graft checks again the next time it opens.")
+        XCTAssertNil(defaults.string(forKey: UpdateStore.Key.failedVersion), "no failure")
+        XCTAssertNotNil(defaults.data(forKey: UpdateStore.Key.attempt), "kept for the next launch")
+        sut.startDownloadIfWanted()
+        sut.update()
+        await sut.checkNow()
+        XCTAssertEqual(sut.answerAlert, UpdateStore.CheckAlert(
+            title: "Graft 2.0.1 may still be installing", message: "Graft checks again the next time it opens.",
+            action: nil, release: nil, cancel: "OK"
+        ))
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(cli.runs(of: "--download-update"), [], "nothing downloaded over its copy")
+        XCTAssertEqual(sut.phase, .undecided(version: "2.0.1"))
+
+        // The next launch: gone without a word since.
+        helper.runs = false
+        let next = updatingStore(cli, defaults: defaults, processRuns: helper.check)
+        XCTAssertEqual(next.phase, .idle)
+        XCTAssertNil(next.verdictTask, "nothing waited on")
+        XCTAssertNil(defaults.data(forKey: UpdateStore.Key.attempt), "decided")
+        XCTAssertNil(defaults.string(forKey: UpdateStore.Key.failedVersion), "not marked as failed")
+        await next.checkIfDue()
+        await eventually({ next.phase == .ready(version: "2.0.1") }, "downloaded again on its own")
+    }
+
+    /// The patience is up, and the helper is gone without a word by the
+    /// wait's next look: an interruption, tried again, as before. Only a
+    /// helper that still runs is left undecided, not one the wait outlasted.
+    func test_a_helper_gone_without_a_word_after_the_patience_is_tried_again() async throws {
+        let defaults = try throwawayDefaults()
+        let cli = try UpdateCLI(test: self)
+        try cli.write("check", line())
+        try cli.write("download.sh", Self.prints(Self.downloaded()))
+        let at = clock.now
+        try attempt(at: at, in: defaults)
+        try writeLog([logged(Self.startedLine(), at: at + 1)])
+        let helper = HelperProcess()
+        // The launch's look, and the wait's first; gone by its next, which
+        // comes a poll later, after the patience.
+        helper.looksBeforeItEnds = 2
+
+        let sut = updatingStore(cli, defaults: defaults, processRuns: helper.check)
+        sut.verdictPoll = .milliseconds(400)
+        sut.helperPatience = .milliseconds(100)
+        XCTAssertEqual(sut.phase, .finishing(version: "2.0.1"))
+        await sut.checkIfDue()
+        await sut.verdictTask?.value
+
+        XCTAssertEqual(helper.looks, 3, "premise: gone at the look after the patience")
+        XCTAssertNil(defaults.string(forKey: UpdateStore.Key.failedVersion))
+        XCTAssertNil(defaults.data(forKey: UpdateStore.Key.attempt))
+        await eventually({ sut.phase == .ready(version: "2.0.1") }, "downloaded again on its own")
     }
 
     private func attempt(at: Date?, in defaults: UserDefaults) throws {
@@ -1349,6 +1717,34 @@ final class UpdateStoreTests: XCTestCase {
     /// runs the real helper, and checks the two match.
     static let helperInstalledLine = "2026-11-24 09:30:15 +1400 installed Graft 2.0.2 at /private/var/empty/Example/Applications/Graft.app; the old one is in the Trash at /private/var/empty/Example/Trash/Graft.app"
 
+    /// As `helperInstalledLine`, the helper's first line (2.4.1), with its
+    /// pid, and what its trap says when a logout ends it while it waits;
+    /// tests/test_app_update_helper.py checks both against the real helper.
+    static let helperStartedLine = "2026-11-24 09:30:15 +1400 started installing Graft 2.0.2 as pid 4321"
+    static let helperInterruptedLine = "2026-11-24 09:30:15 +1400 interrupted installing Graft 2.0.2: nothing was moved"
+
+    /// The round trip for those two: read by the app's verdict, for an
+    /// attempt written down before them.
+    func test_the_helper_s_own_start_and_interruption_are_read() throws {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = try XCTUnwrap(TimeZone(identifier: "UTC"))
+        let then = try XCTUnwrap(utc.date(from: DateComponents(
+            year: 2026, month: 11, day: 23, hour: 19, minute: 30, second: 15
+        )))
+        let attempt = UpdateStore.Attempt(version: "2.0.2", from: "2.0.1", at: then - 1)
+
+        try writeLog([Self.helperStartedLine])
+        XCTAssertEqual(UpdateStore.verdict(attempt, in: updateLog, running: { $0 == 4321 }), .running(4321))
+        XCTAssertEqual(UpdateStore.verdict(attempt, in: updateLog, running: { _ in false }), .interrupted)
+
+        try writeLog([Self.helperStartedLine, Self.helperInterruptedLine])
+        XCTAssertEqual(UpdateStore.verdict(attempt, in: updateLog, running: { _ in true }), .interrupted)
+
+        let later = UpdateStore.Attempt(version: "2.0.2", from: "2.0.1", at: then + 1)
+        XCTAssertEqual(UpdateStore.verdict(later, in: updateLog, running: { _ in true }), .failed,
+                       "both before the attempt")
+    }
+
     /// The round trip: the helper's own line, read by the app. It counts for
     /// an attempt written down before it, or in its second, and not for one
     /// after it, nor for another version's. Its time, 09:30:15 at +1400,
@@ -1431,6 +1827,104 @@ final class UpdateStoreTests: XCTestCase {
         XCTAssertEqual(cli.runs(of: "--install-update").count, 1)
         XCTAssertEqual(quitGuard.shouldTerminate(), .terminateNow,
                        "the helper is started: a later quit has nothing more to hand over")
+    }
+
+    /// A logout's quit (2.4.1, U1), as loginwindow sends it, with an update
+    /// ready: Graft quits at once, and no helper is started for the session's
+    /// end to kill partway, so nothing is left hidden beside the app and no
+    /// attempt waits for a verdict. The update stays ready.
+    func test_a_logout_with_an_update_ready_starts_no_helper_and_leaves_nothing_to_judge() async throws {
+        let cli = try UpdateCLI(test: self)
+        let defaults = try throwawayDefaults()
+        let sut = try await readyStore(cli, defaults: defaults)
+        try cli.write("install", Self.installed(helperPid: 31337))
+        let logout = TerminationHoldTests.quitEvent(OSType(kAEReallyLogOut))
+        let quitGuard = QuitGuard(
+            hold: hold,
+            present: { _, _ in XCTFail("nothing is held: nothing to ask"); return { $0() } },
+            reply: { _ in XCTFail("terminateNow needs no reply") },
+            schedule: { _, _ in },
+            notice: { _ in },
+            endsSession: { SessionEndingQuit.ends(logout) }
+        )
+        quitGuard.handover = sut
+
+        XCTAssertEqual(quitGuard.shouldTerminate(), .terminateNow)
+
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(cli.runs(of: "--install-update"), [], "no helper")
+        XCTAssertNil(defaults.data(forKey: UpdateStore.Key.attempt), "no attempt")
+        XCTAssertFalse(sut.installPending)
+        XCTAssertEqual(sut.phase, .ready(version: "2.0.1"), "still ready")
+    }
+
+    // MARK: Work begun during the handover (2.4.1, U5)
+
+    /// The CLI takes seconds to start the helper, and a build begun in that
+    /// time was cut off by the quit. Now the quit is taken back, the helper
+    /// stopped, and the update is ready again; once the work is done, the
+    /// next quit installs it.
+    func test_work_begun_while_the_helper_starts_takes_the_quit_back() async throws {
+        let cli = try UpdateCLI(test: self)
+        let defaults = try throwawayDefaults()
+        let sut = try await readyStore(cli, defaults: defaults)
+        try cli.write("install", Self.installed(helperPid: 31337))
+        try cli.write("install.sh", cli.wait(for: "go"))
+        var replies: [Bool] = []
+
+        XCTAssertTrue(sut.handOver { replies.append($0) })
+        await eventually({ cli.runs(of: "--install-update").count == 1 }, "the CLI is starting the helper")
+        let ticket = hold.begin(TerminationHold.building, stop: nil)
+        try cli.go("go")
+        await eventually({ !replies.isEmpty }, "the handover answers")
+
+        XCTAssertEqual(replies, [false], "the quit is taken back: the build isn't cut off")
+        XCTAssertEqual(stoppedHelpers, [31337], "and the helper the CLI started is stopped")
+        XCTAssertFalse(sut.installPending)
+        XCTAssertEqual(sut.phase, .ready(version: "2.0.1"), "ready again")
+        XCTAssertNil(defaults.data(forKey: UpdateStore.Key.attempt), "no launch needs a verdict")
+        XCTAssertNil(defaults.string(forKey: UpdateStore.Key.failedVersion))
+
+        hold.end(ticket)
+        try FileManager.default.removeItem(at: cli.dir.appending(path: "install.sh"))
+        var later: [Bool] = []
+        XCTAssertTrue(sut.handOver { later.append($0) }, "a later quit hands it over again")
+        await eventually({ later == [true] })
+        XCTAssertEqual(stoppedHelpers, [31337], "that helper is left to install")
+    }
+
+    /// The same when the wait for the CLI runs out with work held: the quit
+    /// is taken back then, and the helper the CLI names after it is stopped.
+    func test_work_held_when_the_wait_runs_out_takes_the_quit_back_and_stops_the_late_helper() async throws {
+        let cli = try UpdateCLI(test: self)
+        let sut = try await readyStore(cli, defaults: try throwawayDefaults())
+        try cli.write("install", Self.installed(helperPid: 31337))
+        try cli.write("install.sh", cli.wait(for: "go"))
+        sut.handoverTimeout = .milliseconds(300)
+        var replies: [Bool] = []
+
+        XCTAssertTrue(sut.handOver { replies.append($0) })
+        let ticket = hold.begin(TerminationHold.building, stop: nil)
+        defer { hold.end(ticket) }
+        await eventually({ replies == [false] }, "taken back at the timeout")
+        XCTAssertEqual(stoppedHelpers, [], "no helper named yet")
+        XCTAssertEqual(sut.phase, .ready(version: "2.0.1"))
+
+        try cli.go("go")
+        await eventually({ self.stoppedHelpers == [31337] }, "the helper the CLI started late is stopped")
+        XCTAssertEqual(replies, [false])
+    }
+
+    /// With nothing begun, the helper is left to install, as before.
+    func test_with_no_work_begun_the_helper_is_left_to_install() async throws {
+        let cli = try UpdateCLI(test: self)
+        let sut = try await readyStore(cli, defaults: try throwawayDefaults())
+        try cli.write("install", Self.installed(helperPid: 31337))
+        var replies: [Bool] = []
+        XCTAssertTrue(sut.handOver { replies.append($0) })
+        await eventually({ replies == [true] })
+        XCTAssertEqual(stoppedHelpers, [])
+        XCTAssertEqual(sut.phase, .installing(version: "2.0.1"))
     }
 
     // MARK: Settings and the alert

@@ -32,7 +32,7 @@ NAME = preflight.DEVICES_CHECK_NAME
 @pytest.fixture
 def usbmuxd_answers(monkeypatch: pytest.MonkeyPatch) -> None:
     """macOS answered: there is no device, rather than no answer. (Every
-    test's usbmuxd is one that isn't there, `conftest._no_real_usbmuxd`.)"""
+    test's usbmuxd is one that isn't there, `conftest.no_real_devices`.)"""
     monkeypatch.setattr(preflight, "usbmux_problem", lambda: None)
 
 

@@ -10,6 +10,7 @@ from graft_ipa import tools
 from graft_ipa.config import AppConfig, Config, CyanOptions, SigningConfig
 from graft_ipa.cyan_runner import build_command, run_cyan
 from graft_ipa.errors import CyanError
+from tests.test_tweak_source_records import write_deb
 from tests.tool_fakes import fake_path
 
 
@@ -24,7 +25,8 @@ def _cyan_on_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 def make_cfg(tmp_path: Path) -> Config:
     tweaks = tmp_path / "tweaks"
     tweaks.mkdir()
-    (tweaks / "a.deb").write_bytes(b"x")
+    # A real .deb: `run_cyan` reads its links before cyan does.
+    write_deb(tweaks / "a.deb")
     return Config(
         path=tmp_path / "config.yaml",
         signing=SigningConfig(

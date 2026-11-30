@@ -74,6 +74,14 @@ def get_device_manager():
 ORIGINAL = get_device_manager
 '''
 
+#: paramiko, only as far as the launcher wraps it: these fakes never log in.
+_FAKE_PARAMIKO = '''
+class SSHClient:
+    def connect(self, hostname, port=22, username=None, password=None, pkey=None,
+                key_filename=None, timeout=None, allow_agent=True, look_for_keys=True):
+        raise AssertionError("the device-pin fakes never log in")
+'''
+
 #: dump.py's `get_usb_iphone` at the pinned commit (56e99b2), line for line,
 #: except that where it would wait for a device to be plugged in
 #: (`changed.wait()`), this says so and exits: a test must not hang.
@@ -132,6 +140,10 @@ def _run(tmp_path: Path, devices: list[dict], udid: str | None) -> tuple[dict, l
     fake_frida = tmp_path / "fake-frida" / "frida"
     fake_frida.mkdir(parents=True)
     (fake_frida / "__init__.py").write_text(_FAKE_FRIDA.format(devices=devices))
+    # The launcher wraps paramiko's `connect` (tests/test_frida_dump_ssh_login.py),
+    # and `-S` leaves the real one out of reach.
+    (fake_frida.parent / "paramiko").mkdir()
+    (fake_frida.parent / "paramiko" / "__init__.py").write_text(_FAKE_PARAMIKO)
     script = tmp_path / "frida-ios-dump" / "dump.py"
     script.parent.mkdir()
     script.write_text(_FAKE_DUMP)
