@@ -75,6 +75,52 @@
 <h1>Changelog</h1>
 <p>What changed in each release of Graft, newest first. Each release's download
 is on <a href="https://github.com/GreenglassT/Graft/releases">GitHub Releases</a>.</p>
+<h2 id="242-2026-11-30">2.4.2 (2026-11-30)</h2>
+<h3 id="fixed">Fixed</h3>
+<ul>
+<li>A Sideload build for a device whose iOS is older than the app needs now
+stops before building, and says which iOS the app needs and which the
+device has. Update skips that device the same way, and an install the
+device refuses for it says the same, without the device's own message.</li>
+<li>Before a Sideload build, a check now makes sure the provisioning profile
+covers every bundle id the build will have, its app extensions included.
+A profile for one App ID used to build for minutes before the device
+refused the install with a hint about something else. Setup also warns
+when the profile chosen isn't a wildcard one.</li>
+<li>A build now warns when the app asks for more memory than its profile
+allows (Increased Memory Limit or Extended Virtual Addressing), since iOS
+may close such an app soon after it opens. Before, the app just closed.</li>
+<li>A tweak package with nothing to inject (a theme, or a package of only
+dependencies) and two tweaks with a file of the same name are now said,
+when you attach the tweak and in each build. Before, the build finished
+without a word, and the app didn't have the tweak, or had only one of the
+two files.</li>
+<li>Attaching, detaching or updating a tweak no longer undoes a change to the
+same app's tweaks made at the same time, such as another tweak attached
+from the app while Terminal updated one.</li>
+<li>Removing a file on another drive, such as a cache folder kept on an
+external disk, now moves it to that drive's Trash instead of copying it
+onto the startup disk. A copy that runs out of space no longer leaves a
+partial file in the Trash.</li>
+<li>A Sideload build with automatic profiles, to a device that isn't
+registered in your developer account, now stops before it starts, as
+installing LiveContainer from Graft does. It used to stop only at
+signing, after the tweaks were injected.</li>
+<li>Signing in or out of the App Store now clears Update's &quot;Your Apple ID
+doesn't have this version&quot;, so another Apple ID, or one that has since
+bought the app, gets the update offered again.</li>
+<li>When your login shell is slow to answer as Graft opens, Graft now keeps
+using the config folder your shell set the last time (XDG_CONFIG_HOME
+and the folders beside it), instead of showing first-run setup.</li>
+<li>The Decrypt card has a Stop button while a dump runs, for a dump that
+stops making progress.</li>
+<li>When a Graft update fails to download for a reason that may pass, such as
+no internet connection, the banner now has Try Again.</li>
+<li>A device that stops answering after Graft connects to it, such as a
+Wi-Fi-paired phone that drops off the network, no longer holds the device
+list, a device's storage and battery, or its app list. Graft gives up after
+a minute and says so.</li>
+</ul>
 <h2 id="241-2026-11-30">2.4.1 (2026-11-30)</h2>
 <h3 id="updating-graft">Updating Graft</h3>
 <ul>
@@ -94,7 +140,7 @@ the install has finished.</li>
 cuts the build off. Graft stays open, and the update installs at a later
 quit.</li>
 </ul>
-<h3 id="fixed">Fixed</h3>
+<h3 id="fixed-1">Fixed</h3>
 <ul>
 <li>A dump logs in with only the root password you entered, or the SSH key
 you named. It never tries a default password, or other keys on the Mac.</li>
@@ -241,7 +287,7 @@ longer keeps the app's Update chip from the last check.
 <code>graft --repo-packages</code> fetches the index again, and the update sheet says
 the index is out of date when the app has other updates.</li>
 </ul>
-<h3 id="fixed-1">Fixed</h3>
+<h3 id="fixed-2">Fixed</h3>
 <ul>
 <li>When Graft reaches only one of the App Store and canister.me, an app keeps
 the Update chip the other one gave it at the last check, while a device it
@@ -273,7 +319,7 @@ Mode card after you stop a build, or for a moment as a build or an update
 ends.</li>
 </ul>
 <h2 id="233-2026-11-28">2.3.3 (2026-11-28)</h2>
-<h3 id="fixed-2">Fixed</h3>
+<h3 id="fixed-3">Fixed</h3>
 <ul>
 <li>Updates install again. From 2.0.2 through 2.3.2, Restart to Update,
 Update and installing on quit each closed Graft without installing the
