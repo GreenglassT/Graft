@@ -189,6 +189,9 @@ final class AppUpdateViewsTests: XCTestCase {
     private struct SidebarHarness: View {
         @ObservedObject var config: ConfigStore
         @PassedThrough var appUpdates: AppUpdatesStore
+        /// Handed on, not observed, as `ContentView` hands it on: the
+        /// sidebar must observe it itself.
+        @PassedThrough var jit: JITStore? = nil
         @State var selection: SidebarItem?
 
         var body: some View {
@@ -197,7 +200,7 @@ final class AppUpdateViewsTests: XCTestCase {
                     store: config, selection: $selection,
                     artwork: ArtworkStore(runner: config.runner), devices: DevicesStore(runner: config.runner),
                     appStore: AppStoreStore(runner: config.runner, shell: NoAdminShell()),
-                    appUpdates: appUpdates
+                    appUpdates: appUpdates, jit: jit
                 )
                 .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 360)
             } detail: {
@@ -231,6 +234,56 @@ final class AppUpdateViewsTests: XCTestCase {
 
         XCTAssertEqual(appUpdates.sheet, .confirm)
         XCTAssertEqual(appUpdates.confirmation?.apps, ["bravo", "example"], "sidebar order")
+    }
+
+    /// A stand-in `--jit`, waiting for the app to ask until a Stop; a
+    /// `--jit-check` answers nothing.
+    private func jitStore() throws -> JITStore {
+        let cli = try ScriptCLI("""
+            case "$*" in *--jit-check*) exit 0 ;; esac
+            trap 'kill $! 2>/dev/null; exit 143' TERM
+            echo '{"type":"jit-waiting","for":"request"}'
+            /bin/sleep 30 & wait $!
+            """, test: self)
+        return JITStore(runner: cli.runner, hold: TerminationHold(control: InertControl()), stopGrace: 1,
+                        announce: { _ in })
+    }
+
+    /// The release review: Update All waits while an app it covers is open
+    /// with JIT, saying why, and follows the session as it starts and as it
+    /// ends; the sidebar observes the JIT store, which `appUpdates` doesn't
+    /// republish.
+    func test_update_all_follows_an_open_with_jit_session_as_it_starts_and_ends() async throws {
+        try AccessibilityTree.requireServed()
+        let cli = try fakeCLI(
+            quick: F.planLine([F.app("example"), F.app("bravo", tweaks: [F.tweak("a.deb")])]),
+            list: [F.appLine("example"), F.appLine("bravo")].joined(separator: "\n")
+        )
+        let (appUpdates, config) = try stores(cli)
+        _ = try await config.loadApps()
+        await appUpdates.checkIfDue()
+        let jit = try jitStore()
+        appUpdates.jit = jit
+        let h = hosted(SidebarHarness(config: config, appUpdates: appUpdates, jit: jit),
+                       size: NSSize(width: 700, height: 600))
+        settle(h)
+        func updateAll() throws -> AccessibilityTree.Node? {
+            try AccessibilityTree.nodes(in: h.window).first { $0.role == kAXButtonRole && $0.name == "Update All (2)" }
+        }
+        XCTAssertEqual(try updateAll()?.enabled, true, "premise: Update All, ready")
+
+        XCTAssertTrue(jit.start(app: "example", appName: "Example", device: try JITStoreTests.device(),
+                                livecontainer: false))
+        await eventually({ jit.session?.phase == .waiting }, "waiting")
+        settle(h)
+        let waiting = try XCTUnwrap(try updateAll(), "Update All went")
+        XCTAssertEqual(waiting.enabled, false, "it waits while example is open with JIT")
+        XCTAssertEqual(waiting.help, JITStore.buildWait(appName: "Example", running: true))
+
+        jit.quitStop()
+        await jit.waitForEnd()
+        settle(h)
+        XCTAssertEqual(try updateAll()?.enabled, true, "it doesn't wait once the session ended")
     }
 
     /// With the switch off, the sidebar still offers the check by hand, which
@@ -338,9 +391,12 @@ final class AppUpdateViewsTests: XCTestCase {
         XCTAssertTrue(AppDetailView.updateIsBusy(busy: false, getting: false, updatingTweak: false, refused: true))
         XCTAssertTrue(AppDetailView.updateIsBusy(busy: false, getting: false, updatingTweak: false, refused: false,
                                                  setUp: true), "B5: the get would fail before the App Store's setup")
+        XCTAssertTrue(AppDetailView.updateIsBusy(busy: false, getting: false, updatingTweak: false, refused: false,
+                                                 openWithJIT: true), "J3: the install would close it")
     }
 
-    private func detail(_ app: AppRecord, config: ConfigStore, appUpdates: AppUpdatesStore) -> some View {
+    private func detail(_ app: AppRecord, config: ConfigStore, appUpdates: AppUpdatesStore,
+                        jit: JITStore? = nil) -> some View {
         let runner = config.runner
         return AppDetailView(
             app: app, runner: runner, store: config,
@@ -348,8 +404,43 @@ final class AppUpdateViewsTests: XCTestCase {
             tweaksStore: TweaksStore(runner: runner), staged: StagedIPAStore(runner: runner),
             appStore: AppStoreStore(runner: runner, shell: NoAdminShell()),
             liveContainer: LiveContainerStore(runner: runner), settings: SettingsStore(runner: runner),
-            showSettings: {}, playCover: .inert, appUpdates: appUpdates
+            showSettings: {}, playCover: .inert, appUpdates: appUpdates, jit: jit
         )
+    }
+
+    /// J3 (the release review): Update & Install waits while its app is
+    /// open with JIT, with Build & Install's words: the install would close
+    /// it. It used to open its confirmation, and refuse only after the plan
+    /// loaded.
+    func test_update_and_install_waits_while_its_app_is_open_with_jit() async throws {
+        try AccessibilityTree.requireServed()
+        let cli = try fakeCLI(quick: F.planLine([F.app("example", to: "2026.47.0")]))
+        let (appUpdates, config) = try stores(cli)
+        await appUpdates.checkIfDue()
+        let app = F.appRecord("example")
+        let jit = try jitStore()
+        let h = hosted(detail(app, config: config, appUpdates: appUpdates, jit: jit),
+                       size: NSSize(width: 900, height: 700))
+        settle(h)
+        func button(_ name: String) throws -> AccessibilityTree.Node? {
+            try AccessibilityTree.nodes(in: h.window).first { $0.role == kAXButtonRole && $0.name == name }
+        }
+        XCTAssertEqual(try button("Update & Install")?.enabled, true, "premise")
+
+        XCTAssertTrue(jit.start(app: "example", appName: app.shownName, device: try JITStoreTests.device(),
+                                livecontainer: true))
+        jit.hide()
+        await eventually({ jit.session?.phase == .waiting }, "waiting")
+        settle(h)
+        let update = try XCTUnwrap(try button("Update & Install"))
+        XCTAssertEqual(update.enabled, false)
+        XCTAssertEqual(update.help, JITStore.buildWait(appName: app.shownName, running: true))
+        XCTAssertNil(appUpdates.confirmation)
+
+        jit.quitStop()
+        await jit.waitForEnd()
+        settle(h)
+        XCTAssertEqual(try button("Update & Install")?.enabled, true, "it doesn't wait once the session ended")
     }
 
     /// Composition (review S10): the pane reads its app's plan from the store,
@@ -414,7 +505,8 @@ final class AppUpdateViewsTests: XCTestCase {
     /// install on the iPad after a Re-install of an older build there (spec
     /// §11.1), the iPhone being current. `devices` is what `--devices`
     /// listed.
-    private func offeredPane(devices lines: [String]) async throws -> (Hosted, ConfigStore, ScriptCLI) {
+    private func offeredPane(devices lines: [String], jit: JITStore? = nil) async throws
+        -> (Hosted, ConfigStore, ScriptCLI) {
         let plan = F.planLine([F.app("example", targets: [
             F.target("Example iPhone", install: false),
             F.target("Example iPad", udid: F.pad, install: false, installSkipped: "Re-installed an older build",
@@ -443,11 +535,94 @@ final class AppUpdateViewsTests: XCTestCase {
             tweaksStore: TweaksStore(runner: sh), staged: StagedIPAStore(runner: sh),
             appStore: AppStoreStore(runner: sh, shell: NoAdminShell()),
             liveContainer: LiveContainerStore(runner: sh), settings: SettingsStore(runner: sh),
-            showSettings: {}, playCover: .inert, appUpdates: appUpdates
+            showSettings: {}, playCover: .inert, appUpdates: appUpdates, jit: jit
         )
         let h = hosted(view, size: NSSize(width: 1000, height: 1000))
         settle(h)
         return (h, config, cli)
+    }
+
+    /// A build's argv: `--json`, its options (a pick's `--device <udid>`),
+    /// then the app: no other verb.
+    private static func isBuild(_ argv: String) -> Bool {
+        let words = argv.split(separator: " ")
+        return words.last == "example"
+            && words.dropLast().allSatisfy { $0 == "--json" || $0 == "--device" || !$0.hasPrefix("--") }
+    }
+
+    /// J3 (the release review): an offered Install Update waits while its
+    /// app is open with JIT, with Build & Install's words.
+    func test_an_offered_install_waits_while_its_app_is_open_with_jit() async throws {
+        try AccessibilityTree.requireServed()
+        let jit = try jitStore()
+        let (h, config, cli) = try await offeredPane(devices: [
+            Self.deviceLine(F.phone, "Example iPhone", isDefault: true), Self.deviceLine(F.pad, "Example iPad"),
+        ], jit: jit)
+        func install() throws -> AccessibilityTree.Node? {
+            try AccessibilityTree.nodes(in: h.window).first { $0.role == kAXButtonRole && $0.name == "Install Update" }
+        }
+        XCTAssertEqual(try install()?.enabled, true, "premise")
+
+        XCTAssertTrue(jit.start(app: "example", appName: "Example+", device: try JITStoreTests.device(),
+                                livecontainer: true))
+        jit.hide()
+        await eventually({ jit.session?.phase == .waiting }, "waiting")
+        settle(h)
+        let waiting = try XCTUnwrap(try install())
+        XCTAssertEqual(waiting.enabled, false)
+        XCTAssertEqual(waiting.help, JITStore.buildWait(appName: "Example+", running: true))
+        XCTAssertFalse(cli.argv().contains(where: Self.isBuild))
+        XCTAssertNil(config.devicePick(for: "example"))
+
+        jit.quitStop()
+        await jit.waitForEnd()
+    }
+
+    /// J3 (the release review): a press that reaches Install Update before
+    /// the pane redrew for a session, the button still enabled, is refused
+    /// by the build's own start (`startBuild`): no build, and no pick of
+    /// the device it offered. The session is drawn first with nothing
+    /// running; then its task (unpublished) is set, so the pane doesn't
+    /// redraw before the click, as a press that beats the redraw finds it.
+    func test_an_install_update_that_beats_the_redraw_for_a_session_is_refused() async throws {
+        try AccessibilityTree.requireServed()
+        let jit = try jitStore()
+        let (h, config, cli) = try await offeredPane(devices: [
+            Self.deviceLine(F.phone, "Example iPhone", isDefault: true), Self.deviceLine(F.pad, "Example iPad"),
+        ], jit: jit)
+        var session = JITStore.Session(key: .init(app: "example", udid: JITStoreTests.udid), appName: "Example+",
+                                       deviceName: "Example iPhone", livecontainer: true)
+        session.phase = .waiting
+        jit.session = session
+        settle(h, seconds: 1)
+        let node = try XCTUnwrap(try AccessibilityTree.nodes(in: h.window)
+            .first { $0.role == kAXButtonRole && $0.name == "Install Update" })
+        XCTAssertEqual(node.enabled, true, "premise: nothing runs yet, so the button is ready")
+        let element = node.element
+        let frame = try XCTUnwrap(AccessibilityTree.offMain { () -> CGRect? in
+            guard let position = AccessibilityTree.attribute(element, kAXPositionAttribute),
+                  let size = AccessibilityTree.attribute(element, kAXSizeAttribute) else { return nil }
+            var origin = CGPoint.zero
+            var extent = CGSize.zero
+            AXValueGetValue(position as! AXValue, .cgPoint, &origin)
+            AXValueGetValue(size as! AXValue, .cgSize, &extent)
+            return CGRect(origin: origin, size: extent)
+        } ?? nil, "Install Update has no frame")
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+
+        jit.runTask = Task {}
+        defer {
+            jit.runTask = nil
+            jit.session = nil
+        }
+        XCTAssertTrue(jit.isRunning(app: "example"), "premise: it runs now")
+        click(at: NSPoint(x: frame.midX - h.window.frame.minX,
+                          y: (primaryHeight - frame.midY) - h.window.frame.minY), in: h.window)
+
+        XCTAssertNil(config.buildingApp, "no build started")
+        XCTAssertNil(config.devicePick(for: "example"), "nor was its device picked")
+        settle(h)
+        XCTAssertFalse(cli.argv().contains(where: Self.isBuild))
     }
 
     /// An install offered after a Re-install of an older build (spec §11.1)
@@ -463,16 +638,9 @@ final class AppUpdateViewsTests: XCTestCase {
 
         try clickButton(named: "Install Update", in: h.window)
 
-        // The build's argv is `--json`, its options (a pick's `--device
-        // <udid>`), then the app: no other verb.
-        func isBuild(_ argv: String) -> Bool {
-            let words = argv.split(separator: " ")
-            return words.last == "example"
-                && words.dropLast().allSatisfy { $0 == "--json" || $0 == "--device" || !$0.hasPrefix("--") }
-        }
         var build: String?
         await eventually({
-            build = cli.argv().first(where: isBuild)
+            build = cli.argv().first(where: Self.isBuild)
             return build != nil
         }, "Install Update never started a build")
         XCTAssertEqual(build, "--json --device \(F.pad) example")

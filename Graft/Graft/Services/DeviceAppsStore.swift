@@ -91,6 +91,11 @@ final class DeviceAppsStore: ObservableObject {
     @Published var listErrors: [String: String] = [:]
     /// A failed dump. One value, because there is one dump.
     @Published var lastError: String?
+    /// The same failed dump as the CLI's own event said it
+    /// (`decrypt-failed`): chiefly what a second run can fix, as a word
+    /// (`canRetryDroppingExtensions`). nil before a failure, after a dump
+    /// that worked, and from a CLI older than the event.
+    @Published private(set) var lastFailure: DecryptFailedRecord?
 
     let runner: CLIRunner
     /// Held while a dump runs (`runDecrypt`); a test passes its own.
@@ -314,26 +319,30 @@ final class DeviceAppsStore: ObservableObject {
     let dumpLog = DumpLog()
 
     /// Whether the last failure is the one a second run can actually fix:
-    /// undumpable app extensions that this dump was told to keep.
+    /// undumpable app extensions that this dump was told to keep, or that the
+    /// app can't work without, so the dump refused on its own.
     ///
     /// Dropping them is what a dump does unasked, so this can only follow an
-    /// explicit "keep every extension" — and the fix is to take that back, for
-    /// this dump, without the user retyping anything.
+    /// explicit "keep every extension" or that refusal — and the fix is to
+    /// take it back, for this dump, without the user retyping anything.
+    /// Pressing it forces, rather than merely clearing the request, or the
+    /// refusal would simply happen again.
     ///
-    /// Read off the CLI's own message rather than re-derived here. The CLI
-    /// inspected the paths and phrased the hint; a second opinion computed from
-    /// an error string is exactly how the two drift apart. What this looks for
-    /// is the flag the CLI names, so a reworded hint recommending the same fix
-    /// keeps working, and one that stops recommending it stops offering the
-    /// button.
+    /// The CLI's decision, not one re-derived here: it inspected the paths,
+    /// and says what a second run can fix as a word, `decrypt-failed`'s
+    /// `retry`. That leaves the hint free to name this button in plain words;
+    /// keyed on the flags it used to name, it couldn't.
     var canRetryDroppingExtensions: Bool {
         guard dumping == .idle, let lastError else { return false }
-        // Either flag names this recovery. The CLI mentions
-        // `--keep-encrypted-extensions` when the user asked to keep them, and
-        // `--strip-encrypted-extensions` when it refused on its own because the
-        // extension is the app. Both are undone by the same action, so both
-        // offer the same button — and pressing it forces, rather than merely
-        // clearing the request, or the refusal would simply happen again.
+        if let failure = lastFailure, failure.saysRetry {
+            // Null decides too: nothing to retry, whatever the text says.
+            return failure.retry == CLIContract.DecryptRetry.stripExtensions
+        }
+        // A CLI older than the event (or an event without the word): its
+        // hint named the flag for this recovery. `--keep-encrypted-extensions`
+        // when the user asked to keep them, `--strip-encrypted-extensions`
+        // when it refused on its own because the extension is the app; both
+        // are undone by the same button.
         return lastError.contains(Flag.keepEncryptedExtensions)
             || lastError.contains(Flag.stripEncryptedExtensions)
     }
@@ -557,8 +566,10 @@ final class DeviceAppsStore: ObservableObject {
     private func runDecrypt(_ args: [String], failing: String) async -> DecryptEndRecord? {
         // Fresh slate: exactly one of lastDecrypt/lastError is set by the end of
         // this call, so the card can never show a prior run's success line
-        // beside this run's error banner (or the reverse).
+        // beside this run's error banner (or the reverse). `lastFailure` goes
+        // with `lastError`: a previous run's word can't offer this one's retry.
         lastError = nil
+        lastFailure = nil
         lastDecrypt = nil
         saveError = nil
         dumpLog.clear()
@@ -622,6 +633,12 @@ final class DeviceAppsStore: ObservableObject {
                 return nil
             }
             guard result.exitCode == 0 else {
+                // What the CLI said a second run can fix, read like the
+                // record above: from the collected events.
+                lastFailure = result.events.compactMap { event -> DecryptFailedRecord? in
+                    if case let .decryptFailed(r) = event { return r }
+                    return nil
+                }.last
                 throw CLIError.exited(
                     doing: failing, code: result.exitCode,
                     stderr: result.stderr.isEmpty ? result.stdout : result.stderr

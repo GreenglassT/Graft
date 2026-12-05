@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import errno
 import fcntl
 import functools
@@ -11,6 +12,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import sqlite3
@@ -31,11 +33,13 @@ from typing import TYPE_CHECKING, Any, NoReturn, TextIO
 
 import typer
 from rich.console import Console
-from rich.markup import escape
+from rich.markup import escape as _markup_escape
 from rich.table import Table
 
 from . import (
     __version__,
+    app_icons,
+    app_options,
     app_update,
     appstore,
     appstore_search,
@@ -85,6 +89,7 @@ from .config import (
     default_state_dir,
     default_tweaks_dir,
     detach_tweak,
+    free_app_key,
     load_config,
     paid_account_required,
     read_app_store_connect,
@@ -95,7 +100,7 @@ from .config import (
     set_app_options,
     set_settings,
 )
-from .cyan_runner import injection_warnings, run_cyan
+from .cyan_runner import injection_warnings, renamed_bundle_id, run_cyan
 from .data_dirs import (
     migrate_legacy_dirs,
     private_copy,
@@ -110,7 +115,7 @@ from .delivery import (
     compute_inputs_digest,
     diff_delivery,
 )
-from .devices import BriefDevice, DeviceInfo, list_devices, list_devices_brief
+from .devices import BriefDevice, DeviceInfo, list_devices, list_devices_brief, service_name_mac
 from .dump import backends as dump_backends
 from .dump import base as dump_base
 from .dump import flow as dump_flow
@@ -118,9 +123,14 @@ from .dump import frida_client as dump_frida
 from .errors import (
     EXIT_BROKEN_PIPE,
     ConfigError,
+    CyanError,
+    DeviceIOSTooOldError,
     DeviceNotConnectedError,
     DeviceNotRegisteredError,
     GraftError,
+    InstallError,
+    IPAUnusableError,
+    IPAValidationError,
     NoDeviceConnectedError,
     StagedIPAInUseError,
     Stopped,
@@ -129,7 +139,16 @@ from .errors import (
     presented,
 )
 from .init_flow import run_init
-from .installer import Target, install, resolve_target, select_device
+from .installer import (
+    MISMATCHED_IDENTIFIER,
+    Target,
+    earlier_build_hint,
+    install,
+    installed_copy_hint,
+    refused_identifiers,
+    resolve_target,
+    select_device,
+)
 from .ipa_cache import (
     CachedIPA,
     _cache_candidates,
@@ -137,6 +156,8 @@ from .ipa_cache import (
     acquire_ipa,
     admits,
     find_in_cache,
+    staged_name,
+    version_used_instead,
 )
 from .ipa_inspect import (
     IPAInfo,
@@ -172,6 +193,7 @@ from .preflight import (
 )
 from .retention import Archive, plan_prune
 from .signer import run_zsign, target_profile_udids
+from .terminal_text import terminal_safe
 from .trash import move_to_trash
 
 if TYPE_CHECKING:
@@ -194,6 +216,15 @@ app = typer.Typer(
     # swallowed the flag and its value.
     context_settings={"allow_interspersed_args": True},
 )
+
+
+def escape(text: str) -> str:
+    """`text` for a line this module prints: Rich markup escaped, and
+    Terminal's escape sequences and control characters gone (`terminal_safe`).
+    Every span interpolated into a printed line goes through here, and they
+    are text Graft didn't write: a tool's stderr, a path, a repo's Release
+    name, an IPA's own app name, a zip member's name."""
+    return _markup_escape(terminal_safe(text))
 
 
 class _PipeAwareConsole(Console):
@@ -339,6 +370,8 @@ def _warn(
             emitter.emit("log", source="startup", line=message)
         else:
             emitter.emit("log", source="warning", line=message)
+    # Stderr only: the `log` event above keeps the text exactly, and JSON
+    # escapes it (`terminal_safe`).
     err_console.print(f"[yellow]warning:[/yellow] {escape(message)}")
 
 
@@ -1171,6 +1204,29 @@ def _report_lc_choice(
     )
 
 
+@contextlib.contextmanager
+def _terminal_hint(emitter: JsonEmitter | None):
+    """A minimum-iOS stop with Terminal's hint when no app is reading: the
+    app's banner names its buttons, Terminal's names commands
+    (`DeviceIOSTooOldError.cli_hint`)."""
+    try:
+        yield
+    except DeviceIOSTooOldError as e:
+        if emitter is None and e.cli_hint:
+            e.hint = e.cli_hint
+        raise
+
+
+def _sweep_icons(path: Path) -> None:
+    """Graft's icon copies that no app in `path` names, past the grace
+    (`app_icons.sweep`). Nothing when the config can't be read now."""
+    try:
+        apps = load_config(path).apps.values()
+    except GraftError:
+        return
+    app_icons.sweep(app.cyan.icon for app in apps)
+
+
 def _do_reinstall_build(cfg: Config, build_id: int, emitter: JsonEmitter | None = None) -> None:
     """Re-ship the archived IPA for a previous build without re-running cyan/zsign."""
     import sqlite3 as _sqlite3
@@ -1344,6 +1400,11 @@ def _reship(
         # how it was built — the same rule the build path's push follows.
         remote_name = Path(lc_result.documents_path).name
     else:
+        # The stop a build makes before cyan, in its plain words rather than
+        # installd's (DeviceOSVersionTooLow, naming a staging path).
+        if udid:
+            with _terminal_hint(emitter):
+                min_ios.refuse_if_archive_below(cfg, app_cfg, ipa, udid, device=where)
         console.print(f"→ re-installing [cyan]{escape(app_name)}[/cyan] {escape(str(row['version']))} "
                       "on the device")
         if emitter:
@@ -2055,9 +2116,15 @@ def _do_devices_brief(emitter: JsonEmitter | None = None) -> None:
 
 def _do_devices(cfg: Config, *, emitter: JsonEmitter | None = None) -> None:
     listing = list_devices()
+    # A device usbmux listed by its network service name, not its UDID, is
+    # the remembered device with that name's Wi-Fi MAC (the 2.6 hands-on's
+    # F3): what the app names it by, never a run of the address.
+    seen_as = {f.udid: _seen_as(cfg, f.udid) for f in listing.failures}
     # What each device said, kept for when it isn't connected: the app names
     # an unplugged default from the `device-seen` events below (spec §5b).
-    elsewhere = _remember_devices(cfg, listing.devices, (f.udid for f in listing.failures))
+    # One connected under its service name is connected, and kept too.
+    connected = [f.udid for f in listing.failures] + [u for u in seen_as.values() if u]
+    elsewhere = _remember_devices(cfg, listing.devices, connected)
     # A device usbmux saw and we then failed to describe is not "no device
     # connected", which is what an empty list reads as everywhere downstream.
     #
@@ -2114,10 +2181,25 @@ def _do_devices(cfg: Config, *, emitter: JsonEmitter | None = None) -> None:
         for seen in elsewhere:
             emitter.emit("device-seen", **seen)
         for f in listing.failures:
-            emitter.emit("device-error", udid=f.udid, error=f.error)
+            emitter.emit("device-error", udid=f.udid, error=f.error, seen_as=seen_as[f.udid])
         emitter.emit("devices-end", count=len(listing.devices), failed=len(listing.failures))
         return
     _print_devices(listing.devices)
+
+
+def _seen_as(cfg: Config, listed: str) -> str | None:
+    """The UDID of the remembered device a usbmux serial that is a network
+    service name belongs to (`devices.service_name_mac`, by its Wi-Fi MAC),
+    or None: a UDID, or a name no one remembered device matches. Best
+    effort, as names are: a state folder that can't be read costs the name,
+    never the listing."""
+    mac = service_name_mac(listed)
+    if mac is None:
+        return None
+    try:
+        return devices_seen.by_wifi_mac(cfg.state_dir, mac)
+    except Exception:
+        return None
 
 
 def _last_developer_mode(cfg: Config, udid: str) -> bool | None:
@@ -3144,7 +3226,7 @@ def _do_add_app_manual(
     delivery: str,
     store_country: str | None = None,
     emitter: JsonEmitter | None = None,
-) -> None:
+) -> str:
     cfg.require_delivery(delivery)
     desired = app_key(name, bundle_id)
     # Resolve the post-dedup label preview now; if a collision pushes us to
@@ -3169,20 +3251,142 @@ def _do_add_app_manual(
             display_name=label,
             delivery=delivery,
         )
-        return
+        return final_name
     console.print(
         f"[green]✓[/green] added [bold]{escape(label)}[/bold]  "
         f"({escape(bundle_id)})  → {escape(str(cfg.path))} apps.{escape(final_name)}"
     )
+    return final_name
+
+
+def _do_add_app_with_ipa(
+    cfg: Config,
+    *,
+    source_path: Path,
+    name: str | None,
+    bundle_id: str | None,
+    display_name: str | None,
+    delivery: str,
+    store_country: str | None,
+    allow_unverified: bool,
+    hold: bool,
+    emitter: JsonEmitter | None,
+) -> None:
+    """`--add-app-manual --provide-ipa`: the app, named and identified by the
+    IPA's own Info.plist (`describe_ipa`), then that IPA staged exactly as
+    `--provide-ipa` stages it.
+
+    Everything that can be refused is refused before config.yaml is touched:
+    - a file Graft can't use, its links included (14, `describe_ipa`);
+    - a `--bundle-id` that isn't the file's (14);
+    - anything `--provide-ipa`'s own check refuses (14, `validate_ipa`: its
+      exact bundle id rule and 2.4.1's link guard);
+    - an encrypted file this Mac can't decrypt (20).
+
+    After the add, a staging that fails (a decrypt UnfairPlay refuses, a full
+    disk, an error Graft has no words for) leaves the app added, and says so
+    (`_not_staged`).
+    """
+    cfg.require_delivery(delivery)
+    found = ipa_inspect_module.describe_ipa(source_path)
+    if bundle_id is not None and bundle_id != found.bundle_id:
+        raise IPAValidationError(
+            f"IPA bundle id mismatch: file is {found.bundle_id}, --bundle-id says {bundle_id}",
+            hint="leave --bundle-id out to use the file's, or give the IPA that matches",
+        )
+    # `--provide-ipa`'s own check, before anything is written, so its exact
+    # rule and 2.4.1's link guard refuse here rather than after the add.
+    checked = provide_ipa_module.validate_ipa(source_path, found.bundle_id)
+    # And staging's rule for another app's file under another spelling
+    # (`refuse_name_clash`), before the add rather than after it.
+    provide_ipa_module.refuse_name_clash(cfg.cache_dir / staged_name(checked.bundle_id, checked.version))
+    if found.encrypted:
+        appstore.require_decryption(cfg.appstore)
+    quoted = shlex.quote(str(source_path))
+    configured = appstore_search.configured_names(cfg).get(found.bundle_id.casefold())
+    if configured is not None:
+        shown_id = appstore_search.printable(found.bundle_id)
+        if cfg.apps[configured].bundle_id == found.bundle_id:
+            _warn(emitter, (
+                f"{shown_id} is already in Graft as {configured}; this adds a second entry. "
+                f"To give {configured} this IPA instead: graft --provide-ipa {quoted} --app {shlex.quote(configured)}"
+            ))
+        else:
+            # Only the case differs: `--provide-ipa` stages by the exact
+            # bundle id, so this file can't be that app's IPA.
+            _warn(emitter, (
+                f"{configured} in Graft has this bundle id in other letter case; this adds "
+                f"{shown_id} as a separate app, since the IPA can't be {configured}'s"
+            ))
+    named = found.display_name if found.name_source != "bundle_id" else ""
+    added = _do_add_app_manual(
+        cfg,
+        name=name or named,
+        bundle_id=found.bundle_id,
+        display_name=display_name or found.display_name,
+        delivery=delivery,
+        store_country=store_country,
+        emitter=emitter,
+    )
+    fresh = load_config(cfg.path)
+    try:
+        version = _do_provide_ipa(
+            fresh, app_name=added, source_path=source_path, emitter=emitter,
+            allow_unverified=allow_unverified, hold=hold,
+        )
+    except (typer.Exit, typer.Abort):
+        raise
+    except Exception as e:
+        # A stdout whose reader hung up is the error boundary's to end quietly
+        # (141), not a staging failure to report on the pipe that's gone. Any
+        # other broken pipe is a failure like the rest (`_hung_up`).
+        if isinstance(e, BrokenPipeError) and _hung_up(sys.stdout):
+            raise
+        raise _not_staged(added, source_path, e, hold=hold, allow_unverified=allow_unverified) from e
+    if hold:
+        appstore.hold_at(
+            fresh, added, version, emitter=emitter, say=_say_plain,
+            warn=lambda message: _warn(emitter, message),
+        )
+
+
+def _not_staged(app: str, source_path: Path, e: Exception, *, hold: bool = False,
+                allow_unverified: bool = False) -> GraftError:
+    """A staging failure after `_do_add_app_with_ipa` added `app`, with that
+    sentence in front of it whatever failed:
+    - a full disk, which `presented` would otherwise swap for `OUT_OF_SPACE`,
+      sentence and all (the swapped message keeps the sentence, and talks of
+      space, so the boundary's `presented` leaves it be);
+    - an error with no words of Graft's (`BadZipFile` or `zlib.error` from
+      `appstore.main_binary_encrypted`), said as `_unexpected` says it.
+
+    The exit status is the failure's own. The hint names the command that
+    stages the IPA again, unless the failure's hint already does: `_decrypt`'s
+    "Use it anyway" retry names `--provide-ipa` itself, and isn't repeated.
+    """
+    shown = presented(e)
+    failure = shown if isinstance(shown, GraftError) else _unexpected(e)
+    # The same staging again, with the flags this one had.
+    retry = (f"graft --provide-ipa {shlex.quote(str(source_path))} --app {shlex.quote(app)}"
+             + (" --hold" if hold else "") + (" --allow-unverified" if allow_unverified else ""))
+    if failure.hint and "--provide-ipa" in failure.hint:
+        hint = failure.hint
+    else:
+        hint = retry + (f"; {failure.hint}" if failure.hint else "")
+    said = GraftError(f"{app} was added, but its IPA wasn't staged: {failure.message}", hint=hint)
+    said.exit_code = failure.exit_code
+    return said
 
 
 def _say_plain(text: str) -> None:
     """Human-mode output for a module that has no console of its own.
 
     Not markup: `appstore.py`'s lines carry tool paths and tool error text,
-    and the same reason `_fatal` escapes applies.
+    and the same reason `_fatal` escapes applies. For the same reason, no
+    escape sequences or control characters but line breaks and tabs
+    (`terminal_safe`).
     """
-    console.print(text, markup=False, highlight=False)
+    console.print(terminal_safe(text), markup=False, highlight=False)
 
 
 def _do_provide_ipa(
@@ -3192,9 +3396,17 @@ def _do_provide_ipa(
     source_path: Path,
     emitter: JsonEmitter | None = None,
     allow_unverified: bool = False,
-) -> None:
+    hold: bool = False,
+) -> str:
     """Validate a user-supplied IPA, decrypt it if it came straight from the
-    App Store, and stage it.
+    App Store, and stage it. Returns the version staged.
+
+    `ipa-provided` says what builds use rather than this IPA once it's staged
+    (`builds_from_instead`, `version_used_instead`: the rule `--inspect-ipa`
+    says it by), or null when they use it. An older IPA dropped on an app's
+    page staged with only "✓ Staged", while builds kept using the newer copy
+    (the 2.6 hands-on's F1). Null with `hold`: the caller holds the app at
+    this version once it's staged, so builds use it.
 
     The decrypt is new (2026-11-17). An encrypted drop used to be cached as-is
     and the build carried an encrypted binary forward with only a warning at stage 2.5; now the main binary's cryptid decides,
@@ -3205,18 +3417,23 @@ def _do_provide_ipa(
     app = cfg.get_app(app_name)  # raises ConfigError if unknown
     # Validated before anything is decrypted: a drop on the wrong app should
     # fail in a moment on its plist, not after UnfairPlay has read a gigabyte.
-    provide_ipa_module.validate_ipa(source_path, app.bundle_id)
+    checked = provide_ipa_module.validate_ipa(source_path, app.bundle_id)
+    instead = None if hold else version_used_instead(cfg, app, checked.bundle_id, checked.version)
     with appstore.decrypted_if_encrypted(
         cfg, app_name, source_path, emitter=emitter,
         allow_unverified=allow_unverified,
         say=_say_plain, warn=lambda message: _warn(emitter, message),
     ) as usable:
-        version = _stage_ipa(cfg, app_name=app_name, source_path=usable, emitter=emitter)
+        version = _stage_ipa(
+            cfg, app_name=app_name, source_path=usable, emitter=emitter,
+            extra={"builds_from_instead": instead},
+        )
     # Staged under the plain name, which a hold by build never uses: the
     # person gave this IPA for that version, so it holds by version now.
     appstore.let_go_of_the_build(
         cfg, app_name, version, emitter=emitter, warn=lambda message: _warn(emitter, message),
     )
+    return version
 
 
 def _stage_ipa(
@@ -3226,13 +3443,15 @@ def _stage_ipa(
     source_path: Path,
     emitter: JsonEmitter | None,
     external_version_id: str | None = None,
+    extra: Mapping[str, Any] | None = None,
 ) -> str:
     """Copy a decrypted IPA into the cache under its canonical name, and say so.
     Returns the version staged, which a get of a chosen version holds the app
     at.
 
     Shared by `--provide-ipa` and `--appstore-get`, so both end in the same
-    `ipa-provided` event the GUI already refreshes on.
+    `ipa-provided` event the GUI already refreshes on. `extra` is fields only
+    one of them reports: `--provide-ipa`'s `builds_from_instead`.
     """
     app = cfg.get_app(app_name)
     dest, info = provide_ipa_module.provide(
@@ -3252,12 +3471,17 @@ def _stage_ipa(
             filename=dest.name,
             path=str(dest),
             size_bytes=size,
+            **(extra or {}),
         )
         return info.version
     console.print(
-        f"[green]✓[/green] cached [bold]{dest.name}[/bold]  "
-        f"({size // 1024} KB)  → {dest}"
+        f"[green]✓[/green] cached [bold]{escape(dest.name)}[/bold]  "
+        f"({size // 1024} KB)  → {escape(str(dest))}"
     )
+    instead = (extra or {}).get("builds_from_instead")
+    if instead:
+        # `--inspect-ipa`'s words for it.
+        console.print(f"  builds use {escape(instead)} instead; add --hold to build from this one")
     return info.version
 
 
@@ -3285,12 +3509,79 @@ def _do_cached_ipa(
         )
         return
     if cached is None:
-        console.print(f"[yellow]no cached IPA for[/yellow] {app_name}")
+        console.print(f"[yellow]no cached IPA for[/yellow] {escape(app_name)}")
         return
     size = cached.path.stat().st_size
     console.print(
-        f"[bold]{cached.path.name}[/bold]  ({size // 1024} KB)  → {cached.path}"
+        f"[bold]{escape(cached.path.name)}[/bold]  ({size // 1024} KB)  → {escape(str(cached.path))}"
     )
+
+
+def _do_inspect_ipa(cfg: Config, *, path: Path, emitter: JsonEmitter | None) -> None:
+    """`--inspect-ipa`: what the IPA at `path` is, and what adding it would do,
+    read without unzipping it or writing anything (`ipa_inspect.describe_ipa`).
+
+    One `ipa-info` event. A file Graft can't use is one too, `ok` false with
+    the `reason` the app picks its own sentence by, then exit 14 with the
+    message for Terminal. Reads no keychain: `decrypt_ready` is files alone.
+    """
+    try:
+        found = ipa_inspect_module.describe_ipa(path)
+    except IPAUnusableError as e:
+        if emitter:
+            emitter.emit(
+                "ipa-info", ok=False, path=str(path), filename=path.name,
+                reason=e.reason, message=e.message,
+            )
+        raise
+    configured = appstore_search.configured_names(cfg).get(found.bundle_id.casefold())
+    app = cfg.apps.get(configured) if configured else None
+    # Found case-folded, as Search finds it; but `--provide-ipa` compares and
+    # stages by the exact bundle id, so this file can't be that app's IPA.
+    case_differs = app is not None and app.bundle_id != found.bundle_id
+    instead = (
+        version_used_instead(cfg, app, found.bundle_id, found.version)
+        if found.version and not case_differs else None
+    )
+    # The bundle id is no name to slug: `app_key` takes its last part instead.
+    named = found.display_name if found.name_source != "bundle_id" else ""
+    ready = appstore.decrypt_ready(cfg.appstore) if found.encrypted else None
+    fields = {
+        "ok": True, "path": str(path), "filename": path.name, "size_bytes": found.size_bytes,
+        "bundle_id": found.bundle_id, "version": found.version,
+        "display_name": found.display_name, "name_source": found.name_source,
+        "suggested_name": free_app_key(cfg.apps, app_key(named, found.bundle_id)),
+        "minimum_ios": found.minimum_ios, "device_family": found.device_family,
+        "encrypted": found.encrypted, "decrypt_ready": ready,
+        "configured_as": configured, "bundle_id_case_differs": case_differs,
+        "builds_from_instead": instead,
+    }
+    if emitter:
+        emitter.emit("ipa-info", **fields)
+        return
+
+    def say(line: str) -> None:
+        # The name, version and ids are the IPA's maker's words: an escape
+        # sequence in one would retitle Terminal or clear it (`printable`).
+        _say_plain(appstore_search.printable(line))
+
+    quoted = shlex.quote(str(path))
+    details = [
+        f"iOS {found.minimum_ios} or later" if found.minimum_ios else None,
+        " and ".join(found.device_family),
+        f"{found.size_bytes / 1e6:,.1f} MB",
+        {True: "encrypted", False: "decrypted", None: "encryption not checked"}[found.encrypted],
+    ]
+    say(f"{found.display_name} {found.version or ''}".rstrip() + f"  ({found.bundle_id})")
+    say("  " + " · ".join(d for d in details if d))
+    if configured:
+        say(f"  already in Graft as {configured}: graft --provide-ipa {quoted} --app {shlex.quote(configured)}")
+    else:
+        say(f"  add it: graft --add-app-manual --provide-ipa {quoted}")
+    if instead:
+        say(f"  builds would use {instead} instead; add --hold to build from this one")
+    if found.encrypted and not ready:
+        say("  this Mac can't decrypt it now: use a decrypted copy")
 
 
 def _do_staged_ipas(cfg: Config, *, emitter: JsonEmitter | None = None) -> None:
@@ -4332,6 +4623,10 @@ def _do_remove_app(
     """Remove an app from config. Cached IPAs and build history are kept."""
     app = cfg.get_app(app_name)  # raises ConfigError if unknown
     remove_app(cfg.path, app_name)
+    # Graft's copy of its icon goes with it (spec §8), a grace later, once no
+    # build can be using it and if no other app names it (`app_icons.sweep`).
+    app_icons.release(app.cyan.icon)
+    _sweep_icons(cfg.path)
     if emitter:
         emitter.emit("app-removed", name=app_name, bundle_id=app.bundle_id)
         return
@@ -4356,6 +4651,15 @@ def _do_set_app_options(
     clear_lc_bundle_id: bool = False,
     auto_profile: bool | None = None,
     store_country: str | None = None,
+    app_version: str | None = None,
+    minimum_ios: str | None = None,
+    icon: str | None = None,
+    remove_watch_app: bool | None = None,
+    enable_documents: bool | None = None,
+    thin: bool | None = None,
+    info_plist: str | None = None,
+    export_fakesign: bool | None = None,
+    export_entitlements: str | None = None,
     emitter: JsonEmitter | None = None,
 ) -> None:
     """Patch an app's options. Only the fields actually passed are written.
@@ -4379,6 +4683,15 @@ def _do_set_app_options(
     nothing there: a LiveContainer build is never signed, so no profile is
     made or read. That one replaces the no-key warning, whose "its builds
     fail" is not true of a build that does not sign.
+
+    The nine advanced fields (`app_options.FIELDS`) live in the cyan block. A
+    text field's `""`, a JSON field's `'{}'` and a toggle's `--no-` remove
+    the key. They're checked before anything is written; a field
+    `cyan.extra_args` already passes is refused, since cyan would take the
+    `extra_args` value. The icon is copied first (`app_icons.store`), the
+    config written, then the old copy deleted; a failed write deletes the new
+    copy. A field the app's delivery doesn't use saves with a warning
+    (`app_options.save_warnings`).
     """
     current = cfg.get_app(app_name)  # raises ConfigError if unknown
 
@@ -4423,6 +4736,15 @@ def _do_set_app_options(
         "lc_bundle_id": "" if clear_lc_bundle_id else lc_bundle_id,
         "auto_profile": auto_profile,
         "store_country": store_country,
+        "app_version": app_version,
+        "minimum_ios": minimum_ios,
+        "icon": icon,
+        "remove_watch_app": remove_watch_app,
+        "enable_documents": enable_documents,
+        "thin": thin,
+        "info_plist": info_plist,
+        "export_fakesign": export_fakesign,
+        "export_entitlements": export_entitlements,
     }
     if set(supplied) != APP_OPTION_FIELDS:
         raise ValueError(
@@ -4459,13 +4781,40 @@ def _do_set_app_options(
     # is exactly the drift the old hand-written pass-through hid.
     cyan_updates = {n: v for n, v in changed.items() if n in CYAN_OPTION_FIELDS}
     top_level_updates = {n: v for n, v in changed.items() if n not in CYAN_OPTION_FIELDS}
+    # Every check before any write: a refusal leaves config.yaml and the
+    # icons folder as they were.
+    cyan_updates.update(_advanced_updates(current, cyan_updates))
+    new_icon: app_icons.StoredIcon | None = None
+    if cyan_updates.get("icon") is not None:
+        new_icon = app_icons.store(Path(cyan_updates["icon"]).expanduser(), app_name)
+        cyan_updates["icon"] = new_icon.name
 
-    set_app_options(
-        cfg.path,
-        app_name,
-        cyan=cyan_updates or None,
-        **top_level_updates,
-    )
+    try:
+        set_app_options(
+            cfg.path,
+            app_name,
+            cyan=cyan_updates or None,
+            **top_level_updates,
+        )
+    except BaseException:
+        # A new copy config doesn't name goes later, through the sweep: it
+        # may be another app's copy too (`app_icons.sweep`).
+        if new_icon is not None and new_icon.name != current.cyan.icon:
+            app_icons.release(new_icon.name)
+        raise
+    # An old copy goes later too: a build that loaded the config before this
+    # write still passes it to cyan.
+    if "icon" in cyan_updates and current.cyan.icon not in (None, cyan_updates["icon"]):
+        app_icons.release(current.cyan.icon)
+    _sweep_icons(cfg.path)
+    if new_icon is not None and new_icon.transparent:
+        _warn(emitter, app_icons.TRANSPARENT_WARNING)
+    for line in app_options.save_warnings(
+        app_name, delivery or current.delivery,
+        {n: v for n, v in cyan_updates.items() if n in app_options.FIELDS},
+        before=current.cyan.info_plist,
+    ):
+        _warn(emitter, line)
     if auto_profile and (delivery or current.delivery) == "livecontainer":
         _warn(
             emitter,
@@ -4496,6 +4845,40 @@ def _do_set_app_options(
     console.print(
         f"[green]✓[/green] updated [bold]{app_name}[/bold]  ({', '.join(sorted(changed))})"
     )
+
+
+def _advanced_updates(current: AppConfig, updates: dict[str, Any]) -> dict[str, Any]:
+    """The advanced fields from `updates` as they go into the cyan block: checked,
+    a clear as None (`config.set_app_options` removes the key), a JSON field
+    parsed, a toggle's off as None (off is the default, so its absence).
+    The icon stays a path here: it's copied after every check has passed.
+    A field `cyan.extra_args` already passes is refused (spec §3)."""
+    out: dict[str, Any] = {}
+    for name, check in (("app_version", app_options.check_app_version),
+                        ("minimum_ios", app_options.check_minimum_ios)):
+        if name in updates:
+            out[name] = check(updates[name]) if updates[name].strip() else None
+    if "icon" in updates:
+        out["icon"] = updates["icon"] if updates["icon"].strip() else None
+    for name in ("remove_watch_app", "enable_documents", "export_fakesign", "thin"):
+        if name in updates:
+            out[name] = True if updates[name] else None
+    for name, flag, check in (
+        ("info_plist", "--info-plist", app_options.check_info_plist),
+        ("export_entitlements", "--export-entitlements", app_options.check_entitlements),
+    ):
+        if name in updates:
+            mapping = check(app_options.parse_json_object(updates[name], flag=flag), where=flag)
+            out[name] = app_options.keep_reals(getattr(current.cyan, name), mapping) or None
+    for name, value in out.items():
+        entry = None if value is None else app_options.extra_args_overlap(name, current.cyan.extra_args)
+        if entry is not None:
+            raise ConfigError(
+                f"cyan.extra_args for {current.name} already passes {entry}, which sets {name} too",
+                hint=f"remove {entry!r} (and its value) from the app's cyan.extra_args in "
+                "config.yaml, then save again",
+            )
+    return out
 
 
 def _do_repos(cfg: Config, emitter: JsonEmitter | None = None) -> None:
@@ -5017,6 +5400,10 @@ def _do_describe(ctx: typer.Context) -> None:
         # about what the installed CLI really emits, not about what it permits.
         stages=sorted(STAGE_NAMES),
         app_option_fields=sorted(APP_OPTION_FIELDS),
+        # Which builds use each advanced option, and the Info.plist keys
+        # Edit App knows and refuses. The app's copy is pinned to these
+        # (`CLIContractTests`).
+        **app_options.describe(),
     )
 
 
@@ -5029,6 +5416,9 @@ def _fatal(e: GraftError) -> typer.Exit:
     messages routinely carry subprocess stderr and file paths. `markup=False`
     would work too but would print the literal `[red]` tags; escaping the
     interpolated span keeps the color and makes only the untrusted part inert.
+    Escape sequences and control characters in that span go too
+    (`terminal_safe`): a zip member's name or a tool's stderr could otherwise
+    retitle Terminal or clear it. Line breaks stay.
     """
     err_console.print(f"[red]error:[/red] {escape(e.message)}")
     if e.hint:
@@ -5515,6 +5905,19 @@ def _verb_list_apps(*, cfg: Config, json_mode: bool, **_: Any) -> None:
                 # lookups ask; null when unset (the US store). The Edit sheet's
                 # store picker starts here.
                 store_country=a.store_country,
+                # The advanced options (`app_options.FIELDS`), each always
+                # present, null, {} or false while unset: their presence is
+                # how the app tells a 2.5 CLI (`reportsAdvancedOptions`).
+                # `icon` is the full path of Graft's copy.
+                app_version=a.cyan.app_version,
+                minimum_ios=a.cyan.minimum_ios,
+                icon=str(app_icons.path_of(a.cyan.icon)) if a.cyan.icon else None,
+                info_plist=a.cyan.info_plist,
+                export_entitlements=a.cyan.export_entitlements,
+                remove_watch_app=a.cyan.remove_watch_app,
+                enable_documents=a.cyan.enable_documents,
+                export_fakesign=a.cyan.export_fakesign,
+                thin=a.cyan.thin,
                 # `free` or `paid`: the same on every app, and the same as
                 # the `account` event above. Kept so a GUI built before that
                 # event still learns the mode from a config with apps.
@@ -5967,6 +6370,9 @@ def _verb_add_app_manual(
     add_app_display_name: str | None,
     add_app_delivery: str | None,
     add_app_store_country: str | None,
+    provide_ipa_path: Path | None,
+    allow_unverified: bool | None,
+    provide_hold: bool | None,
     json_mode: bool,
     **_: Any,
 ) -> None:
@@ -5974,8 +6380,11 @@ def _verb_add_app_manual(
     # slip past as a "non-empty" name and slugify to "app".
     trimmed_name = (add_app_name or "").strip()
     trimmed_bundle = (add_app_bundle_id or "").strip()
-    if not trimmed_name or not trimmed_bundle:
-        raise _fatal(ConfigError("--add-app-manual requires --name and --bundle-id"))
+    if provide_ipa_path is None:
+        if allow_unverified is not None or provide_hold is not None:
+            raise _fatal(ConfigError("--allow-unverified and --hold need --provide-ipa beside --add-app-manual"))
+        if not trimmed_name or not trimmed_bundle:
+            raise _fatal(ConfigError("--add-app-manual requires --name and --bundle-id, or --provide-ipa <path>"))
     store_country = None
     if add_app_store_country is not None:
         # Checked and mapped like every country (`storefronts.given`): a code
@@ -5986,14 +6395,24 @@ def _verb_add_app_manual(
             raise _fatal(e) from e
         _store_note(JsonEmitter() if json_mode else None, store.note)
         store_country = store.code
+    emitter = JsonEmitter() if json_mode else None
+    delivery = add_app_delivery or cfg.default_delivery
+    if provide_ipa_path is not None:
+        _do_add_app_with_ipa(
+            cfg, source_path=provide_ipa_path, name=trimmed_name or None,
+            bundle_id=trimmed_bundle or None, display_name=add_app_display_name,
+            delivery=delivery, store_country=store_country,
+            allow_unverified=bool(allow_unverified), hold=bool(provide_hold), emitter=emitter,
+        )
+        return
     _do_add_app_manual(
         cfg,
         name=trimmed_name,
         bundle_id=trimmed_bundle,
         display_name=add_app_display_name,
-        delivery=add_app_delivery or cfg.default_delivery,
+        delivery=delivery,
         store_country=store_country,
-        emitter=JsonEmitter() if json_mode else None,
+        emitter=emitter,
     )
 
 
@@ -6003,18 +6422,27 @@ def _verb_provide_ipa(
     provide_ipa_path: Path | None,
     provide_ipa_app: str | None,
     allow_unverified: bool | None,
+    provide_hold: bool | None,
     json_mode: bool,
     **_: Any,
 ) -> None:
     if not provide_ipa_app:
         raise _fatal(ConfigError("--provide-ipa requires --app <name>"))
-    _do_provide_ipa(
+    emitter = JsonEmitter() if json_mode else None
+    version = _do_provide_ipa(
         cfg,
         app_name=provide_ipa_app,
         source_path=provide_ipa_path,
-        emitter=JsonEmitter() if json_mode else None,
+        emitter=emitter,
         allow_unverified=bool(allow_unverified),
+        hold=bool(provide_hold),
     )
+    # Only once it's staged: a refused IPA holds nothing.
+    if provide_hold:
+        appstore.hold_at(
+            cfg, provide_ipa_app, version, emitter=emitter, say=_say_plain,
+            warn=lambda message: _warn(emitter, message),
+        )
 
 
 def _verb_appstore_status(*, cfg: Config, json_mode: bool, **_: Any) -> None:
@@ -6305,6 +6733,10 @@ def _verb_cached_ipa(*, cfg: Config, cached_ipa_app: str | None, json_mode: bool
         app_name=cached_ipa_app,
         emitter=JsonEmitter() if json_mode else None,
     )
+
+
+def _verb_inspect_ipa(*, cfg: Config, inspect_ipa_path: Path, json_mode: bool, **_: Any) -> None:
+    _do_inspect_ipa(cfg, path=inspect_ipa_path, emitter=JsonEmitter() if json_mode else None)
 
 
 def _verb_staged_ipas(*, cfg: Config, json_mode: bool, **_: Any) -> None:
@@ -6685,6 +7117,15 @@ def _verb_set_app_options(
     opt_no_lc_bundle_id: bool | None,
     opt_auto_profile: bool | None,
     add_app_store_country: str | None,
+    opt_app_version: str | None,
+    opt_minimum_ios: str | None,
+    opt_icon: str | None,
+    opt_remove_watch_app: bool | None,
+    opt_enable_documents: bool | None,
+    opt_thin: bool | None,
+    opt_info_plist: str | None,
+    opt_export_fakesign: bool | None,
+    opt_export_entitlements: str | None,
     json_mode: bool,
     **_: Any,
 ) -> None:
@@ -6704,6 +7145,15 @@ def _verb_set_app_options(
         clear_lc_bundle_id=bool(opt_no_lc_bundle_id),
         auto_profile=opt_auto_profile,
         store_country=add_app_store_country,
+        app_version=opt_app_version,
+        minimum_ios=opt_minimum_ios,
+        icon=opt_icon,
+        remove_watch_app=opt_remove_watch_app,
+        enable_documents=opt_enable_documents,
+        thin=opt_thin,
+        info_plist=opt_info_plist,
+        export_fakesign=opt_export_fakesign,
+        export_entitlements=opt_export_entitlements,
         emitter=JsonEmitter() if json_mode else None,
     )
 
@@ -7047,7 +7497,14 @@ def _dispatch_decrypt(
         except dump_base.DecryptError as e:
             # The app runs a dump with --json and shows the hint as printed:
             # the button. Terminal's own run gets the command (`cli_hint`).
-            if not json_mode:
+            if emitter is not None:
+                # What the app keys its retry on (`retry`), so the hint's
+                # words are free to name the button.
+                emitter.emit(
+                    "decrypt-failed", bundle_id=bundle_id, error=e.message, hint=e.hint,
+                    failure=e.failure, retry=e.retry,
+                )
+            else:
                 _in_terminals_words(e)
             raise
 
@@ -7322,6 +7779,76 @@ def _verb_device_info(*, cfg: Config, device: str | None, json_mode: bool, **_: 
     _do_device_info(cfg, udid=device, emitter=JsonEmitter() if json_mode else None)
 
 
+# Open with JIT. The logic is all in `jit.command`, imported inside each
+# handler: it reaches pymobiledevice3, which `--describe` and the device poll
+# shouldn't pay for (`tests/test_lazy_imports.py`). These pick the output
+# channel, and give Terminal a rule's own hint where it has one.
+
+
+def _jit_out(json_mode: bool) -> Any:
+    from .jit.command import Out
+
+    emitter = JsonEmitter() if json_mode else None
+    return Out(emitter=emitter, say=_say_plain, warn=lambda message: _warn(emitter, message))
+
+
+@contextlib.contextmanager
+def _jit_terminal_hint(json_mode: bool) -> Iterator[None]:
+    """A `JitError`'s `hint` is the app's, as the app shows it; Terminal's own
+    run gets the rule's `cli_hint`, with the command, when it has one."""
+    from .jit import diagnose
+
+    try:
+        yield
+    except diagnose.JitError as e:
+        if not json_mode and e.cli_hint:
+            e.hint = e.cli_hint
+        raise
+
+
+def _verb_jit_check(
+    *, cfg: Config, device: str | None, provide_ipa_app: str | None, add_app_bundle_id: str | None,
+    jit_livecontainer: bool | None, opt_lc_bundle_id: str | None, json_mode: bool, **_: Any,
+) -> None:
+    from .jit import command
+
+    command.check(cfg, device=device, app_name=provide_ipa_app, bundle_id=add_app_bundle_id,
+                  livecontainer=bool(jit_livecontainer), lc_bundle_id=opt_lc_bundle_id,
+                  out=_jit_out(json_mode))
+
+
+def _verb_jit(
+    *, cfg: Config, device: str | None, provide_ipa_app: str | None, add_app_bundle_id: str | None,
+    jit_livecontainer: bool | None, opt_lc_bundle_id: str | None, jit_protocol: str | None,
+    jit_wait: float | None, dry_run: bool, json_mode: bool, **_: Any,
+) -> None:
+    from . import lc_manage
+    from .jit import command
+
+    with lc_manage.exit_on_termination(), _jit_terminal_hint(json_mode):
+        command.open_with_jit(
+            cfg, device=device, app_name=provide_ipa_app, bundle_id=add_app_bundle_id,
+            livecontainer=bool(jit_livecontainer), lc_bundle_id=opt_lc_bundle_id,
+            protocol=jit_protocol or "auto", wait=jit_wait, dry_run=dry_run,
+            out=_jit_out(json_mode))
+
+
+def _verb_jit_prepare(*, cfg: Config, device: str | None, json_mode: bool, **_: Any) -> None:
+    from . import lc_manage
+    from .jit import command
+
+    with lc_manage.exit_on_termination(), _jit_terminal_hint(json_mode):
+        command.prepare(cfg, device=device, out=_jit_out(json_mode))
+
+
+def _verb_jit_remove_ddi(*, cfg: Config, device: str | None, json_mode: bool, **_: Any) -> None:
+    from . import lc_manage
+    from .jit import command
+
+    with lc_manage.exit_on_termination(), _jit_terminal_hint(json_mode):
+        command.remove_ddi(cfg, device=device, out=_jit_out(json_mode))
+
+
 # LiveContainer management. The logic is all in `lc_manage`, imported inside
 # each handler (it reaches pymobiledevice3 and cryptography, neither of which
 # `--describe` or the device poll should pay for at startup); these only pick
@@ -7517,6 +8044,15 @@ _VERB_ONLY_FLAGS: dict[str, str] = {
     "--keep-bundle-id": "opt_keep_bundle_id",
     "--strip-extensions": "opt_strip_extensions",
     "--strip-supported-devices": "opt_strip_supported_devices",
+    "--app-version": "opt_app_version",
+    "--minimum-ios": "opt_minimum_ios",
+    "--icon": "opt_icon",
+    "--remove-watch-app": "opt_remove_watch_app",
+    "--enable-documents": "opt_enable_documents",
+    "--thin": "opt_thin",
+    "--info-plist": "opt_info_plist",
+    "--export-fakesign": "opt_export_fakesign",
+    "--export-entitlements": "opt_export_entitlements",
     "--keep": "keep",
     "--default-device": "default_device",
     "--archive-keep": "archive_keep",
@@ -7530,6 +8066,7 @@ _VERB_ONLY_FLAGS: dict[str, str] = {
     "--with-icons": "with_icons",
     "--force": "force",
     "--allow-unverified": "allow_unverified",
+    "--hold": "provide_hold",
     "--again": "again",
     "--version-id": "version_id",
     "--allow-unverified-helper": "allow_unverified_helper",
@@ -7549,6 +8086,9 @@ _VERB_ONLY_FLAGS: dict[str, str] = {
     "--plan": "plan_only",
     "--quick": "quick_plan",
     "--with-affected": "with_affected",
+    "--livecontainer": "jit_livecontainer",
+    "--jit-protocol": "jit_protocol",
+    "--jit-wait": "jit_wait",
 }
 
 
@@ -7629,7 +8169,7 @@ class _Verb:
         return "dry_run" in inspect.signature(self.run).parameters
 
 
-def _speaks_json(verb: _Verb | _StrayFlagGate | _DryRunGate | _ModifierGate) -> bool:
+def _speaks_json(verb: _Verb | _TwoVerbsGate | _StrayFlagGate | _DryRunGate | _ModifierGate) -> bool:
     """Whether `verb` answers --json with events: whether its handler reads
     `json_mode`.
 
@@ -7650,13 +8190,11 @@ def _active_verb_only_flags(opts: dict[str, Any]) -> tuple[str | None, list[str]
     """The verb whose flag set applies, and the verb-only flags outside it.
 
     The verb is the first *selected* one that consumes any verb-only flag, not
-    the first selected one full stop — `--cached-ipa` and `--delete-tweak` sit
-    between verbs that do consume them and have always been passed over here,
-    so `--cached-ipa X --prune-builds --keep 3` is judged against
-    `--prune-builds` even though `--cached-ipa` is what will run. Reading the
-    order out of `_VERBS` keeps that quirk exactly where it was: this used to be
-    a second `elif` chain that had to be maintained in the same sequence as the
-    dispatch below, and was.
+    the first selected one full stop. `_TwoVerbsGate` refuses two verbs before
+    this is asked, so there is one verb here, or a pair `_VERB_PAIRS` lets
+    through, judged by whichever of the two consumes verb-only flags. The
+    order comes from `_VERBS`: this used to be a second `elif` chain that had
+    to be kept in the same sequence as the dispatch below.
     """
     verb = next(
         (v for v in _VERBS if isinstance(v, _Verb) and v.accepts and v.selected(opts)),
@@ -7732,10 +8270,66 @@ class _StrayFlagGate:
                 "--delivery-state, --reconcile, --set-settings, --set-portal, --artwork, "
                 "--prune-builds, --devices, --device-apps, --decrypt, "
                 "--decrypt-frontmost, --delete-staged, --lc-status, --lc-install, --lc-clean, "
-                "or --remove-data"
+                "--jit-check, --jit, or --remove-data"
             )
         )
         raise _fatal(ConfigError(f"{', '.join(stray)} {detail}"))
+
+
+#: The verbs Graft runs together in one command, as (the verb that runs, the
+#: verb whose work it does too), both in `_VERBS` order. Any other two verbs
+#: are refused (`_TwoVerbsGate`). The verb that runs reads the other's
+#: parameter itself, so a pair here is a promise its handler keeps.
+_VERB_PAIRS: frozenset[tuple[str, str]] = frozenset({
+    # An app added from an IPA, then that IPA staged for it:
+    # `_verb_add_app_manual` reads `provide_ipa_path` (`_do_add_app_with_ipa`).
+    ("--add-app-manual", "--provide-ipa"),
+})
+
+
+class _TwoVerbsGate:
+    """Not a verb: the refusal of two verbs in one command.
+
+    `main` runs the first verb selected in `_VERBS`, and every later one was
+    dropped without a word: `--add-app-manual … --provide-ipa <path>` added
+    the app, exited 0 and never looked at the file; `--appstore-get …
+    --attach-tweak` got the app and attached nothing. Refused instead, naming
+    each, unless `_VERB_PAIRS` says the two run together.
+
+    The app never sends two (every argv it builds has one verb), and neither
+    do the README, the wiki or AGENTS.md (`tests/test_two_verbs.py` scans
+    them), so the refusal is no new way for either to fail.
+
+    First in `_VERBS`, ahead of `_DryRunGate`: which verb would run is the
+    question the other gates ask, and with two there is no one answer. It
+    needs nothing and moves nothing, so it lands before a config load or a
+    migration touches anything.
+    """
+
+    flag = "(two verbs)"
+    needs = _Needs.NOTHING
+    migrates = False
+
+    @staticmethod
+    def _refused(opts: dict[str, Any]) -> list[str] | None:
+        """Every verb selected, in `_VERBS` order, when that's more than one
+        and not a pair in `_VERB_PAIRS`; else None."""
+        chosen = [v.flag for v in _VERBS if isinstance(v, _Verb) and v.selected(opts)]
+        if len(chosen) < 2 or tuple(chosen) in _VERB_PAIRS:
+            return None
+        return chosen
+
+    def selected(self, opts: dict[str, Any]) -> bool:
+        return self._refused(opts) is not None
+
+    def run(self, **opts: Any) -> NoReturn:
+        chosen = self._refused(opts)
+        assert chosen is not None
+        named = f"{', '.join(chosen[:-1])} and {chosen[-1]}"
+        raise _fatal(ConfigError(
+            f"{named} can't run in one command",
+            hint="run each on its own; nothing was run",
+        ))
 
 
 class _DryRunGate:
@@ -7747,9 +8341,10 @@ class _DryRunGate:
     preview flag can do: `graft --lc-clean --dry-run` deleted LiveContainer's
     files for real, on a real device.
 
-    First in `_VERBS`, ahead of the verbs that predate a config, because the
-    question is about the verb that will *run* — the first one selected, read
-    out of the same order the dispatch uses — and that can be any of them.
+    Right after `_TwoVerbsGate` in `_VERBS`, ahead of the verbs that predate
+    a config, because the question is about the verb that will *run* — the
+    first one selected, read out of the same order the dispatch uses — and
+    that can be any of them.
     `needs` and `migrates` are what make the refusal come before anything
     else: no config load (which sweeps stale partials out of the cache) and no
     directory migration. Selected only when the invocation is malformed, like
@@ -7849,9 +8444,10 @@ class _ModifierGate:
     which is read off the handler, as `_Verb.honours_dry_run` is, so the two
     cannot drift; with no verb selected, the build is what runs.
 
-    Second in `_VERBS`, for `_DryRunGate`'s reason: the question is about the
-    verb that will run, and the refusal must land before a config load or a
-    migration touches anything.
+    Third in `_VERBS`, after `_TwoVerbsGate` and `_DryRunGate`, for
+    `_DryRunGate`'s reason: the question is about the verb that will run, and
+    the refusal must land before a config load or a migration touches
+    anything.
     """
 
     flag = "(modifiers)"
@@ -7888,10 +8484,12 @@ class _ModifierGate:
 
 
 # The whole of `main`'s control flow, in source order, which is the order it
-# runs in. First match wins — given two verb flags today's behavior is that the
-# earlier one here takes it, and that is preserved rather than made an error,
-# because the GUI builds argv programmatically and an error would be a new way
-# for it to fail.
+# runs in. First match wins, and there is only ever one: `_TwoVerbsGate`,
+# first, refuses two verbs in one command unless `_VERB_PAIRS` says they run
+# together. (Two used to run the earlier one and drop the other, on the
+# reasoning that the GUI builds argv and an error would be a new way for it to
+# fail. The 2.5 inventory found it never sends two, so the refusal costs it
+# nothing, and a dropped verb was a change reported as made.)
 #
 # `_DryRunGate` comes first because it judges whichever verb is about to run,
 # and refuses before that verb, a config load or a migration touches anything;
@@ -7901,7 +8499,8 @@ class _ModifierGate:
 # never run `--init`: the GUI's contract test introspects `--describe` before
 # there is a config.yaml to load, the app checks for a newer Graft before setup
 # is done, and `--init` is what creates one.
-_VERBS: tuple[_Verb | _StrayFlagGate | _DryRunGate | _ModifierGate, ...] = (
+_VERBS: tuple[_Verb | _TwoVerbsGate | _StrayFlagGate | _DryRunGate | _ModifierGate, ...] = (
+    _TwoVerbsGate(),
     _DryRunGate(),
     _ModifierGate(),
     _Verb("--describe", "describe", _verb_describe, needs=_Needs.NOTHING, migrates=False),
@@ -7945,13 +8544,19 @@ _VERBS: tuple[_Verb | _StrayFlagGate | _DryRunGate | _ModifierGate, ...] = (
         "--add-app-manual", "add_app_manual", _verb_add_app_manual,
         accepts=frozenset({
             "--name", "--bundle-id", "--display-name", "--delivery", "--store-country",
+            # With --provide-ipa only, the verb it runs together with
+            # (`_VERB_PAIRS`); `_verb_add_app_manual` refuses them alone.
+            "--allow-unverified", "--hold",
         }),
     ),
     _Verb(
         "--provide-ipa", "provide_ipa_path", _verb_provide_ipa,
-        accepts=frozenset({"--app", "--allow-unverified"}),
+        accepts=frozenset({"--app", "--allow-unverified", "--hold"}),
     ),
     _Verb("--cached-ipa", "cached_ipa_app", _verb_cached_ipa),
+    # Reads an IPA, writes nothing. Below the stray-flag gate and taking no
+    # verb-only flag, so a stray `--app` beside it is refused, not ignored.
+    _Verb("--inspect-ipa", "inspect_ipa_path", _verb_inspect_ipa),
     # App Store acquisition. Below the gate even for `--appstore-status`, which
     # consumes no verb-only flag: above it, `--appstore-status --app x` would
     # quietly ignore the `--app`, and status is not per-app.
@@ -8019,11 +8624,14 @@ _VERBS: tuple[_Verb | _StrayFlagGate | _DryRunGate | _ModifierGate, ...] = (
             "--compression-level", "--keep-bundle-id", "--strip-extensions",
             "--strip-supported-devices", "--lc-bundle-id", "--no-lc-bundle-id",
             "--auto-profile",
+            "--app-version", "--minimum-ios", "--icon", "--remove-watch-app",
+            "--enable-documents", "--thin", "--info-plist", "--export-fakesign",
+            "--export-entitlements",
         }),
     ),
-    # Ahead of --delivery-state, for the flag check as much as for the dispatch:
-    # given both, the device check plus its report is strictly more than the
-    # report alone. `--device` isn't in `accepts` because it isn't verb-only —
+    # Ahead of --delivery-state: the device check plus its report is strictly
+    # more than the report alone, though given both, `_TwoVerbsGate` now
+    # refuses the command. `--device` isn't in `accepts` because it isn't verb-only —
     # it's a global flag this verb happens to read.
     # `_Needs.PATH` on both: each takes the config *path* and reads or writes
     # the YAML directly. Loading a `Config` validates the whole document and
@@ -8037,9 +8645,10 @@ _VERBS: tuple[_Verb | _StrayFlagGate | _DryRunGate | _ModifierGate, ...] = (
     # verb was given only flags it accepts. Above it, `--set-settings --app
     # example` would silently ignore the `--app`.
     #
-    # `--set-settings` ahead of `--settings` for the same reason `--reconcile`
-    # is ahead of `--delivery-state`: given both, writing and then reporting is
-    # strictly more than reporting alone, and first match wins.
+    # `--set-settings` ahead of `--settings`, as `--reconcile` is ahead of
+    # `--delivery-state`. Given both, `_TwoVerbsGate` refuses the command; the
+    # order dates from when the first match ran, and the writer, which echoes
+    # the settings after it writes, was strictly more than the reader.
     _Verb(
         "--set-settings", "set_settings_flag", _verb_set_settings, needs=_Needs.PATH,
         accepts=frozenset({
@@ -8053,10 +8662,10 @@ _VERBS: tuple[_Verb | _StrayFlagGate | _DryRunGate | _ModifierGate, ...] = (
     # an `app_store_connect:` section missing a key, and that is a section
     # these two exist to replace or remove. Both still need the file to exist.
     #
-    # Ahead of `--settings`, for `--set-settings`' reason: both writers echo
-    # the settings after they write, so given a writer and the reader, the
-    # writer is strictly more. Below it, `--settings --set-portal ...` reported
-    # and exited 0 having checked and written nothing.
+    # Ahead of `--settings`, for `--set-settings`' reason. Given both,
+    # `_TwoVerbsGate` refuses the command; before it, `--settings --set-portal
+    # ...` with the writer below reported and exited 0 having checked and
+    # written nothing.
     _Verb(
         "--set-portal", "set_portal_flag", _verb_set_portal, needs=_Needs.PATH,
         accepts=frozenset({"--asc-key-id", "--asc-issuer-id", "--asc-key-file"}),
@@ -8096,6 +8705,16 @@ _VERBS: tuple[_Verb | _StrayFlagGate | _DryRunGate | _ModifierGate, ...] = (
     ),
     _Verb("--lc-push-cert", "lc_push_cert", _verb_lc_push_cert),
     _Verb("--lc-clean", "lc_clean", _verb_lc_clean, accepts=frozenset({"--cert-only"})),
+    # Open with JIT (`jit/command.py`). `--device` is global, as for
+    # `--device-info`; `--app`, `--bundle-id` and `--lc-bundle-id` are the
+    # verb-only flags other verbs use too.
+    _Verb("--jit-check", "jit_check", _verb_jit_check,
+          accepts=frozenset({"--app", "--bundle-id", "--livecontainer", "--lc-bundle-id"})),
+    _Verb("--jit-prepare", "jit_prepare", _verb_jit_prepare),
+    _Verb("--jit", "jit_flag", _verb_jit,
+          accepts=frozenset({"--app", "--bundle-id", "--livecontainer", "--lc-bundle-id",
+                             "--jit-protocol", "--jit-wait"})),
+    _Verb("--jit-remove-ddi", "jit_remove_ddi", _verb_jit_remove_ddi),
     _Verb("--decrypt", "decrypt", _verb_decrypt, accepts=frozenset({"--decrypt-mode", "--decrypt-backend", "--strip-encrypted-extensions"})),
     _Verb(
         "--decrypt-frontmost", "decrypt_frontmost", _verb_decrypt_frontmost,
@@ -8114,12 +8733,28 @@ _VERBS: tuple[_Verb | _StrayFlagGate | _DryRunGate | _ModifierGate, ...] = (
 )
 
 
+#: Every `Path` option's file checks, all off: Graft checks the file itself.
+#: Typer's defaults have Click check that the path is readable, and a file
+#: that isn't was refused as a usage error (exit 2, Click's words, before
+#: Graft ran). The app reads exit 2 with no `error:` line of Graft's as a CLI
+#: too old to know the flag: an IPA without read permission dropped on From
+#: IPA fell back to Manual (the 2.6 hands-on's F2), and Graft's own
+#: `not-allowed` line was never reached. Nor existence, a folder or a file
+#: alone: each is Graft's to say, in its words, with its exit status
+#: (`ipa_inspect._os_refusal`, `provide_ipa`, `config.load_config`).
+#: `tests/test_file_options.py` holds every `Path` option to this.
+_GRAFT_CHECKS_THE_FILE: dict[str, Any] = {
+    "exists": False, "file_okay": True, "dir_okay": True,
+    "readable": False, "writable": False, "resolve_path": False,
+}
+
+
 @app.callback()
 @_reported
 def main(
     ctx: typer.Context,
     apps: list[str] = typer.Argument(None, help="App name(s) from config to build & install."),
-    dry_run: bool = typer.Option(False, "--dry-run", help="With a build, --export-ipa, --prune-builds, --init --account or --remove-data --items: show what would happen without doing it. Every other verb refuses it."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="With a build, --export-ipa, --jit, --prune-builds, --init --account or --remove-data --items: show what would happen without doing it. Every other verb refuses it."),
     skip_install: bool = typer.Option(False, "--skip-install", help="Build only (and sign, for a sideload app): don't install or push it to the device."),
     for_playcover: bool = typer.Option(False, "--for-playcover", help="Also make the build loadable on this Mac under PlayCover."),
     skip_decrypt_check: bool = typer.Option(
@@ -8127,7 +8762,7 @@ def main(
     ),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Verbose output and keep temp dir."),
     device: str | None = typer.Option(None, "--device", help="UDID of target device (overrides config default)."),
-    config_path: Path | None = typer.Option(None, "--config", help="Path to config.yaml."),
+    config_path: Path | None = typer.Option(None, "--config", **_GRAFT_CHECKS_THE_FILE, help="Path to config.yaml."),
     list_apps: bool = typer.Option(False, "--list", help="List configured apps."),
     list_tweaks: bool = typer.Option(False, "--tweaks", help="List tweaks in tweaks_dir."),
     tweak_updates: bool = typer.Option(False, "--tweak-updates", help="Check the tweaks library for newer published versions."),
@@ -8162,15 +8797,16 @@ def main(
     add_repo_url: str | None = typer.Option(None, "--add-repo", help="Add an APT repo by URL and cache its package index."),
     remove_repo_url: str | None = typer.Option(None, "--remove-repo", help="Remove a previously added APT repo by URL."),
     add_app_url: str | None = typer.Option(None, "--add-app", help="Add an app to config.yaml from its App Store URL or numeric ID."),
-    add_app_manual: bool = typer.Option(False, "--add-app-manual", help="Add an app by explicit fields (no iTunes lookup)."),
+    add_app_manual: bool = typer.Option(False, "--add-app-manual", help="Add an app by explicit fields (no iTunes lookup). With --provide-ipa <path>, from that IPA: its name and bundle id, then the IPA staged for it."),
     add_app_name: str | None = typer.Option(None, "--name", help="With --add-app-manual: the YAML key / shortname (e.g. 'example')."),
     add_app_bundle_id: str | None = typer.Option(None, "--bundle-id", help="With --add-app-manual: the iOS bundle identifier (e.g. com.example.app)."),
     add_app_display_name: str | None = typer.Option(None, "--display-name", help="With --add-app-manual: display name shown in the launcher."),
     add_app_delivery: str | None = typer.Option(None, "--delivery", help="With --add-app or --add-app-manual: 'sideload' or 'livecontainer' (defaults to sideload with a paid account, livecontainer with a free Apple ID; sideload needs a paid account). With --set-app-options: change the app's delivery mode."),
     add_app_store_country: str | None = typer.Option(None, "--store-country", help="With --add-app-manual or --set-app-options: the App Store the app was found in, as a two-letter code such as GB. --appstore-check and --artwork then look it up there (default: the store of this Mac's region, else the US)."),
-    provide_ipa_path: Path | None = typer.Option(None, "--provide-ipa", help="Validate a .ipa and stage it in cache_dir under the canonical filename. Requires --app."),
+    provide_ipa_path: Path | None = typer.Option(None, "--provide-ipa", **_GRAFT_CHECKS_THE_FILE, help="Validate a .ipa and stage it in cache_dir under the canonical filename. Requires --app, or --add-app-manual to add the app from it."),
     provide_ipa_app: str | None = typer.Option(None, "--app", help="With --provide-ipa / --attach-tweak / --detach-tweak / --appstore-get / --appstore-versions / --appstore-claim: the configured app name (YAML key). With --appstore-enroll-command: the installed app's path."),
     cached_ipa_app: str | None = typer.Option(None, "--cached-ipa", help="Report which IPA the build pipeline would use for the given app (YAML key)."),
+    inspect_ipa_path: Path | None = typer.Option(None, "--inspect-ipa", **_GRAFT_CHECKS_THE_FILE, help="Read an IPA without unzipping it or changing anything: its name, bundle id, version, minimum iOS, device family and encryption, the name an add would give it, and whether an app already uses its bundle id."),
     # --- App Store acquisition (`appstore.py`) ---
     appstore_status: bool = typer.Option(False, "--appstore-status", help="Report whether ipatool is installed and signed in and UnfairPlay is enrolled, with the Terminal commands for whatever is missing."),
     appstore_check: bool = typer.Option(False, "--appstore-check", help="Compare each app's App Store version with its cached IPA. Narrow it with --app."),
@@ -8179,6 +8815,7 @@ def main(
     # `bool | None` defaulting to None, like `--force`: a verb-only flag, and
     # the stray-flag gate reads "was it passed" as `opts[param] is not None`.
     allow_unverified: bool | None = typer.Option(None, "--allow-unverified", help="With --appstore-get or --provide-ipa: stage a decrypt UnfairPlay could not verify against Apple's page hashes (older apps), with a warning."),
+    provide_hold: bool | None = typer.Option(None, "--hold", help="With --provide-ipa (or --add-app-manual --provide-ipa): hold the app at the staged IPA's version, so builds use it even when a newer copy is staged."),
     # `bool | None` defaulting to None, like `--allow-unverified`: a verb-only flag.
     again: bool | None = typer.Option(None, "--again", help="With --appstore-get: download, decrypt and stage the App Store's current version (or the --version-id one) even when that version is already staged. Without it, a get of a version already staged downloads nothing and says so."),
     # `str | None` defaulting to None: a verb-only flag, passed when not None.
@@ -8238,6 +8875,15 @@ def main(
     opt_lc_bundle_id: str | None = typer.Option(None, "--lc-bundle-id", help="With --set-app-options: pin the app to one LiveContainer, by bundle id (any case; `graft --lc-status` lists them)."),
     opt_no_lc_bundle_id: bool | None = typer.Option(None, "--no-lc-bundle-id", help="With --set-app-options: clear the app's LiveContainer pin."),
     opt_auto_profile: bool | None = typer.Option(None, "--auto-profile/--no-auto-profile", help="With --set-app-options: make the app's provisioning profile through App Store Connect on its first build (needs a paid account and an App Store Connect key)."),
+    opt_app_version: str | None = typer.Option(None, "--app-version", help="With --set-app-options: the version the app reports, in every build, App Store updates included (\"\" keeps the app's own)."),
+    opt_minimum_ios: str | None = typer.Option(None, "--minimum-ios", help="With --set-app-options: the oldest iOS the app installs on (\"\" keeps the app's own). Sideload and --export-ipa only."),
+    opt_icon: str | None = typer.Option(None, "--icon", help="With --set-app-options: a square PNG or JPEG, 180 to 4096 px, for the app's icon (\"\" removes it). Graft keeps its own copy."),
+    opt_remove_watch_app: bool | None = typer.Option(None, "--remove-watch-app/--no-remove-watch-app", help="With --set-app-options: leave out the app's Apple Watch app."),
+    opt_enable_documents: bool | None = typer.Option(None, "--enable-documents/--no-enable-documents", help="With --set-app-options: show the app's Documents folder in Files. Sideload and --export-ipa only."),
+    opt_thin: bool | None = typer.Option(None, "--thin/--no-thin", help="With --set-app-options: keep only arm64 code."),
+    opt_info_plist: str | None = typer.Option(None, "--info-plist", help="With --set-app-options: Info.plist keys to set on every build, as a JSON object. Replaces the list; '{}' clears it."),
+    opt_export_fakesign: bool | None = typer.Option(None, "--export-fakesign/--no-export-fakesign", help="With --set-app-options: fakesign the IPA --export-ipa writes, for TrollStore."),
+    opt_export_entitlements: str | None = typer.Option(None, "--export-entitlements", help="With --set-app-options: entitlements to add to the IPA --export-ipa writes, as a JSON object. '{}' clears them."),
     list_repos: bool = typer.Option(False, "--repos", help="List configured APT repos."),
     repo_packages: str | None = typer.Option(None, "--repo-packages", help="List packages in an APT repo (by URL)."),
     refresh: bool = typer.Option(False, "--refresh", help="With --repo-packages: re-fetch the index before listing."),
@@ -8307,6 +8953,13 @@ def main(
     decrypt_mode: str | None = typer.Option(None, "--decrypt-mode", help="bagbak dump mode. Only all (the default: the whole app bundle) is accepted, since --decrypt and --decrypt-frontmost stage the dump for a build and no other mode dumps an app."),
     decrypt_backend: str | None = typer.Option(None, "--decrypt-backend", help="Decrypt backend: frida-ios-dump (reliable, needs the app running + device SSH) or bagbak (spawns the app; bagbak 4.x also pulls over device SSH, so it needs the same SSH password)."),
     decrypt_frontmost: bool = typer.Option(False, "--decrypt-frontmost", help="Dump a decrypted IPA of whatever app is currently on screen on the device — auto-detects the foreground app, no bundle id needed. Open the app and keep it foreground first."),
+    jit_check: bool = typer.Option(False, "--jit-check", help="Say whether a device, and with --app, --bundle-id or --livecontainer an app on it, is ready to open with JIT. Changes nothing on the device: no tunnel and no disk image."),
+    jit_prepare: bool = typer.Option(False, "--jit-prepare", help="Set up Apple's developer disk image on the device for Open with JIT. Changes the device."),
+    jit_flag: bool = typer.Option(False, "--jit", help="Open an app with JIT over the USB cable: --app NAME, --bundle-id ID, or --livecontainer. Closes the app first if it's open. Changes the device."),
+    jit_remove_ddi: bool = typer.Option(False, "--jit-remove-ddi", help="Remove the developer disk image Graft set up on the device."),
+    jit_livecontainer: bool | None = typer.Option(None, "--livecontainer", help="With --jit or --jit-check: the app LiveContainer starts next in multitask mode, whether or not it's one of Graft's."),
+    jit_protocol: str | None = typer.Option(None, "--jit-protocol", help="With --jit: auto (the default), attach (let go at once), or wait (answer the app's requests until it lets go)."),
+    jit_wait: float | None = typer.Option(None, "--jit-wait", help="With --jit: let go after this many seconds if the app hasn't finished. No limit by default."),
     strip_encrypted_extensions: bool | None = typer.Option(None, "--strip-encrypted-extensions/--keep-encrypted-extensions", help="A dump drops app extensions it cannot decrypt (no tool can read one built for a newer iOS than the device runs) and stages the rest — the app keeps working, minus its widgets and share sheet, and what went is always reported. `--keep-encrypted-extensions` refuses that trade and fails instead. The app's own binaries are never removed either way."),
     set_p12_password: bool = typer.Option(False, "--set-p12-password", help="Prompt for the .p12 password and store it in the macOS Keychain."),
     set_ssh_password: bool = typer.Option(False, "--set-ssh-password", help="Prompt for the device's root SSH password and store it in the macOS Keychain (needed by the frida-ios-dump decrypt backend, and by bagbak 4.x, which also pulls over SSH)."),
@@ -8808,13 +9461,24 @@ def _export_tweaked(
     version: str,
     dry_run: bool,
     emitter: JsonEmitter | None,
+    fakesigned: bool,
+    signed_with_entitlements: bool,
 ) -> None:
-    """An export's stage 4, and its last: cyan's output, unsigned, at `dest`.
+    """An export's stage 4, and its last: cyan's output at `dest`, unsigned,
+    fakesigned (`export_fakesign`), or with its main binary signed ad hoc
+    with the app's `export_entitlements`, which cyan's `-x` does whether or
+    not it fakesigns.
 
     `ipa-exported` goes out once the file is in place, and nothing after it
     but `build-end`. A dry run says where the file would go and writes nothing.
     """
-    console.print(f"→ stage 4: exporting the unsigned IPA to [cyan]{escape(str(dest))}[/cyan]")
+    if fakesigned:
+        how = "fakesigned, with the entitlements" if signed_with_entitlements else "fakesigned"
+    elif signed_with_entitlements:
+        how = "its main binary signed ad hoc with the entitlements"
+    else:
+        how = "unsigned"
+    console.print(f"→ stage 4: exporting the IPA ({how}) to [cyan]{escape(str(dest))}[/cyan]")
     if emitter:
         emitter.emit("stage", name="export", status="start")
     size: int | None = None
@@ -8824,14 +9488,15 @@ def _export_tweaked(
     else:
         replaced, size = _write_export(tweaked, dest, overwrite=overwrite)
         console.print(
-            f"   [green]✓[/green] wrote {escape(dest.name)} ({_human_bytes(size)}), unsigned"
+            f"   [green]✓[/green] wrote {escape(dest.name)} ({_human_bytes(size)}), {how}"
         )
     if emitter:
         emitter.emit("stage", name="export", status="end")
         emitter.emit(
             "ipa-exported", app=app_name, version=version, path=str(dest),
             filename=dest.name, size_bytes=size, tweaks=list(app_cfg.tweaks),
-            replaced=replaced, dry_run=dry_run,
+            replaced=replaced, dry_run=dry_run, fakesigned=fakesigned,
+            signed_with_entitlements=signed_with_entitlements,
         )
 
 
@@ -8874,6 +9539,47 @@ def _require_developer_mode(
     )
 
 
+def _name_the_installed_copy(
+    e: InstallError, app_name: str, app_cfg: AppConfig, udid: str, *, terminal: bool,
+    log: BuildLog | None, now_team: str | None,
+) -> None:
+    """When installd refused the app with MismatchedApplicationIdentifierEntitlement,
+    say which copy is in the way, when that can be told. installd won't
+    upgrade an installed copy whose application-identifier differs: the App
+    Store's (phase 0), or an earlier build signed with another team or
+    profile.
+
+    - Graft's own earlier build on `udid`, signed by another team than
+      `now_team` (the delivery log), unless installd names another team's
+      copy: `earlier_build_hint`.
+    - installd's words name two different identifiers, or else `udid`,
+      asked read only, has an app with the bundle id the build was signed as
+      (`renamed_bundle_id`, a `-b` in extra_args included): `installed_copy_hint`, in the app's words or
+      Terminal's (`terminal`).
+
+    Otherwise the neutral hint stays, and any other refusal asks nothing.
+    Never raises, so the install's own error is what the build reports."""
+    if MISMATCHED_IDENTIFIER not in (e.hint or ""):
+        return
+    ids = refused_identifiers(e.output or "")
+    try:
+        was_team = log.last_sideload_team(app_name, udid) if log is not None else None
+    except Exception:  # bookkeeping never fails a build, nor changes its error
+        was_team = None
+    if (was_team and now_team and was_team != now_team
+            and (ids is None or ids[1].startswith(f"{was_team}."))):
+        e.hint = earlier_build_hint(was_team=was_team, now_team=now_team)
+        return
+    if ids is None or ids[0] == ids[1]:
+        from .device_info import is_installed
+
+        if is_installed(udid, renamed_bundle_id(app_cfg)) is not True:
+            return
+    e.hint = installed_copy_hint(
+        app_name, keep_bundle_id=app_cfg.cyan.keep_bundle_id, terminal=terminal,
+    )
+
+
 @contextlib.contextmanager
 def _refusing_for_the_device(outcome: update_run.Built | None) -> Iterator[None]:
     """A refusal raised in the block is about the device this build installs
@@ -8912,8 +9618,8 @@ def _build_one(
     opened inside the envelope, where a failure to open it is reportable.
 
     `export_to` makes the run an export (`--export-ipa`, `_verb_export_ipa`):
-    the same build as far as cyan, then cyan's output is written, unsigned,
-    to that path, and nothing after it runs. It never signs, never archives
+    the same build as far as cyan, then cyan's output is written, unsigned
+    unless the app's export options had cyan sign it, to that path, and nothing after it runs. It never signs, never archives
     into `built_dir`, never looks for a device, and the app's delivery mode
     plays no part. It writes no history row and keeps no saved log, so the
     retention sweep never runs for it either. `overwrite` lets it replace a
@@ -9071,7 +9777,7 @@ def _build_one(
             # here on is recorded against the version it was actually building
             # rather than "unknown".
             report.version = cached.version
-            console.print(f"   using [cyan]{cached.path}[/cyan] (v{cached.version})")
+            console.print(f"   using [cyan]{escape(str(cached.path))}[/cyan] (v{escape(cached.version)})")
             # Staging has removed the buyer's metadata and licenses from every
             # IPA since 1.1 (`provide_ipa.stage`); one staged before that still
             # has them, and would carry them into the build and onto the
@@ -9109,7 +9815,7 @@ def _build_one(
             # only; unknown never stops a build. Read live, on the device
             # stage 5 installs on, a dry run included, as Developer Mode is.
             if planned is not None and min_ios.applies(app_cfg):
-                with _refusing_for_the_device(outcome):
+                with _refusing_for_the_device(outcome), _terminal_hint(emitter):
                     min_ios.refuse_if_below(
                         cfg, app_cfg, cached.path, planned.udid, device=planned.label,
                     )
@@ -9175,6 +9881,15 @@ def _build_one(
                 with _refusing_for_the_device(outcome):
                     _check_lc_target_early(cfg, app_cfg, log=log, target=planned)
 
+            # Which build this is, for the advanced options (`app_options.APPLIES`):
+            # an export, a build for this Mac, or the app's delivery. cyan
+            # gets only what this target uses; the rest stays in config.yaml
+            # for when the app's delivery uses it again (spec §4.2).
+            target = "export" if exporting else "mac" if for_playcover else app_cfg.delivery
+            cyan_app = dataclasses.replace(
+                app_cfg, cyan=app_options.for_target(app_cfg.cyan, target)
+            )
+
             # Fingerprint the build inputs HERE, immediately before cyan consumes
             # them — not at recording time. Recording happens after stage 3, stage
             # 4 and the whole stage-5 transfer; re-reading the tweak files then
@@ -9206,14 +9921,29 @@ def _build_one(
             if emitter:
                 emitter.emit("stage", name="cyan", status="start")
             tweaked = tmp_root / f"{app_name}-tweaked.ipa"
-            cy = run_cyan(cfg, app_cfg, source, tweaked, dry_run=dry_run)
+            try:
+                cy = run_cyan(cfg, cyan_app, source, tweaked, dry_run=dry_run)
+            except CyanError as e:
+                # The app shows the hint as printed; Terminal's names a
+                # command (`CyanError.cli_hint`).
+                if emitter is None and e.cli_hint:
+                    e.hint = e.cli_hint
+                raise
             tweaked = cy.output_ipa
             if dry_run:
-                console.print(f"   [dim]{cy.stdout}[/dim]")
+                # Escaped: it holds the -l plist's keys and values now.
+                console.print(f"   [dim]{escape(cy.stdout)}[/dim]")
             else:
                 console.print(f"   [green]✓[/green] {tweaked.name}")
+            applied, skipped = app_options.report(app_cfg.cyan, target)
             if emitter:
-                emitter.emit("stage", name="cyan", status="end")
+                emitter.emit("stage", name="cyan", status="end",
+                             options_applied=applied, options_skipped=skipped)
+            said = app_options.log_line(applied, skipped, target)
+            if said:
+                console.print(f"   [dim]{escape(said)}[/dim]")
+                if emitter:
+                    emitter.emit("log", source="graft", line=said)
             _emit_log_lines(emitter, "cyan", cy.stdout)
             _emit_log_lines(emitter, "cyan", cy.stderr)
 
@@ -9255,7 +9985,8 @@ def _build_one(
                 _export_tweaked(
                     tweaked, export_to, overwrite=overwrite, app_name=app_name,
                     app_cfg=app_cfg, version=cached.version, dry_run=dry_run,
-                    emitter=emitter,
+                    emitter=emitter, fakesigned=cyan_app.cyan.export_fakesign,
+                    signed_with_entitlements=bool(cyan_app.cyan.export_entitlements),
                 )
             elif app_cfg.delivery == "livecontainer":
                 # Skip signing entirely; LiveContainer runs the tweaked IPA unsigned.
@@ -9428,14 +10159,23 @@ def _build_one(
                     # Set whenever a build installs (`_planned_target`).
                     assert planned is not None
                     report.udid, transport = planned.udid, planned.transport
-                    ir = install(
-                        signed if report.ipa_path is None else report.ipa_path,
-                        udid=report.udid,
-                        transport=transport,
-                        dry_run=dry_run,
-                        app=min_ios.app_label(app_cfg),
-                        device=planned.label,
-                    )
+                    try:
+                        ir = install(
+                            signed if report.ipa_path is None else report.ipa_path,
+                            udid=report.udid,
+                            transport=transport,
+                            dry_run=dry_run,
+                            app=min_ios.app_label(app_cfg),
+                            device=planned.label,
+                        )
+                    except InstallError as e:
+                        # installd's MismatchedApplicationIdentifierEntitlement:
+                        # say which copy is in the way, when that can be told.
+                        _name_the_installed_copy(
+                            e, app_name, app_cfg, planned.udid, terminal=emitter is None,
+                            log=log, now_team=report.signing_team,
+                        )
+                        raise
                     if dry_run:
                         console.print(f"   [dim]{ir.stdout}[/dim]")
                     else:

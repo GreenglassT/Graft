@@ -16,7 +16,7 @@ from . import tools as resolver
 from .config import DELIVERIES, AppConfig, Config, paid_upgrade
 from .cyan_runner import CYAN_INSTALL_COMMAND
 from .errors import GraftError, PaidAccountRequiredError, PreflightError, SigningError
-from .signer import ProfilePlan, auto_profile_device_udids, plan_profile_for_app
+from .signer import ProfilePlan, auto_profile_device_udids, plan_profile_for_app, unreadable_cert
 
 
 @dataclass
@@ -153,12 +153,15 @@ def check_signing_files(cfg: Config, *, app: AppConfig | None = None) -> list[Ch
         return [CheckResult(name=ACCOUNT_CHECK_NAME, ok=False, detail=err.message,
                             hint=err.hint or "")]
     results: list[CheckResult] = []
+    there = cfg.signing.cert.exists()
+    # There, and readable: a .p12 Graft can't read signs nothing either.
+    refused = unreadable_cert(cfg) if there else None
     results.append(
         CheckResult(
             name="signing.cert (.p12)",
-            ok=cfg.signing.cert.exists(),
-            detail=str(cfg.signing.cert),
-            hint="copy the .p12 exported from Keychain to this path",
+            ok=there and refused is None,
+            detail=refused.message if refused else str(cfg.signing.cert),
+            hint=(refused.hint if refused else None) or "copy the .p12 exported from Keychain to this path",
         )
     )
     results.append(_check_profile_present(cfg, app))

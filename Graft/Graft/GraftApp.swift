@@ -50,6 +50,10 @@ struct GraftApp: App {
     /// and sheet. Here, beside `updates`, because it is given the real
     /// preferences and hold. The same runner and `ConfigStore` as the window.
     @State private var appUpdates: AppUpdatesStore
+    /// Open with JIT (`JITStore`): one store for the app (S2), on the app's
+    /// own hold, so a session outlives its pane and Quit asks about it.
+    /// Handed to the window, and to `appUpdates`, whose updates wait for it.
+    @State private var jit: JITStore
     /// Help › Remove Graft's Data…: its sheet, over the main window. Here
     /// because the menu reaches it. The same runner as `store`'s.
     @StateObject private var removeData: RemoveDataStore
@@ -96,8 +100,12 @@ struct GraftApp: App {
             }()
         )
         _updates = State(initialValue: updateStore)
+        // One Open with JIT store for the app (S2), on the app's own hold;
+        // an update of an app open with JIT waits for it (S6).
+        let jitStore = JITStore(runner: runner, hold: .shared)
+        _jit = State(initialValue: jitStore)
         let appUpdateStore = AppUpdatesStore(
-            runner: runner, config: config, defaults: .standard, now: Date.init, hold: .shared
+            runner: runner, config: config, defaults: .standard, now: Date.init, hold: .shared, jit: jitStore
         )
         _appUpdates = State(initialValue: appUpdateStore)
         let removeData = RemoveDataStore(
@@ -141,6 +149,7 @@ struct GraftApp: App {
                     if rebuild.phase == .ready {
                         ContentView(
                             store: store, adminShell: adminShell, updates: updates, appUpdates: appUpdates,
+                            jit: jit,
                             // Set Up Decryption's "Open <App>", named here
                             // like `openURL` above (`NoRealDefaultsTests`).
                             openApp: {

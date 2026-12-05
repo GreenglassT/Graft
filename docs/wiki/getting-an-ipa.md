@@ -31,9 +31,9 @@ The App Store route has its own page,
 
 ### Bring your own
 
-Drop the IPA on the app's pane, or choose it in Add App's Manual mode. Graft
-checks that the IPA's bundle id matches the app's and stages it under its
-canonical name.
+Drop the IPA on Add App to add the app from it (From IPA), or on an app's
+pane to give it to that app. Graft checks that the IPA's bundle id matches the
+app's and stages it under its canonical name.
 
 An IPA that is still encrypted (straight from the App Store) is decrypted with
 UnfairPlay on the way in if decryption is set up, and refused if it isn't.

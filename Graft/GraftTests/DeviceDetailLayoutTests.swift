@@ -139,6 +139,12 @@ import XCTest
 /// managed to find nothing.
 @MainActor
 final class DeviceDetailLayoutTests: XCTestCase {
+    private final class InertControl: TerminationControl, @unchecked Sendable {
+        func disableSuddenTermination() {}
+        func enableSuddenTermination() {}
+        func disableAutomaticTermination(_ reason: String) {}
+        func enableAutomaticTermination(_ reason: String) {}
+    }
 
     // MARK: - Fixtures
 
@@ -462,21 +468,31 @@ final class DeviceDetailLayoutTests: XCTestCase {
     /// The dump above, as something `sh -c` will run.
     private static var successfulDumpCommand: String { "printf '\(successfulDump)'" }
 
-    /// A dump that failed the one way the app can offer to fix. The stderr
-    /// names `--keep-encrypted-extensions`, which is what
-    /// `canRetryDroppingExtensions` keys off — it reads the CLI's own
-    /// recommendation rather than second-guessing it — so this is what puts the
-    /// retry row on screen. A real non-zero exit with a real stderr, through the
-    /// real error formatting, rather than a hand-assigned `lastError`.
+    /// A dump that failed the one way the app can offer to fix, as a 2.5 CLI
+    /// says it: `decrypt-failed` with `retry`, which is what
+    /// `canRetryDroppingExtensions` keys off, so this is what puts the retry
+    /// row on screen; and the error and hint on stderr, in the app's words
+    /// (the hint names the button), at their full length. A real non-zero
+    /// exit with a real stderr, through the real error formatting, rather
+    /// than a hand-assigned `lastError`.
     private static var failedDumpCommand: String {
+        let error = "3 of 12 binaries are still encrypted — all of them app extensions"
+        let hint = "these are all app extensions, and you asked to keep them. "
+            + "\(CLIContract.DecryptLabel.dropAndRetry) dumps it again without them and stages "
+            + "the rest: the app keeps working, minus its widgets and share sheet. bagbak can "
+            + "dump extensions, but not ones whose MinimumOSVersion is newer than the device's "
+            + "iOS — those can't launch, so they can't be read."
+        let failed = #"{"type":"decrypt-failed","bundle_id":"com.alpha.app","error":"\#(error)","#
+            + #""hint":"\#(hint)","failure":null,"retry":"\#(CLIContract.DecryptRetry.stripExtensions)"}"#
         let log =
             #"{"type":"log","source":"graft","line":"three app extensions are encrypted and no tool can decrypt them, and this dump was told to keep every extension"}\n"#
             + #"{"type":"log","source":"bagbak","line":"spawned app pid => 16280"}\n"#
             + #"{"type":"log","source":"bagbak","line":"downloaded 12 files"}\n"#
-        let stderr = "decrypt failed: 3 app extensions are still encrypted and no backend can "
-            + "decrypt them; re-run without --keep-encrypted-extensions to drop them and keep "
-            + "the rest"
-        return "printf '\(log)' ; printf '\(stderr)\\n' >&2 ; exit 1"
+            + failed + #"\n"#
+        let stderr = "error: \(error)\\n  hint: \(hint)"
+        // Single-quoted for sh, so each apostrophe is closed, escaped, reopened.
+        func quoted(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: #"'\''"#) + "'" }
+        return "printf \(quoted(log)) ; printf \(quoted(stderr + "\\n")) >&2 ; exit 11"
     }
 
     /// The one store both the decrypt card and the installed-apps list read,
@@ -565,6 +581,9 @@ final class DeviceDetailLayoutTests: XCTestCase {
         @ObservedObject var staged: StagedIPAStore
         /// Where the pane's `@AppStorage` reads: `dumpingOn()`.
         let appStorage: UserDefaults
+        /// Open with JIT's store, for the case that measures the JIT
+        /// section; nil for every other case, which then shows none.
+        @ObservedOptionalObject var jit: JITStore? = nil
 
         var body: some View {
             NavigationSplitView {
@@ -600,7 +619,8 @@ final class DeviceDetailLayoutTests: XCTestCase {
                     // measures layout, not the `.configured` row's click,
                     // which `InstalledAppsSectionTests` already pins.
                     onSelectApp: { _ in },
-                    onSetUpLiveContainer: {}
+                    onSetUpLiveContainer: {},
+                    jit: jit
                 )
                 // The Decrypt card is behind Settings' switch (spec 2.4
                 // §3.1). On, in a suite of the case's own (`dumpingOn()`),
@@ -630,6 +650,7 @@ final class DeviceDetailLayoutTests: XCTestCase {
         _ delivery: DeviceDeliveryStore,
         deviceApps: DeviceAppsStore? = nil,
         staged: StagedIPAStore? = nil,
+        jit: JITStore? = nil,
         width: CGFloat,
         height: CGFloat
     ) -> HostedLayout {
@@ -638,7 +659,8 @@ final class DeviceDetailLayoutTests: XCTestCase {
             config: config, delivery: delivery,
             deviceApps: deviceApps ?? DeviceAppsStore(runner: config.runner),
             staged: staged ?? StagedIPAStore(runner: config.runner),
-            appStorage: dumpingOn()
+            appStorage: dumpingOn(),
+            jit: jit
         )
         return laidOutForMeasurement(view, width: width, height: height)
     }
@@ -718,6 +740,7 @@ final class DeviceDetailLayoutTests: XCTestCase {
         delivery: DeviceDeliveryStore,
         deviceApps: DeviceAppsStore? = nil,
         staged: StagedIPAStore? = nil,
+        jit: JITStore? = nil,
         _ label: String,
         width: CGFloat = Metrics.windowMinWidth,
         height: CGFloat = Metrics.windowMinHeight,
@@ -726,7 +749,7 @@ final class DeviceDetailLayoutTests: XCTestCase {
     ) {
         let hosted = host(
             device, devices, info, config, delivery,
-            deviceApps: deviceApps, staged: staged,
+            deviceApps: deviceApps, staged: staged, jit: jit,
             width: width, height: height
         )
         XCTAssertLessThanOrEqual(
@@ -1320,8 +1343,8 @@ final class DeviceDetailLayoutTests: XCTestCase {
         XCTAssertNotNil(apps.lastError, "premise: the failure fixture produced a real error")
         XCTAssertTrue(
             apps.canRetryDroppingExtensions,
-            "premise: the CLI named --keep-encrypted-extensions, so the retry row is on "
-            + "screen — without it this measures a banner and nothing else"
+            "premise: the CLI said its retry, so the retry row is on screen — without it "
+            + "this measures a banner and nothing else"
         )
         XCTAssertNil(apps.lastDecrypt, "premise: exactly one of the two is ever set")
         XCTAssertEqual(apps.dumpLog.notes.count, 1, "premise: the note survived the failure")
@@ -1510,6 +1533,44 @@ final class DeviceDetailLayoutTests: XCTestCase {
             delivery: delivery, deviceApps: apps,
             "installed apps not yet listed"
         )
+    }
+
+    /// The section with every line it can show at its longest: Remove's
+    /// refusal (the CLI's own words, any length), when Graft set the disk
+    /// image up, a session with a long app name and its Stop, and iOS 27's
+    /// line (review S11: fill what's shown).
+    func test_the_pane_fits_with_the_jit_section_full_of_long_words() async throws {
+        let devices = await devicesStore(printing: Self.deviceJSON())
+        let info = await infoStore(printing: Self.infoJSON)
+        let (config, delivery) = await appSectionStores()
+        let device = try XCTUnwrap(devices.devices.first)
+        let long = String(repeating: "a very long reason that keeps going ", count: 8)
+        let check = JITStoreTests.checkLine(ios: "27.0", ddi: "mounted", persists: "until-removed", ours: true,
+                                            untested: true, setUpAt: "2026-01-02T03:04:05Z")
+            .replacingOccurrences(of: JITStoreTests.udid, with: device.udid)
+        let refused = #"{"type":"jit-ddi-removed","udid":"\#(device.udid)","removed":false,"reason":"\#(long)"}"#
+        let cli = try ScriptCLI("""
+            case "$*" in
+              *--jit-check*) echo '\(check)' ;;
+              *--jit-remove-ddi*) echo '\(refused)' ;;
+              *) trap 'kill $! 2>/dev/null; exit 143' TERM; echo '{"type":"jit-waiting","for":"request"}'; /bin/sleep 30 & wait $! ;;
+            esac
+            """, test: self)
+        let jit = JITStore(runner: cli.runner, hold: TerminationHold(control: InertControl()), stopGrace: 1)
+        await jit.refresh(app: nil, udid: device.udid)
+        await jit.removeDDI(udid: device.udid)
+        XCTAssertEqual(jit.removeErrors[device.udid], long, "premise: the long refusal is shown")
+        XCTAssertEqual(jit.check(app: nil, udid: device.udid)?.ddiOurs, true,
+                       "premise: the device's check is in, so the section and its Remove are shown")
+        XCTAssertNotNil(jit.check(app: nil, udid: device.udid).flatMap(DeviceJITSection.setUpLine(check:)),
+                        "premise: when Graft set the disk image up is shown")
+        jit.start(app: "example", appName: String(repeating: "Example With A Long Name ", count: 6),
+                  device: device, livecontainer: false)
+        await eventually({ jit.session?.phase == .waiting }, "premise: the session line is shown")
+        assertFits(device: device, devices: devices, info: info, config: config, delivery: delivery,
+                   jit: jit, "the JIT section with Remove's refusal, a session and long words")
+        jit.quitStop()
+        await jit.waitForEnd()
     }
 }
 

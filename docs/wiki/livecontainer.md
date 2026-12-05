@@ -107,6 +107,32 @@ Import it in LiveContainer's Settings, then select **I imported the
 certificate** in the sheet, or press **Remove it** on the device's pane.
 Until then the certificate sits where guest apps can read it.
 
+## What LiveContainer uses from an app's Info.plist
+
+An app in LiveContainer runs inside LiveContainer. The app itself reads its
+own Info.plist, so a version or an Info.plist key the app reads for itself
+works. But iOS reads most settings that change how it treats an app from
+LiveContainer's own Info.plist: full screen on iPad, Game Mode and the Files
+app. And LiveContainer never checks an app's minimum iOS. For a
+LiveContainer app, Edit App locks those options, or turns off their entries
+in Add key, and says why (see
+[Advanced options](building-and-delivery.md#advanced-options)).
+
+- **Compatibility Mode.** With LiveContainer's per-app Compatibility Mode on,
+  an iPhone-only app runs in an iPhone-sized window on iPad, and Run as an
+  iPad app on iPad makes it fill the screen. With it off, every app already
+  runs at LiveContainer's size, and the key changes nothing.
+- **Game Mode.** Allow Game Mode has no effect in LiveContainer. Set it on a
+  LiveContainer copy in LiveContainer's own Settings ("Install another
+  LiveContainer", then Allow Game Mode and Set Category as Game).
+- **Files.** iOS uses LiveContainer's own Files setting, which is already on,
+  so Show its Documents in Files isn't used.
+- **Orientation.** LiveContainer's own list limits what iOS allows on iPhone.
+  Its Orientation Lock is the sure way to fix an app's orientation there.
+- **120 Hz.** LiveContainer already allows 120 Hz. Either way, the app has to
+  ask for more than 60 Hz itself, and Graft hasn't confirmed the key changes
+  anything.
+
 ## Files in LiveContainer's Documents
 
 Graft never deletes or replaces a file in LiveContainer's Documents unless

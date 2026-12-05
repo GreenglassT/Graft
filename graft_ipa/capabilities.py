@@ -59,7 +59,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from . import macho, mobileprovision
+from . import macho, mobileprovision, zip_members
 
 #: Every capability this checks: the name developer.apple.com gives it, and
 #: the entitlement keys (`fnmatch` patterns) that ask for it. A profile
@@ -322,7 +322,7 @@ def _executable_name(zf: zipfile.ZipFile, info_plist: str) -> str | None:
     literally called that."""
     try:
         member = zf.getinfo(info_plist)
-        if member.file_size > MAX_INFO_PLIST:
+        if member.file_size > MAX_INFO_PLIST or not zip_members.readable(member):
             return None
         with zf.open(member) as f:
             info = plistlib.loads(f.read(MAX_INFO_PLIST + 1))
@@ -335,6 +335,8 @@ def _executable_name(zf: zipfile.ZipFile, info_plist: str) -> str | None:
 
 
 def _entitlements_of(zf: zipfile.ZipFile, member: zipfile.ZipInfo) -> dict[str, Any]:
+    if not zip_members.readable(member):
+        return {}
     try:
         with zf.open(member) as f:
             return macho.entitlements_from(f, PurePosixPath(member.filename).name, member.file_size)

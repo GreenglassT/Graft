@@ -38,10 +38,12 @@ def _ipa(path: Path, minimum: object = "17.0", *, plist_bytes: bytes | None = No
     return path
 
 
-def _app(delivery: str = "sideload", extra_args: list[str] | None = None) -> AppConfig:
+def _app(delivery: str = "sideload", extra_args: list[str] | None = None,
+         minimum_ios: str | None = None) -> AppConfig:
     return AppConfig(
         name="example", bundle_id="com.example.app", preferred_version="latest", tweaks=[],
-        cyan=CyanOptions(display_name="Example", extra_args=extra_args or []), delivery=delivery,
+        cyan=CyanOptions(display_name="Example", extra_args=extra_args or [], minimum_ios=minimum_ios),
+        delivery=delivery,
     )
 
 
@@ -160,7 +162,58 @@ def test_extra_args_minimum_comes_before_the_ipas(tmp_path: Path) -> None:
     ipa = _ipa(tmp_path / "a.ipa", "17.0")
     assert min_ios.effective_minimum(ipa, _app(extra_args=["-m", "15.0"])) == "15.0"
     assert min_ios.effective_minimum(ipa, _app()) == "17.0"
-    assert min_ios.effective_minimum(ipa, _app(), override="16.0") == "16.0"
+    assert min_ios.effective_minimum(ipa, _app(minimum_ios="16.0")) == "16.0"
+
+
+def test_edit_apps_minimum_ios_is_the_minimum_unless_extra_args_say_otherwise(tmp_path: Path) -> None:
+    """Edit App's Minimum iOS comes after `extra_args`' `-m` (cyan takes the
+    last, and `extra_args` follow Graft's flags) and before the IPA's own; an
+    `extra_args` plist or .cyan file still makes it unknowable."""
+    ipa = _ipa(tmp_path / "a.ipa", "17.0")
+    assert min_ios.effective_minimum(ipa, _app(minimum_ios="15.0")) == "15.0"
+    assert min_ios.effective_minimum(ipa, _app(minimum_ios="18.0")) == "18.0"
+    assert min_ios.effective_minimum(ipa, _app(minimum_ios="15.0", extra_args=["-m", "16.0"])) == "16.0"
+    assert min_ios.effective_minimum(ipa, _app(minimum_ios="15.0", extra_args=["-l", "/x.plist"])) is None
+    assert min_ios.configured_minimum(_app(minimum_ios="15.0"), "17.0") == "15.0"
+    assert min_ios.configured_minimum(_app(), "17.0") == "17.0"
+    assert min_ios.configured_minimum(_app(extra_args=["-m", "16.0"], minimum_ios="15.0"), "17.0") == "16.0"
+    assert min_ios.configured_minimum(_app(extra_args=["-z", "x.cyan"]), "17.0") is None
+    assert min_ios.configured_minimum(_app(), "not a version") is None
+
+
+def test_a_minimum_set_in_extra_args_is_named_there(opened, tmp_path: Path) -> None:
+    """A `-m` in cyan.extra_args wins over Edit App's Minimum iOS and the IPA's,
+    and a save of Minimum iOS beside it is refused: the hint names extra_args,
+    not Edit App, and no older version helps (the verification of 70c6bd59)."""
+    app = _app(extra_args=["-m", "17.0"])
+    with pytest.raises(DeviceIOSTooOldError) as exc:
+        min_ios.refuse_if_below(_cfg(tmp_path, app), app, _ipa(tmp_path / "a.ipa", "15.0"), UDID,
+                                device="Example iPad")
+    hint, cli = exc.value.hint, exc.value.cli_hint
+    assert "Edit App" not in hint and "older version" not in hint
+    assert "extra" in hint and "update the device to iOS 17.0 or later" in hint
+    assert "cyan.extra_args" in cli and "--minimum-ios" not in cli
+
+
+@pytest.mark.parametrize("override, own", [("17.0", "15.0"), (None, "17.0")])
+def test_every_stop_gives_every_way_out_and_terminal_names_commands(
+    opened, tmp_path: Path, override, own
+) -> None:
+    """Spec §9.6, whatever set the minimum: lower Minimum iOS (it may not run
+    there), update the device, or hold an older version. The app's banner
+    names its buttons; Terminal's hint names commands (`cli_hint`)."""
+    app = _app(minimum_ios=override) if override else _app()
+    with pytest.raises(DeviceIOSTooOldError) as exc:
+        min_ios.refuse_if_below(_cfg(tmp_path, app), app, _ipa(tmp_path / "a.ipa", own), UDID,
+                                device="Example iPad")
+    hint, cli = exc.value.hint, exc.value.cli_hint
+    assert "lower Minimum iOS in Edit App › Advanced" in hint and "may not run" in hint
+    assert "update the device to iOS 17.0 or later" in hint
+    assert "Get an older version… on the app's page" in hint
+    assert "--" not in hint and "cyan:" not in hint, "no Terminal words in the app's banner"
+    assert "graft --set-app-options --app example --minimum-ios" in cli and "may not run" in cli
+    assert "update the device to iOS 17.0 or later" in cli
+    assert "graft --appstore-versions --app example" in cli
 
 
 # ---------- the device's iOS ----------

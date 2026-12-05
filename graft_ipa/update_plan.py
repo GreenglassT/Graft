@@ -785,14 +785,12 @@ def plan(
 def _minimum_to_install(cfg: Config, app: AppConfig, store: StoreStep,
                         answer: StoreAnswer | None) -> str | None:
     """The minimum iOS of the build this run would install (`min_ios`): for
-    a version it gets, what `cyan.extra_args` sets, else the App Store's
-    listing; else the staged file's own. None when nothing says."""
+    a version it gets, what `cyan.extra_args` sets, else Edit App's Minimum
+    iOS, else the App Store's listing; else the staged file's own. None when
+    nothing says."""
     if store.planned:
-        if min_ios.minimum_unreadable(app.cyan.extra_args):
-            return None
         listed = answer.minimum_os if answer is not None else None
-        return min_ios.cyan_minimum(app.cyan.extra_args) or (
-            listed if min_ios.parse(listed) is not None else None)
+        return min_ios.configured_minimum(app, listed)
     cached = find_in_cache(cfg, app)
     return min_ios.effective_minimum(cached.path, app) if cached is not None else None
 

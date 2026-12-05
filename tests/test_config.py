@@ -534,3 +534,35 @@ def test_unknown_keys_are_ignored_on_load_and_kept_through_a_rewrite(tmp_path) -
     assert after["retired_feature"] == {"token": "x"}
     assert after["apps"]["example"]["retired_option"] == "https://example.com/app"
     assert after["apps"]["example"]["tweaks"] == ["one.deb"]
+
+
+def test_free_app_key_is_the_key_add_app_writes(tmp_path) -> None:
+    """One de-duplication rule for the add and for `--inspect-ipa`, which says
+    the key before anything is written."""
+    from graft_ipa.config import add_app, free_app_key, load_config
+
+    assert free_app_key({"other"}, "example") == "example"
+    assert free_app_key({"example"}, "example") == "example_2"
+    assert free_app_key({"example", "example_2"}, "example") == "example_3"
+    assert free_app_key({"example", "example_3"}, "example") == "example_2", "the first free one"
+
+    cfg_path = tmp_path / "config.yaml"
+    write_test_config(cfg_path, team_id="T1")
+    predicted = free_app_key(load_config(cfg_path).apps, "example")
+    written = add_app(cfg_path, "example", {
+        "bundle_id": "com.example.other", "preferred_version": "latest",
+        "delivery": "sideload", "tweaks": [], "cyan": {"display_name": "Other"},
+    }, dedup=True)
+    assert written == predicted == "example_2"
+
+
+
+def test_an_app_key_is_cut_to_a_length_a_file_name_takes() -> None:
+    """The key names files (`graft-<key>-` work folders): a name read from an
+    IPA can be as long as `ipa_inspect.MAX_NAME`."""
+    from graft_ipa.config import MAX_APP_KEY, app_key
+
+    key = app_key("Example " * 100, "com.example.app")
+    assert key.startswith("example_example") and len(key) <= MAX_APP_KEY
+    assert not key.endswith("_")
+    assert app_key("Example", "com.example.app") == "example"

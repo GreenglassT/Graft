@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "graft-ipa"
-version = "2.4.2"
+version = "2.5"
 description = "Inject tweaks and install IPAs on iPhone and iPad: into LiveContainer with a free Apple ID, or signed with a paid Apple Developer account."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -63,7 +63,10 @@ dependencies = [
     # break every sideload and LiveContainer install on a fresh pipx install
     # while this suite, which fakes pymobiledevice3, stayed green. Raise the
     # cap after running the suite against the new major.
-    "pymobiledevice3>=10.4.0,<12",
+    #
+    # 11.57 is the floor for Open with JIT (2.5): the no-root userspace
+    # tunnel by default, and debugserver over it.
+    "pymobiledevice3>=11.57,<12",
     # No frida here: a pipx install asks frida through frida-ios-dump's own
     # virtualenv (graft_ipa/frida_probe.py). Graft.app carries it, with the
     # `dump` extra below.
@@ -98,6 +101,9 @@ dev = [
     "markdown-it-py>=3.0",
     # scripts/lock-bundle: pip-compile writes bundle/requirements.lock.
     "pip-tools>=7.4",
+    # tests/test_app_icons.py: Edit App's icon is read with Pillow, as
+    # Graft.app's Python has it (graft_ipa/app_icons.py).
+    "pillow>=10.0",
 ]
 
 [project.scripts]

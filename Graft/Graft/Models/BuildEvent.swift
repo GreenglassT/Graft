@@ -48,6 +48,23 @@ struct AppRecord: Decodable, Identifiable, Hashable {
     /// from a CLI before 2.3. The device page's Developer Mode row reads it
     /// (`DeviceDeveloperModeRow.shown`).
     let needsDeveloperMode: Bool?
+    // The advanced options (`app_options.FIELDS`).
+    let appVersion: String?
+    let minimumIOS: String?
+    /// The full path of Graft's copy of the chosen icon, or nil.
+    let icon: String?
+    /// As JSONSerialization reads them once decoded (`readListsExactly`), so
+    /// a stored real stays a real.
+    private(set) var infoPlist: [String: PlistValue]
+    private(set) var exportEntitlements: [String: PlistValue]
+    let removeWatchApp: Bool
+    let enableDocuments: Bool
+    let exportFakesign: Bool
+    let thin: Bool
+    /// Whether the CLI reported them at all (`reportsLCPin`'s reason): the
+    /// Edit sheet shows its Advanced section only then, since an older CLI
+    /// has no flags to send for them.
+    let reportsAdvancedOptions: Bool
 
     var id: String { name }
 
@@ -74,6 +91,15 @@ struct AppRecord: Decodable, Identifiable, Hashable {
         case stripSupportedDevices = "strip_supported_devices"
         case compressionLevel = "compression_level"
         case needsDeveloperMode = "needs_developer_mode"
+        case appVersion = "app_version"
+        case minimumIOS = "minimum_ios"
+        case icon
+        case infoPlist = "info_plist"
+        case exportEntitlements = "export_entitlements"
+        case removeWatchApp = "remove_watch_app"
+        case enableDocuments = "enable_documents"
+        case exportFakesign = "export_fakesign"
+        case thin
     }
 
     init(from decoder: Decoder) throws {
@@ -115,6 +141,20 @@ struct AppRecord: Decodable, Identifiable, Hashable {
         storeCountry = (try? c.decodeIfPresent(String.self, forKey: .storeCountry)) ?? nil
         // Optional, for `account`'s reason: no CLI before 2.3 sends it.
         needsDeveloperMode = (try? c.decodeIfPresent(Bool.self, forKey: .needsDeveloperMode)) ?? nil
+        // Present together from a CLI that has them, and decoded strictly
+        // there, not with `try?`: a list defaulted to empty would go back
+        // whole on the next save, without the keys it lost (the eight
+        // fields' reason above). From an older CLI, each reads as unset.
+        reportsAdvancedOptions = c.contains(.infoPlist)
+        appVersion = try c.decodeIfPresent(String.self, forKey: .appVersion)
+        minimumIOS = try c.decodeIfPresent(String.self, forKey: .minimumIOS)
+        icon = try c.decodeIfPresent(String.self, forKey: .icon)
+        infoPlist = try c.decodeIfPresent([String: PlistValue].self, forKey: .infoPlist) ?? [:]
+        exportEntitlements = try c.decodeIfPresent([String: PlistValue].self, forKey: .exportEntitlements) ?? [:]
+        removeWatchApp = try c.decodeIfPresent(Bool.self, forKey: .removeWatchApp) ?? false
+        enableDocuments = try c.decodeIfPresent(Bool.self, forKey: .enableDocuments) ?? false
+        exportFakesign = try c.decodeIfPresent(Bool.self, forKey: .exportFakesign) ?? false
+        thin = try c.decodeIfPresent(Bool.self, forKey: .thin) ?? false
     }
 }
 
@@ -165,11 +205,116 @@ struct CachedIPARecord: Decodable, Hashable {
     let filename: String
     let path: String
     let sizeBytes: Int
+    /// From `--provide-ipa`'s `ipa-provided` only: the version builds use
+    /// rather than this IPA (a newer copy staged, or the version the app is
+    /// held at), nil when they use it. The app's page offers the hold then
+    /// (`AppStoreStore.Staged.holdOffer`, the 2.6 hands-on's F1).
+    var buildsFromInstead: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case exists, app, version, filename, path
         case bundleId = "bundle_id"
         case sizeBytes = "size_bytes"
+    }
+}
+
+/// Why Graft can't use an IPA (`ipa-info`'s `reason`). `unknown` is one a
+/// later CLI added; the From IPA tab says its damaged line for it.
+enum IPAInfoReason: Hashable {
+    case missing, notAllowed, notIPA, damaged, noApp, badInfo, unsafeLinks, badLayout, unknown
+
+    init(wire: String) {
+        switch wire {
+        case CLIContract.IPAUnusable.missing: self = .missing
+        case CLIContract.IPAUnusable.notAllowed: self = .notAllowed
+        case CLIContract.IPAUnusable.notIPA: self = .notIPA
+        case CLIContract.IPAUnusable.damaged: self = .damaged
+        case CLIContract.IPAUnusable.noApp: self = .noApp
+        case CLIContract.IPAUnusable.badInfo: self = .badInfo
+        case CLIContract.IPAUnusable.unsafeLinks: self = .unsafeLinks
+        case CLIContract.IPAUnusable.badLayout: self = .badLayout
+        default: self = .unknown
+        }
+    }
+}
+
+/// `--inspect-ipa`'s answer about an IPA on disk (`ipa-info`): what it is,
+/// read without unzipping it, and what adding it would do; or, `ok` false,
+/// why Graft can't use it. Everything but `ok`, `path` and `filename` is
+/// optional, so a field a later CLI drops or adds never fails the decode.
+struct IPAInfoRecord: Decodable, Hashable {
+    let ok: Bool
+    let path: String
+    let filename: String
+    var reason: IPAInfoReason? = nil
+    var sizeBytes: Int? = nil
+    var bundleId: String? = nil
+    var version: String? = nil
+    var displayName: String? = nil
+    var nameSource: String? = nil
+    /// The key the add would write now, de-duplicated by the CLI
+    /// (`config.free_app_key`), so the sheet shows the name it will make.
+    var suggestedName: String? = nil
+    var minimumIOS: String? = nil
+    var deviceFamily: [String]? = nil
+    var encrypted: Bool? = nil
+    var decryptReady: Bool? = nil
+    var configuredAs: String? = nil
+    /// `configuredAs` matched only ignoring case: this file can't be that
+    /// app's IPA (`--provide-ipa` compares exactly).
+    var bundleIdCaseDiffers: Bool? = nil
+    var buildsFromInstead: String? = nil
+    /// `ok` false: the CLI's line, written for Terminal. The app shows it
+    /// only for `badLayout` (`FromIPAText.line(for:message:)`).
+    var message: String? = nil
+
+    /// What the From IPA tab needs to fill itself in.
+    var isUsable: Bool { ok && bundleId != nil && displayName != nil && suggestedName != nil }
+
+    /// The IPA names the app neither way, so its name is the bundle id.
+    var namedByBundleID: Bool { nameSource == "bundle_id" }
+
+    enum CodingKeys: String, CodingKey {
+        case ok, path, filename, reason, version, encrypted
+        case sizeBytes = "size_bytes"
+        case bundleId = "bundle_id"
+        case displayName = "display_name"
+        case nameSource = "name_source"
+        case suggestedName = "suggested_name"
+        case minimumIOS = "minimum_ios"
+        case deviceFamily = "device_family"
+        case decryptReady = "decrypt_ready"
+        case configuredAs = "configured_as"
+        case bundleIdCaseDiffers = "bundle_id_case_differs"
+        case buildsFromInstead = "builds_from_instead"
+        case message
+    }
+}
+
+extension IPAInfoRecord {
+    // In an extension, so the memberwise initializer (tests, renders) stays.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            ok: try c.decode(Bool.self, forKey: .ok),
+            path: try c.decode(String.self, forKey: .path),
+            filename: try c.decode(String.self, forKey: .filename),
+            reason: try c.decodeIfPresent(String.self, forKey: .reason).map(IPAInfoReason.init(wire:)),
+            sizeBytes: try c.decodeIfPresent(Int.self, forKey: .sizeBytes),
+            bundleId: try c.decodeIfPresent(String.self, forKey: .bundleId),
+            version: try c.decodeIfPresent(String.self, forKey: .version),
+            displayName: try c.decodeIfPresent(String.self, forKey: .displayName),
+            nameSource: try c.decodeIfPresent(String.self, forKey: .nameSource),
+            suggestedName: try c.decodeIfPresent(String.self, forKey: .suggestedName),
+            minimumIOS: try c.decodeIfPresent(String.self, forKey: .minimumIOS),
+            deviceFamily: try c.decodeIfPresent([String].self, forKey: .deviceFamily),
+            encrypted: try c.decodeIfPresent(Bool.self, forKey: .encrypted),
+            decryptReady: try c.decodeIfPresent(Bool.self, forKey: .decryptReady),
+            configuredAs: try c.decodeIfPresent(String.self, forKey: .configuredAs),
+            bundleIdCaseDiffers: try c.decodeIfPresent(Bool.self, forKey: .bundleIdCaseDiffers),
+            buildsFromInstead: try c.decodeIfPresent(String.self, forKey: .buildsFromInstead),
+            message: try c.decodeIfPresent(String.self, forKey: .message)
+        )
     }
 }
 
@@ -380,8 +525,10 @@ struct PlayCoverInstallUnconfirmedRecord: Decodable, Hashable {
     }
 }
 
-/// What `--export-ipa` wrote: the app's tweak-injected IPA, unsigned, at the
-/// path the Save panel chose. The export's last event before `build-end`.
+/// What `--export-ipa` wrote: the app's tweak-injected IPA, at the path the
+/// Save panel chose: unsigned, unless the app's export options had cyan
+/// fakesign it or sign its main binary with entitlements (`signing`). The
+/// export's last event before `build-end`.
 ///
 /// `dryRun` is a preview's: it names where the file would go, `sizeBytes` is
 /// nil and nothing was written, so nothing should offer to show it.
@@ -397,11 +544,34 @@ struct IPAExportedRecord: Decodable, Hashable {
     /// A file was already there, and the export replaced it (`--overwrite`).
     let replaced: Bool
     let dryRun: Bool
+    /// cyan fakesigned it (the app's `export_fakesign`); nil from a CLI
+    /// before the export options, which never did.
+    let fakesigned: Bool?
+    /// cyan merged the app's `export_entitlements` into the main binary,
+    /// which signs it ad hoc, fakesigned or not; nil from an older CLI.
+    let signedWithEntitlements: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case app, version, path, filename, tweaks, replaced
+        case app, version, path, filename, tweaks, replaced, fakesigned
         case sizeBytes = "size_bytes"
         case dryRun = "dry_run"
+        case signedWithEntitlements = "signed_with_entitlements"
+    }
+
+    /// How the file is signed, in the CLI's words (`_export_ipa`'s stage
+    /// line). Never "unsigned" once entitlements went in: cyan's `-x` signs
+    /// the main binary ad hoc with them.
+    static func signing(fakesigned: Bool, withEntitlements: Bool) -> String {
+        switch (fakesigned, withEntitlements) {
+        case (true, true): return "fakesigned, with the entitlements"
+        case (true, false): return "fakesigned"
+        case (false, true): return "its main binary signed ad hoc with the entitlements"
+        case (false, false): return "unsigned"
+        }
+    }
+
+    var signing: String {
+        Self.signing(fakesigned: fakesigned == true, withEntitlements: signedWithEntitlements == true)
     }
 }
 
@@ -791,6 +961,44 @@ struct DecryptEndRecord: Decodable, Hashable {
         path = try c.decode(String.self, forKey: .path)
         binaries = try c.decode(Int.self, forKey: .binaries)
         stripped = try c.decodeIfPresent([String].self, forKey: .stripped) ?? []
+    }
+}
+
+/// A dump that failed, as the CLI says it (`decrypt-failed`) before its error
+/// on stderr: chiefly what a second run of the same dump can fix, as a word.
+///
+/// The card's one retry keys on `retry`
+/// (`DeviceAppsStore.canRetryDroppingExtensions`), which is what lets the hint
+/// name the button: the store used to look for the flag names in it.
+struct DecryptFailedRecord: Decodable, Hashable {
+    let bundleId: String?
+    /// The error and the hint, in the app's words, as stderr says them.
+    let error: String?
+    let hint: String?
+    /// The key of the CLI's rule that explained it (`dump.diagnose.RULES`),
+    /// or nil for one no rule knows.
+    let failure: String?
+    /// What a second run of the same dump can fix (`CLIContract.DecryptRetry`),
+    /// or nil for nothing.
+    let retry: String?
+    /// Whether the event carried `retry` at all, null included. The CLI
+    /// always sends it; without it nothing was decided, and the store reads
+    /// the hint's flag names as it does for a CLI older than the event.
+    let saysRetry: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case error, hint, failure, retry
+        case bundleId = "bundle_id"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        bundleId = try c.decodeIfPresent(String.self, forKey: .bundleId)
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+        hint = try c.decodeIfPresent(String.self, forKey: .hint)
+        failure = try c.decodeIfPresent(String.self, forKey: .failure)
+        retry = try c.decodeIfPresent(String.self, forKey: .retry)
+        saysRetry = c.contains(.retry)
     }
 }
 
@@ -1303,11 +1511,27 @@ struct DeviceInfoRecord: Decodable, Hashable {
 /// throwing, and `checkExit` throws only on a non-zero exit. This event is the
 /// only channel that survives to the GUI.
 struct DeviceErrorRecord: Decodable, Identifiable, Hashable {
+    /// What usbmux listed the device by: its UDID, or, for a Wi-Fi device
+    /// usbmux knows only by its network service name, that name
+    /// (`<Wi-Fi MAC>@<IPv6 address>`, the 2.6 hands-on's F3).
     let udid: String
     /// The CLI's own words for what went wrong querying this device.
     let error: String
+    /// The UDID of the device Graft has seen with that service name's Wi-Fi
+    /// MAC (`seen_as`): what names it, from `device-seen`. Nil for a UDID,
+    /// for a name no one remembered device matches, and from an older CLI.
+    var seenAs: String? = nil
 
     var id: String { udid }
+
+    /// The UDID to know this device by: the one it was seen as, else what
+    /// usbmux listed.
+    var knownUDID: String { seenAs ?? udid }
+
+    enum CodingKeys: String, CodingKey {
+        case udid, error
+        case seenAs = "seen_as"
+    }
 
     /// One line naming the device and the consequence. The UDID is all we
     /// have — the query that would have produced a name is the one that
@@ -1838,8 +2062,19 @@ enum BuildEvent {
     case deviceAppsEnd(DeviceAppsEndRecord)
     case decryptStart(String)
     case decryptEnd(DecryptEndRecord)
+    case decryptFailed(DecryptFailedRecord)
     case decryptCheck(DecryptCheckRecord)
     case jailbreakProbe(JailbreakProbeRecord)
+    /// Open with JIT (`graft_ipa/jit/command.py`).
+    case jitCheck(JITCheckRecord)
+    case jitStep(JITStepRecord)
+    case jitAttached(JITAttachedRecord)
+    case jitWaiting
+    case jitRequest(JITRequestRecord)
+    case jitRegion(JITRegionRecord)
+    case jitStopping(JITStoppingRecord)
+    case jitEnd(JITEndRecord)
+    case jitDDIRemoved(JITDDIRemovedRecord)
     /// `delivery` is optional because the CLI declines to name one for a
     /// re-install of an app that has since been removed from config.yaml —
     /// see `BuildStartPayload`.
@@ -1875,6 +2110,7 @@ enum BuildEvent {
     case reconcileChecked(ReconcileCheckedRecord)
     case cachedIPA(CachedIPARecord)
     case ipaProvided(CachedIPARecord)
+    case ipaInfo(IPAInfoRecord)
     case stagedIPA(StagedIPARecord)
     case stagedIPAsEnd(count: Int)
     case stagedIPADeleted(StagedIPADeletedRecord)
@@ -2082,10 +2318,13 @@ enum BuildEvent {
         let filename: String
         let path: String
         let sizeBytes: Int
+        /// `--provide-ipa`'s alone; absent from a get's, and from an older CLI's.
+        let buildsFromInstead: String?
         enum CodingKeys: String, CodingKey {
             case app, version, filename, path
             case bundleId = "bundle_id"
             case sizeBytes = "size_bytes"
+            case buildsFromInstead = "builds_from_instead"
         }
     }
 
@@ -2100,7 +2339,9 @@ enum BuildEvent {
         case "account":
             return .account(try decoder.decode(AccountPayload.self, from: data).account)
         case "app":
-            return .app(try decoder.decode(AppRecord.self, from: data))
+            var record = try decoder.decode(AppRecord.self, from: data)
+            record.readListsExactly(from: data)
+            return .app(record)
         case "tweak":
             return .tweak(try decoder.decode(TweakRecord.self, from: data))
         case "tweak-update":
@@ -2119,10 +2360,30 @@ enum BuildEvent {
             return .decryptStart((try decoder.decode(P.self, from: data)).bundleId)
         case "decrypt-end":
             return .decryptEnd(try decoder.decode(DecryptEndRecord.self, from: data))
+        case "decrypt-failed":
+            return .decryptFailed(try decoder.decode(DecryptFailedRecord.self, from: data))
         case "decrypt-check":
             return .decryptCheck(try decoder.decode(DecryptCheckRecord.self, from: data))
         case "jailbreak-probe":
             return .jailbreakProbe(try decoder.decode(JailbreakProbeRecord.self, from: data))
+        case "jit-check":
+            return .jitCheck(try decoder.decode(JITCheckRecord.self, from: data))
+        case "jit-step":
+            return .jitStep(try decoder.decode(JITStepRecord.self, from: data))
+        case "jit-attached":
+            return .jitAttached(try decoder.decode(JITAttachedRecord.self, from: data))
+        case "jit-waiting":
+            return .jitWaiting
+        case "jit-request":
+            return .jitRequest(try decoder.decode(JITRequestRecord.self, from: data))
+        case "jit-region":
+            return .jitRegion(try decoder.decode(JITRegionRecord.self, from: data))
+        case "jit-stopping":
+            return .jitStopping(try decoder.decode(JITStoppingRecord.self, from: data))
+        case "jit-end":
+            return .jitEnd(try decoder.decode(JITEndRecord.self, from: data))
+        case "jit-ddi-removed":
+            return .jitDDIRemoved(try decoder.decode(JITDDIRemovedRecord.self, from: data))
         case "build-start":
             let p = try decoder.decode(BuildStartPayload.self, from: data)
             return .buildStart(
@@ -2273,8 +2534,11 @@ enum BuildEvent {
                 version: r.version,
                 filename: r.filename,
                 path: r.path,
-                sizeBytes: r.sizeBytes
+                sizeBytes: r.sizeBytes,
+                buildsFromInstead: r.buildsFromInstead
             ))
+        case "ipa-info":
+            return .ipaInfo(try decoder.decode(IPAInfoRecord.self, from: data))
         case "staged-ipa":
             return .stagedIPA(try decoder.decode(StagedIPARecord.self, from: data))
         case "staged-ipas-end":
@@ -2640,5 +2904,22 @@ extension String {
     func buildEvents() -> [BuildEvent] {
         split(separator: "\n", omittingEmptySubsequences: true)
             .compactMap { try? BuildEvent.decode(line: String($0)) }
+    }
+}
+
+extension AppRecord {
+    /// `infoPlist` and `exportEntitlements` read again from `data`'s JSON
+    /// with JSONSerialization, which, unlike JSONDecoder, tells a real
+    /// written `2.0` from the integer `2`: so a stored real is a real here, and
+    /// read-only on its row (spec §7), not an editable Number that saves as
+    /// an integer. Left as decoded when the JSON can't be read that way.
+    mutating func readListsExactly(from data: Data) {
+        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+        if let raw = object["info_plist"] as? [String: Any], let exact = PlistValue.mapping(json: raw) {
+            infoPlist = exact
+        }
+        if let raw = object["export_entitlements"] as? [String: Any], let exact = PlistValue.mapping(json: raw) {
+            exportEntitlements = exact
+        }
     }
 }

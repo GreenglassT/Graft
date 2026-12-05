@@ -268,7 +268,7 @@ def test_an_oversized_control_tar_member_is_skipped(tmp_path):
     assert control_fields(path) == {}
 
 
-def test_data_tar_is_never_read_into_memory(tmp_path):
+def test_data_tar_is_never_read_into_memory(tmp_path, monkeypatch):
     """The archive's *size* must not decide the memory cost of listing the
     library. A real tweak's `data.tar` is the whole payload; only
     `control.tar` is ever wanted, and the format puts it first.
@@ -295,11 +295,12 @@ def test_data_tar_is_never_read_into_memory(tmp_path):
         handle.read = read
         return handle
 
-    type(path).open = counting_open
-    try:
-        assert control_fields(path)["version"] == "1.2.3"
-    finally:
-        type(path).open = real_open
+    # monkeypatch, not an assignment put back in a `finally`: that leaves
+    # `open` in PosixPath's own __dict__, where it hides any later test's
+    # patch of `Path.open` for the rest of the run.
+    monkeypatch.setattr(type(path), "open", counting_open)
+    assert control_fields(path)["version"] == "1.2.3"
+    monkeypatch.undo()
     assert max(reads) < len(big), "a single read pulled in the data member"
     assert sum(reads) < len(big), f"read {sum(reads)} bytes for a {len(big)}-byte archive"
 

@@ -343,6 +343,7 @@ def test_a_newer_store_version_is_an_update(cfg: Config, monkeypatch: pytest.Mon
         "bundle_id": "com.example.app", "store_version": "21.46.3",
         "cached_version": "21.9.1", "update_available": True, "held_version": None,
         "held_version_id": None, "held_build": None, "setup_missing": None, "error": None,
+        "not_in_store": False,
     }
 
 
@@ -384,6 +385,34 @@ def test_a_failed_lookup_is_an_event_not_an_exception(
     assert event["update_available"] is False
     assert event["error"] == "iTunes lookup request failed: offline"
     assert event["cached_version"] == "21.46.3"
+
+
+def test_an_app_the_app_store_has_not_got_is_said_as_not_on_it(
+    cfg: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The 2.6 hands-on's P1: a manual app whose bundle id no store has read
+    "Couldn't check the App Store: no app found …", like a failure. The check
+    says which it is (`not_in_store`), so the app can say "Not on the App
+    Store"; and so does the CLI, for a person."""
+    _store_says(monkeypatch, itunes.NotInStore("bundle id com.example.app", "US", kind=itunes.BY_BUNDLE_ID))
+    said: list[str] = []
+    buf = StringIO()
+
+    appstore.check(cfg, ["example"], emitter=JsonEmitter(stream=buf), say=said.append)
+    appstore.check(cfg, ["example"], emitter=None, say=said.append)
+
+    (event,) = _events(buf)
+    assert (event["store_version"], event["not_in_store"]) == (None, True)
+    assert event["error"] == "no app found for bundle id com.example.app in the US App Store"
+    assert said == ["example: not on the App Store — no app found for bundle id com.example.app in the US App Store"]
+
+
+def test_any_other_failure_is_not_said_as_not_on_the_app_store(
+    cfg: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _store_says(monkeypatch, ITunesError("iTunes lookup request failed: offline"))
+
+    assert _check(cfg)["not_in_store"] is False
 
 
 #: The real lookup, before `_no_price_lookup` stands in for it.
@@ -1114,3 +1143,30 @@ def test_the_refusal_hints_fit_a_dropped_ipa_too(hint: str) -> None:
     text = getattr(appstore, hint)
     assert "get it again" not in text
     assert "try again" in text
+
+
+
+def test_the_main_binary_is_judged_in_place_never_copied(tmp_path: Path, monkeypatch) -> None:
+    """The security pass on intake: a 1 MB IPA whose executable inflates to
+    a gigabyte was copied whole to $TMPDIR on every --provide-ipa. Now it's
+    read in place, at most `ipa_inspect.CRYPTID_READ_LIMIT` into it."""
+    import shutil as shutil_mod
+    import tempfile as tempfile_mod
+
+    from graft_ipa import ipa_inspect
+
+    copied: list[object] = []
+    monkeypatch.setattr(shutil_mod, "copyfileobj", lambda *a, **k: copied.append(a))
+    monkeypatch.setattr(tempfile_mod, "TemporaryDirectory", lambda *a, **k: copied.append(k) or None)
+    read: list[int] = []
+    real_read = zipfile.ZipExtFile.read
+    monkeypatch.setattr(zipfile.ZipExtFile, "read",
+                        lambda self, n=-1: read.append(n) or real_read(self, n))
+    monkeypatch.setattr(ipa_inspect, "CRYPTID_READ_LIMIT", 64 * 1024)
+
+    assert appstore.main_binary_encrypted(make_ipa(tmp_path / "e.ipa", encrypted=True)) is True
+    assert appstore.main_binary_encrypted(make_ipa(tmp_path / "d.ipa", encrypted=False)) is False
+    assert copied == [], "nothing copied out"
+    # Every read bounded: the cryptid's at most the limit, the plist's at most
+    # its own cap plus one (`read_info_plist`).
+    assert all(n is not None and 0 <= n <= max(64 * 1024, ipa_inspect.MAX_INFO_PLIST + 1) for n in read), read

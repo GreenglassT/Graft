@@ -34,6 +34,7 @@ TOOL_USING = (
     "tests/test_lc_sign.py",
     "tests/test_macho.py",
     "tests/test_playcover.py",
+    "tests/test_real_cyan_options.py",
     "tests/test_tweak_sources.py",
     "tests/test_verify_bundle.py",
 )

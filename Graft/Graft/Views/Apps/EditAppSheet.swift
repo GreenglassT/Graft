@@ -11,6 +11,10 @@ struct EditAppSheet: View {
     static let compressionHelp = "How much the IPA is compressed: 0 is the fastest to build and the "
         + "largest, 9 the smallest and the slowest."
 
+    /// The form's tallest: past it, the form scrolls, so Save stays on a
+    /// 13-inch screen whatever the Advanced section holds (spec §6).
+    static let formMaxHeight: CGFloat = 520
+
     let app: AppRecord
     @ObservedObject var store: ConfigStore
     /// `ContentView`'s, injected through the app pane: the LiveContainer
@@ -23,6 +27,12 @@ struct EditAppSheet: View {
     /// `ContentView`'s settings, for whether an App Store Connect key is set:
     /// "Create the provisioning profile automatically" needs one to turn on.
     @ObservedObject var settings: SettingsStore
+    /// The staged IPA's version, for the Advanced section's Version
+    /// placeholder; nil when none is staged.
+    let stagedVersion: String?
+    /// The app's own icon (`ArtworkStore`), which the icon row shows while
+    /// Graft has none of its own for it.
+    let appIcon: NSImage?
     let onClose: () -> Void
 
     /// The whole form, plus the baseline it will be diffed against. One list of
@@ -35,6 +45,9 @@ struct EditAppSheet: View {
     @State private var savedWarnings: [String] = []
     /// Held so the sheet can cancel the write if it goes away underneath it.
     @State private var saveTask: Task<Void, Never>?
+    /// Whether the Advanced section is open: from the start when any of its
+    /// options is set, so a saved change is never out of sight (spec §6).
+    @State private var advancedOpen: Bool
 
     /// - Parameter edit: an edit already made, for a test of what Save does
     ///   with it. A Toggle in a grouped Form has no control a test can click
@@ -42,16 +55,19 @@ struct EditAppSheet: View {
     ///   (`AppOptionsDraftTests`). The app passes nothing.
     init(
         app: AppRecord, store: ConfigStore, liveContainer: LiveContainerStore,
-        devices: DevicesStore, settings: SettingsStore, onClose: @escaping () -> Void,
-        edit: AppOptionsDraft? = nil
+        devices: DevicesStore, settings: SettingsStore, stagedVersion: String? = nil,
+        appIcon: NSImage? = nil, onClose: @escaping () -> Void, edit: AppOptionsDraft? = nil
     ) {
         self.app = app
         self._store = ObservedObject(wrappedValue: store)
         self.liveContainer = liveContainer
         self.devices = devices
         self.settings = settings
+        self.stagedVersion = stagedVersion
+        self.appIcon = appIcon
         self.onClose = onClose
         _draft = State(initialValue: edit ?? AppOptionsDraft(app: app))
+        _advancedOpen = State(initialValue: AdvancedOptions.anySet(app))
     }
 
     private var defaultDevice: DeviceRecord? { devices.devices.first(where: \.isDefault) }
@@ -319,8 +335,17 @@ struct EditAppSheet: View {
                 Stepper("Compression level: \(draft.edited.compressionLevel)",
                         value: $draft.edited.compressionLevel, in: 0...9)
                     .help(Self.compressionHelp)
+                // Only for a CLI that reports the advanced options: an older
+                // one has no flags to send for them (`reportsLCPin`'s rule).
+                if app.reportsAdvancedOptions {
+                    AdvancedOptionsSection(
+                        draft: $draft, app: app, stagedVersion: stagedVersion, appIcon: appIcon,
+                        expanded: $advancedOpen
+                    )
+                }
             }
             .formStyle(.grouped)
+            .frame(maxHeight: Self.formMaxHeight)
 
             if Self.offersLCPin(app: app, delivery: draft.edited.delivery) {
                 Text(Self.lcPinNote(
@@ -396,7 +421,9 @@ struct EditAppSheet: View {
                         .disabled(saving)
                     Button("Save") { startSave() }
                         .keyboardShortcut(.defaultAction)
-                        .disabled(saving || !draft.hasChanges)
+                        // And while a row has a problem the CLI would
+                        // refuse: its status line says which.
+                        .disabled(saving || !draft.hasChanges || draft.problem != nil)
                 } else {
                     // The change is on disk; all that is left is to read why
                     // it may not do what was asked.
@@ -440,6 +467,9 @@ struct EditAppSheet: View {
                 lcPinShown: Self.offersLCPin(app: app, delivery: delivery)
             )
         }
+        // Keep bundle id off locks Remove the Apple Watch app on: an edit
+        // made to it before must not ride along on the save unseen.
+        .onChange(of: draft.edited.keepBundleId) { _ in draft.revertEditsLockedByBundleId() }
     }
 
     /// Above the CLI's warnings after a save that worked.
@@ -458,7 +488,7 @@ struct EditAppSheet: View {
     }
 
     private func startSave() {
-        guard !saving, draft.hasChanges else { return }
+        guard !saving, draft.hasChanges, draft.problem == nil else { return }
         saving = true
         error = nil
         saveTask = Task { await save() }

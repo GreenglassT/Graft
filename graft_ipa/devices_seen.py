@@ -54,6 +54,9 @@ FACTS: dict[str, type] = {
     # `--update` plan): what `--update --plan --quick` shows without asking
     # the phone (`update_readiness.QuickProbe`).
     "livecontainer_bundle_id": str,
+    #: Its Wi-Fi MAC address (`DeviceInfo.wifi_mac`): which device a Wi-Fi
+    #: device usbmux lists by its network service name is (`by_wifi_mac`).
+    "wifi_mac": str,
 }
 
 
@@ -134,8 +137,16 @@ def listing_facts(device: DeviceInfo) -> dict[str, str]:
             device.ios_version if device.ios_version and device.ios_version != "unknown" else None
         ),
         "livecontainer_bundle_id": device.livecontainer_bundle_id,
+        "wifi_mac": device.wifi_mac,
     }
     return {k: v for k, v in facts.items() if v}
+
+
+def by_wifi_mac(state_dir: Path, mac: str) -> str | None:
+    """The UDID of the one remembered device whose Wi-Fi MAC is `mac`, or
+    None: none has it, or more than one does, which leaves no one answer."""
+    found = [udid for udid, facts in load(state_dir).items() if facts.get("wifi_mac") == mac]
+    return found[0] if len(found) == 1 else None
 
 
 def remember(state_dir: Path, udid: str, **facts: Any) -> None:

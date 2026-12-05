@@ -260,8 +260,8 @@ def test_a_big_same_sized_stranger_is_refused_without_reading_all_of_it(
 
 @pytest.fixture
 def no_fseek(monkeypatch):
-    """pymobiledevice3 10.4.0's AFC, the declared floor: no `fseek` method
-    (combined fix check #5)."""
+    """pymobiledevice3 10.4.0's AFC, the declared floor before 2.5 (11.57 now,
+    not checked for it): no `fseek` method (combined fix check #5)."""
     from .test_lc_discovery import _HouseArrest
 
     monkeypatch.delattr(_HouseArrest, "fseek")

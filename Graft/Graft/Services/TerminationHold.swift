@@ -77,6 +77,10 @@ final class TerminationHold: @unchecked Sendable {
     static let liveContainer = "Graft is changing LiveContainer on a device"
     static let reinstalling = "Graft is re-installing a build on a device"
     static let decrypting = "Graft is decrypting an app from a device"
+    /// Open with JIT (`JITStore`): its Stop lets go of the app on the device.
+    static let openingWithJIT = "Graft is opening an app with JIT"
+    /// Remove on a device's JIT section (`JITStore.removeDDI`): no Stop.
+    static let removingDiskImage = "Graft is removing the developer disk image from a device"
     static let removingData = "Graft is removing its data"
     /// `graft --update` (`AppUpdatesStore`): its Stop finishes an install it
     /// has begun first.
@@ -103,6 +107,8 @@ final class TerminationHold: @unchecked Sendable {
         liveContainer: "changing LiveContainer on a device",
         reinstalling: "re-installing a build on a device",
         decrypting: "decrypting an app from a device",
+        openingWithJIT: "opening an app with JIT",
+        removingDiskImage: "removing the developer disk image from a device",
         removingData: "removing its data",
         updatingApps: "updating your apps",
         waitingForPlayCover: "waiting for PlayCover to install an app",
@@ -129,6 +135,9 @@ final class TerminationHold: @unchecked Sendable {
         /// What Quit Anyway says while this work finishes a step its stop
         /// waits for (`finishing`); nil otherwise.
         var finishing: String?
+        /// The quit question's sentence for this work, while it holds
+        /// (`detail`); nil otherwise.
+        var detail: String?
         /// What the work is doing now, when it isn't what it began as
         /// (`relabel`).
         var relabeled: String?
@@ -215,6 +224,22 @@ final class TerminationHold: @unchecked Sendable {
         lock.withLock { held.compactMap(\.finishing) }
     }
 
+    /// A sentence the quit question adds for the work `ticket` holds for,
+    /// while it's true (nil: none): Open with JIT's "If <app> asks for JIT
+    /// after Graft quits, it closes.", only while the app is waited for.
+    /// A ticket already ended does nothing.
+    func detail(_ ticket: Ticket, _ text: String?) {
+        lock.withLock {
+            guard let index = held.firstIndex(where: { $0.ticket == ticket }) else { return }
+            held[index].detail = text
+        }
+    }
+
+    /// Every held work's quit-question sentence, oldest first.
+    var details: [String] {
+        lock.withLock { held.compactMap(\.detail) }
+    }
+
     /// The reasons of what runs with no stop (`begin`'s nil `stop`), oldest
     /// first: work Quit Anyway can only wait for.
     var reasonsWithoutStop: [String] {
@@ -294,20 +319,22 @@ struct QuitQuestion: Equatable {
     /// The question for `reasons` (`TerminationHold.reasons`): each in
     /// `TerminationHold.activities`' words, once, in order. `withoutStop` is
     /// the reasons among them with no stop (`reasonsWithoutStop`): with any,
-    /// the detail says Graft waits for them.
-    init(reasons: [String], withoutStop: [String] = []) {
+    /// the detail says Graft waits for them. `details` are the held work's
+    /// own sentences (`TerminationHold.details`), said after the rest.
+    init(reasons: [String], withoutStop: [String] = [], details: [String] = []) {
         title = "Quit while Graft is \(Self.words(reasons) ?? Self.working)?"
         // An update Quit Anyway stops still finishes an install it has begun.
         let update = reasons.contains(TerminationHold.updatingApps) ? " " + Self.updateFinishes : ""
+        let said = details.isEmpty ? "" : " " + details.joined(separator: " ")
         guard !withoutStop.isEmpty else {
-            detail = Self.stops + update + " " + Self.keeps
+            detail = Self.stops + update + " " + Self.keeps + said
             return
         }
         // `withoutStop` is some of `reasons`: any more, and something runs
         // that Quit Anyway does stop.
         detail = Self.waitingDetail(
             Self.words(withoutStop) ?? Self.unnamedWork, others: reasons.count > withoutStop.count
-        ) + update
+        ) + update + said
     }
 
     /// `reasons` in `TerminationHold.activities`' words, each once, in
@@ -490,7 +517,7 @@ final class QuitGuard {
         pending = true
         let asked = Asking()
         asking = asked
-        let question = QuitQuestion(reasons: reasons, withoutStop: hold.reasonsWithoutStop)
+        let question = QuitQuestion(reasons: reasons, withoutStop: hold.reasonsWithoutStop, details: hold.details)
         asked.takeDown = present(question) { [weak self, weak asked] answer in
             guard let self, let asked, self.asking === asked else { return }
             self.asking = nil

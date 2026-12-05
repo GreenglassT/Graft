@@ -18,10 +18,18 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 
-from .archive_links import refuse_ipa
+from .archive_links import _norm, refuse_ipa
 from .errors import IPAInspectionError, IPAValidationError
 from .ipa_cache import staged_name
-from .ipa_inspect import account_data_in, clear_stripped, read_info_plist, strip_account_data
+from .ipa_inspect import (
+    STRIPPED_SUFFIX,
+    _os_refusal,
+    account_data_in,
+    clear_stripped,
+    read_info_plist,
+    strip_account_data,
+    unsafe_in_filename,
+)
 
 
 @dataclass
@@ -29,10 +37,6 @@ class ValidatedIPA:
     bundle_id: str
     version: str
     source_path: Path
-
-
-def _unsafe_in_filename(value: str) -> bool:
-    return any(bad in value for bad in ("/", "\\", "\0", ".."))
 
 
 def validate_ipa(path: Path, expected_bundle_id: str) -> ValidatedIPA:
@@ -51,15 +55,24 @@ def validate_ipa(path: Path, expected_bundle_id: str) -> ValidatedIPA:
             hint="drop a .ipa file (the suffix must be .ipa)",
         )
     try:
+        # Opened once before anything reads it, so a file macOS won't let
+        # Graft read is said as `--inspect-ipa` says it (`not-allowed`, 14),
+        # not as a PermissionError Graft has no words for (exit 1). Click
+        # used to refuse it first, in its words (`cli._GRAFT_CHECKS_THE_FILE`).
+        with path.open("rb"):
+            pass
+    except OSError as e:
+        raise _os_refusal(path, e) from None
+    try:
         info = read_info_plist(path)
     except IPAInspectionError as e:
         raise IPAValidationError(f"couldn't read IPA: {e}") from e
     # Both become part of the canonical cache filename, and both come from a
     # plist this project did not write. A `CFBundleShortVersionString` of
     # `../../x` would otherwise have staged outside cache_dir.
-    if _unsafe_in_filename(info.bundle_id):
+    if unsafe_in_filename(info.bundle_id):
         raise IPAValidationError(f"IPA bundle id {info.bundle_id!r} can't be used in a filename")
-    if _unsafe_in_filename(info.version):
+    if unsafe_in_filename(info.version):
         raise IPAValidationError(
             f"IPA version {info.version!r} can't be used in a filename",
             hint="this IPA's Info.plist is malformed or was made to escape the cache",
@@ -79,6 +92,31 @@ def validate_ipa(path: Path, expected_bundle_id: str) -> ValidatedIPA:
         version=info.version,
         source_path=path,
     )
+
+
+def refuse_name_clash(final: Path) -> None:
+    """Raise `IPAValidationError` when the cache already holds a file this
+    Mac takes for `final`, or for its stripped note, under another spelling.
+
+    APFS compares names regardless of letter case and of how an accented
+    letter is composed (`archive_links._norm`, which is wider still): staging
+    com.Example.app 9.1 would replace com.example.app 9.1's IPA under that
+    app's name, and clearing the new file's note (`clear_stripped`) would
+    clear the other's. The same name exactly is a restaging, and is fine."""
+    try:
+        names = os.listdir(final.parent)
+    except FileNotFoundError:
+        return
+    ours = {final.name, final.name + STRIPPED_SUFFIX}
+    folded = {_norm(name) for name in ours}
+    for name in names:
+        if name not in ours and _norm(name) in folded:
+            raise IPAValidationError(
+                f"Graft can't stage {final.name}: the cache already holds {name}, "
+                f"which this Mac takes for the same file",
+                hint="its bundle id or version differs from another staged IPA's only in letter case "
+                     "or accents; nothing was staged",
+            )
 
 
 def stage(source: Path, final: Path, *, keep: Collection[str] = ()) -> list[str]:
@@ -107,8 +145,14 @@ def stage(source: Path, final: Path, *, keep: Collection[str] = ()) -> list[str]
     sealed_account_data`: what a signed archive's signature seals); the rest
     must be gone.
 
+    Nor over another app's file that this Mac takes for `final` under another
+    spelling (`refuse_name_clash`); a file staged over itself (`scrub_staged`)
+    brings nothing new in.
+
     Returns the entries removed.
     """
+    if source != final:
+        refuse_name_clash(final)
     fd, tmp_name = tempfile.mkstemp(
         dir=final.parent, prefix=f".{final.stem}.", suffix=".partial.ipa"
     )

@@ -93,12 +93,21 @@ struct AppDetailView: View {
     /// presents the sheet over this pane, so Build is one press away once
     /// it's done. Nil, the default, offers no button.
     let setUpLiveContainer: ((String) -> Void)?
+    /// Open with JIT (spec §7): the header's button or Build options' entry,
+    /// the sheet, and the session line under the header. Observed (B5), so
+    /// the pane redraws as its checks and its session change. Nil, in a test
+    /// of something else, offers no Open with JIT.
+    @ObservedOptionalObject var jit: JITStore?
 
     /// Whether App Store gets run here: what a missing IPA's wait suggests
     /// (`missingIPA`).
     @Environment(\.macSupport) private var mac
 
     @State private var buildState: BuildState = .idle
+    /// True from a build's good finish until the delivery refresh after it
+    /// lands: until then `store.deliveryStates` still holds the record from
+    /// before the build, which `headerBuildState` mustn't read as stale.
+    @State private var deliveryRefreshPending = false
     @State private var logLines: [LogLine] = []
     @State private var lastBuild: BuildRecord?
     @State private var cachedIPA: CachedIPARecord?
@@ -164,7 +173,8 @@ struct AppDetailView: View {
         showSettings: @escaping () -> Void,
         playCover: PlayCover,
         appUpdates: AppUpdatesStore? = nil,
-        setUpLiveContainer: ((String) -> Void)? = nil
+        setUpLiveContainer: ((String) -> Void)? = nil,
+        jit: JITStore? = nil
     ) {
         self.app = app
         self.runner = runner
@@ -180,6 +190,7 @@ struct AppDetailView: View {
         self.playCover = playCover
         self._appUpdates = ObservedOptionalObject(wrappedValue: appUpdates)
         self.setUpLiveContainer = setUpLiveContainer
+        self._jit = ObservedOptionalObject(wrappedValue: jit)
     }
 
     var body: some View {
@@ -187,6 +198,12 @@ struct AppDetailView: View {
             head
                 .padding(.horizontal, Metrics.paneGutter).padding(.vertical, Metrics.sectionGap)
             updateLine
+            // A hidden Open with JIT session of this app: one line, with
+            // Show and Stop (spec §7.2).
+            if let jit, let s = jit.session, s.key.app == app.name, s.hidden {
+                JITSessionLine(store: jit, session: s)
+                    .padding(.horizontal, Metrics.paneGutter).padding(.bottom, Metrics.innerPadding)
+            }
             Divider().background(Palette.line)
 
             // Above the ScrollView, not inside it, so it stays beside the
@@ -221,6 +238,32 @@ struct AppDetailView: View {
         .task(id: app.id) {
             await refreshLastBuild()
         }
+        // Open with JIT's readiness for this app on the device a build would
+        // go to: again when the app, that device, or its cable changes (a
+        // device that moves between the cable and Wi-Fi keeps its udid).
+        .task(id: "\(app.name)|\(jitDevice?.udid ?? "")|\(jitDevice?.connectionType.rawValue ?? "")") {
+            if let jit, let udid = jitDevice?.udid { await jit.refresh(app: app.name, udid: udid) }
+        }
+        // And once a build ends, so a Build & Install that just finished is
+        // seen (S5); not as one starts, which a check has nothing to learn
+        // from (the release review).
+        .onChange(of: store.buildingApp == nil) { idle in
+            guard idle, let jit, let udid = jitDevice?.udid else { return }
+            Task { await jit.refresh(app: app.name, udid: udid) }
+        }
+        // The sheet, over this pane, for the device the store kept (B7): a
+        // pulled cable empties the live list as the session ends. Its
+        // dismissal hides only a sheet the store still has open; one the
+        // store closed (Stop's question, Done, Hide) is already closed.
+        .sheet(isPresented: Binding(
+            get: { jit?.sheetFor?.app == app.name },
+            set: { if !$0, jit?.sheetFor?.app == app.name { jit?.hide() } }
+        )) {
+            if let jit, let device = jit.sheetDevice {
+                OpenWithJITSheet(store: jit, app: app, device: device,
+                                 check: jit.check(app: app.name, udid: device.udid))
+            }
+        }
         // Every piece of per-app state resets together on a selection change.
         // ContentView builds us without an `.id(app.id)`, so SwiftUI reuses
         // this view across app switches and *all* @State survives — which we
@@ -246,6 +289,7 @@ struct AppDetailView: View {
             tweakError = nil
             buildOptions = BuildOptions()
             buildState = .idle
+            deliveryRefreshPending = false
             logLines = []
             exported = nil
             sentToLiveContainer = nil
@@ -386,7 +430,9 @@ struct AppDetailView: View {
         .sheet(isPresented: $showingEditSheet) {
             EditAppSheet(
                 app: app, store: store, liveContainer: liveContainer, devices: devices,
-                settings: settings
+                settings: settings,
+                stagedVersion: cachedIPA.flatMap { $0.exists ? $0.version : nil },
+                appIcon: artwork.image(for: app.bundleId)
             ) { showingEditSheet = false }
         }
         // Confirmed rather than immediate, because what a cancel costs depends
@@ -445,6 +491,19 @@ struct AppDetailView: View {
                 Button("Edit…") { showingEditSheet = true }
                     .controlSize(.small)
 
+                // Open with JIT, when the check gives a reason to think the
+                // app can use JIT here (`JITStore.placement`).
+                if let jit, let device = jitDevice, let check = jitCheck,
+                   JITStore.placement(check: check) == .header {
+                    let why = jitDisabled(check: check, device: device, jit: jit)
+                    Button(JITStore.buttonLabel) { openWithJIT(jit, device: device) }
+                        .controlSize(.small)
+                        .disabled(why != nil)
+                        .help(why ?? JITStore.buttonHelp(appName: app.shownName))
+                        // Below Build & Install, above the option pills (spec §7.1).
+                        .layoutPriority(-0.5)
+                }
+
                 ForEach(headerOptions.activeOptions, id: \.self) { option in
                     Button {
                         clear(option)
@@ -485,7 +544,13 @@ struct AppDetailView: View {
                 // down by any sidebar-section change, and a build that wedges
                 // after the user clicks away used to be unstoppable short of
                 // quitting the app. See `ConfigStore.launchBuild`.
-                BuildButton(title: "Build & Install", state: buildState) {
+                BuildButton(
+                    title: "Build & Install",
+                    state: Self.headerBuildState(
+                        buildState, delivery: store.deliveryStates[app.name],
+                        refreshPending: deliveryRefreshPending
+                    )
+                ) {
                     startBuild()
                 }
                 // Gated on the build slot only, not `isBusy`. A device check
@@ -504,8 +569,11 @@ struct AppDetailView: View {
                 // And while the bar waits for a pick, or the target has no
                 // LiveContainer (spec §5b): the build could only fail. And
                 // while the cache has said there's no IPA (B3).
+                // Nor while this app is open with JIT (S6): the install
+                // would close it. `startBuild` refuses it too.
                 .disabled(store.buildingApp != nil || store.updatingApps != nil || appStore.isBusy(app.name)
-                          || buildRefusal != nil || barTarget.blocksBuild || ipaWait != nil)
+                          || buildRefusal != nil || barTarget.blocksBuild || ipaWait != nil
+                          || jitWait != nil)
                 .help(buildButtonHelp)
 
                 if store.buildingApp == app.name {
@@ -641,10 +709,19 @@ struct AppDetailView: View {
     }
 
     /// Build & Install's press, and through `installOffered` the offered
-    /// Install Update's (spec §11.1). The store claims the slot
-    /// synchronously and refuses a second launch, so a double-click cannot
-    /// start two builds.
-    private func startBuild() {
+    /// Install Update's (spec §11.1), which picks its device first. The
+    /// store claims the slot synchronously and refuses a second launch, so a
+    /// double-click cannot start two builds.
+    ///
+    /// Never while this app is open with JIT (S6, the release review's J3):
+    /// the install would close it and end the session. Both buttons wait
+    /// for it already; this refuses whatever press reaches here anyway (one
+    /// that came before the pane redrew), and makes no pick.
+    private func startBuild(picking offered: AppUpdateText.PaneLine.Offered? = nil) {
+        guard jitWait == nil else { return }
+        if let offered {
+            store.pickDevice(offered.udid, for: app.name, name: deviceName(offered.udid) ?? offered.deviceName)
+        }
         let options = runOptions
         store.launchBuild(
             appName: app.name,
@@ -662,12 +739,12 @@ struct AppDetailView: View {
            let line = AppUpdateText.paneLine(plan, title: app.shownName, mac: mac) {
             AppUpdateLine(
                 line: line, isBusy: updateIsBusy,
-                help: updateWaitsForSetUp ? appStore.setUpReason : AppUpdateText.buttonHelp(plan),
+                help: jitWait ?? (updateWaitsForSetUp ? appStore.setUpReason : AppUpdateText.buttonHelp(plan)),
                 failure: appUpdates.dropFailure.flatMap { $0.app == app.name ? $0.message : nil },
                 stopUpdatingDisabled: appUpdates.isUpdating || appUpdates.dropping != nil,
                 onStopUpdating: { udid in Task { await appUpdates.dropTarget(app: app.name, udid: udid) } },
                 offeredBlock: { udid in
-                    offeredInstallBlock(udid, name: line.offered.first { $0.udid == udid }?.deviceName)
+                    jitWait ?? offeredInstallBlock(udid, name: line.offered.first { $0.udid == udid }?.deviceName)
                 },
                 onInstallOffered: installOffered,
                 onOpenSettings: showSettings
@@ -700,8 +777,7 @@ struct AppDetailView: View {
     /// line names rather than the bar's. The pick lasts as any pick does
     /// (spec §11.5).
     private func installOffered(_ offered: AppUpdateText.PaneLine.Offered) {
-        store.pickDevice(offered.udid, for: app.name, name: deviceName(offered.udid) ?? offered.deviceName)
-        startBuild()
+        startBuild(picking: offered)
     }
 
     /// Why an offered install on `udid` can't run now, or nil: a Build &
@@ -735,22 +811,26 @@ struct AppDetailView: View {
 
     /// The update line's button waits (review S9): for the busy slot (a
     /// build, a device check, an update), and for what stands in this app's
-    /// own way: its Get, an update of a tweak it uses, and a build refusal.
+    /// own way: its Get, an update of a tweak it uses, a build refusal, and
+    /// a session that has it open with JIT (J3), whose words its tooltip
+    /// gives (`jitWait`).
     private var updateIsBusy: Bool {
         Self.updateIsBusy(
             busy: store.busy != nil || appUpdates?.isUpdating == true,
             getting: appStore.isBusy(app.name),
             updatingTweak: tweaksStore.updatingFilename.map { app.tweaks.contains($0) } ?? false,
             refused: buildRefusal != nil,
-            setUp: updateWaitsForSetUp
+            setUp: updateWaitsForSetUp,
+            openWithJIT: jitWait != nil
         )
     }
 
     /// `setUp`: the update gets from the App Store, and status says the App
-    /// Store isn't set up (B5), so the get would fail.
+    /// Store isn't set up (B5), so the get would fail. `openWithJIT`: the
+    /// app is open with JIT, and the install would close it.
     static func updateIsBusy(busy: Bool, getting: Bool, updatingTweak: Bool, refused: Bool,
-                             setUp: Bool = false) -> Bool {
-        busy || getting || updatingTweak || refused || setUp
+                             setUp: Bool = false, openWithJIT: Bool = false) -> Bool {
+        busy || getting || updatingTweak || refused || setUp || openWithJIT
     }
 
     /// This app's plan gets from the App Store and status says the App Store
@@ -825,10 +905,44 @@ struct AppDetailView: View {
         Self.popoverWait(action, refusal: buildRefusal, cached: cachedIPA, appStore: mac.unavailableLine == nil)
     }
 
+    /// Why a build or an install of this app waits while it's open with
+    /// JIT (S6), or nil: Build & Install, the update line, and `startBuild`.
+    private var jitWait: String? {
+        JITStore.buildWait(appName: app.shownName, running: jit?.isRunning(app: app.name) == true)
+    }
+
     private var buildButtonHelp: String {
-        buildRefusal ?? store.busy?.explanation ?? ipaWait
+        jitWait ?? buildRefusal ?? store.busy?.explanation ?? ipaWait
             ?? (barTarget.blocksBuild ? BuildTargetBar.explanation(for: barTarget) : nil)
             ?? "Build and install \(app.shownName)"
+    }
+
+    /// The device Open with JIT is for: the one a build of this app goes to,
+    /// as the build bar picks it (`JITStore.device`).
+    private var jitDevice: DeviceRecord? {
+        JITStore.device(pick: store.devicePick(for: app.name), devices: devices.devices)
+    }
+
+    /// The CLI's readiness for this app on `jitDevice`, once asked.
+    private var jitCheck: JITCheckRecord? {
+        jitDevice.flatMap { jit?.check(app: app.name, udid: $0.udid) }
+    }
+
+    /// Why Open with JIT waits: the check's reason (with the device list's
+    /// cable for a check that couldn't say), a session already running (one
+    /// at a time), Remove on this device, or this app's build.
+    private func jitDisabled(check: JITCheckRecord, device: DeviceRecord, jit: JITStore) -> String? {
+        JITStore.disabledReason(check: check, appName: app.shownName, deviceName: device.name,
+                                connectionType: device.connectionType,
+                                livecontainer: app.delivery == .livecontainer,
+                                running: jit.isRunning ? jit.session : nil,
+                                removing: jit.removing == device.udid,
+                                building: store.buildingApp == app.name)
+    }
+
+    private func openWithJIT(_ jit: JITStore, device: DeviceRecord) {
+        jit.open(app: app.name, appName: app.shownName, device: device,
+                 livecontainer: app.delivery == .livecontainer)
     }
 
     /// Why no build of this app can run on this account, or nil when one can.
@@ -1027,12 +1141,14 @@ struct AppDetailView: View {
 
             // An action too, beside Build for this Mac and for its reasons:
             // a toggle left on would turn the next Build & Install into a
-            // file on disk. Not gated on `buildRefusal`: an export signs
-            // nothing, so a sideload app on a free Apple ID can still have one.
+            // file on disk. Not gated on `buildRefusal`: an export uses no
+            // certificate (fakesigning and an ad hoc signature need none), so
+            // a sideload app on a free Apple ID can still have one.
             VStack(alignment: .leading, spacing: 6) {
                 Text("Export")
                     .labelCaps()
-                Text(Self.exportBlurb)
+                Text(Self.exportBlurb(fakesigned: app.exportFakesign,
+                                      withEntitlements: !app.exportEntitlements.isEmpty))
                     .font(AppFont.monoSmall)
                     .foregroundStyle(Palette.textDim)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1042,7 +1158,20 @@ struct AppDetailView: View {
                     // And an IPA to export (B3).
                     .disabled(store.buildingApp != nil || appStore.isBusy(app.name)
                               || popoverWait(.export) != nil)
-                    .help(popoverWait(.export) ?? Self.exportHelp)
+                    .help(popoverWait(.export) ?? Self.exportHelp(
+                        fakesigned: app.exportFakesign, withEntitlements: !app.exportEntitlements.isEmpty
+                    ))
+                // Open with JIT for an app with no reason yet to think it
+                // can use JIT here (Decided 2: the universal protocol alone
+                // is here until its phone test passes).
+                if let jit, let device = jitDevice, let check = jitCheck,
+                   JITStore.placement(check: check) == .buildOptions {
+                    let why = jitDisabled(check: check, device: device, jit: jit)
+                    Button(JITStore.menuLabel) { showingOptions = false; openWithJIT(jit, device: device) }
+                        .controlSize(.small)
+                        .disabled(why != nil)
+                        .help(why ?? JITStore.buttonHelp(appName: app.shownName))
+                }
             }
         }
         .font(AppFont.body)
@@ -1060,6 +1189,16 @@ struct AppDetailView: View {
     static let macBuildHelp = "Build with the stub framework PlayCover needs, then hand it to "
         + "PlayCover to install here. Nothing is sent to the device, and the artifact is not "
         + "one an iPhone or iPad can use. " + PlayCover.expectations
+
+    /// Under a drop builds won't use (`AppStoreStore.Staged.holdOffer`):
+    /// what they use instead, and why. `pin` is the app's
+    /// `preferred_version`: the CLI names the held version when the app is
+    /// held at another (`version_used_instead`), else the newer copy.
+    static func olderDropLine(_ offer: AppStoreStore.Staged.HoldOffer, pin: String, app: String) -> String {
+        pin == offer.instead
+            ? "Builds still use \(offer.instead), the version \(app) is held at, not this one."
+            : "Builds still use \(offer.instead), the newer copy staged, not this one."
+    }
 
     /// The staged line to show, or nil once a build has started since it
     /// landed — whichever button started it. See `ConfigStore.buildStartedAt`.
@@ -1108,7 +1247,35 @@ struct AppDetailView: View {
         + "unsigned. Nothing is signed or sent to a device."
     static let exportedNote = "Unsigned, with its tweaks injected. Sign it on your device "
         + "with an on-device signer, or install it with TrollStore."
+
+    /// The Export blurb, by how this app's export options will have cyan sign
+    /// the file (`IPAExportedRecord.signing`): "unsigned" only when they sign
+    /// nothing.
+    static func exportBlurb(fakesigned: Bool, withEntitlements: Bool) -> String {
+        let signing = IPAExportedRecord.signing(fakesigned: fakesigned, withEntitlements: withEntitlements)
+        guard signing != "unsigned" else { return exportBlurb }
+        return "The IPA with its tweaks injected and \(signing), for TrollStore or an on-device "
+            + "signer. For your own devices."
+    }
+
+    /// Export's tooltip, by the same options.
+    static func exportHelp(fakesigned: Bool, withEntitlements: Bool) -> String {
+        let signing = IPAExportedRecord.signing(fakesigned: fakesigned, withEntitlements: withEntitlements)
+        guard signing != "unsigned" else { return exportHelp }
+        return "Build as far as injecting the tweaks, then save the IPA \(signing), as this app's "
+            + "export options ask. No certificate is used and nothing is sent to a device."
+    }
     static let showInFinderLabel = "Show in Finder"
+
+    /// The card's note under an export, by how the CLI signed it: never
+    /// "unsigned" once the app's export options fakesigned it or put
+    /// entitlements in.
+    static func exportedNote(for record: IPAExportedRecord) -> String {
+        let signing = record.signing
+        guard signing != "unsigned" else { return exportedNote }
+        return "Its tweaks injected and \(signing). Install it with TrollStore, or sign it on your "
+            + "device with an on-device signer."
+    }
 
     /// Ask where to save the export, then start it there.
     ///
@@ -1131,7 +1298,9 @@ struct AppDetailView: View {
         DispatchQueue.main.async {
             let panel = NSSavePanel()
             panel.title = "Export IPA"
-            panel.message = Self.exportBlurb
+            panel.message = Self.exportBlurb(
+                fakesigned: app.exportFakesign, withEntitlements: !app.exportEntitlements.isEmpty
+            )
             panel.prompt = "Export"
             panel.nameFieldStringValue = filename
             panel.allowedContentTypes = [UTType(filenameExtension: "ipa") ?? .data]
@@ -1165,7 +1334,8 @@ struct AppDetailView: View {
     }
 
     /// Export this app to `url`: the build as far as cyan, written unsigned
-    /// (`--export-ipa`) into a staging folder of its own, then moved to `url`
+    /// unless its export options sign it (`--export-ipa`) into a staging
+    /// folder of its own, then moved to `url`
     /// by the app, which holds the Save panel's grant (`ExportStaging`).
     /// Started through `store.launchExport`, which is `launchBuild` for their
     /// reason (one build slot, one Stop, one log) and removes the staging
@@ -1410,6 +1580,19 @@ struct AppDetailView: View {
             return (override as NSString).lastPathComponent
         }
         return app.autoProfile ? "auto" : "manual"
+    }
+
+    /// What the header's button shows. A finished build reads "Done" only
+    /// while the device has what it sent: once an edit makes the delivery
+    /// stale, pressing the button builds again, so it says Build & Install.
+    /// While the refresh after a build is pending, the record is the one from
+    /// before the build, so it doesn't count. Display only: `buildState`
+    /// itself, which gates the build slot and the log, is unchanged.
+    static func headerBuildState(
+        _ state: BuildState, delivery: DeliveryStateRecord?, refreshPending: Bool
+    ) -> BuildState {
+        if state == .ok, !refreshPending, delivery?.kind == .stale { return .idle }
+        return state
     }
 
     /// The delivery-state cell's value.
@@ -1700,7 +1883,7 @@ struct AppDetailView: View {
                         .foregroundStyle(Palette.text)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text(Self.exportedNote)
+                    Text(Self.exportedNote(for: exported))
                         .font(AppFont.monoSmall)
                         .foregroundStyle(Palette.textDim)
                         .fixedSize(horizontal: false, vertical: true)
@@ -2071,6 +2254,24 @@ struct AppDetailView: View {
                         .font(AppFont.monoSmall)
                         .foregroundStyle(Palette.warn)
                         .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                // A drop builds won't use (an older version than one staged,
+                // or not the held one): said, with Add App's hold (the 2.6
+                // hands-on's F1). It staged with only the line above.
+                if let offer = staged.holdOffer {
+                    Text(Self.olderDropLine(offer, pin: app.preferredVersion, app: app.shownName))
+                        .font(AppFont.monoSmall)
+                        .foregroundStyle(Palette.warn)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button(FromIPAText.hold(app.shownName, at: offer.version)) {
+                        appStore.holdDrop(app: app.name, config: store)
+                    }
+                    .controlSize(.small)
+                    .disabled(appStore.isBusy(app.name) || store.buildingApp == app.name)
+                    Text(FromIPAText.whileHeld)
+                        .font(AppFont.monoSmall)
+                        .foregroundStyle(Palette.textDim)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -2499,6 +2700,7 @@ struct AppDetailView: View {
         } else {
             await store.refreshDeliveryStates()
         }
+        deliveryRefreshPending = false
     }
 
     /// Whether the build slot stays claimed after the CLI's build ends, for
@@ -2998,6 +3200,7 @@ struct AppDetailView: View {
             buildState = .running(stage: name)
         case .finished(let ok, let error, _):
             buildState = ok ? .ok : .failed(message: error ?? "failed")
+            deliveryRefreshPending = ok
         case .nextStep:
             // A step for the person, not a failure (D1): the button offers
             // Build & Install again, for after it, and no red Retry.
@@ -3010,7 +3213,9 @@ struct AppDetailView: View {
             break
         }
         logLines += exporting
-            ? BuildLogView.lines(for: event, startVerb: "export", startDetail: "unsigned")
+            ? BuildLogView.lines(for: event, startVerb: "export", startDetail: IPAExportedRecord.signing(
+                fakesigned: app.exportFakesign, withEntitlements: !app.exportEntitlements.isEmpty
+            ))
             : BuildLogView.lines(for: event)
     }
 }

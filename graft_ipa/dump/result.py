@@ -22,7 +22,7 @@ from pathlib import Path
 
 from rich.markup import escape
 
-from .. import provide_ipa
+from .. import ipa_inspect, provide_ipa
 from ..ipa_inspect import (
     STRIPPED_SUFFIX,
     appex_of,
@@ -38,14 +38,25 @@ from ..ipa_inspect import (
     verify_decrypted,
 )
 from . import backends, compat, diagnose
-from .base import FRIDA, DecryptError, DecryptResult, Narration, StillEncryptedError
+from .base import (
+    FRIDA,
+    RETRY_STRIP_EXTENSIONS,
+    DecryptError,
+    DecryptResult,
+    Narration,
+    StillEncryptedError,
+)
+
+#: The Decrypt card's button for `RETRY_STRIP_EXTENSIONS`, as the app's hints
+#: name it (`CLIContract.DecryptLabel.dropAndRetry`); Terminal's name the flag.
+DROP_AND_RETRY = "Drop them anyway and retry"
 
 
 def refuse_unsafe_name(what: str, value: str, *, argument: bool = False) -> None:
     """Refuse a name that can't be part of a filename (the rule `--provide-ipa`
-    applies too, `provide_ipa._unsafe_in_filename`) or, as an `argument` the
+    applies too, `ipa_inspect.unsafe_in_filename`) or, as an `argument` the
     tools are given, could pass for an option with a leading `-`."""
-    if provide_ipa._unsafe_in_filename(value) or (argument and value.startswith("-")):
+    if ipa_inspect.unsafe_in_filename(value) or (argument and value.startswith("-")):
         raise diagnose.error("unsafe-name", what=what, value=value)
 
 
@@ -137,7 +148,7 @@ def _is_main_binary(path: str) -> bool:
 
 
 def still_encrypted_hint(
-    paths: list[str], backend: str, *, stripped_attempted: bool = False
+    paths: list[str], backend: str, *, stripped_attempted: bool = False, cli: bool = False,
 ) -> str:
     """What to actually do when a dump comes back with encrypted binaries.
 
@@ -147,6 +158,9 @@ def still_encrypted_hint(
     worse still, since with no live pid it spawns the app instead of attaching
     and loses the main binary too. bagbak's are a race with iOS reaping the
     extension, where retrying is right.
+
+    In the app's words, naming its button, or with `cli` in Terminal's, naming
+    the flag (`DecryptError.cli_hint`).
     """
     extensions_only = paths and all(".appex/" in p for p in paths)
     if stripped_attempted:
@@ -162,18 +176,28 @@ def still_encrypted_hint(
         # Only reachable when the user asked to keep them: a dump drops
         # undumpable extensions and stages the rest by default, so reaching here
         # with every leftover inside an `.appex` means that trade was refused.
-        return (
-            "these are all app extensions, and you asked to keep them. Without "
-            "`--keep-encrypted-extensions` they are dropped and the rest is staged, "
-            "which is usually what you want for a tweaked build — the app keeps "
-            "working, minus its widgets and share sheet. "
-            + (
-                "frida-ios-dump cannot decrypt extensions at all (they run in their own "
-                "processes), so retrying will not change this."
-                if backend == FRIDA
-                else "bagbak can dump extensions, but not ones whose MinimumOSVersion is "
-                "newer than the device's iOS — those can't launch, so they can't be read."
+        bagbak_s = (
+            "bagbak can dump extensions, but not ones whose MinimumOSVersion is "
+            "newer than the device's iOS — those can't launch, so they can't be read."
+        )
+        if cli:
+            return (
+                "these are all app extensions, and you asked to keep them. Without "
+                "`--keep-encrypted-extensions` they are dropped and the rest is staged, "
+                "which is usually what you want for a tweaked build — the app keeps "
+                "working, minus its widgets and share sheet. "
+                + ("frida-ios-dump cannot decrypt extensions at all (they run in their own "
+                   "processes), so retrying will not change this." if backend == FRIDA else bagbak_s)
             )
+        # Short enough that the card's banner shows it whole, with the error
+        # before it (`ErrorBanner.messageLimit`): shortened from the middle,
+        # it lost half a sentence.
+        return (
+            f"these are all app extensions, and you asked to keep them. {DROP_AND_RETRY} "
+            "dumps it again without them and stages the rest: the app keeps working, "
+            "minus its widgets and share sheet. "
+            + ("frida-ios-dump can't decrypt extensions (they run in their own processes), "
+               "so a dump that keeps them stops here every time." if backend == FRIDA else bagbak_s)
         )
     if backend != FRIDA and any(_is_main_binary(p) for p in paths):
         # On a real iPhone (iOS 16.3.1, frida-server 17.28.1, bagbak 5.1.2,
@@ -188,10 +212,13 @@ def still_encrypted_hint(
             f"is {compat.PROVEN_SETUP}."
         )
     if backend == FRIDA:
+        # The card has no backend picker (spec 2.4 §3.2), and the dump has
+        # already fallen back to bagbak where bagbak could run.
         return (
             "frida-ios-dump decrypts only the modules loaded into the app's process. "
             "Make sure the app is foreground-active and exercised enough to have "
-            "loaded these, or use `--decrypt-backend bagbak`."
+            + ("loaded these, or use `--decrypt-backend bagbak`." if cli
+               else "loaded these, then dump it again.")
         )
     return (
         "the app was running while dumped, or bagbak couldn't decrypt an extension "
@@ -305,18 +332,23 @@ def dump_and_stage(
                 # blamed on whatever tweak was injected. Neither backend can
                 # decrypt them, so this is the end of the line.
                 names = [a.name for a in essential]
+                why = (
+                    "these are not widgets — the app is a shell without them "
+                    f"({', '.join(sorted({extension_point(a) or 'unknown' for a in essential}))}). "
+                    "No backend can decrypt an extension that cannot be launched on "
+                    "demand, so "
+                )
                 raise StillEncryptedError(
                     f"{bundle_id} cannot be decrypted without losing what it is for: "
                     f"{', '.join(names)}",
-                    hint=(
-                        "these are not widgets — the app is a shell without them "
-                        f"({', '.join(sorted({extension_point(a) or 'unknown' for a in essential}))}). "
-                        "No backend can decrypt an extension that cannot be launched on "
-                        "demand, so retrying will not help. `--strip-encrypted-extensions` "
-                        "removes them anyway if a partial app is still useful to you."
-                    ),
+                    hint=why + "dumping it again as it is will not help. If a partial "
+                    f"app is still useful to you, {DROP_AND_RETRY} dumps it without them.",
+                    cli_hint=why + "retrying will not help. `--strip-encrypted-extensions` "
+                    "removes them anyway if a partial app is still useful to you.",
                     paths=[str(a.relative_to(extract_dir)) for a in essential],
                     extensions_only=True,
+                    # Forced: the same request would only refuse again.
+                    retry=RETRY_STRIP_EXTENSIONS,
                 )
             if doomed:
                 for appex in sorted(doomed):
@@ -356,8 +388,14 @@ def dump_and_stage(
             raise StillEncryptedError(
                 summary,
                 hint=still_encrypted_hint(rel, backend, stripped_attempted=bool(stripped)),
+                cli_hint=still_encrypted_hint(rel, backend, stripped_attempted=bool(stripped),
+                                              cli=True),
                 paths=rel,
                 extensions_only=bool(extensions_only),
+                # Every leftover an extension, which this dump kept: the one
+                # failure dropping them fixes. Not after a strip, whose
+                # leftovers are the app's own.
+                retry=RETRY_STRIP_EXTENSIONS if extensions_only and not stripped else None,
             )
 
         if (unexecutable or placeholders) and not stripped:
@@ -437,8 +475,13 @@ def dump_and_stage(
             + ". Extensions run in their own processes, and neither dump "
             "reads them: frida-ios-dump never can, and bagbak 5.x is run "
             "without them because they die as it starts them on some "
-            "devices. A decrypted IPA from elsewhere, via `--provide-ipa`, "
-            "is the route if you need them"
+            "devices. "
+            # The app's run (--json) shows it on the Decrypt card, where the
+            # app's Source IPA takes a drop; Terminal's names the flag.
+            + ("If you need them, add a decrypted IPA from elsewhere yourself, on the "
+               "app's Source IPA" if talk.emitter is not None else
+               "A decrypted IPA from elsewhere, via `--provide-ipa`, is the route if you "
+               "need them")
         )
 
     if talk.emitter:

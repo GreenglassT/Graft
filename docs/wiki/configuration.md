@@ -39,6 +39,18 @@ apps:
       strip_extensions: false
       strip_supported_devices: true
       compression_level: 6
+      # Advanced (Edit App › Advanced), each absent until set:
+      # app_version: "99.0"
+      # minimum_ios: "15.0"
+      # icon: example-1a2b3c4d.png       # Graft's copy, in ~/.local/share/graft/icons
+      # remove_watch_app: true
+      # enable_documents: true
+      # thin: true
+      # info_plist:
+      #   UIRequiresFullScreen: true
+      # export_fakesign: true           # Export IPA only
+      # export_entitlements:            # Export IPA only
+      #   get-task-allow: true
 ```
 
 The app re-reads your config each time its window comes back to the front, so
@@ -72,6 +84,12 @@ indentation) are an error naming them, not a free config.
 cyan renames it (to `new_bundle_id`, or the original plus `.plus`) in both
 delivery modes, LiveContainer included. Renaming the bundle id also removes any
 Apple Watch app, which can't install under a new id.
+
+**Advanced options.** Edit App's Advanced section (see
+[Advanced options](building-and-delivery.md#advanced-options)) writes these
+into the app's `cyan:` block. Quote a version (`"1.10"`), or YAML reads `1.10`
+as the number 1.1. A value Graft can't use (a refused Info.plist key, a
+minimum iOS below 9) is ignored with a warning, not an error.
 
 **Per-app profiles (paid only).** "Create the provisioning profile
 automatically" in an app's Edit sheet (`auto_profile: true`) has Graft create
@@ -120,6 +138,8 @@ keep the config in a dotfiles repository and symlink it, add
 └── tweak-rollback/      # previous versions kept when a tweak is updated
 
 ~/.local/share/graft/    # tools a pipx install of Graft uses (frida-ios-dump, UnfairPlay)
+├── icons/               # the icons you chose in Edit App
+└── ddi/                 # Apple's developer disk image, kept for Open with JIT
 ```
 
 These four `graft` directories are owner-only (0700): Graft creates them that

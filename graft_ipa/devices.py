@@ -21,6 +21,11 @@ class DeviceInfo:
     #: apps at all (how a locked phone answers). Only a known None is "no
     #: LiveContainer", the one the app disables Build for (spec §5b).
     livecontainer_known: bool = False
+    #: The device's Wi-Fi MAC address (lockdown's `WiFiAddress`), lowercase,
+    #: or None when it didn't say: what ties a Wi-Fi device usbmux later
+    #: lists by its network service name back to this one
+    #: (`service_name_mac`, `devices_seen.by_wifi_mac`).
+    wifi_mac: str | None = None
 
 
 @dataclass
@@ -127,6 +132,39 @@ def _mux_udid(mux_dev) -> str | None:
     return getattr(mux_dev, "serial", None) or getattr(mux_dev, "udid", None)
 
 
+#: A MAC address as it starts a Wi-Fi device's network service name: six
+#: octets, each one or two hex digits, then `@` and the address.
+_SERVICE_NAME = re.compile(r"((?:[0-9A-Fa-f]{1,2}:){5}[0-9A-Fa-f]{1,2})@.+", re.ASCII)
+
+#: A MAC address as lockdown's `WiFiAddress` gives it.
+_MAC = re.compile(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", re.ASCII)
+
+
+def service_name_mac(serial: str) -> str | None:
+    """The Wi-Fi MAC in a usbmux record's serial that is a device's network
+    service name rather than its UDID (`<Wi-Fi MAC>@<IPv6 address>`, as a
+    Wi-Fi device's Bonjour name has it), lowercase, each octet two digits;
+    None for anything else, a UDID among them.
+
+    usbmuxd's `SerialNumber` is a device's UDID; a locked iPhone on Wi-Fi
+    sync came through as its service name instead (the 2.6 hands-on's F3),
+    and pymobiledevice3 passes it on as it comes (its usbmux.py is the same
+    in 11.59 and 11.61). The sidebar named the phone by it."""
+    found = _SERVICE_NAME.fullmatch(serial or "")
+    if found is None:
+        return None
+    return ":".join(octet.lower().rjust(2, "0") for octet in found.group(1).split(":"))
+
+
+def wifi_mac_from_lockdown(lockdown) -> str | None:
+    """The device's Wi-Fi MAC (`WiFiAddress`) from a session's values,
+    lowercase, or None when it gives none that reads as one. Never raises."""
+    values = _safe_attr(lockdown, "all_values")
+    said = values.get("WiFiAddress") if isinstance(values, dict) else None
+    mac = said.strip().lower() if isinstance(said, str) else ""
+    return mac if _MAC.fullmatch(mac) else None
+
+
 def _failure_text(result: object) -> str:
     """What to say about a device that couldn't be described: what to do,
     when the failure is one `installer.connection_hint` has words for (a
@@ -197,6 +235,7 @@ async def _describe_device(mux_dev, udid: str) -> DeviceInfo:
             connection_type=connection_type,
             livecontainer_bundle_id=lc_bundle,
             livecontainer_known=lc_known,
+            wifi_mac=wifi_mac_from_lockdown(lockdown),
         )
 
 

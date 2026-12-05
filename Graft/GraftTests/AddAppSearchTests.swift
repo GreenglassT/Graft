@@ -41,7 +41,7 @@ final class AddAppSearchTests: XCTestCase {
     // MARK: the mode
 
     func test_search_is_the_first_mode_and_where_the_sheet_opens() {
-        XCTAssertEqual(AddAppSheet.Mode.allCases.map(\.rawValue), ["Search", "From App Store URL", "Manual"])
+        XCTAssertEqual(AddAppSheet.Mode.allCases.map(\.rawValue), ["Search", "From IPA", "From URL", "Manual"])
         XCTAssertEqual(AddAppSheet.defaultMode, .search)
     }
 
@@ -53,7 +53,7 @@ final class AddAppSearchTests: XCTestCase {
         let modes = try AccessibilityTree.nodes(in: box.window).filter {
             $0.role == kAXRadioButtonRole && AddAppSheet.Mode.allCases.map(\.rawValue).contains($0.name)
         }
-        XCTAssertEqual(modes.count, 3, "premise: the mode picker's three segments")
+        XCTAssertEqual(modes.count, 4, "premise: the mode picker's four segments")
         let selected = modes.first { ($0.value as? NSNumber)?.boolValue == true }?.name
         XCTAssertEqual(selected, "Search")
     }

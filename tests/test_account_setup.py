@@ -1929,3 +1929,46 @@ def test_the_one_app_id_warning_says_what_profile_to_use(
 
     (said,) = [w for w in result.fields()["warnings"] if "com.example.app" in w]
     assert said.endswith("Use a profile whose App ID is *, or one covering the apps' bundle IDs.")
+
+
+_DEVELOPMENT = {"Entitlements": {"application-identifier": f"{TEAM}.*", "get-task-allow": True}}
+_ENTERPRISE = {"ProvisionsAllDevices": True, "ProvisionedDevices": None}
+
+
+@pytest.mark.parametrize("extra", [_DEVELOPMENT, None], ids=["development", "ad-hoc"])
+def test_a_developer_id_certificate_is_refused_with_any_profile(tmp_path: Path, extra) -> None:
+    """Never in an iPhone, iPad or Apple TV profile. Before, it was caught
+    only as "not in the profile", which sends the person looking in the wrong
+    place (Apple TV Phase 0)."""
+    ident = make_identity(tmp_path, common_name="Developer ID Application: Example (ABCDE12345)", extra=extra)
+    with pytest.raises(ConfigError) as exc:
+        account_setup.read_identity(ident.p12, ident.profile, PASSWORD)
+    assert "Developer ID" in exc.value.message and "Apple Development" in exc.value.message
+    assert "Keychain Access" in (exc.value.hint or "")
+
+
+def test_a_distribution_certificate_with_a_development_profile_is_refused(tmp_path: Path) -> None:
+    ident = make_identity(tmp_path, common_name="Apple Distribution: Example (ABCDE12345)", extra=_DEVELOPMENT)
+    with pytest.raises(ConfigError) as exc:
+        account_setup.read_identity(ident.p12, ident.profile, PASSWORD)
+    assert "distribution" in exc.value.message and "development profile" in exc.value.message
+
+
+@pytest.mark.parametrize("common_name, extra", [
+    ("Apple Distribution: Example (ABCDE12345)", None),          # Ad Hoc: listed devices
+    ("iPhone Distribution: Example (ABCDE12345)", _ENTERPRISE),  # Enterprise: every device
+], ids=["ad-hoc", "enterprise"])
+def test_a_distribution_certificate_with_an_ad_hoc_or_enterprise_profile_is_taken(
+    tmp_path: Path, common_name: str, extra
+) -> None:
+    """Graft supports both (the release review of 5b0e0903): the
+    certificate-in-profile check decides, as before."""
+    ident = make_identity(tmp_path, common_name=common_name, extra=extra)
+    assert account_setup.read_identity(ident.p12, ident.profile, PASSWORD).certificate == common_name
+
+
+@pytest.mark.parametrize("common_name", ["Apple Development: Example (ABCDE12345)",
+                                         "iPhone Developer: Example (ABCDE12345)"])
+def test_a_development_certificate_old_or_new_is_taken(tmp_path: Path, common_name: str) -> None:
+    ident = make_identity(tmp_path, common_name=common_name, extra=_DEVELOPMENT)
+    assert account_setup.read_identity(ident.p12, ident.profile, PASSWORD).certificate == common_name

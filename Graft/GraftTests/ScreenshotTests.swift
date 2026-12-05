@@ -104,6 +104,9 @@ final class ScreenshotTests: XCTestCase {
         var jailbroken: Bool? = nil
         /// Its `--decrypt-check` line, or nil for none.
         var decryptCheck: String? = nil
+        /// Its `--jit-check` line, for the device and each app on it, or nil
+        /// for none.
+        var jitCheck: String? = nil
     }
 
     private struct PlaceholderTweak {
@@ -803,8 +806,9 @@ final class ScreenshotTests: XCTestCase {
 
     /// A device page, once its jailbreak probe and, when the card shows, its
     /// decrypt check have answered.
-    private func devicePage(_ fixture: Fixture, _ device: PlaceholderDevice, checks: Bool) async throws -> Session {
-        let session = try await openMain(fixture, size: Self.wikiSize, selection: .device(device.udid))
+    private func devicePage(_ fixture: Fixture, _ device: PlaceholderDevice, checks: Bool,
+                            jit: Bool = false) async throws -> Session {
+        let session = try await openMain(fixture, size: Self.wikiSize, selection: .device(device.udid), jit: jit)
         try await waitFor("the jailbreak probe") { session.cli.ran(" --jailbreak-probe ") }
         if checks {
             try await waitFor("the decrypt check") { session.cli.ran(" --decrypt-check ") }
@@ -1110,7 +1114,7 @@ final class ScreenshotTests: XCTestCase {
         try write(Self.picture(ofPlainWindow: window), "whats-new-earlier-shown.png", to: out)
     }
 
-    /// Add App's From App Store URL and Manual.
+    /// Add App's From URL and Manual.
     func test_add_app_url_and_manual() async throws {
         let out = try Self.outputDirectory()
         for (mode, name) in [(AddAppSheet.Mode.url, "add-app-url.png"), (.manual, "add-app-manual.png")] {
@@ -1119,6 +1123,39 @@ final class ScreenshotTests: XCTestCase {
             let store = ConfigStore(runner: cli.runner, notify: { _ in })
             let appStore = AppStoreStore(runner: cli.runner, shell: NoAdminShell())
             let root = AddAppSheet(store: store, appStore: appStore, initialMode: mode)
+                .modifier(AppChrome(defaults: defaults))
+            let window = Self.sheetWindow(root, width: 480)
+            try await settle(window, seconds: 1)
+            Self.fitHeight(window)
+            try await settle(window, seconds: 0.5)
+            try write(Self.picture(ofSheet: window), name, to: out)
+        }
+    }
+
+    /// Add App's From IPA: a read IPA, and an encrypted one on an Intel Mac.
+    func test_add_app_from_ipa() async throws {
+        let out = try Self.outputDirectory()
+        let file = URL(fileURLWithPath: "/Users/x/Downloads/Example.ipa")
+        let read = IPAInfoRecord(
+            ok: true, path: file.path, filename: "Example.ipa", sizeBytes: 312_456_789,
+            bundleId: "com.example.app", version: "21.16.2", displayName: "Example",
+            nameSource: "display_name", suggestedName: "example", minimumIOS: "16.0",
+            deviceFamily: ["iphone", "ipad"], encrypted: false
+        )
+        var encrypted = read
+        encrypted.encrypted = true
+        encrypted.decryptReady = false
+        for (record, support, name) in [
+            (read, MacSupport.appleSilicon, "add-app-from-ipa.png"),
+            (encrypted, MacSupport.intel, "add-app-from-ipa-encrypted-intel.png"),
+        ] {
+            let cli = try fakeCLI(Self.marketing)
+            let defaults = try scratchDefaults()
+            let store = ConfigStore(runner: cli.runner, notify: { _ in })
+            let appStore = AppStoreStore(runner: cli.runner, shell: NoAdminShell())
+            let root = AddAppSheet(store: store, appStore: appStore, initialMode: .fromIPA,
+                                   initialOutcome: .show(.read(record, file)))
+                .environment(\.macSupport, support)
                 .modifier(AppChrome(defaults: defaults))
             let window = Self.sheetWindow(root, width: 480)
             try await settle(window, seconds: 1)
@@ -1353,6 +1390,169 @@ final class ScreenshotTests: XCTestCase {
         try write(Self.drawing(of: XCTUnwrap(window.contentView)), "f1-check-now.png", to: out)
     }
 
+    // MARK: 2.5's
+
+    /// Edit App with Advanced open, for the wiki. The form scrolls
+    /// (`EditAppSheet.formMaxHeight`), so each is scrolled to what it shows:
+    /// a LiveContainer app from the Advanced heading (Version, Minimum iOS
+    /// and Files locked with their reasons, the Compatibility Mode note), and
+    /// the same app as Sideload at the form's end (the entitlements line).
+    func test_wiki_edit_app_advanced() async throws {
+        let out = try Self.outputDirectory()
+        let cli = try fakeCLI(Fixture(apps: Self.delivered.apps, open: "forum"))
+        let defaults = try scratchDefaults()
+        for (delivery, name) in [(DeliveryMode.livecontainer, "edit-app-advanced-livecontainer.png"),
+                                 (.sideload, "edit-app-advanced-sideload.png")] {
+            let line = #"{"type":"app","name":"forum","bundle_id":"com.example.forum","preferred_version":"latest","tweaks":[],"display_name":"Forum","delivery":"\#(delivery.rawValue)","auto_profile":false,"keep_bundle_id":true,"strip_extensions":false,"strip_supported_devices":true,"compression_level":6,"account":"paid","lc_bundle_id":null,"store_country":"US","app_version":"99.0","minimum_ios":"15.0","icon":null,"info_plist":{"UIRequiresFullScreen":true,"UIDeviceFamily":[1,2]},"export_entitlements":{},"remove_watch_app":true,"enable_documents":\#(delivery == .sideload),"export_fakesign":false,"thin":false}"#
+            guard case let .app(app) = try BuildEvent.decode(line: line) else { return XCTFail("not an app") }
+            let sheet = EditAppSheet(
+                app: app, store: ConfigStore(runner: cli.runner, notify: { _ in }),
+                liveContainer: LiveContainerStore(runner: cli.runner), devices: DevicesStore(runner: cli.runner),
+                settings: SettingsStore(runner: cli.runner), stagedVersion: "4.2.0", appIcon: nil, onClose: {}
+            ).modifier(AppChrome(defaults: defaults))
+            let window = Self.sheetWindow(sheet, width: 460, height: 900)
+            try await settle(window, seconds: 1)
+            if delivery == .sideload {
+                try Self.scrollToEnd(in: window)
+            } else {
+                try AccessibilityTree.requireServed()
+                let heading = try XCTUnwrap(
+                    try AccessibilityTree.nodes(in: window).first {
+                        $0.name == AdvancedOptions.sectionTitle || ($0.value as? String) == AdvancedOptions.sectionTitle
+                    },
+                    "no Advanced heading in the sheet")
+                try Self.scroll(window, by: Self.axFrame(heading, in: window).minY - 110)
+            }
+            try await settle(window, seconds: 0.5)
+            try write(Self.picture(ofSheet: window), name, to: out)
+        }
+    }
+
+    // MARK: 2.5's Open with JIT
+
+    private static func appRecords(_ apps: [PlaceholderApp]) -> [AppRecord] {
+        listLines(apps).joined(separator: "\n").buildEvents().compactMap { event -> AppRecord? in
+            if case let .app(record) = event { return record }
+            return nil
+        }
+    }
+
+    /// `apps` with Example and Sample in place of Photos and Clips, for Open
+    /// with JIT's shots alone: Apple ships apps by those two names, and a
+    /// sheet that says "Photos asks for JIT when it needs it" speaks for one
+    /// (the release review's J5). Everything else about each app is kept.
+    private static func jitRenamed(_ apps: [PlaceholderApp]) -> [PlaceholderApp] {
+        let names = ["photos": ("example", "Example"), "clips": ("sample", "Sample")]
+        return apps.map { app in
+            guard let placeholder = names[app.name] else { return app }
+            return PlaceholderApp(
+                name: placeholder.0, displayName: placeholder.1, symbol: app.symbol, colors: app.colors, glyphSize: app.glyphSize,
+                delivery: app.delivery, tweaks: app.tweaks, state: app.state, version: app.version,
+                staged: app.staged, storeVersion: app.storeVersion, needsDeveloperMode: app.needsDeveloperMode,
+                preferredVersion: app.preferredVersion)
+        }
+    }
+
+    /// `delivered`'s apps, renamed (`jitRenamed`), with Example as Sideload:
+    /// they're all in LiveContainer there, and Open with JIT's sheet differs
+    /// between the two. Sample stays in LiveContainer.
+    private static let jitApps: [PlaceholderApp] = jitRenamed(delivered.apps).map { app in
+        var copy = app
+        if copy.name == "example" { copy.delivery = "sideload" }
+        return copy
+    }
+
+    /// A `--jit-check` line for `device`: iPhone 15 Pro on iOS 26.1, where
+    /// apps must ask, the app's code asking the tested way, and no disk image
+    /// set up yet.
+    private static func jitCheck(_ device: PlaceholderDevice) -> String {
+        JITStoreTests.checkLine(seen: #""legacy""#, tested: "true")
+            .replacingOccurrences(of: JITStoreTests.udid, with: device.udid)
+    }
+
+    /// Open with JIT's sheet for an app installed directly: before it runs
+    /// (the wiki's open-with-jit.png), waiting for the app to ask, and done;
+    /// and a LiveContainer app's multitask steps (open-with-jit-livecontainer.png).
+    func test_open_with_jit_sheet() async throws {
+        let out = try Self.outputDirectory()
+        let defaults = try scratchDefaults()
+        let device = try XCTUnwrap(Self.deviceRecords([Self.phone]).first)
+        let apps = Self.appRecords(Self.jitApps)
+        let direct = try XCTUnwrap(apps.first { $0.delivery == .sideload }, "premise: Example is Sideload")
+        XCTAssertEqual(direct.shownName, "Example", "premise: the one Sideload app is Example")
+        let lc = try XCTUnwrap(apps.first { $0.name == "sample" && $0.delivery == .livecontainer },
+                               "premise: Sample is in LiveContainer")
+        let check = try JITStoreTests.record(Self.jitCheck(Self.phone))
+        let cli = try ScriptCLI(":", test: self)
+        let jit = JITStore(runner: cli.runner, hold: TerminationHold(control: InertControl()), announce: { _ in })
+        var waiting = JITStore.Session(key: .init(app: direct.name, udid: device.udid),
+                                       appName: direct.shownName, deviceName: device.name, livecontainer: false)
+        waiting.phase = .waiting
+        waiting.txm = true
+        var done = waiting
+        done.ending = .done
+        let shots: [(String, JITStore.Session?, AppRecord)] = [
+            ("open-with-jit.png", nil, direct), ("open-with-jit-waiting.png", waiting, direct),
+            ("open-with-jit-done.png", done, direct), ("open-with-jit-livecontainer.png", nil, lc),
+        ]
+        for (name, session, app) in shots {
+            jit.session = session
+            let sheet = OpenWithJITSheet(store: jit, app: app, device: device, check: check)
+                .modifier(AppChrome(defaults: defaults))
+            // The sheet's own width (`OpenWithJITSheet.body`).
+            let window = Self.sheetWindow(sheet, width: 520)
+            try await settle(window, seconds: 0.5)
+            try write(Self.picture(ofSheet: window), name, to: out)
+        }
+    }
+
+    /// The device page's JIT section, on iOS 27 with Remove (device-jit.png):
+    /// iPhone 15 Pro with `delivered`'s Forum and Photos, Photos renamed
+    /// Example (`jitRenamed`), so the section is in the window, as the
+    /// Decrypt card's shots have it.
+    func test_device_page_jit_section() async throws {
+        let out = try Self.outputDirectory()
+        var phone = Self.phone
+        phone.iosVersion = "27.0"
+        phone.jitCheck = JITStoreTests.checkLine(ios: "27.0", ddi: "mounted", persists: "until-removed",
+                                                 ours: true, untested: true)
+            .replacingOccurrences(of: JITStoreTests.udid, with: phone.udid)
+        let apps = Self.jitRenamed(Self.delivered.apps).filter { ["forum", "example"].contains($0.name) }
+        let fixture = Fixture(apps: apps, open: "forum", devices: [phone], tweaks: Self.libraryTweaks)
+        let session = try await devicePage(fixture, phone, checks: false, jit: true)
+        try await waitFor("the JIT check") { session.cli.ran(" --jit-check ") }
+        try await waitFor("the JIT section's check") { session.jit?.check(app: nil, udid: phone.udid) != nil }
+        try await settle(session.window, seconds: 1)
+        try write(Self.scaled(Self.picture(ofWindow: session.window), width: 1600, height: 1040),
+                  "device-jit.png", to: out)
+    }
+
+    /// For review: Example's pane at 1000 pt with Open with JIT in its header
+    /// (open-with-jit-header.png), then with a hidden session waiting for the
+    /// app, its one line under the header with Show and Stop
+    /// (open-with-jit-pane-line.png).
+    func test_open_with_jit_pane() async throws {
+        let out = try Self.outputDirectory()
+        var phone = Self.phone
+        phone.jitCheck = Self.jitCheck(phone)
+        let fixture = Fixture(apps: Self.jitApps, open: "example", devices: [phone], tweaks: Self.libraryTweaks)
+        let session = try await openMain(fixture, size: NSSize(width: 1000, height: 700), jit: true)
+        let jit = try XCTUnwrap(session.jit)
+        try await waitFor("the app's JIT check") { jit.check(app: "example", udid: phone.udid) != nil }
+        try await settle(session.window, seconds: 1)
+        try write(Self.picture(ofWindow: session.window), "open-with-jit-header.png", to: out)
+
+        var waiting = JITStore.Session(key: .init(app: "example", udid: phone.udid), appName: "Example",
+                                       deviceName: phone.name, livecontainer: false)
+        waiting.phase = .waiting
+        waiting.txm = true
+        waiting.hidden = true
+        jit.session = waiting
+        try await settle(session.window, seconds: 1)
+        try write(Self.picture(ofWindow: session.window), "open-with-jit-pane-line.png", to: out)
+        jit.session = nil
+    }
+
     // MARK: 2.4's placeholder answers
 
     /// Settings › Preflight for a sideloaded app on iPad mini, which isn't
@@ -1389,7 +1589,7 @@ final class ScreenshotTests: XCTestCase {
     /// bagbak 5 on frida-server 17, with the steps to 16.6.6; no root
     /// password stored; and a rootful device on frida-server 16.2.1.
     private static let decryptReady = #"{"type":"decrypt-check","device":"0000XXXX-XXXXXXXXXXXXXX03","device_name":"iPhone XS","ready":true,"can_dump_from_list":true,"recommended_backend":"frida-ios-dump","frontmost_bundle_id":"com.example.forum","frontmost_name":"Forum","checks":[{"key":"frida","label":"frida reachable","ok":true,"detail":"reachable, 112 processes","fix":null,"blocking":true,"reason":null},{"key":"ssh","label":"SSH login","ok":true,"detail":"SSH-2.0-OpenSSH_9.7, authenticated as root","fix":null,"blocking":true,"reason":null},{"key":"foreground","label":"App on screen","ok":true,"detail":"Forum (com.example.forum)","fix":null,"blocking":false,"reason":null}],"backends":[{"name":"frida-ios-dump","usable":true,"reason":null,"note":null,"proven":true},{"name":"bagbak","usable":false,"reason":"bagbak is not installed","note":null,"proven":true}],"summary":"Ready","jailbreak_type":"rootless","frida_server_setup":null}"#
-    private static let decryptTryOnly = #"{"type":"decrypt-check","device":"0000XXXX-XXXXXXXXXXXXXX03","device_name":"iPhone XS","ready":false,"can_dump_from_list":true,"recommended_backend":"bagbak","frontmost_bundle_id":null,"frontmost_name":null,"checks":[{"key":"frida","label":"frida reachable","ok":false,"detail":"frida-server's major version differs from ours (we have 16.6.6)","fix":"the device runs frida-server 17: dump it with bagbak 5.x","blocking":true,"reason":null},{"key":"ssh","label":"SSH login","ok":true,"detail":"SSH-2.0-OpenSSH_9.7, authenticated as root","fix":null,"blocking":true,"reason":null},{"key":"foreground","label":"App on screen","ok":false,"detail":"can't be read without frida (see the frida check)","fix":"nothing to fix: Graft opens the app itself when you dump it","blocking":false,"reason":null}],"backends":[{"name":"frida-ios-dump","usable":false,"reason":"the device runs frida-server 17, and the frida-ios-dump Graft sets up speaks only frida 16","note":null,"proven":true},{"name":"bagbak","usable":true,"reason":null,"note":"unproven against frida-server 17: it didn't dump on the device Graft was tested with. The proven setup is frida-server 16.6.6 with frida-ios-dump. frida-server answered in another major than frida-ios-dump's frida, so Graft couldn't check it further","proven":false}],"summary":"Ready to try with bagbak — unproven against frida-server 17","jailbreak_type":"rootless","frida_server_setup":{"deb":"frida_16.6.6_iphoneos-arm64.deb","sha256":"2049b5a22f41997f253481788de0fc61d222de95b65383f1b321af9fb4b30a70","tested":true,"steps":["curl -fLO https://github.com/frida/frida/releases/download/16.6.6/frida_16.6.6_iphoneos-arm64.deb","echo '2049b5a22f41997f253481788de0fc61d222de95b65383f1b321af9fb4b30a70  frida_16.6.6_iphoneos-arm64.deb' | shasum -a 256 -c - && scp -o 'ProxyCommand=graft --usbmux-connect 0000XXXX-XXXXXXXXXXXXXX03 22' frida_16.6.6_iphoneos-arm64.deb root@device:/var/tmp/ && ssh -o 'ProxyCommand=graft --usbmux-connect 0000XXXX-XXXXXXXXXXXXXX03 22' root@device 'apt-mark unhold re.frida.server; dpkg -i /var/tmp/frida_16.6.6_iphoneos-arm64.deb && apt-mark hold re.frida.server && launchctl unload /var/jb/Library/LaunchDaemons/re.frida.server.plist; launchctl load /var/jb/Library/LaunchDaemons/re.frida.server.plist'"]}}"#
+    private static let decryptTryOnly = #"{"type":"decrypt-check","device":"0000XXXX-XXXXXXXXXXXXXX03","device_name":"iPhone XS","ready":false,"can_dump_from_list":true,"recommended_backend":"bagbak","frontmost_bundle_id":null,"frontmost_name":null,"checks":[{"key":"frida","label":"frida reachable","ok":false,"detail":"frida-server's major version differs from ours (we have 16.6.6)","fix":"the device runs frida-server 17, which Graft hasn't proven: install frida-server 16.6.6 with Set up…, or try bagbak 5.x (unproven)","blocking":true,"reason":null},{"key":"ssh","label":"SSH login","ok":true,"detail":"SSH-2.0-OpenSSH_9.7, authenticated as root","fix":null,"blocking":true,"reason":null},{"key":"foreground","label":"App on screen","ok":false,"detail":"can't be read without frida (see the frida check)","fix":"nothing to fix: Graft opens the app itself when you dump it","blocking":false,"reason":null}],"backends":[{"name":"frida-ios-dump","usable":false,"reason":"the device runs frida-server 17, and the frida-ios-dump Graft sets up speaks only frida 16","note":null,"proven":true},{"name":"bagbak","usable":true,"reason":null,"note":"unproven against frida-server 17: it didn't dump on the device Graft was tested with. The proven setup is frida-server 16.6.6 with frida-ios-dump. frida-server answered in another major than frida-ios-dump's frida, so Graft couldn't check it further","proven":false}],"summary":"Ready to try with bagbak — unproven against frida-server 17","jailbreak_type":"rootless","frida_server_setup":{"deb":"frida_16.6.6_iphoneos-arm64.deb","sha256":"2049b5a22f41997f253481788de0fc61d222de95b65383f1b321af9fb4b30a70","tested":true,"steps":["curl -fLO https://github.com/frida/frida/releases/download/16.6.6/frida_16.6.6_iphoneos-arm64.deb","echo '2049b5a22f41997f253481788de0fc61d222de95b65383f1b321af9fb4b30a70  frida_16.6.6_iphoneos-arm64.deb' | shasum -a 256 -c - && scp -o 'ProxyCommand=graft --usbmux-connect 0000XXXX-XXXXXXXXXXXXXX03 22' frida_16.6.6_iphoneos-arm64.deb root@device:/var/tmp/ && ssh -o 'ProxyCommand=graft --usbmux-connect 0000XXXX-XXXXXXXXXXXXXX03 22' root@device 'apt-mark unhold re.frida.server; dpkg -i /var/tmp/frida_16.6.6_iphoneos-arm64.deb && apt-mark hold re.frida.server && launchctl unload /var/jb/Library/LaunchDaemons/re.frida.server.plist; launchctl load /var/jb/Library/LaunchDaemons/re.frida.server.plist'"]}}"#
     private static let decryptNoPassword = #"{"type":"decrypt-check","device":"0000XXXX-XXXXXXXXXXXXXX03","device_name":"iPhone XS","ready":false,"can_dump_from_list":false,"recommended_backend":null,"frontmost_bundle_id":null,"frontmost_name":null,"checks":[{"key":"frida","label":"frida reachable","ok":true,"detail":"reachable, 112 processes","fix":null,"blocking":true,"reason":null},{"key":"ssh","label":"SSH login","ok":false,"detail":"SSH-2.0-OpenSSH_9.7, but no root password is stored for it","fix":"set the device's root password with Set root password…, or set GRAFT_SSH_KEY to a key file. Graft never tries a password you didn't enter","blocking":true,"reason":"no_password"},{"key":"foreground","label":"App on screen","ok":false,"detail":"nothing on screen","fix":"unlock the device and open the app you want to decrypt","blocking":true,"reason":null}],"backends":[{"name":"frida-ios-dump","usable":false,"reason":"it pulls the app over SSH, and no root password is stored for the device","note":null,"proven":true},{"name":"bagbak","usable":false,"reason":"bagbak is not installed","note":null,"proven":true}],"summary":"SSH-2.0-OpenSSH_9.7, but no root password is stored for it — no root password is stored: set it, or add a key","jailbreak_type":"rootless","frida_server_setup":null}"#
     private static let decryptRootful = #"{"type":"decrypt-check","device":"0000XXXX-XXXXXXXXXXXXXX04","device_name":"iPhone 8","ready":false,"can_dump_from_list":true,"recommended_backend":"frida-ios-dump","frontmost_bundle_id":null,"frontmost_name":null,"checks":[{"key":"frida","label":"frida reachable","ok":true,"detail":"reachable, 98 processes","fix":null,"blocking":true,"reason":null},{"key":"ssh","label":"SSH login","ok":true,"detail":"SSH-2.0-OpenSSH_9.7, authenticated as root","fix":null,"blocking":true,"reason":null},{"key":"foreground","label":"App on screen","ok":false,"detail":"nothing on screen","fix":"nothing to fix: Graft opens the app itself when you dump it","blocking":false,"reason":null}],"backends":[{"name":"frida-ios-dump","usable":true,"reason":null,"note":null,"proven":true},{"name":"bagbak","usable":false,"reason":"bagbak is not installed","note":null,"proven":true}],"summary":"Ready","jailbreak_type":"rootful","frida_server_setup":{"deb":"frida_16.6.6_iphoneos-arm.deb","sha256":"e0a58b8b050c895ddb76b09131917e7ecce9cbfa735e79370588952e308e8536","tested":false,"steps":["curl -fLO https://github.com/frida/frida/releases/download/16.6.6/frida_16.6.6_iphoneos-arm.deb","echo 'e0a58b8b050c895ddb76b09131917e7ecce9cbfa735e79370588952e308e8536  frida_16.6.6_iphoneos-arm.deb' | shasum -a 256 -c - && scp -o 'ProxyCommand=graft --usbmux-connect 0000XXXX-XXXXXXXXXXXXXX04 22' frida_16.6.6_iphoneos-arm.deb root@device:/var/tmp/ && ssh -o 'ProxyCommand=graft --usbmux-connect 0000XXXX-XXXXXXXXXXXXXX04 22' root@device 'apt-mark unhold re.frida.server; dpkg -i /var/tmp/frida_16.6.6_iphoneos-arm.deb && apt-mark hold re.frida.server && launchctl unload /Library/LaunchDaemons/re.frida.server.plist; launchctl load /Library/LaunchDaemons/re.frida.server.plist'"]}}"#
 
@@ -1403,15 +1603,20 @@ final class ScreenshotTests: XCTestCase {
         let config: ConfigStore
         let appUpdates: AppUpdatesStore
         let updates: UpdateStore?
+        /// Open with JIT's store, when the shot asked for one (`jit`).
+        let jit: JITStore?
     }
 
     /// `ContentView` on `selection` (the fixture's open app by default), as
     /// `GraftApp` hosts it, with the update check on, once the pane has
     /// everything it loads and the check has answered. `graftUpdates`: with
-    /// Graft's own update check, as Help › Check for Updates… has it.
+    /// Graft's own update check, as Help › Check for Updates… has it. `jit`:
+    /// with Open with JIT's store, as `GraftApp` hands it over; without it,
+    /// no pane runs `--jit-check`, as every shot before 2.5's took them.
     private func openMain(
         _ fixture: Fixture, size: NSSize, selection: SidebarItem? = nil, graftUpdates: Bool = false,
-        sidebarWidth: CGFloat? = nil, before: ((FakeCLI, AppUpdatesStore) async throws -> Void)? = nil
+        sidebarWidth: CGFloat? = nil, jit withJIT: Bool = false,
+        before: ((FakeCLI, AppUpdatesStore) async throws -> Void)? = nil
     ) async throws -> Session {
         let cli = try fakeCLI(fixture)
         let defaults = try scratchDefaults()
@@ -1428,12 +1633,13 @@ final class ScreenshotTests: XCTestCase {
             store.announce = { _ in }
             updates = store
         }
+        let jit = withJIT ? JITStore(runner: cli.runner, hold: hold, announce: { _ in }) : nil
         // What the app has already done before the window opens: a check
         // whose answer then lays out with the window, not after it.
         try await before?(cli, appUpdates)
         let shown = selection ?? .app(fixture.open)
         let root = ContentView(store: config, selection: shown, adminShell: NoAdminShell(), updates: updates,
-                               appUpdates: appUpdates)
+                               appUpdates: appUpdates, jit: jit)
             .modifier(AppChrome(defaults: defaults))
             // The device poll runs only in the front window. This one draws as
             // the front window (`FrontWindow`) without the test host being
@@ -1454,7 +1660,7 @@ final class ScreenshotTests: XCTestCase {
             throw error
         }
         print("ScreenshotTests ran:\n" + cli.argv().joined(separator: "\n"))
-        return Session(window: window, cli: cli, config: config, appUpdates: appUpdates, updates: updates)
+        return Session(window: window, cli: cli, config: config, appUpdates: appUpdates, updates: updates, jit: jit)
     }
 
     /// The sidebar dragged to `width`, within the 220–360 its column allows:
@@ -1610,6 +1816,7 @@ final class ScreenshotTests: XCTestCase {
         for device in fixture.devices {
             cases.append(#"*" --jailbreak-probe "*" \#(device.udid) "*) \#(cat("probe-\(device.udid)")) ;;"#)
             cases.append(#"*" --decrypt-check "*" \#(device.udid) "*) \#(cat("decrypt-\(device.udid)")) ;;"#)
+            cases.append(#"*" --jit-check "*" \#(device.udid) "*) \#(cat("jit-\(device.udid)")) ;;"#)
         }
         cases += [
             #"*" --devices "*) \#(cat("devices")) ;;"#,
@@ -1664,6 +1871,7 @@ final class ScreenshotTests: XCTestCase {
             files["info-\(device.udid)"] = [deviceInfo(device)]
             files["probe-\(device.udid)"] = probeLine(device)
             files["decrypt-\(device.udid)"] = device.decryptCheck.map { [$0] } ?? []
+            files["jit-\(device.udid)"] = device.jitCheck.map { [$0] } ?? []
         }
 
         files["list"] = listLines(fixture.apps)

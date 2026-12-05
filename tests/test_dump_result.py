@@ -31,8 +31,9 @@ class TestStillEncryptedHint:
     printed under the wrong backend's name.
     """
 
-    def _hint(self, paths, backend, stripped_attempted=False):
-        return result.still_encrypted_hint(paths, backend, stripped_attempted=stripped_attempted)
+    def _hint(self, paths, backend, stripped_attempted=False, cli=False):
+        return result.still_encrypted_hint(paths, backend, stripped_attempted=stripped_attempted,
+                                           cli=cli)
 
     # A fixture, never mutated; the annotation says so and quiets RUF012.
     APPEX: typing.ClassVar[list[str]] = [
@@ -43,24 +44,30 @@ class TestStillEncryptedHint:
     def test_frida_with_only_extensions_left_points_at_the_refusal(self):
         """Reachable only when the dump was told to keep them (dropping them is
         what it does otherwise), so the advice is to take that back, not to
-        switch to bagbak, which may be unable to dump them either."""
+        switch to bagbak, which may be unable to dump them either. The app's
+        words name its button, Terminal's the flag."""
         hint = self._hint(self.APPEX, FRIDA)
-        assert "--keep-encrypted-extensions" in hint
-        assert "own processes" in hint and "retrying will not change" in hint
+        assert result.DROP_AND_RETRY in hint and "--keep-encrypted-extensions" not in hint
+        assert "own processes" in hint and "stops here every time" in hint
+        terminal = self._hint(self.APPEX, FRIDA, cli=True)
+        assert "--keep-encrypted-extensions" in terminal
+        assert "own processes" in terminal and "retrying will not change" in terminal
 
     def test_bagbak_with_only_extensions_left_says_the_same(self):
         """Same advice, different reason: bagbak *can* dump extensions, so the
         explanation names the case where it can't."""
         hint = self._hint(self.APPEX, BAGBAK)
-        assert "--keep-encrypted-extensions" in hint
+        assert result.DROP_AND_RETRY in hint and "--keep-encrypted-extensions" not in hint
         assert "MinimumOSVersion" in hint
+        assert "--keep-encrypted-extensions" in self._hint(self.APPEX, BAGBAK, cli=True)
 
     def test_after_stripping_it_stops_blaming_extensions(self):
         """Extensions were removed and something is still encrypted, so the
         leftovers are the app's own binaries: a failed dump."""
-        hint = self._hint(["Payload/x.app/x"], FRIDA, stripped_attempted=True)
-        assert "--strip-encrypted-extensions" not in hint
-        assert "outside any app extension" in hint
+        for cli in (False, True):
+            hint = self._hint(["Payload/x.app/x"], FRIDA, stripped_attempted=True, cli=cli)
+            assert "--strip-encrypted-extensions" not in hint and result.DROP_AND_RETRY not in hint
+            assert "outside any app extension" in hint
 
     def test_frida_never_tells_the_user_to_retry_an_unwinnable_dump(self):
         """Every attempt returns the identical result, and force-quitting is
@@ -426,9 +433,9 @@ class TestNamesThatWouldEscapeTheCache:
     def test_the_staged_path_is_checked_again_before_staging(self, monkeypatch, tmp_path):
         """Defense in depth: were the name rule ever loosened, the resolved
         path must still sit directly in the cache."""
-        from graft_ipa import provide_ipa
+        from graft_ipa import ipa_inspect
 
-        monkeypatch.setattr(provide_ipa, "_unsafe_in_filename", lambda _v: False)
+        monkeypatch.setattr(ipa_inspect, "unsafe_in_filename", lambda _v: False)
         self._dumps(monkeypatch, version="1/../../escaped")
         with pytest.raises(result.DecryptError) as e:
             result.dump_and_stage(tmp_path / "work" / "cache", "com.example.app",

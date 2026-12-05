@@ -180,10 +180,10 @@ struct BuildLogView: View {
     /// The transcript's line for what an export wrote, or would have.
     static func exportLine(_ record: IPAExportedRecord) -> String {
         if record.dryRun {
-            return "    would write \(record.path), unsigned — dry run, nothing was written"
+            return "    would write \(record.path), \(record.signing) — dry run, nothing was written"
         }
         let size = record.sizeBytes.map { ", \(fileSize($0))" } ?? ""
-        return "  ✓ wrote \(record.path) (unsigned\(size))"
+        return "  ✓ wrote \(record.path) (\(record.signing)\(size))"
     }
 
     static func lines(

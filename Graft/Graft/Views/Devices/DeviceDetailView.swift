@@ -125,6 +125,10 @@ struct DeviceDetailView: View {
     /// `ContentView` presents the sheet (the app pane's bar opens it too),
     /// and a button wired to nothing would look alive and do nothing.
     let onSetUpLiveContainer: () -> Void
+    /// Open with JIT's readiness on this device, its Remove and a running
+    /// session's Stop (`DeviceJITSection`). Observed (B5). Nil, in a test of
+    /// something else, shows no JIT section.
+    @ObservedOptionalObject var jit: JITStore?
 
     /// Bundle id → every config key that claims it, in `ConfigStore.apps`'
     /// own order — read by both `DeviceDecryptSection` and
@@ -289,6 +293,7 @@ struct DeviceDetailView: View {
         appStore: AppStoreStore,
         onSelectApp: @escaping (String) -> Void,
         onSetUpLiveContainer: @escaping () -> Void,
+        jit: JITStore? = nil,
         vitalsPollInterval: UInt64 = DeviceDetailView.defaultVitalsPollInterval
     ) {
         self.device = device
@@ -303,6 +308,7 @@ struct DeviceDetailView: View {
         self.appStore = appStore
         self.onSelectApp = onSelectApp
         self.onSetUpLiveContainer = onSetUpLiveContainer
+        self._jit = ObservedOptionalObject(wrappedValue: jit)
         self.vitalsPollInterval = vitalsPollInterval
     }
 
@@ -354,6 +360,13 @@ struct DeviceDetailView: View {
                         kind: device.kindName,
                         artwork: artwork
                     )
+                    // Open with JIT's readiness here (spec §7.4): on iOS 17.4
+                    // or later, with an app configured.
+                    if let jit, !config.apps.isEmpty, let check = jit.check(app: nil, udid: device.udid),
+                       check.reachable,
+                       !check.checks.contains(where: { $0.key == CLIContract.JIT.checkIOS && !$0.ok }) {
+                        DeviceJITSection(store: jit, device: device, check: check)
+                    }
                     // Under the apps, not above them: this is an action on the
                     // phone rather than a description of it, and the pane reads
                     // top-down from what the phone *is* to what can be done to
@@ -634,6 +647,12 @@ struct DeviceDetailView: View {
         // an `.id(...)`, so SwiftUI reuses one view across a selection change
         // between two phones. Unkeyed, this would load once and the second
         // phone's strip would show the first one's battery.
+        // Open with JIT's readiness on this device, for its JIT section: on
+        // a device change, and once the first app is added (an app added
+        // from this page's own "Add as app" must not wait for a revisit).
+        .task(id: "\(device.udid)|\(config.apps.isEmpty)") {
+            if let jit, !config.apps.isEmpty { await jit.refresh(app: nil, udid: device.udid) }
+        }
         .task(id: device.udid) {
             // Beside each other, not one after the other. The two are
             // independent — one asks lockdown about the phone, the other reads

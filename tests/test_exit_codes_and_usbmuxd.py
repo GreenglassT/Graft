@@ -20,6 +20,7 @@ import pytest
 from typer.testing import CliRunner
 
 import graft_ipa
+import graft_ipa.jit.diagnose  # JitError: `_all_error_classes` walks top-level modules only
 from graft_ipa import cli as cli_mod
 from graft_ipa import errors
 from graft_ipa.dump.base import DecryptError

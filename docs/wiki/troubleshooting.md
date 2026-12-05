@@ -5,10 +5,15 @@ Common symptoms and error messages, and their likely cause.
 | Symptom | Likely cause |
 |---|---|
 | `ApplicationVerificationFailed` | The `.p12` and profile are from different teams, or the device's UDID isn't in the profile. |
-| `MismatchedApplicationIdentifierEntitlement` | The profile doesn't allow this bundle id; use a wildcard profile. Installing LiveContainer: delete an old zsign-signed copy on the device first. |
+| `MismatchedApplicationIdentifierEntitlement` | A copy of this app signed differently is already installed on the device (the App Store's, or an earlier build signed with another team or profile): delete it, or turn off Keep bundle id in Edit App to install alongside it. Installing LiveContainer: delete an old zsign-signed copy on the device first. |
 | `DeviceLocked` | Unlock the device. |
 | `Developer Mode is off on <device>` | The device runs iOS 16 or later with Developer Mode off, and the app is signed with a development profile, so it wouldn't open. Turn it on in Settings › Privacy & Security › Developer Mode (a real build has made the switch appear), then confirm after the device restarts. |
-| An app, such as an emulator, says it needs JIT | Graft doesn't turn on JIT. [StikDebug](https://github.com/StikDebug/StikDebug), an app on the iPhone, does. On iOS 26 and recent iPhones, only apps built to support it can get JIT, whatever tool you use. |
+| An app, such as an emulator, says it needs JIT | Press Open with JIT on its pane, or Open with JIT… in Build options (see [Open Apps with JIT](jit.md)). On iOS 26 and later, recent iPhones and iPads give JIT only to apps built to ask for it. |
+| "… closed before it asked for JIT" | The app may not support JIT on that device, or its JIT setting needs to be the one that waits for a debugger. |
+| "The connection to … dropped while Graft was opening … with JIT" | Reconnect the cable, close the app in the App Switcher, and open it with JIT again. |
+| Build & Install, Update & Install, Install Update, Update All or Re-install waits with "Graft is opening … with JIT. Stop it first; an install would close it.", or the Builds menu says "Re-install… (stop Open with JIT first)" | That app is open with JIT, and an install would close it. Press Stop on the app's pane, then try again. |
+| Open with JIT is grayed out with "Graft can't read …" | The device is on the cable, but locked or not trusting this Mac. The tooltip says what to do, such as "Unlock it, then try again." |
+| Open with JIT is grayed out with "Graft is already opening … with JIT on …. Stop it first; Graft opens one app with JIT at a time." | Graft opens one app with JIT at a time, on any device. Press Stop on that app's pane or its device's page, then try again. |
 | `wrong password` from zsign | The `.p12` password is wrong. |
 | `Library not loaded: @rpath/libexample.dylib` | Add a copy of that library to the app's tweaks; see [Shared libraries](tweaks.md#shared-libraries). |
 | `couldn't extract some-tweak.deb` | The download is probably an HTML error page; fetch it again. |

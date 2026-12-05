@@ -52,8 +52,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from . import cert_kind, keychain, mobileprovision
 from . import config as config_mod
-from . import keychain, mobileprovision
 from . import p12 as p12_mod
 from .config import (
     ACCOUNT_FREE,
@@ -320,6 +320,11 @@ def read_identity(p12_path: Path, profile_path: Path, password: str) -> SigningI
             f"{p12_name} doesn't hold both a certificate and its private key",
             hint="in Keychain Access, export the certificate from My Certificates, with its key",
         )
+    # Before the dates and the profile: a Developer ID or distribution
+    # certificate is also not in the profile, and its kind says what to do.
+    development = mobileprovision.is_development(plist)
+    if (why := cert_kind.refusal(_common_name(cert), development_profile=development)) is not None:
+        raise ConfigError(f"the certificate in {p12_name}: {why}", hint=cert_kind.HINT)
     now = datetime.now(UTC)
     if cert.not_valid_after_utc <= now:
         raise ConfigError(

@@ -477,3 +477,17 @@ def test_a_second_opener_that_read_the_columns_first_still_opens_the_log(
     log = BuildLog(db)
 
     assert log.recent(limit=1) == []
+
+
+def test_archive_of_finds_the_archive_a_delivery_shipped(tmp_path) -> None:
+    log = BuildLog(tmp_path / "log.sqlite")
+    archive = tmp_path / "example_1.0.ipa"
+    archive.write_bytes(b"the archive")
+    log.record(app="example", bundle_id="com.example.app", version="1.0", tweaks=[],
+               ipa_path=archive, signing_team=None, udid="0000XXXX-XXXXXXXXXXXXJIT1", success=True)
+    digest = sha256_of(archive)
+    assert log.archive_of("example", digest) == archive
+    assert log.archive_of("example", "0" * 64) is None
+    assert log.archive_of("example", None) is None
+    archive.unlink()
+    assert log.archive_of("example", digest) is None  # gone from disk

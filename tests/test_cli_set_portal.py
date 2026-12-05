@@ -809,40 +809,42 @@ def test_the_device_class_is_read_from_app_store_connect() -> None:
     assert device.device_class == "IPHONE"
 
 
-# --- a writer beside --settings (review #9) -----------------------------------
+# --- a writer beside --settings (review #9, then 2.5's two-verbs gate) -------
 
 
-def test_set_portal_beside_settings_still_checks_and_writes(
+def test_set_portal_beside_settings_is_refused_and_checks_nothing(
     temp_config_env: Path, asc: _Recorder, p8: Path
 ) -> None:
-    """--settings came first in _VERBS, so this reported and exited 0 having
-    checked and written nothing."""
+    """--settings came first in _VERBS, so this once reported and exited 0
+    having checked and written nothing; review #9 ran the writer instead. Two
+    verbs are refused now, before either runs."""
     result = _run(["--settings", *_set(p8)])
 
-    assert result.exit_code == 0, result.output
-    assert any(e["type"] == "portal-set" for e in _events(result))
-    assert _section(temp_config_env)["key_id"] == KEY_ID
+    assert result.exit_code == 2, result.output
+    assert "--set-portal and --settings can't run in one command" in " ".join(result.stderr.split())
+    assert asc.creds == []
+    assert _section(temp_config_env) is None
 
 
-def test_a_missing_key_file_beside_settings_is_still_refused(
+def test_a_missing_key_file_beside_settings_is_refused_by_the_gate_first(
     temp_config_env: Path, no_asc: None, tmp_path: Path
 ) -> None:
     result = _run(["--settings", *_set(tmp_path / "nonexistent.p8")])
 
     assert result.exit_code == 2, result.output
-    assert "no .p8 file" in result.stderr
+    assert "can't run in one command" in " ".join(result.stderr.split())
 
 
-def test_clear_portal_beside_settings_still_clears(
+def test_clear_portal_beside_settings_is_refused_and_clears_nothing(
     temp_config_env: Path, asc: _Recorder, p8: Path
 ) -> None:
     _run(_set(p8))
 
     result = _run(["--json", "--settings", "--clear-portal"])
 
-    assert result.exit_code == 0, result.output
-    assert _section(temp_config_env) is None
-    assert any(e["type"] == "portal-cleared" for e in _events(result))
+    assert result.exit_code == 2, result.output
+    assert _section(temp_config_env)["key_id"] == KEY_ID
+    assert not any(e["type"] == "portal-cleared" for e in _events(result))
 
 
 # --- a key file graft may not look at (review #12) ----------------------------

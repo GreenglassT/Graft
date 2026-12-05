@@ -231,6 +231,11 @@ struct ContentView: View {
     /// the sheet's presenter), so its changes don't redraw the window. Nil
     /// only in a test that hosts this window for something else.
     @PassedThrough private var appUpdates: AppUpdatesStore?
+    /// Open with JIT: the app's store (`GraftApp`'s, S2), handed to the app
+    /// pane, the device page, Builds and the sidebar, which observe it, and to the one
+    /// Stop question at window level (`JITStopQuestion`, B6). Nil only in a
+    /// test that hosts this window for something else: no Open with JIT.
+    @PassedThrough private var jit: JITStore?
     /// Handed to each app pane, for Build options' "This Mac" section. See
     /// `PlayCover`.
     private let playCover: PlayCover
@@ -273,10 +278,13 @@ struct ContentView: View {
     /// `stagedIPAFiles` is the Decrypt card's Show in Finder and Save IPA…
     /// for a dump's IPA. `GraftApp` passes Finder and the Save panel; the
     /// default, which every test here takes, shows nothing and saves nothing.
+    /// `jit` is `GraftApp`'s Open with JIT store; nil, the default, offers
+    /// no Open with JIT.
     init(
         store: ConfigStore, selection: SidebarItem? = nil, adminShell: PrivilegedShell,
         updates: UpdateStore? = nil,
         appUpdates: AppUpdatesStore? = nil,
+        jit: JITStore? = nil,
         openApp: @escaping @MainActor (URL) -> Void = { _ in },
         playCover: PlayCover = .inert,
         stagedIPAFiles: StagedIPAFiles = .inert
@@ -285,6 +293,7 @@ struct ContentView: View {
         self._selection = State(initialValue: selection)
         self._updates = ObservedOptionalObject(wrappedValue: updates)
         self._appUpdates = PassedThrough(wrappedValue: appUpdates)
+        self._jit = PassedThrough(wrappedValue: jit)
         self.playCover = playCover
         self._tweaksStore = StateObject(wrappedValue: TweaksStore(runner: store.runner))
         self._canisterStore = KeptState(wrappedValue: CanisterStore(runner: store.runner))
@@ -312,7 +321,9 @@ struct ContentView: View {
                 // Add App stages a chosen IPA through it, as the app pane's
                 // drop zone does.
                 appStore: appStoreStore,
-                appUpdates: appUpdates
+                appUpdates: appUpdates,
+                // Update All waits while an app it covers is open with JIT.
+                jit: jit
             )
                 // Wider than the 200/220/260 this column used to get, because
                 // it now carries the app rows the second column used to: an
@@ -738,6 +749,10 @@ struct ContentView: View {
         // The update's sheet, from a presenter that observes the store, so
         // its changes redraw that and not the window (review S1).
         .background(AppUpdatesPresenter(store: appUpdates, names: Self.displayNames(store.apps)))
+        // Open with JIT's "Stop waiting?", asked here and nowhere else (B6):
+        // the sheet's Stop, the pane's session line and the device page's
+        // all reach it through `JITStore.stop()`.
+        .modifier(JITStopQuestion(store: jit))
     }
 
     /// The setup screen, or the panes with the tools notice under them.
@@ -1061,7 +1076,10 @@ struct ContentView: View {
                     appUpdates: appUpdates,
                     // The bar's Set Up LiveContainer…, for a target with none:
                     // the sheet presented below, over this pane.
-                    setUpLiveContainer: { setUpLiveContainer(udid: $0) }
+                    setUpLiveContainer: { setUpLiveContainer(udid: $0) },
+                    // Open with JIT: the header's button or Build options'
+                    // entry, the sheet, and the session line.
+                    jit: jit
                 )
             } else {
                 // A removal clears the selection, so this is the narrow window
@@ -1093,7 +1111,10 @@ struct ContentView: View {
                     onSelectApp: { selection = .app($0) },
                     // This phone's Set Up LiveContainer…; the sheet is
                     // presented below, with the app pane's way in.
-                    onSetUpLiveContainer: { liveContainerSetupFor = device }
+                    onSetUpLiveContainer: { liveContainerSetupFor = device },
+                    // Its JIT section: the disk image, Remove, and a
+                    // session's Stop.
+                    jit: jit
                 )
             } else {
                 // The phone went away — unplugged, or a Wi-Fi device that
@@ -1156,7 +1177,7 @@ struct ContentView: View {
             }
         case .section(.builds):
             BuildsView(store: buildsStore, config: store, artwork: artworkStore, staged: stagedIPAStore,
-                       devices: devicesStore, settings: settingsStore, appUpdates: appUpdates)
+                       devices: devicesStore, settings: settingsStore, appUpdates: appUpdates, jit: jit)
         case .section(.settings):
             SettingsView(
                 store: settingsStore, devicesStore: devicesStore, appStore: appStoreStore,

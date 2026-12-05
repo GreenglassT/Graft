@@ -24,6 +24,10 @@ struct BuildsView: View {
     /// Handed to Re-install, which reads the app's update plan again once it
     /// has installed. Nil in a test that hosts this pane for something else.
     @PassedThrough var appUpdates: AppUpdatesStore?
+    /// Open with JIT: a re-install of an app open with JIT waits (S7), as
+    /// its Build & Install does. Observed, so Re-install… comes back when
+    /// the session ends. Nil in a test that hosts this pane for something else.
+    @ObservedOptionalObject var jit: JITStore? = nil
     @State private var selected: BuildRecord.ID?
     /// Install to Mac…: the app being waited for, then what it did, until
     /// dismissed (`MacInstallStrip`).
@@ -158,7 +162,9 @@ struct BuildsView: View {
     }
 
     private func reinstallRefusal(for build: BuildRecord) -> String? {
-        Self.reinstallRefusal(for: build, apps: config.apps, account: config.account)
+        JITStore.buildWait(appName: Self.appName(for: build, apps: config.apps),
+                           running: jit?.isRunning(app: build.app) == true)
+            ?? Self.reinstallRefusal(for: build, apps: config.apps, account: config.account)
     }
 
     /// The build's app by the name the sidebar shows (`AppRecord.shownName`):
@@ -297,6 +303,14 @@ struct BuildsView: View {
         action(for: build) == .installToMac ? PlayCover.expectations : nil
     }
 
+    /// A refused Re-install…'s reason, as its title says it (a menu draws no
+    /// tooltip): the paid account's (`PaidOnly.sideloadApp`), or the app's
+    /// Open with JIT session (`JITStore.buildWait`), the only two
+    /// `reinstallRefusal(for:)` gives.
+    static func refusalNote(_ refusal: String) -> String {
+        refusal == PaidOnly.sideloadApp ? "needs a paid account" : "stop Open with JIT first"
+    }
+
     /// The install item for a row, from the same `action(for:)` the row menu
     /// and the context menu both read — the context menu used to decide for
     /// itself, on `success && ipaPath != nil`, and so offered Re-install… on a
@@ -310,9 +324,8 @@ struct BuildsView: View {
     static func installItem(for build: BuildRecord, refusal: String?, unavailable: String? = nil) -> MenuItem {
         switch action(for: build) {
         case .reinstall:
-            return refusal == nil
-                ? MenuItem(title: "Re-install…", enabled: true)
-                : MenuItem(title: "Re-install… (needs a paid account)", enabled: false)
+            guard let refusal else { return MenuItem(title: "Re-install…", enabled: true) }
+            return MenuItem(title: "Re-install… (\(refusalNote(refusal)))", enabled: false)
         case .installToMac:
             if let unavailable {
                 let note = unavailable.prefix(1).lowercased() + unavailable.dropFirst()

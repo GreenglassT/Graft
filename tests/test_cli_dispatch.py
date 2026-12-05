@@ -586,22 +586,16 @@ def test_a_verb_above_the_gate_still_ignores_a_verb_only_flag(temp_config_env: P
     assert "requires --add-app" not in result.output
 
 
-def test_the_gate_judges_the_first_flag_consuming_verb_not_the_one_that_runs(
+def test_cached_ipa_beside_prune_builds_is_refused_before_keep_is_judged(
     temp_config_env: Path,
 ) -> None:
-    """--cached-ipa consumes no verb-only flag and is dispatched before
-    --prune-builds, so `--cached-ipa X --prune-builds --keep 3` runs the
-    cached-ipa report while --keep is judged against --prune-builds and allowed.
-
-    A quirk, not a design — but a quirk with a user-visible exit code, so it is
-    pinned rather than tidied. `_active_verb_only_flags` reads the order out of
-    `_VERBS` precisely so this cannot drift silently.
-    """
+    """It used to run the cached-ipa report and judge --keep against
+    --prune-builds: a pinned quirk. Two verbs are refused now (`_TwoVerbsGate`)."""
     result = _invoke(["--json", "--cached-ipa", "example", "--prune-builds", "--keep", "3"])
 
-    assert result.exit_code == 0, result.output
-    assert '"type":"cached-ipa"' in result.stdout, result.stdout
-    assert "--keep" not in result.output
+    assert result.exit_code == 2, result.output
+    assert '"type":"cached-ipa"' not in result.stdout
+    assert "--cached-ipa and --prune-builds can't run in one command" in " ".join(result.output.split())
 
 
 def test_the_same_flag_without_that_second_verb_is_rejected(temp_config_env: Path) -> None:
@@ -676,14 +670,15 @@ def test_the_stray_flag_message_names_every_verb_that_consumes_one(
     assert named == {v.flag for v in _verbs() if v.accepts}
 
 
-def test_two_verbs_at_once_still_run_the_earlier_one(temp_config_env: Path) -> None:
-    """Not an error, deliberately: the GUI builds argv programmatically and a
-    new way for it to fail is worse than a documented precedence."""
+def test_two_verbs_at_once_are_refused(temp_config_env: Path) -> None:
+    """They used to run the earlier one and drop the other, so the GUI, which
+    builds argv itself, would have no new way to fail. It never sends two (the
+    2.5 inventory), and a dropped verb is a change reported as made."""
     result = _invoke(["--json", "--version", "--list"])
 
-    assert result.exit_code == 0
-    assert result.stdout.startswith("graft ")
-    assert '"type": "app"' not in result.stdout
+    assert result.exit_code == 2
+    assert not result.stdout.startswith("graft ")
+    assert "--version and --list can't run in one command" in " ".join(result.output.split())
 
 
 def test_a_build_id_of_zero_is_still_a_build_id(temp_config_env: Path) -> None:

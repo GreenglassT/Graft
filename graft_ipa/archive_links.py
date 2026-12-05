@@ -47,7 +47,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import deb
+from . import deb, zip_members
 from .errors import IPAValidationError
 
 
@@ -88,11 +88,49 @@ def _parts(path: str) -> list[str]:
     return [p for p in path.split("/") if p not in ("", ".")]
 
 
-def _key(parts: list[str]) -> str:
-    """`parts` as a Mac's file system compares names: regardless of case, and
-    of how an accented letter is composed. Wider than an exact match, so a
-    path is taken for a link's more often, never less."""
-    return unicodedata.normalize("NFD", "/".join(parts)).casefold()
+def _norm(part: str) -> str:
+    """One name as a Mac's file system compares names: regardless of case,
+    and of how an accented letter is composed. Wider than an exact match, so
+    a path is taken for a link's more often, never less. Per name: `/` is a
+    starter that neither form moves anything across, so a path's names
+    compare as the path does."""
+    return unicodedata.normalize("NFD", part).casefold()
+
+
+#: The key that marks a node of `_Names` as a link's whole name. A name is
+#: never empty (`_parts`), so it can't be one.
+_END = ""
+
+
+class _Names:
+    """The links' names, as a tree of their names one folder at a time.
+
+    `depths(parts)` walks `parts` down it once, so judging a link costs as
+    many steps as its path has names. Asking for each prefix in turn, as a
+    set of joined keys does, costs the square of that, and a single entry
+    name can have tens of thousands of names.
+    """
+
+    def __init__(self, links: list[Link]) -> None:
+        self._root: dict[str, dict] = {}
+        for link in links:
+            node = self._root
+            for part in _parts(link.name):
+                node = node.setdefault(_norm(part), {})
+            node[_END] = {}
+
+    def depths(self, parts: list[str]) -> list[int]:
+        """Each `i` for which `parts[:i]` is a link's whole name."""
+        found: list[int] = []
+        node = self._root
+        for i, part in enumerate(parts, start=1):
+            next_node = node.get(_norm(part))
+            if next_node is None:
+                break
+            node = next_node
+            if _END in node:
+                found.append(i)
+        return found
 
 
 def refused_link(links: list[Link], *, home: Callable[[list[str]], bool]) -> Link | None:
@@ -101,14 +139,14 @@ def refused_link(links: list[Link], *, home: Callable[[list[str]], bool]) -> Lin
     `home(parts)` says whether a link named `parts` sits where a link may: for
     an IPA, inside its `.app`.
     """
-    keys = {_key(_parts(link.name)) for link in links}
+    names = _Names(links)
     for link in links:
-        if not _allowed(link, keys, home):
+        if not _allowed(link, names, home):
             return link
     return None
 
 
-def _allowed(link: Link, keys: set[str], home: Callable[[list[str]], bool]) -> bool:
+def _allowed(link: Link, names: _Names, home: Callable[[list[str]], bool]) -> bool:
     name = _parts(link.name)
     if not name or ".." in name or not home(name):
         return False
@@ -121,12 +159,11 @@ def _allowed(link: Link, keys: set[str], home: Callable[[list[str]], bool]) -> b
     if ".." in to or not to:
         return False
     # Through a link in its own folders: wherever that leads, this one is too.
-    if any(_key(name[:i]) in keys for i in range(1, len(name))):
+    if any(depth < len(name) for depth in names.depths(name)):
         return False
     # And each step of the way to its target, the target itself included.
     start = [] if link.hard else name[:-1]
-    path = start + to
-    return not any(_key(path[:i]) in keys for i in range(len(start) + 1, len(path) + 1))
+    return not any(depth > len(start) for depth in names.depths(start + to))
 
 
 # --- An IPA -----------------------------------------------------------------------
@@ -160,7 +197,7 @@ def ipa_links(zf: zipfile.ZipFile) -> list[Link]:
 
 
 def _zip_target(zf: zipfile.ZipFile, info: zipfile.ZipInfo) -> str | None:
-    if info.file_size > _MAX_TARGET:
+    if info.file_size > _MAX_TARGET or not zip_members.readable(info):
         return None
     try:
         with zf.open(info) as f:
@@ -180,8 +217,85 @@ def ipa_message(refusal: Refusal) -> str:
     return f"This IPA contains a link that points outside the app ({refusal.shown}), so Graft won't use it."
 
 
+#: An IPA with a member `zip_members.readable` refuses.
+COMPRESSION_HINT = (
+    "an IPA's files are stored or deflated, and this one has one compressed another way. Get "
+    "the app again, or use an IPA from somewhere you trust"
+)
+
+
+class IPAShapeRefusal(IPAValidationError):
+    """An IPA Graft and cyan would read as different apps (`refuse_ipa_shape`)."""
+
+
+def _as_unzip_writes(info: zipfile.ZipInfo) -> str:
+    """`info`'s name as macOS's unzip writes it. Without the UTF-8 flag a name
+    is raw bytes there, which the file system reads as UTF-8, while `zipfile`
+    decodes them as cp437: compared as `zipfile` reads them, two names one
+    file on the Mac could look different."""
+    if info.flag_bits & 0x800:
+        return info.filename
+    try:
+        raw = info.filename.encode("cp437")
+    except UnicodeEncodeError:
+        return info.filename
+    return raw.decode("utf-8", "surrogateescape")
+
+
+def refuse_ipa_shape(zf: zipfile.ZipFile) -> None:
+    """Raise `IPAShapeRefusal` when `zf` could be one app to Graft and another
+    to cyan. Graft reads it with Python's `zipfile`; cyan runs `unzip`, where
+    the first copy of a name wins, folders are made of backslashes, and
+    `Payload/*.app` is taken first: so two apps (in any case), a name twice
+    (in any case or composition, `_norm`), or a backslash in a name would let
+    the app checked (its bundle id, its cryptid) differ from the app built."""
+    apps: dict[str, str] = {}
+    seen: dict[tuple[str, str], str] = {}
+    for info in zf.infolist():
+        name = _as_unzip_writes(info)
+        shown = Refusal(info.filename).shown
+        if "\\" in name:
+            raise IPAShapeRefusal(
+                f"This IPA has a name with a backslash ({shown}), so Graft won't use it.", hint=IPA_HINT,
+            )
+        # Plain names only: unzip makes `./`, a leading `/`, `//` and `..` into
+        # another path than the name says, which could hide a second app.
+        if name.startswith("/") or any(part in ("", ".", "..") for part in name.removesuffix("/").split("/")):
+            raise IPAShapeRefusal(
+                f"This IPA has a name Graft takes only in its plain form ({shown}), so Graft won't use it.",
+                hint=IPA_HINT,
+            )
+        # Twice in either reading: unzip's, where the first copy wins on the
+        # Mac, and zipfile's, where Graft reads the last.
+        keys = {("unzip", _norm(name)), ("zipfile", _norm(info.filename))}
+        if keys & seen.keys():
+            raise IPAShapeRefusal(
+                f"This IPA holds {shown} twice, so Graft won't use it.", hint=IPA_HINT,
+            )
+        seen.update(dict.fromkeys(keys, name))
+        parts = name.split("/")
+        if len(parts) > 1 and parts[0].casefold() == "payload" and parts[1].casefold().endswith(".app"):
+            apps.setdefault(_norm(parts[1]), parts[1])
+            if len(apps) > 1:
+                listed = ", ".join(Refusal(app).shown for app in apps.values())
+                raise IPAShapeRefusal(
+                    f"This IPA holds more than one app ({listed}), so Graft won't use it.", hint=IPA_HINT,
+                )
+
+
 def refuse_ipa_zip(zf: zipfile.ZipFile) -> None:
-    """Raise `IPAValidationError` when a link in `zf`, an IPA, isn't allowed."""
+    """Raise `IPAValidationError` when `zf`, an IPA, has a member whose read
+    can't be bounded (`zip_members`), a shape Graft and cyan would read as
+    different apps (`refuse_ipa_shape`), or a link that isn't allowed. The
+    first is asked first: a link's target is a member read."""
+    refuse_ipa_shape(zf)
+    odd = zip_members.first_unreadable(zf)
+    if odd is not None:
+        raise IPAValidationError(
+            f"This IPA has a file compressed in a way Graft doesn't read ({Refusal(odd.filename).shown}), "
+            "so Graft won't use it.",
+            hint=COMPRESSION_HINT,
+        )
     bad = refused_link(ipa_links(zf), home=_in_an_app)
     if bad is not None:
         raise IPAValidationError(ipa_message(Refusal(bad.name)), hint=IPA_HINT)
@@ -191,9 +305,38 @@ def refuse_ipa(path: Path) -> None:
     """Raise `IPAValidationError` when a link in the IPA at `path` isn't
     allowed, or it can't be read to tell. A missing file is left to the
     caller, which says so in its own words."""
+    from .ipa_inspect import open_bounded  # here: ipa_inspect imports this module
+
     try:
-        with zipfile.ZipFile(path) as zf:
+        with open_bounded(path) as zf:
             refuse_ipa_zip(zf)
+    except FileNotFoundError:
+        return
+    except IPAValidationError:
+        raise
+    except Exception as e:
+        raise IPAValidationError(ipa_message(Refusal(None)), hint=IPA_HINT) from e
+
+
+def refuse_ipa_unpacking(path: Path, into: Path) -> None:
+    """Before cyan's `unzip`, which writes what a member's stream inflates to
+    whatever it declares: raise `IPAValidationError` when a member of the IPA
+    at `path` would unpack to more than it says (`zip_members.first_overlong`),
+    or the declared sizes don't fit `into`'s volume
+    (`zip_members.refuse_unpacking`). A missing file is left to the caller,
+    as `refuse_ipa` leaves it."""
+    from .ipa_inspect import open_bounded  # here: ipa_inspect imports this module
+
+    try:
+        with open_bounded(path) as zf, path.open("rb") as raw:
+            overlong = zip_members.first_overlong(zf, raw)
+            if overlong is not None:
+                raise IPAValidationError(
+                    f"This IPA has a file that unpacks to more than it says "
+                    f"({Refusal(overlong.filename).shown}), so Graft won't use it.",
+                    hint=IPA_HINT,
+                )
+            zip_members.refuse_unpacking(zf, into, label=path.name)
     except FileNotFoundError:
         return
     except IPAValidationError:

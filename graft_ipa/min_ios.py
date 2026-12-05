@@ -23,7 +23,9 @@ style of `device_info.check_developer_mode`), and remembers it; what
 `devices-seen.json` last saw answers when that read can't, and for a plan,
 whose full form has just listed the devices.
 
-2.5's Edit App reuses this, with its Minimum iOS as `override`.
+Edit App's Minimum iOS (`cyan.minimum_ios`) is a minimum like the others
+(`effective_minimum`), and Re-install checks the archive it installs
+(`refuse_if_archive_below`).
 """
 
 from __future__ import annotations
@@ -35,7 +37,7 @@ import zipfile
 from collections.abc import Sequence
 from pathlib import Path
 
-from . import cyan_flags, devices_seen
+from . import cyan_flags, devices_seen, zip_members
 from .config import AppConfig, Config
 from .errors import DeviceIOSTooOldError
 
@@ -87,7 +89,7 @@ def minimum_in_ipa(ipa: Path) -> str | None:
                  and i.filename.count("/") == 2),
                 None,
             )
-            if info is None:
+            if info is None or not zip_members.readable(info):
                 return None
             # Read to one byte past the cap, whatever the archive says the
             # size is: the central directory's size is the file's own claim.
@@ -121,15 +123,44 @@ def minimum_unreadable(extra_args: Sequence[str]) -> bool:
     return any(parse(v) is None for v in cyan_flags.values(extra_args, "-m"))
 
 
-def effective_minimum(ipa: Path, app: AppConfig, *, override: str | None = None) -> str | None:
-    """The minimum a build of `app` from `ipa` will say: `override` (2.5's
-    Minimum iOS), else what `cyan.extra_args` sets, else the IPA's own; None
-    when `extra_args` makes it unknowable (`minimum_unreadable`)."""
-    if parse(override) is not None:
-        return override
-    if minimum_unreadable(app.cyan.extra_args):
+#: Where an effective minimum comes from (`_effective`).
+FROM_EXTRA_ARGS, FROM_EDIT_APP, FROM_IPA = "extra_args", "edit_app", "ipa"
+
+
+def _effective(ipa: Path, app: AppConfig) -> tuple[str | None, str]:
+    """`effective_minimum`, and where it comes from: a `-m` in
+    `cyan.extra_args`, Edit App's Minimum iOS, or the IPA itself."""
+    extra = app.cyan.extra_args
+    if minimum_unreadable(extra):
+        return None, FROM_EXTRA_ARGS
+    # cyan takes the last `-m`, and `extra_args` follow Graft's own flags; a
+    # build with both is refused before cyan (`_refuse_extra_args_overlap`).
+    found = cyan_minimum(extra)
+    if found is not None:
+        return found, FROM_EXTRA_ARGS
+    if parse(app.cyan.minimum_ios) is not None:
+        return app.cyan.minimum_ios.strip(), FROM_EDIT_APP
+    return minimum_in_ipa(ipa), FROM_IPA
+
+
+def effective_minimum(ipa: Path, app: AppConfig) -> str | None:
+    """The minimum a build of `app` from `ipa` will say: what
+    `cyan.extra_args` sets, else Edit App's Minimum iOS, else the IPA's own;
+    None when `extra_args` makes it unknowable (`minimum_unreadable`)."""
+    return _effective(ipa, app)[0]
+
+
+def configured_minimum(app: AppConfig, listed: str | None) -> str | None:
+    """`effective_minimum` for an IPA not downloaded yet, whose own minimum
+    is `listed` (the App Store's, for the version it would get)."""
+    extra = app.cyan.extra_args
+    if minimum_unreadable(extra):
         return None
-    return cyan_minimum(app.cyan.extra_args) or minimum_in_ipa(ipa)
+    for value in (cyan_minimum(extra), app.cyan.minimum_ios, listed):
+        if parse(value) is not None:
+            assert value is not None
+            return value.strip()
+    return None
 
 
 def read_ios_version(udid: str) -> str | None:
@@ -194,6 +225,33 @@ def hint(minimum: str) -> str:
     )
 
 
+def stop_hints(app: AppConfig, minimum: str, *, archive: bool,
+               source: str = FROM_IPA) -> tuple[str, str]:
+    """The app's hint and Terminal's for a stop before a build or a
+    Re-install (spec §9.6): every way out, whatever set the minimum. A lower
+    minimum lets iOS install the app, which may not run there (spec, risk 5).
+    Re-install's archive was built with its minimum, so a new build changes it."""
+    import shlex
+
+    update = f"update the device to iOS {minimum} or later"
+    name = shlex.quote(app.name)
+    if source == FROM_EXTRA_ARGS:
+        # A `-m` there wins over Minimum iOS and any version's own, and a save
+        # of Minimum iOS beside it is refused: it's the one to change.
+        return (f"lower or remove the -m in the app's extra cyan options (config.yaml), or {update}",
+                f"lower or remove -m in the app's cyan.extra_args in config.yaml, or {update}")
+    lower_app = "a lower Minimum iOS in Edit App › Advanced (the app may not run on an older iOS)"
+    lower_cli = (f"a lower minimum (graft --set-app-options --app {name} --minimum-ios <version>; "
+                 "the app may not run on an older iOS)")
+    older_app = "an older version its iOS can run (Get an older version… on the app's page)"
+    older_cli = f"an older version its iOS can run (graft --appstore-versions --app {name})"
+    if archive:
+        return (f"build it again with {lower_app} or from {older_app}, or {update}",
+                f"build it again with {lower_cli} or from {older_cli}, or {update}")
+    return (f"set {lower_app}, {update}, or hold the app at {older_app}",
+            f"set {lower_cli}, {update}, or hold the app at {older_cli}")
+
+
 def refuse_if_below(
     cfg: Config, app: AppConfig, ipa: Path, udid: str, *, device: str | None = None,
     live: bool = True,
@@ -203,15 +261,35 @@ def refuse_if_below(
     what to call it, else its last-known name, else its UDID."""
     if not applies(app):
         return
-    minimum = effective_minimum(ipa, app)
-    if minimum is None:
+    minimum, source = _effective(ipa, app)
+    if minimum is not None:
+        _refuse(cfg, app, minimum, udid, device=device, live=live, archive=False, source=source)
+
+
+def refuse_if_archive_below(
+    cfg: Config, app: AppConfig, archive: Path, udid: str, *, device: str | None = None,
+) -> None:
+    """`refuse_if_below` for a build already made (Re-install's archive):
+    its own `MinimumOSVersion` is the minimum, whatever gave it that one."""
+    if not applies(app):
         return
+    minimum = minimum_in_ipa(archive)
+    if minimum is not None:
+        _refuse(cfg, app, minimum, udid, device=device, live=True, archive=True)
+
+
+def _refuse(
+    cfg: Config, app: AppConfig, minimum: str, udid: str, *, device: str | None, live: bool,
+    archive: bool, source: str = FROM_IPA,
+) -> None:
     ios = device_ios(cfg.state_dir, udid, live=live)
     if below(ios, minimum) is not True:
         return
     assert ios is not None
     shown = device or devices_seen.label(cfg.state_dir, udid)
-    raise DeviceIOSTooOldError(too_old(app_label(app), minimum, shown, ios), hint=hint(minimum))
+    for_app, for_terminal = stop_hints(app, minimum, archive=archive, source=source)
+    raise DeviceIOSTooOldError(too_old(app_label(app), minimum, shown, ios), hint=for_app,
+                               cli_hint=for_terminal)
 
 
 def from_installd(output: str) -> tuple[str, str] | None:

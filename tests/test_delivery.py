@@ -8,10 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from graft_ipa import delivery
+from graft_ipa import app_icons, app_options, delivery
 from graft_ipa.config import AppConfig, CyanOptions, load_config
 from graft_ipa.delivery import (
     CYAN_KEYS,
+    CYAN_KEYS_WHEN_SET,
     FORMAT_VERSION,
     DeliveredSnapshot,
     compute_inputs_digest,
@@ -178,10 +179,14 @@ def test_recorded_cyan_is_insulated_from_later_config_mutation(temp_config_env: 
 
 
 def test_cyan_keys_covers_every_field_that_reaches_cyan() -> None:
-    """CYAN_KEYS is hand-maintained on purpose — it's a persisted wire format,
-    so it must not follow CyanOptions automatically. This makes adding a field
-    a deliberate decision rather than a silent omission."""
-    assert set(CYAN_KEYS) == {f.name for f in fields(CyanOptions)}
+    """Two hand-kept sets now: always hashed (a persisted wire format, so it
+    never follows CyanOptions), and the advanced options, hashed only when
+    set and used. The export-only two are never hashed: an export records no
+    delivery."""
+    export_only = {"export_fakesign", "export_entitlements"}
+    assert set(CYAN_KEYS) | set(CYAN_KEYS_WHEN_SET) | export_only == {f.name for f in fields(CyanOptions)}
+    assert set(CYAN_KEYS_WHEN_SET) == set(app_options.FIELDS) - export_only
+    assert not set(CYAN_KEYS) & set(CYAN_KEYS_WHEN_SET)
 
 
 def test_format_version_is_recorded_and_moves_the_digest(
@@ -985,3 +990,107 @@ def test_a_fifo_at_an_attached_tweak_s_path_is_unreadable_not_a_hang(temp_config
 
     assert d.tweaks[0].sha256 is None
     assert d.tweaks[0].error == "unreadable"
+
+
+# ---- the advanced options (spec §9.7) ----
+
+ICON = "example-1a2b3c4d.png"
+PINNED = "61c140d8261e350456056e1fbdf968a87627af60e659620382e97d1f19f50b91"
+
+
+def _icon(body: bytes = b"\x89PNG one") -> None:
+    app_icons.icons_dir().mkdir(parents=True, exist_ok=True)
+    (app_icons.icons_dir() / ICON).write_bytes(body)
+
+
+@pytest.mark.parametrize("cyan", [
+    CyanOptions(),
+    CyanOptions(export_fakesign=True, export_entitlements={"get-task-allow": True}),
+    CyanOptions(minimum_ios="15.0", enable_documents=True),  # `_app` is a LiveContainer app
+])
+def test_what_the_delivery_doesnt_use_leaves_the_digest_as_before_2_5(
+    temp_config_env: Path, cyan: CyanOptions
+) -> None:
+    """The golden digest of `test_the_digest_format_is_pinned`, unchanged
+    since FORMAT_VERSION 1: every digest recorded before 2.5 still matches,
+    with no format bump (spec §9.7)."""
+    cfg = load_config(temp_config_env)
+    _tweak(cfg, "a.deb", b"AAA")
+    _tweak(cfg, "b.deb", b"BBB")
+    d = compute_inputs_digest(cfg, _app(cyan=cyan), source_version="21.16.2")
+    assert (d.version, d.digest) == (1, PINNED)
+
+
+SET_VALUES = [("app_version", "99.0"), ("minimum_ios", "15.0"), ("icon", ICON),
+              ("info_plist", {"UIRequiresFullScreen": True}), ("remove_watch_app", True),
+              ("enable_documents", True), ("thin", True)]
+
+
+@pytest.mark.parametrize("field, value", SET_VALUES)
+@pytest.mark.parametrize("delivery", ["livecontainer", "sideload"])
+def test_a_set_field_moves_the_digest_only_where_the_delivery_uses_it(
+    temp_config_env: Path, field: str, value: object, delivery: str
+) -> None:
+    cfg = load_config(temp_config_env)
+    _tweak(cfg, "a.deb", b"AAA")
+    _tweak(cfg, "b.deb", b"BBB")
+    _icon()
+    base = compute_inputs_digest(cfg, _app(delivery=delivery), source_version="1")
+    with_it = compute_inputs_digest(
+        cfg, _app(delivery=delivery, cyan=replace(CyanOptions(), **{field: value})), source_version="1")
+    assert (with_it.digest != base.digest) == app_options.applies(field, delivery)
+
+
+def test_new_icon_bytes_under_the_same_name_say_icon_changed(temp_config_env: Path) -> None:
+    cfg = load_config(temp_config_env)
+    _tweak(cfg, "a.deb", b"AAA")
+    _tweak(cfg, "b.deb", b"BBB")
+    _icon(b"\x89PNG one")
+    app = _app(cyan=CyanOptions(icon=ICON))
+    delivered = _snapshot(compute_inputs_digest(cfg, app, source_version="1"))
+    _icon(b"\x89PNG two")
+    state = diff_delivery(compute_inputs_digest(cfg, app, source_version="1"), delivered)
+    assert state.reasons == ["icon changed"]
+
+
+@pytest.mark.parametrize("before, after, reason", [
+    ({}, {"app_version": "99.0"}, "reported version changed: (unset) → 99.0"),
+    ({"minimum_ios": "16.0"}, {"minimum_ios": "15.0"}, "minimum iOS changed: 16.0 → 15.0"),
+    ({"info_plist": {"A": True, "B": 1}}, {"info_plist": {"A": False, "C": "x", "B": 1}},
+     "Info.plist keys changed: A, C"),
+    ({"info_plist": {"A": 1, "B": 2}}, {"info_plist": {"A": True, "B": 2.0}},
+     "Info.plist keys changed: A, B"),
+    ({}, {"remove_watch_app": True}, "Remove the Apple Watch app changed: no → yes"),
+    ({"enable_documents": True}, {}, "Show its Documents in Files changed: yes → no"),
+    ({}, {"thin": True}, "Keep only arm64 code changed: no → yes"),
+])
+def test_each_new_reason_is_named(temp_config_env: Path, before: dict, after: dict, reason: str) -> None:
+    cfg = load_config(temp_config_env)
+    _tweak(cfg, "a.deb", b"AAA")
+    _tweak(cfg, "b.deb", b"BBB")
+    was = _app(delivery="sideload", cyan=replace(CyanOptions(), **before))
+    now = _app(delivery="sideload", cyan=replace(CyanOptions(), **after))
+    delivered = _snapshot(compute_inputs_digest(cfg, was, source_version="1"))
+    stored = replace(delivered, cyan=json.loads(json.dumps(delivered.cyan)))
+    state = diff_delivery(compute_inputs_digest(cfg, now, source_version="1"), stored)
+    assert state.kind == "stale"
+    assert state.reasons == [reason]
+
+
+def test_an_option_the_delivery_doesnt_use_changes_nothing(temp_config_env: Path) -> None:
+    cfg = load_config(temp_config_env)
+    _tweak(cfg, "a.deb", b"AAA")
+    _tweak(cfg, "b.deb", b"BBB")
+    delivered = _snapshot(compute_inputs_digest(cfg, _app(), source_version="1"))
+    now = compute_inputs_digest(cfg, _app(cyan=CyanOptions(minimum_ios="15.0")), source_version="1")
+    assert diff_delivery(now, delivered).kind == "current"
+
+
+def test_switching_away_from_sideload_names_only_the_delivery(temp_config_env: Path) -> None:
+    cfg = load_config(temp_config_env)
+    _tweak(cfg, "a.deb", b"AAA")
+    _tweak(cfg, "b.deb", b"BBB")
+    opts = CyanOptions(minimum_ios="15.0")
+    delivered = _snapshot(compute_inputs_digest(cfg, _app(delivery="sideload", cyan=opts), source_version="1"))
+    now = compute_inputs_digest(cfg, _app(delivery="livecontainer", cyan=opts), source_version="1")
+    assert diff_delivery(now, delivered).reasons == ["delivery mode changed: sideload → livecontainer"]

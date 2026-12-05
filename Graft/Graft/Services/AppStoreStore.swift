@@ -133,7 +133,7 @@ final class AppStoreStore: ObservableObject {
         /// A get of the version this id names (`--version-id`), from Get an
         /// older version….
         case version(String)
-        case drop(URL)
+        case drop(URL, hold: Bool = false)
     }
 
     @Published private(set) var unverifiedRetry: [String: Retry] = [:]
@@ -149,8 +149,9 @@ final class AppStoreStore: ObservableObject {
     /// The most recent completion for any app — what `ContentView` watches to
     /// refresh that app's artwork, whichever pane is showing.
     @Published private(set) var lastCompleted: Completion?
-    /// The most recent get that changed an app's hold (`appstore-hold`): a
-    /// get of a chosen version, or a get of the latest that let go. The hold
+    /// The most recent get or drop that changed an app's hold (`appstore-hold`):
+    /// a get of a chosen version, a get of the latest that let go, or a drop
+    /// with `--hold` or one that turned a hold by build into one by version. The hold
     /// is the app's `preferred_version`, so `ContentView` reads the app list
     /// again when this changes.
     @Published private(set) var lastHoldChange: Completion?
@@ -191,6 +192,30 @@ final class AppStoreStore: ObservableObject {
         /// A get of a version picked in Get an older version…, which holds
         /// the app at it.
         var chosen = false
+        /// What builds use rather than this IPA, when the CLI said so
+        /// (`ipa-provided`'s `builds_from_instead`, a drop's alone): a newer
+        /// copy staged, or the version the app is held at.
+        var buildsFromInstead: String? = nil
+        /// The dropped file, for the hold `holdOffer` offers.
+        var file: URL? = nil
+
+        /// The hold the app's page offers under a drop that builds won't use:
+        /// Add App's From IPA hold (`FromIPA.offersHold`), the same file
+        /// staged again with `--hold` (`holdDrop`). An older IPA dropped on
+        /// the page used to stage with only "✓ Staged", while builds kept
+        /// using the newer copy (the 2.6 hands-on's F1).
+        struct HoldOffer: Equatable {
+            /// This IPA's version, the one the hold would build from.
+            let version: String
+            /// What builds use now.
+            let instead: String
+            let file: URL
+        }
+
+        var holdOffer: HoldOffer? {
+            guard case .drop = source, let buildsFromInstead, let file else { return nil }
+            return HoldOffer(version: version, instead: buildsFromInstead, file: file)
+        }
 
         var message: String {
             switch source {
@@ -878,8 +903,8 @@ final class AppStoreStore: ObservableObject {
             return startGet(app: app, allowUnverified: true, again: true)
         case let .version(id):
             return startGet(app: app, allowUnverified: true, versionId: id)
-        case let .drop(fileURL):
-            return startProvide(app: app, fileURL: fileURL, config: config, allowUnverified: true)
+        case let .drop(fileURL, hold):
+            return startProvide(app: app, fileURL: fileURL, config: config, allowUnverified: true, hold: hold)
         }
     }
 
@@ -901,7 +926,7 @@ final class AppStoreStore: ObservableObject {
     /// is told why nothing happened, in the same banner a failure uses.
     @discardableResult
     func startProvide(
-        app: String, fileURL: URL, config: ConfigStore, allowUnverified: Bool = false
+        app: String, fileURL: URL, config: ConfigStore, allowUnverified: Bool = false, hold: Bool = false
     ) -> Bool {
         if let busy = activity[app] {
             errors[app] = Self.busyRefusal(busy)
@@ -914,16 +939,30 @@ final class AppStoreStore: ObservableObject {
         tasks[app] = Task { [weak self] in
             await self?.run(
                 app: app, source: .drop(filename: fileURL.lastPathComponent),
-                retry: .drop(fileURL)
+                retry: .drop(fileURL, hold: hold)
             ) { store in
-                try await config.provideIPA(
-                    appName: app, fileURL: fileURL, allowUnverified: allowUnverified
+                let provided = try await config.provideIPA(
+                    appName: app, fileURL: fileURL, allowUnverified: allowUnverified, hold: hold
                 ) { [weak store] stage in
                     store?.noteStage(stage, for: app)
-                }.map(Landed.provided)
+                }
+                if provided?.holdChanged == true { store.noteHoldChange(for: app) }
+                return provided.map(Landed.provided)
             }
         }
         return true
+    }
+
+    /// Hold `app` at the version its last drop staged, so builds use it: the
+    /// page's answer to `Staged.holdOffer`. Add App's From IPA hold, reused
+    /// rather than copied: the same file staged again with `--hold`
+    /// (`ConfigStore.provideArgs`), which ends in `appstore-hold` and so in
+    /// `lastHoldChange`. False when there is no such offer, or something is
+    /// already writing the app's source IPA.
+    @discardableResult
+    func holdDrop(app: String, config: ConfigStore) -> Bool {
+        guard let offer = staged[app]?.holdOffer else { return false }
+        return startProvide(app: app, fileURL: offer.file, config: config, hold: true)
     }
 
     /// Why a drop was refused, in words true of what is running (review part
@@ -1023,9 +1062,12 @@ final class AppStoreStore: ObservableObject {
             await checkVersion(app: app, force: true)
             return
         case let .provided(provided)?:
+            var file: URL?
+            if case let .drop(url, _) = retry { file = url }
             staged[app] = Staged(
                 source: source, version: provided.record.version,
-                decrypted: provided.decrypted, warnings: provided.warnings, chosen: chosen
+                decrypted: provided.decrypted, warnings: provided.warnings, chosen: chosen,
+                buildsFromInstead: provided.record.buildsFromInstead, file: file
             )
         case nil:
             break
@@ -1055,11 +1097,16 @@ final class AppStoreStore: ObservableObject {
         ) { [weak self] event in
             self?.note(event, forGetOf: app)
         }
-        if Self.holdChanged(in: events) {
-            serial += 1
-            lastHoldChange = Completion(app: app, serial: serial)
-        }
+        if Self.holdChanged(in: events) { noteHoldChange(for: app) }
         return Self.landed(in: events)
+    }
+
+    /// An app's hold changed (`appstore-hold`): `ContentView` reads the app
+    /// list again, since the hold is the app's `preferred_version`. A get's
+    /// and a drop's alike.
+    private func noteHoldChange(for app: String) {
+        serial += 1
+        lastHoldChange = Completion(app: app, serial: serial)
     }
 
     /// Whether a get's events say it changed the app's hold.

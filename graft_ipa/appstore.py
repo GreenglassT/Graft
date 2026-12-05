@@ -44,7 +44,6 @@ import signal
 import tempfile
 import threading
 import time
-import zipfile
 import zlib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -67,7 +66,6 @@ from .errors import AppStoreError, IPAInspectionError, ITunesError
 from .ipa_cache import CachedIPA, find_in_cache, staged_name
 from .ipa_inspect import (
     account_data_in,
-    check_cryptid,
     extract_ipa,
     read_info_plist,
     stripped_note,
@@ -495,12 +493,19 @@ def check(
     `setup_missing` is why no get can run on this Mac yet (`setup_missing`),
     the same on every app's event: null when one can, and on a Mac where no
     App Store request runs, whose own reason is the one to give.
+
+    `not_in_store` is true when the store answered with no app for the
+    bundle id (`itunes.NotInStore`, every store `host.look_up` asks): a
+    manual app that isn't on the App Store, which the app says as "Not on
+    the App Store" rather than as a failure to check (the 2.6 hands-on's P1).
+    `error` still says it in full.
     """
     setup = None if store_requests_blocker() is not None else setup_missing(cfg)
     for name in app_names:
         app = cfg.get_app(name)
         store_version: str | None = None
         error: str | None = None
+        not_in_store = False
         try:
             # The one chain every lookup shares (`host.look_up`).
             store_version = host.look_up(
@@ -509,6 +514,8 @@ def check(
             )[0].version
         except ITunesError as e:
             error = checked_error(e)
+            # The store answered, with no such app: not a failure to check.
+            not_in_store = isinstance(e, itunes.NotInStore)
         cached = find_in_cache(cfg, app)
         cached_version = cached.version if cached else None
         held = held_version(app)
@@ -531,9 +538,12 @@ def check(
                 held_build=asdict(build) if build is not None else None,
                 setup_missing=setup,
                 error=error,
+                not_in_store=not_in_store,
             )
             continue
-        if error:
+        if not_in_store:
+            say(f"{name}: not on the App Store — {error}")
+        elif error:
             say(f"{name}: couldn't check the App Store — {error}")
         elif held is not None:
             label = f" (build {build.number} of {build.count})" if build is not None else ""
@@ -691,6 +701,23 @@ def _require_unfairplay(tools: AppStoreToolsConfig) -> None:
                 f"Mac App Store ({unfairplay.SAME_APPLE_ID}): {unfairplay.SET_UP_DECRYPTION}"
             ),
         )
+
+
+def require_decryption(tools: AppStoreToolsConfig) -> None:
+    """Raise the `AppStoreError` that says why an encrypted IPA can't be
+    decrypted on this Mac now (an Intel Mac or download, no UnfairPlay, no
+    enrollment), or return. Files only: no keychain, and UnfairPlay isn't run.
+    `--add-app-manual --provide-ipa` asks it before anything is added."""
+    _require_unfairplay(tools)
+
+
+def decrypt_ready(tools: AppStoreToolsConfig) -> bool:
+    """Whether `require_decryption` would pass: `--inspect-ipa`'s `decrypt_ready`."""
+    try:
+        require_decryption(tools)
+    except AppStoreError:
+        return False
+    return True
 
 
 def _decrypt(
@@ -1687,6 +1714,7 @@ def release_hold(
 
 def _hold_changed_warning(
     app_name: str, found: tuple[str, str | None], target: tuple[str, str | None],
+    *, doing: str = "this get",
 ) -> str:
     """Why a get left the hold as it found it: `found` is what the config
     said by then, `target` what the get would have written.
@@ -1698,7 +1726,7 @@ def _hold_changed_warning(
     if found_version != version or version == LATEST:
         instead = f"holding it at {version}" if version != LATEST else f"setting it back to {LATEST}"
         return (
-            f"{app_name}'s preferred version changed to {found_version} while this get ran, "
+            f"{app_name}'s preferred version changed to {found_version} while {doing} ran, "
             f"so Graft kept {found_version} instead of {instead}"
         )
     now = (
@@ -1706,10 +1734,10 @@ def _hold_changed_warning(
         else f"{version} by version"
     )
     instead = (
-        f"the build this get asked for (App Store version id {version_id})" if version_id is not None
+        f"the build {doing} asked for (App Store version id {version_id})" if version_id is not None
         else f"{version} by version"
     )
-    return f"{app_name}'s hold changed to {now} while this get ran, so Graft kept it instead of holding {instead}"
+    return f"{app_name}'s hold changed to {now} while {doing} ran, so Graft kept it instead of holding {instead}"
 
 
 def let_go_of_the_build(
@@ -1749,7 +1777,7 @@ def let_go_of_the_build(
 
 def _set_hold(
     cfg: Config, app_name: str, version: str | None, version_id: str | None, *,
-    emitter: JsonEmitter | None, say: Say, warn: Say,
+    emitter: JsonEmitter | None, say: Say, warn: Say, doing: str = "this get",
 ) -> None:
     """Write the hold, and say so with `appstore-hold`, only when it changes:
     `version` and `version_id` are the new ones (null when let go),
@@ -1768,7 +1796,7 @@ def _set_hold(
     if found == target:
         return
     if found != expected:
-        warn(_hold_changed_warning(app_name, found, target))
+        warn(_hold_changed_warning(app_name, found, target, doing=doing))
         return
     previous = held_version(app)
     if emitter:
@@ -1784,6 +1812,17 @@ def _set_hold(
         )
     else:
         say(f"{app_name}: no longer held at {previous}; builds use the newest staged version")
+
+
+def hold_at(
+    cfg: Config, app_name: str, version: str, *, emitter: JsonEmitter | None,
+    say: Say = _say_nothing, warn: Say = _say_nothing,
+) -> None:
+    """Hold `app_name` at `version`, by version, so builds use the IPA just
+    staged at it (`--provide-ipa --hold`). Said with `appstore-hold`, as a get
+    of a chosen version says it, and only when the hold changes (`_set_hold`,
+    which also leaves a hold changed meanwhile alone, with a warning)."""
+    _set_hold(cfg, app_name, version, None, emitter=emitter, say=say, warn=warn, doing="the staging")
 
 
 def claim(
@@ -1837,32 +1876,20 @@ def claim(
 def main_binary_encrypted(ipa: Path) -> bool:
     """Whether `ipa`'s main executable still has a non-zero cryptid.
 
-    Only the main binary, extracted alone: the question is "did this IPA come
-    straight from the App Store", and the main executable answers it without
-    inflating a gigabyte bundle. An executable that is missing or not a Mach-O
-    reads as not encrypted — this cannot judge it, and the build's own stage
-    2.5 check over every binary remains the authority.
+    Only the main binary, read in place and never more than
+    `ipa_inspect.CRYPTID_READ_LIMIT` into it (`ipa_inspect._encrypted_in_place`,
+    as `describe_ipa` reads it): a small IPA can inflate an executable to a
+    gigabyte, which a copy to $TMPDIR once wrote out whole. An executable that
+    is missing, not a Mach-O, or not judged within the limit reads as not
+    encrypted — the build's own stage 2.5 check over every binary remains the
+    authority.
     """
+    from .ipa_inspect import _encrypted_in_place, open_bounded
+
     info = read_info_plist(ipa)
     app_dir = info.info_plist_path_in_zip.rsplit("/", 1)[0]
-    member = f"{app_dir}/{info.executable}"
-    with zipfile.ZipFile(ipa) as zf:
-        try:
-            entry = zf.getinfo(member)
-        except KeyError:
-            return False
-        with tempfile.TemporaryDirectory(prefix="graft-cryptid-") as scratch:
-            binary = Path(scratch) / "main"
-            with zf.open(entry) as src, binary.open("wb") as dst:
-                shutil.copyfileobj(src, dst)
-            try:
-                return not check_cryptid(binary).is_decrypted
-            except IPAInspectionError:
-                # Not a Mach-O the reader can parse: the docstring's "cannot
-                # judge it". `otool` printed no cryptid and exited 0 for these,
-                # so this held by accident until the reader raised. Stage 2.5
-                # still refuses any file with a Mach-O header it cannot read.
-                return False
+    with open_bounded(ipa) as zf:
+        return _encrypted_in_place(zf, app_dir, info.executable) is True
 
 
 @contextmanager

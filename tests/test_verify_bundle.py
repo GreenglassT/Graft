@@ -1775,3 +1775,31 @@ def test_the_apps_frida_ios_dump_must_be_exactly_the_files_pinned(tmp_path):
                    f"dump.js's SHA-256 is {hashlib.sha256(b'// another dump.js').hexdigest()}, "
                    f"not the pinned {pinned['dump.js']}", "LICENSE is missing"], got
     assert vb.frida_ios_dump_problems(tmp_path / "absent", pinned) == ["absent/ is missing"]
+
+
+def test_png_bytes_is_a_png_of_its_size() -> None:
+    data = vb.png_bytes(180)
+    assert data.startswith(b"\x89PNG\r\n\x1a\n")
+    assert int.from_bytes(data[16:20], "big") == 180 and int.from_bytes(data[20:24], "big") == 180
+
+
+def test_the_options_gate_reads_pillow_missing_and_a_good_output() -> None:
+    good = {"CFBundleShortVersionString": "99.0", "CFBundleVersion": "99.0",
+            "MinimumOSVersion": "14.0", "UIRequiresFullScreen": True,
+            "UIFileSharingEnabled": True,
+            "CFBundleIcons": {"CFBundlePrimaryIcon": {"CFBundleIconFiles": ["cyan_1a60x60"]}}}
+    names = ["Payload/X.app/Info.plist", "Payload/X.app/cyan_1a60x60@2x.png"]
+    assert vb.cyan_options_problems("[*] updated app icon\n", good, names, "Payload/X.app/") == []
+    problems = vb.cyan_options_problems("[?] pillow is not installed, -k is not available\n",
+                                        {**good, "CFBundleVersion": "1"}, names, "Payload/X.app/")
+    assert any("Pillow" in p for p in problems) and any("CFBundleVersion" in p for p in problems)
+
+
+def test_the_options_gate_reads_icon_files_that_arent_there() -> None:
+    info = {"CFBundleShortVersionString": "99.0", "CFBundleVersion": "99.0",
+            "MinimumOSVersion": "14.0", "UIRequiresFullScreen": True, "UIFileSharingEnabled": True,
+            "CFBundleIcons": {"CFBundlePrimaryIcon": {"CFBundleIconFiles": ["cyan_1a60x60"]}}}
+    assert vb.cyan_options_problems("", info, ["Payload/X.app/Info.plist"], "Payload/X.app/") == [
+        "the icon files ['cyan_1a60x60'] aren't in the app"]
+    assert vb.cyan_options_problems("", {**info, "CFBundleIcons": {}}, [], "Payload/X.app/") == [
+        "the icon files [] aren't in the app"]

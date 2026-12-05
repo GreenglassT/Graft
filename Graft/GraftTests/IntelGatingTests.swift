@@ -243,13 +243,13 @@ final class IntelGatingTests: XCTestCase {
 
         XCTAssertEqual(Self.intelMac.appStoreLine,
                        "Getting apps from the App Store needs a Mac with Apple silicon. Add apps from a decrypted "
-                       + "IPA instead: drop one on Source IPA in an app's pane.")
+                       + "IPA instead: drop one on Add App.")
         XCTAssertEqual(Self.intelDownloadOnAppleSilicon.appStoreLine,
                        "Getting apps from the App Store needs the Apple silicon download of Graft, Graft.zip. Add "
-                       + "apps from a decrypted IPA instead: drop one on Source IPA in an app's pane.")
+                       + "apps from a decrypted IPA instead: drop one on Add App.")
         XCTAssertEqual(ventura.appStoreLine,
                        "Getting apps from the App Store needs Graft's Apple silicon download, which needs macOS 14 "
-                       + "or later. Add apps from a decrypted IPA instead: drop one on Source IPA in an app's pane.")
+                       + "or later. Add apps from a decrypted IPA instead: drop one on Add App.")
         XCTAssertFalse(ventura.appStoreLine?.contains("Graft.zip") ?? true)
         XCTAssertNil(Self.appleSilicon.appStoreLine)
     }

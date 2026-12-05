@@ -434,6 +434,27 @@ def test_frida_server_down_is_fixed_for_either_jailbreak_and_either_cause(key):
     assert "--" not in hint and "graft" not in hint.lower()
 
 
+#: Where iOS sets the age limit for apps, as Settings names each step.
+SCREEN_TIME_APPS = (
+    "Settings › Screen Time › Content & Privacy Restrictions › App Store, Media, Web & Games › Apps"
+)
+
+
+def test_a_restricted_app_is_told_screen_time_s_age_limit():
+    """An app rated above Screen Time's age limit for apps is installed but
+    hidden, and iOS won't launch it ("Unable to launch … because it is
+    restricted": a 17+ app, in 2.4's end-to-end test). "Limited by Screen
+    Time" didn't say which limit, or where: the hint names the age limit and
+    the setting, and still names an offloaded app, the other cause."""
+    e = diagnose.error("launch-restricted", **FACTS)
+    hint = e.hint or ""
+    assert "age limit" in hint and "age rating" in hint, hint
+    assert SCREEN_TIME_APPS in hint, hint
+    assert "offloaded" in hint and "cloud icon" in hint
+    assert "unlock" not in hint and "--" not in hint
+    assert isinstance(e, AppWillNotRunError), "no backend gets past it"
+
+
 def test_a_device_lost_mid_dump_is_said_plainly_and_ends_the_fallback():
     """The app showed the tail of dump.py's traceback as the hint, `~~~^^`
     first. The other backend would reach for the same device."""

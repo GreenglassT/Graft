@@ -250,6 +250,40 @@ def test_with_two_factor_the_code_follows_needs_code(fakes: FakeTools) -> None:
     assert email == FAKE_EMAIL
 
 
+def test_preparing_comes_before_needs_code_even_when_select_names_only_the_pty(
+    fakes: FakeTools, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The race behind 2.4.2's one-off failure, made to happen every time.
+    ipatool logs "preparing" on stdout and then asks for the code on the pty;
+    a `select` snapshot taken between the two, or read late, names only the
+    pty. What stdout already holds is still reported before needs-code."""
+    real = select.select
+    hid: list[int] = []
+
+    def stale(r: list[int], w: list[int], x: list[int], timeout: float | None = None):  # type: ignore[no-untyped-def]
+        ready, wr, xr = real(r, w, x, timeout)
+        if len(r) == 2 and ready == [r[1]]:
+            # stdout alone: give the pty time to fill too, and name only it.
+            time.sleep(0.3)
+            if real([r[0]], [], [], 0)[0]:
+                hid.append(r[1])
+                return [r[0]], wr, xr
+        elif len(r) == 2 and len(ready) == 2:
+            hid.append(r[1])
+            return [r[0]], wr, xr
+        return ready, wr, xr
+
+    monkeypatch.setattr(appstore_login, "select", type("Select", (), {"select": staticmethod(stale)}))
+    codes = Codes()
+
+    _, events = _sign_in(fakes, codes=codes)
+
+    states = _states(events)
+    assert hid, "premise: the stale snapshot was forced, stdout hidden from the loop at least once"
+    assert states.index("preparing") < states.index("needs-code") < states.index("verifying"), states
+    assert codes.asked == 1
+
+
 def test_a_silent_ipatool_gets_heartbeats(fakes: FakeTools) -> None:
     """A first sign-in can sit silent for minutes; the app shows these."""
     fakes.set(login_silent=0.8, login_two_factor=False)

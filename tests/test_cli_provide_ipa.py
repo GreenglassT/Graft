@@ -139,3 +139,115 @@ def test_cached_ipa_unknown_app_raises_configerror(temp_config_env: Path) -> Non
         cli_mod._do_cached_ipa(
             cfg, app_name="not-a-real-app", emitter=JsonEmitter(stream=StringIO())
         )
+
+
+# --- what builds use rather than the IPA just staged (the 2.6 hands-on's F1) --------
+
+
+def _provide_events(args: list[str]) -> tuple[int, list[dict]]:
+    from typer.testing import CliRunner
+
+    from graft_ipa import cli as cli_mod
+
+    result = CliRunner().invoke(cli_mod.app, ["--json", *args])
+    return result.exit_code, [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+
+
+def _provided(events: list[dict]) -> dict:
+    (event,) = [e for e in events if e["type"] == "ipa-provided"]
+    return event
+
+
+def test_an_older_ipa_says_builds_use_the_newer_copy(temp_config_env: Path, tmp_path: Path) -> None:
+    """Dropped on the app's page with 1.1 staged, 1.0 stages, and builds
+    keep using 1.1: the event says so, by `--inspect-ipa`'s rule."""
+    cfg = load_config(temp_config_env)
+    cfg.cache_dir.mkdir(parents=True, exist_ok=True)
+    _make_ipa(cfg.cache_dir / "com.example.app_1.1.ipa", bundle_id="com.example.app", version="1.1")
+    older = _make_ipa(tmp_path / "Example 1.0.ipa", bundle_id="com.example.app", version="1.0")
+
+    code, events = _provide_events(["--provide-ipa", str(older), "--app", "example"])
+
+    assert code == 0, events
+    assert (_provided(events)["version"], _provided(events)["builds_from_instead"]) == ("1.0", "1.1")
+
+
+def test_by_version_not_by_text(temp_config_env: Path, tmp_path: Path) -> None:
+    """1.9 is older than 1.10, which a comparison of text gets backwards."""
+    cfg = load_config(temp_config_env)
+    cfg.cache_dir.mkdir(parents=True, exist_ok=True)
+    _make_ipa(cfg.cache_dir / "com.example.app_1.9.ipa", bundle_id="com.example.app", version="1.9")
+    newer = _make_ipa(tmp_path / "Example 1.10.ipa", bundle_id="com.example.app", version="1.10")
+
+    _, events = _provide_events(["--provide-ipa", str(newer), "--app", "example"])
+
+    assert _provided(events)["builds_from_instead"] is None
+
+
+def test_the_newest_or_only_copy_is_what_builds_use(temp_config_env: Path, tmp_path: Path) -> None:
+    only = _make_ipa(tmp_path / "Example.ipa", bundle_id="com.example.app", version="1.0")
+
+    _, events = _provide_events(["--provide-ipa", str(only), "--app", "example"])
+
+    assert "builds_from_instead" in _provided(events)
+    assert _provided(events)["builds_from_instead"] is None
+
+
+def test_with_hold_builds_use_it(temp_config_env: Path, tmp_path: Path) -> None:
+    """`--hold` holds the app at the staged version, so nothing else is used."""
+    cfg = load_config(temp_config_env)
+    cfg.cache_dir.mkdir(parents=True, exist_ok=True)
+    _make_ipa(cfg.cache_dir / "com.example.app_1.1.ipa", bundle_id="com.example.app", version="1.1")
+    older = _make_ipa(tmp_path / "Example 1.0.ipa", bundle_id="com.example.app", version="1.0")
+
+    code, events = _provide_events(["--provide-ipa", str(older), "--app", "example", "--hold"])
+
+    assert code == 0, events
+    assert _provided(events)["builds_from_instead"] is None
+    assert [e["version"] for e in events if e["type"] == "appstore-hold"] == ["1.0"]
+    assert load_config(temp_config_env).get_app("example").preferred_version == "1.0"
+
+
+def test_a_held_app_says_the_version_it_is_held_at(temp_config_env: Path, tmp_path: Path) -> None:
+    from graft_ipa.config import set_app_options
+
+    cfg = load_config(temp_config_env)
+    cfg.cache_dir.mkdir(parents=True, exist_ok=True)
+    _make_ipa(cfg.cache_dir / "com.example.app_1.0.ipa", bundle_id="com.example.app", version="1.0")
+    set_app_options(temp_config_env, "example", preferred_version="1.0")
+    newer = _make_ipa(tmp_path / "Example 1.1.ipa", bundle_id="com.example.app", version="1.1")
+
+    _, events = _provide_events(["--provide-ipa", str(newer), "--app", "example"])
+
+    assert _provided(events)["builds_from_instead"] == "1.0"
+
+
+def test_a_person_is_told_too(temp_config_env: Path, tmp_path: Path) -> None:
+    from typer.testing import CliRunner
+
+    from graft_ipa import cli as cli_mod
+
+    cfg = load_config(temp_config_env)
+    cfg.cache_dir.mkdir(parents=True, exist_ok=True)
+    _make_ipa(cfg.cache_dir / "com.example.app_1.1.ipa", bundle_id="com.example.app", version="1.1")
+    older = _make_ipa(tmp_path / "Example 1.0.ipa", bundle_id="com.example.app", version="1.0")
+
+    result = CliRunner().invoke(cli_mod.app, ["--provide-ipa", str(older), "--app", "example"])
+
+    assert result.exit_code == 0, result.output
+    assert "builds use 1.1 instead; add --hold to build from this one" in " ".join(result.stdout.split())
+
+
+def test_a_get_reports_no_such_field(temp_config_env: Path, tmp_path: Path) -> None:
+    """`--appstore-get` stages through the same `_stage_ipa`, and a get of a
+    chosen version holds right after: the field is `--provide-ipa`'s alone."""
+    from graft_ipa import cli as cli_mod
+
+    cfg = load_config(temp_config_env)
+    src = _make_ipa(tmp_path / "src.ipa", bundle_id="com.example.app", version="1.0")
+    buf = StringIO()
+
+    cli_mod._stage_ipa(cfg, app_name="example", source_path=src, emitter=JsonEmitter(stream=buf))
+
+    (event,) = [json.loads(line) for line in buf.getvalue().splitlines() if line.strip()]
+    assert "builds_from_instead" not in event

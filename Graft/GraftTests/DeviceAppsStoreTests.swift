@@ -430,6 +430,9 @@ final class DeviceAppsDecryptArgsTests: XCTestCase {
                        + "with two connected, only one is the jailbroken one")
     }
 
+    /// A CLI older than `decrypt-failed`, whose hint names the flag: with
+    /// no event, the text is all there is (`DecryptRetryReasonTests` has the
+    /// word).
     func test_the_retry_is_offered_only_when_the_cli_recommends_it() {
         let sut = store()
         XCTAssertFalse(sut.canRetryDroppingExtensions, "no failure yet")
@@ -445,9 +448,10 @@ final class DeviceAppsDecryptArgsTests: XCTestCase {
     }
 
     func test_the_offer_keys_off_the_flag_name_not_a_reworded_sentence() {
-        // The CLI owns the decision and phrases the hint; a second opinion
-        // computed here is how the two drift. Rewording keeps this working,
-        // withdrawing the recommendation withdraws the button.
+        // A CLI older than `decrypt-failed`: the CLI owns the decision and
+        // phrases the hint; a second opinion computed here is how the two
+        // drift. Rewording keeps this working, withdrawing the recommendation
+        // withdraws the button.
         let sut = store()
         sut.lastError = "some future wording that still says --keep-encrypted-extensions"
         XCTAssertTrue(sut.canRetryDroppingExtensions)
@@ -911,6 +915,7 @@ final class DroppingRetryTests: XCTestCase {
         DeviceAppsStore(runner: CLIRunner(executable: URL(fileURLWithPath: "/bin/sh")))
     }
 
+    /// From a CLI older than `decrypt-failed`, by the flag each names.
     func test_both_refusals_offer_the_same_recovery() {
         let sut = store()
         sut.lastError = "you asked to keep them — without `--keep-encrypted-extensions` …"
@@ -935,5 +940,207 @@ final class DroppingRetryTests: XCTestCase {
         _ = await sut.decryptFrontmost(device: "U", argsOverride: ["-c", ":"])
         let args = DeviceAppsStore.decryptArgs(bundleId: nil, device: "U", extensions: .force)
         XCTAssertTrue(args.contains(CLIContract.Flag.stripEncryptedExtensions))
+    }
+}
+
+/// The one retry the card offers, keyed on the CLI's own word: a failed
+/// dump's `decrypt-failed` event says `retry`, and the hint names the button
+/// rather than a flag. A CLI older than the event sends none, and the flag
+/// names in its hint still offer the button, as they always did.
+///
+/// Each run goes through a stand-in CLI that prints what the real one does:
+/// the event on stdout, the error and hint on stderr, and exit 11.
+@MainActor
+final class DecryptRetryReasonTests: XCTestCase {
+
+    private let app = DeviceAppRecord(
+        bundleId: "com.example.app", name: "Example", version: "1.0",
+        encrypted: true, frontmost: false
+    )
+
+    /// `decrypt-failed` with `retry` set to `retry` (JSON null for nil), or,
+    /// with `field: false`, without the field at all.
+    private static func failed(retry: String?, field: Bool = true) -> String {
+        let said = field ? "," + (retry.map { #""retry":"\#($0)""# } ?? #""retry":null"#) : ""
+        return #"{"type":"decrypt-failed","bundle_id":"com.example.app","error":"3 of 9 binaries "#
+            + #"are still encrypted","hint":"the app words","failure":null"# + said + "}"
+    }
+
+    /// A stand-in CLI that prints `event` (when there is one) and fails
+    /// saying `hint` on stderr.
+    private func failing(event: String?, hint: String) throws -> ScriptCLI {
+        let stdout = event.map { "printf '%s\\n' '\($0)'; " } ?? ""
+        return try ScriptCLI(
+            stdout + "echo 'error: 3 of 9 binaries are still encrypted' >&2; "
+                + "echo '  hint: \(hint)' >&2; exit 11",
+            test: self
+        )
+    }
+
+    /// 2.5's CLI: a hint in the app's words, with no flag in it anywhere.
+    private let appWords = "Drop them anyway and retry dumps it again without them"
+
+    func test_the_clis_word_offers_the_retry() async throws {
+        let cli = try failing(event: Self.failed(retry: CLIContract.DecryptRetry.stripExtensions),
+                              hint: appWords)
+        let sut = DeviceAppsStore(runner: cli.runner)
+        _ = await sut.decrypt(app, device: "U")
+        XCTAssertNotNil(sut.lastError, "premise: the dump failed")
+        XCTAssertFalse(sut.lastError?.contains("--") ?? true, "premise: no flag in the text")
+        XCTAssertEqual(sut.lastFailure?.retry, CLIContract.DecryptRetry.stripExtensions)
+        XCTAssertTrue(sut.canRetryDroppingExtensions, "the word decides")
+    }
+
+    /// The word decides both ways: null withholds the button even from a
+    /// hint that names the flag.
+    func test_a_null_word_offers_nothing_whatever_the_hint_says() async throws {
+        let cli = try failing(event: Self.failed(retry: nil),
+                              hint: "re-run with --strip-encrypted-extensions")
+        let sut = DeviceAppsStore(runner: cli.runner)
+        _ = await sut.decrypt(app, device: "U")
+        XCTAssertNotNil(sut.lastFailure, "premise: the event was read")
+        XCTAssertFalse(sut.canRetryDroppingExtensions)
+    }
+
+    /// A word this app doesn't know is not this retry.
+    func test_a_word_the_app_doesnt_know_offers_nothing() async throws {
+        let cli = try failing(event: Self.failed(retry: "some-later-retry"),
+                              hint: "without --keep-encrypted-extensions")
+        let sut = DeviceAppsStore(runner: cli.runner)
+        _ = await sut.decrypt(app, device: "U")
+        XCTAssertFalse(sut.canRetryDroppingExtensions)
+    }
+
+    /// A CLI older than the event: the flag names in its hint, as before.
+    func test_a_cli_without_the_event_is_read_by_the_flag_in_its_hint() async throws {
+        let legacy = try failing(
+            event: nil,
+            hint: "these are all app extensions, and you asked to keep them. Without "
+                + "`--keep-encrypted-extensions` they are dropped and the rest is staged"
+        )
+        let sut = DeviceAppsStore(runner: legacy.runner)
+        _ = await sut.decrypt(app, device: "U")
+        XCTAssertNil(sut.lastFailure, "premise: no event")
+        XCTAssertTrue(sut.canRetryDroppingExtensions)
+
+        let unrelated = try failing(event: nil, hint: "couldn't reach frida-server on the device")
+        let other = DeviceAppsStore(runner: unrelated.runner)
+        _ = await other.decrypt(app, device: "U")
+        XCTAssertFalse(other.canRetryDroppingExtensions)
+    }
+
+    /// The event without the field decided nothing either.
+    func test_an_event_without_the_field_is_read_by_the_flag_in_its_hint() async throws {
+        let cli = try failing(event: Self.failed(retry: nil, field: false),
+                              hint: "`--strip-encrypted-extensions` removes them anyway")
+        let sut = DeviceAppsStore(runner: cli.runner)
+        _ = await sut.decrypt(app, device: "U")
+        XCTAssertEqual(sut.lastFailure?.saysRetry, false, "premise: the event, without `retry`")
+        XCTAssertTrue(sut.canRetryDroppingExtensions)
+    }
+
+    /// The retry it offers on the word drops them, for the same app.
+    func test_the_retry_it_offers_drops_them() async throws {
+        let cli = try failing(event: Self.failed(retry: CLIContract.DecryptRetry.stripExtensions),
+                              hint: appWords)
+        let sut = DeviceAppsStore(runner: cli.runner)
+        _ = await sut.decrypt(app, device: "U")
+        _ = await sut.retryDroppingExtensions()
+        let runs = cli.argv()
+        XCTAssertEqual(runs.count, 2, "\(runs)")
+        XCTAssertTrue(runs.last?.contains(CLIContract.Flag.stripEncryptedExtensions) == true, "\(runs)")
+        XCTAssertTrue(runs.last?.contains("com.example.app") == true, "\(runs)")
+    }
+
+    /// The next dump starts with no word: one that worked leaves nothing to
+    /// retry.
+    func test_the_next_dump_clears_the_word() async throws {
+        let sut = DeviceAppsStore(runner: CLIRunner(executable: URL(fileURLWithPath: "/bin/sh")))
+        let event = Self.failed(retry: CLIContract.DecryptRetry.stripExtensions)
+        _ = await sut.decrypt(app, device: "U", argsOverride: [
+            "-c", "printf '%s\\n' '\(event)'; echo 'error: x' >&2; exit 11",
+        ])
+        XCTAssertNotNil(sut.lastFailure, "premise")
+        _ = await sut.decrypt(app, device: "U", argsOverride: ["-c", ":"])
+        XCTAssertNil(sut.lastFailure)
+        XCTAssertFalse(sut.canRetryDroppingExtensions)
+    }
+}
+
+final class DecryptFailedDecodeTests: XCTestCase {
+
+    private func decode(_ line: String) throws -> DecryptFailedRecord {
+        guard case let .decryptFailed(r) = try BuildEvent.decode(line: line) else {
+            throw XCTSkip("expected a decrypt-failed event")
+        }
+        return r
+    }
+
+    func test_the_event_decodes_with_its_word() throws {
+        let r = try decode(#"{"type":"decrypt-failed","bundle_id":"com.x","error":"e","hint":"h","failure":null,"retry":"strip-extensions"}"#)
+        XCTAssertEqual(r.retry, CLIContract.DecryptRetry.stripExtensions)
+        XCTAssertTrue(r.saysRetry)
+        XCTAssertEqual(r.bundleId, "com.x")
+    }
+
+    func test_null_is_a_decision() throws {
+        let r = try decode(#"{"type":"decrypt-failed","bundle_id":"com.x","error":"e","hint":null,"failure":"launch-restricted","retry":null}"#)
+        XCTAssertNil(r.retry)
+        XCTAssertTrue(r.saysRetry, "the CLI said: nothing to retry")
+        XCTAssertEqual(r.failure, "launch-restricted")
+    }
+
+    func test_without_the_field_nothing_was_said() throws {
+        let r = try decode(#"{"type":"decrypt-failed","error":"e"}"#)
+        XCTAssertNil(r.retry)
+        XCTAssertFalse(r.saysRetry)
+    }
+}
+
+/// `CLIContract.DecryptRetry` against the CLI's own module, as
+/// `DecryptCheckContractTests` does the SSH reasons: the repo venv's Python
+/// imports `graft_ipa.dump.base` and prints its words. The Python suite pins
+/// them from its side (tests/test_decrypt_failed_event.py).
+final class DecryptRetryContractTests: XCTestCase {
+    func test_the_retry_words_are_the_clis_own() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()   // GraftTests
+            .deletingLastPathComponent()   // Graft
+            .deletingLastPathComponent()   // repo root
+        let python = root.appendingPathComponent(".venv/bin/python")
+        guard FileManager.default.isExecutableFile(atPath: python.path) else {
+            throw XCTSkip("no .venv/bin/python in this checkout")
+        }
+        let proc = Process()
+        proc.executableURL = python
+        proc.currentDirectoryURL = root
+        proc.arguments = ["-c", """
+            import json
+            from graft_ipa.dump import base
+            print(json.dumps({"strip_extensions": base.RETRY_STRIP_EXTENSIONS,
+                              "all": sorted(base.RETRIES)}))
+            """]
+        proc.environment = ProcessEnvironment.forCLI()
+        let out = Pipe()
+        let err = Pipe()
+        proc.standardOutput = out
+        proc.standardError = err
+        try proc.run()
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        let errors = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        proc.waitUntilExit()
+        XCTAssertEqual(proc.terminationStatus, 0, errors)
+        struct Words: Decodable {
+            let stripExtensions: String
+            let all: [String]
+            enum CodingKeys: String, CodingKey {
+                case all
+                case stripExtensions = "strip_extensions"
+            }
+        }
+        let words = try JSONDecoder().decode(Words.self, from: data)
+        XCTAssertEqual(words.stripExtensions, CLIContract.DecryptRetry.stripExtensions)
+        XCTAssertEqual(words.all, [CLIContract.DecryptRetry.stripExtensions],
+                       "a word the CLI sends that the app has no case for offers nothing")
     }
 }

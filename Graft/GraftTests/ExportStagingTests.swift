@@ -699,7 +699,8 @@ final class ExportStagingTests: XCTestCase {
     private func exported(path: String) -> IPAExportedRecord {
         IPAExportedRecord(
             app: "example", version: "1.0", path: path, filename: "Example 1.0.ipa",
-            sizeBytes: 4096, tweaks: ["some-tweak.deb"], replaced: false, dryRun: false
+            sizeBytes: 4096, tweaks: ["some-tweak.deb"], replaced: false, dryRun: false,
+            fakesigned: nil, signedWithEntitlements: nil
         )
     }
 

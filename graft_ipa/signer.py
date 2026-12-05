@@ -7,7 +7,7 @@ import os
 import re
 import shlex
 import subprocess
-import tempfile
+import tempfile  # noqa: F401 - the seam tests reach `p12`'s mkdtemp through (`signer.tempfile`)
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,7 +24,14 @@ from . import (
 )
 from .child_env import BUNDLED_OPENSSL_CONF, child_env
 from .config import AppConfig, Config
-from .errors import OUT_OF_SPACE, DeviceNotRegisteredError, SigningError, tool_out_of_space
+from .errors import (
+    NOT_LET_READ,
+    OUT_OF_SPACE,
+    DeviceNotRegisteredError,
+    SigningError,
+    not_let_read_hint,
+    tool_out_of_space,
+)
 
 
 def _signing_for(cfg: Config, app: AppConfig | None) -> None:
@@ -424,6 +431,26 @@ def _provision_via_portal(
     )
 
 
+def unreadable_cert(cfg: Config) -> SigningError | None:
+    """The refusal for a signing .p12 macOS won't let Graft read, or None:
+    its owner and permissions (a copy made with sudo belongs to root), or
+    macOS's privacy controls. `--set-settings --signing-cert` takes a path
+    without reading it, by design (`config.set_settings`), so the read that
+    would raise a PermissionError with no words of Graft's (exit 1) is said
+    here first: by `--check`'s row, and before a build signs."""
+    try:
+        with cfg.signing.cert.open("rb"):
+            return None
+    except OSError as e:
+        if e.errno not in NOT_LET_READ:
+            return None
+        shown = str(cfg.signing.cert)
+        return SigningError(
+            f"macOS didn't let Graft read the signing cert {shown}",
+            hint=not_let_read_hint(shown, e.errno),
+        )
+
+
 def run_zsign(
     cfg: Config,
     input_ipa: Path,
@@ -450,6 +477,9 @@ def run_zsign(
         )
     if not cfg.signing.cert.exists():
         raise SigningError(f"signing cert not found: {cfg.signing.cert}")
+    refused = unreadable_cert(cfg)
+    if refused is not None:
+        raise refused
     z = tools.resolve("zsign")
 
     # The dry-run branch returns BEFORE `resolve_profile_for_app` is reachable,
@@ -503,7 +533,11 @@ def run_zsign(
     # disposition would kill the process past the `finally` that removes it.
     from .lc_manage import exit_on_termination
 
-    with exit_on_termination(), _private_identity(cfg, pw) as (identity, one_time):
+    try:
+        development: bool | None = mobileprovision.is_development(mobileprovision.decode(resolved.path))
+    except Exception:  # unread here: the certificate-in-profile checks still run
+        development = None
+    with exit_on_termination(), _private_identity(cfg, pw, development_profile=development) as (identity, one_time):
         cmd = _zsign_cmd(zsign, input_ipa, output_ipa, str(identity), one_time, resolved.path)
         try:
             proc = subprocess.run(cmd, capture_output=True, text=True, env=child_env(zsign_env(z)))
@@ -597,7 +631,8 @@ def _provisioning_notes(resolved: ResolvedProfile) -> tuple[str, ...]:
 
 
 @contextlib.contextmanager
-def _private_identity(cfg: Config, password: str) -> Iterator[tuple[Path, str]]:
+def _private_identity(cfg: Config, password: str, *,
+                      development_profile: bool | None = None) -> Iterator[tuple[Path, str]]:
     """`p12.private_identity` for the configured cert, with a wrong password
     named the way every other signing hint names it.
 
@@ -605,7 +640,8 @@ def _private_identity(cfg: Config, password: str) -> Iterator[tuple[Path, str]]:
     before zsign runs rather than as zsign's "mac verify failure".
     """
     try:
-        with p12.private_identity(cfg.signing.cert, password, prefix="graft-zsign-") as made:
+        with p12.private_identity(cfg.signing.cert, password, prefix="graft-zsign-",
+                                  development_profile=development_profile) as made:
             yield made
     except p12.UnreadableP12Error as e:
         raise SigningError(

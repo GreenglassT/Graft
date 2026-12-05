@@ -166,7 +166,7 @@ struct MacSupport: Equatable, Sendable {
             : Self.appStoreNeedsAppleSiliconDownloadAndMacOS14
     }
 
-    static let appStoreInstead = "Add apps from a decrypted IPA instead: drop one on Source IPA in an app's pane."
+    static let appStoreInstead = "Add apps from a decrypted IPA instead: drop one on Add App."
     static let appStoreNeedsAppleSilicon = "Getting apps from the App Store needs a Mac with Apple silicon. "
         + appStoreInstead
     static let appStoreNeedsAppleSiliconDownload = "Getting apps from the App Store needs the Apple silicon "

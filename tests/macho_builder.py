@@ -175,3 +175,17 @@ def signed(
     )
     image = thin([*cmds, command], is64=is64, little=little, cputype=cputype, filetype=filetype)
     return image + b"\0" * (at - len(image)) + signature
+
+
+LC_SEGMENT_64 = 0x19
+
+
+def section_64(sectname: str, segname: str, offset: int, size: int) -> bytes:
+    """A `section_64` at file `offset`, `size` bytes long."""
+    return struct.pack("<16s16sQQIIIIIIII", sectname.encode(), segname.encode(),
+                       0, size, offset, 2, 0, 0, 0, 0, 0, 0)
+
+
+def segment_64_cmd(segname: str, sections: list[bytes]) -> bytes:
+    return struct.pack("<II16sQQQQiiII", LC_SEGMENT_64, 72 + 80 * len(sections), segname.encode(),
+                       0, 0, 0, 0, 5, 5, len(sections), 0) + b"".join(sections)

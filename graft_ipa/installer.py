@@ -3,6 +3,8 @@ which device a build installs on (`resolve_target`, spec §5b's table)."""
 
 from __future__ import annotations
 
+import re
+import shlex
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -190,8 +192,17 @@ def install(
                 min_ios.too_old(app or "This app", need, device or "the device", have),
                 hint=min_ios.hint(need),
             ) from e
-        raise InstallError("installing on the device failed", hint=_install_hint(e.output)) from e
+        raise refusal(e.output) from e
     return InstallResult(udid=udid, stdout="Install: Complete", stderr="")
+
+
+def refusal(output: str) -> InstallError:
+    """The `InstallError` for an install the device (or pymobiledevice3)
+    refused in `output`: its hint, and the words themselves, which a build
+    reads again (`refused_identifiers`)."""
+    err = InstallError("installing on the device failed", hint=_install_hint(output))
+    err.output = output
+    return err
 
 
 def connection_hint(output: str) -> str | None:
@@ -258,6 +269,44 @@ def connection_hint(output: str) -> str | None:
     return None
 
 
+#: installd's reason when it won't upgrade an installed copy whose
+#: application-identifier differs from the new build's (`lc_sign`). That
+#: copy can be the App Store's (phase 0: another developer's, same bundle id)
+#: or an earlier build signed with another team or profile.
+MISMATCHED_IDENTIFIER = "MismatchedApplicationIdentifierEntitlement"
+
+#: What installd says with it: "Upgrade's application-identifier entitlement
+#: string (<new>) does not match installed application's
+#: application-identifier string (<installed>); rejecting upgrade."
+_MISMATCHED_IDS = re.compile(
+    r"application-identifier entitlement string \(([^()\s]+)\) does not match installed "
+    r"application's application-identifier string \(([^()\s]+)\)"
+)
+
+#: The copy installd won't replace, in words.
+_SIGNED_DIFFERENTLY = (
+    "a copy of this app signed differently {} installed on the device (the App Store's, "
+    "or an earlier build signed with another team or profile)"
+)
+
+#: What's said for `MISMATCHED_IDENTIFIER` when Graft can't tell whether that
+#: copy is there: a re-install, `--update`'s later devices, or a build whose
+#: device didn't say. Never "use a wildcard profile": the person told that on
+#: a device already had one.
+MISMATCHED_IDENTIFIER_HINT = (
+    f"{MISMATCHED_IDENTIFIER} — {_SIGNED_DIFFERENTLY.format('may already be')}; if so, "
+    "delete it and install again"
+)
+
+
+def refused_identifiers(output: str) -> tuple[str, str] | None:
+    """The new build's application-identifier and the installed copy's, as
+    installd names them with `MISMATCHED_IDENTIFIER`, or None when its words
+    don't."""
+    m = _MISMATCHED_IDS.search(output)
+    return (m.group(1), m.group(2)) if m else None
+
+
 def _install_hint(output: str) -> str:
     connection = connection_hint(output)
     if connection is not None:
@@ -275,12 +324,8 @@ def _install_hint(output: str) -> str:
             "Common causes: the .p12 and .mobileprovision are from different teams, "
             "or the profile doesn't include this device's UDID."
         )
-    if "MismatchedApplicationIdentifierEntitlement" in output:
-        return (
-            "MismatchedApplicationIdentifierEntitlement — your provisioning profile "
-            "doesn't allow this bundle id. Use a wildcard profile or a per-app profile "
-            "for this bundle id."
-        )
+    if MISMATCHED_IDENTIFIER in output:
+        return MISMATCHED_IDENTIFIER_HINT
     if "DeviceLocked" in output:
         return "the device is locked — unlock it and re-run."
     if "PackageInspectionFailed" in output:
@@ -292,6 +337,36 @@ def _install_hint(output: str) -> str:
             "connected, and re-run."
         )
     return output.strip() or "re-run with --verbose for full output"
+
+
+def installed_copy_hint(app_name: str, *, keep_bundle_id: bool, terminal: bool) -> str:
+    """The hint when installd refused the app with `MISMATCHED_IDENTIFIER` and
+    a copy with the bundle id it was signed as is known to be installed:
+    installd upgrades an app only with one of the same application-identifier.
+
+    With Keep bundle id on, turning it off signs the app as `<id>.plus` (or
+    `new_bundle_id`), which installs alongside that copy, as it did on a
+    device. Edit App's words for the app and for JSON; the command for
+    Terminal (`terminal`), the 2.4 split. With it already off there's no
+    other id to offer, so only deleting that copy is."""
+    head = _SIGNED_DIFFERENTLY.format("is already")
+    if not keep_bundle_id:
+        return f"{head}: delete it, then build again"
+    if terminal:
+        return (f"{head}: delete it, or run `graft --set-app-options --app "
+                f"{shlex.quote(app_name)} --no-keep-bundle-id` to install alongside it")
+    return f"{head}: delete it, or turn off Keep bundle id in Edit App to install alongside it"
+
+
+def earlier_build_hint(*, was_team: str, now_team: str) -> str:
+    """The hint when that copy is Graft's own earlier build, signed by
+    another team (the delivery log says so). Keep bundle id isn't offered:
+    a second copy of the person's own app is no fix."""
+    return (
+        f"an earlier build of this app from Graft, signed with team {was_team}, is installed "
+        f"on the device, and this one is signed with team {now_team}: delete it on the "
+        "device, then build again"
+    )
 
 
 def _names_no_reason(output: str, name: str) -> bool:

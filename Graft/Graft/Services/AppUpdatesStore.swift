@@ -430,6 +430,10 @@ final class AppUpdatesStore: ObservableObject {
     private let defaults: UserDefaults
     private let now: () -> Date
     private let hold: TerminationHold
+    /// The app's Open with JIT store: an update of an app open with JIT
+    /// waits (S6), as its Build & Install does. Weak: `GraftApp` owns it.
+    /// Unpublished: set once at launch; gates `waitsFor`.
+    weak var jit: JITStore?
 
     /// When the last check of every app succeeded.
     /// Unpublished: nothing draws it.
@@ -482,13 +486,16 @@ final class AppUpdatesStore: ObservableObject {
 
     /// Every dependency is a parameter: `GraftApp` passes the real
     /// preferences, clock and hold, a test its own (`NoRealDefaultsTests`).
+    /// `jit` is `GraftApp`'s Open with JIT store; nil, in a test of
+    /// something else, waits for none.
     init(runner: CLIRunner, config: ConfigStore, defaults: UserDefaults, now: @escaping () -> Date,
-         hold: TerminationHold) {
+         hold: TerminationHold, jit: JITStore? = nil) {
         self.runner = runner
         self.config = config
         self.defaults = defaults
         self.now = now
         self.hold = hold
+        self.jit = jit
         checkApps = defaults.object(forKey: Key.check) as? Bool ?? true
     }
 
@@ -1039,11 +1046,12 @@ final class AppUpdatesStore: ObservableObject {
         if work != appWork { appWork = work }
     }
 
-    /// Why an update of `apps` must wait now, or nil: the first one's own
-    /// work. Update All, the confirmation's Update and `start` all wait for
-    /// it, as an app's own Update & Install does (`AppDetailView`).
+    /// Why an update of `apps` must wait now, or nil: one of them open with
+    /// JIT (its install would close it), else the first one's own work.
+    /// Update All, the confirmation's Update and `start` all wait for it, as
+    /// an app's own Update & Install does (`AppDetailView`).
     func waitsFor(_ apps: [String]) -> String? {
-        apps.lazy.compactMap { self.appWork[$0] }.first
+        jit?.waitReason(apps: apps) ?? apps.lazy.compactMap { self.appWork[$0] }.first
     }
 
     /// `appWork` from what the window's stores say: `staging`, each app's

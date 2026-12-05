@@ -496,7 +496,7 @@ struct DeviceDecryptSection: View {
                         Button {
                             Task { await deviceApps.retryDroppingExtensions() }
                         } label: {
-                            Symbols.dropExtensions.label("Drop them anyway and retry")
+                            Symbols.dropExtensions.label(CLIContract.DecryptLabel.dropAndRetry)
                         }
                         .controlSize(.small)
                         Text("the built app will not have them")
@@ -580,7 +580,7 @@ struct DeviceDecryptSection: View {
                                       + "Stored in your login Keychain, for this \(device.kindName) only.")
                         }
                         if Self.offersSetup(r) {
-                            Button("Set up…") { showsSetup = true }
+                            Button(CLIContract.DecryptLabel.setUp) { showsSetup = true }
                                 .controlSize(.small)
                                 .fixedSize()
                                 .help("What this \(device.kindName) still needs for dumping, with the commands")

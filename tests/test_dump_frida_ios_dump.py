@@ -19,8 +19,14 @@ import pytest
 from graft_ipa.dump import frida_client, frida_venv, launch, tunnel
 from graft_ipa.dump.backends import frida_ios_dump
 from graft_ipa.dump.base import AppWillNotRunError, DecryptError
+from tests.conftest import assert_temp_folder_is_the_test_s_own
 from tests.dump_standins import launcher_python
 from tests.usbmux_standins import usbmux_fixture  # noqa: F401  (the `usbmux` fixture)
+
+#: Every test here may run frida-ios-dump's backend, whose `graft-fid-*`
+#: folder goes in `tempfile.gettempdir()`: this test's own, never the real
+#: $TMPDIR (`private_tempdir`).
+pytestmark = pytest.mark.usefixtures("private_tempdir")
 
 
 @pytest.fixture
@@ -832,3 +838,10 @@ def test_a_real_stop_mid_dump_leaves_no_decrypted_files(temp_config_env, tmp_pat
     assert not Path(seen["tmp"]).exists(), "the decrypted app was left behind"
     assert (temp / "Payload" / "keep").read_text() == "someone else's"
     assert sorted(p.name for p in temp.iterdir()) == ["Payload"], list(temp.iterdir())
+
+
+def test_the_temp_folder_here_is_the_test_s_own(tmp_path_factory) -> None:
+    """Every test here may run frida-ios-dump's backend, whose `graft-fid-*`
+    folder goes in `tempfile.gettempdir()`: the suite's, never the real
+    $TMPDIR (`private_tempdir`)."""
+    assert_temp_folder_is_the_test_s_own(tmp_path_factory)

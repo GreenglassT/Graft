@@ -129,6 +129,11 @@ struct AppStoreVersionRecord: Decodable, Equatable {
     /// (`appstore.setup_missing`, B5): `CLIContract.Update.decryptionNotSetUp`
     /// or `.notSignedIn`, or nil. The same on every app's record.
     var setupMissing: String? = nil
+    /// The App Store answered with no app for this bundle id (`not_in_store`):
+    /// a manual app that isn't on it, said as "Not on the App Store" rather
+    /// than as a check that failed (the 2.6 hands-on's P1). Nil from an
+    /// older CLI, whose `error` says it as one.
+    var notInStore: Bool? = nil
 
     /// `held_build`, numbered from the oldest as the Older Versions sheet
     /// numbers them (`AppStoreVersionsStore.duplicateBuilds`).
@@ -147,6 +152,7 @@ struct AppStoreVersionRecord: Decodable, Equatable {
         case heldVersionId = "held_version_id"
         case heldBuild = "held_build"
         case setupMissing = "setup_missing"
+        case notInStore = "not_in_store"
     }
 }
 

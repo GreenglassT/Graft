@@ -43,6 +43,11 @@ struct SidebarView: View {
     /// Updates for your apps: each row's mark, Update All, and Check for updates
     /// now. Nil in a test of something else.
     @ObservedOptionalObject var appUpdates: AppUpdatesStore? = nil
+    /// Open with JIT's store, observed for Update All's wait: an update of an
+    /// app open with JIT waits (`AppUpdatesStore.waitsFor` asks this store),
+    /// and the button must follow a session as it starts and ends, which
+    /// `appUpdates` doesn't publish. Nil, the default, waits for none.
+    @ObservedOptionalObject var jit: JITStore? = nil
 
     @State private var showingAddSheet = false
     @State private var pendingRemove: AppRecord?
@@ -60,7 +65,8 @@ struct SidebarView: View {
                         }
                         .controlSize(.small)
                         // And for what one of those apps is doing that the
-                        // slot doesn't hold (review part 2, #2).
+                        // slot doesn't hold (review part 2, #2), an Open
+                        // with JIT session among it (`jit`).
                         .disabled(store.busy != nil || appUpdates.isUpdating || appUpdates.waitsFor(offered) != nil)
                         .help(appUpdates.waitsFor(offered)
                               ?? "Update every app that has an update, after a look at what will change")
@@ -282,13 +288,17 @@ struct SidebarView: View {
             ForEach(devices.deviceErrors) { failure in
                 UndescribableDeviceRow(
                     failure: failure,
-                    remembered: devices.remembered.first { $0.udid == failure.udid }?.name,
+                    remembered: devices.remembered.first { $0.udid == failure.knownUDID },
                     isRetrying: devices.isLoading
                 ) {
                     Task { await retryDeviceListing() }
                 }
                 .contextMenu {
-                    Button("Copy UDID") { Pasteboard.copy(failure.udid) }
+                    // The UDID it was seen as: what usbmux listed may be a
+                    // network service name (F3), which is no UDID.
+                    if UndescribableDeviceRow.looksLikeUDID(failure.knownUDID) {
+                        Button("Copy UDID") { Pasteboard.copy(failure.knownUDID) }
+                    }
                 }
             }
             if devices.devices.isEmpty && devices.deviceErrors.isEmpty {

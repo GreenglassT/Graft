@@ -19,6 +19,11 @@ from graft_ipa import cli, decrypt_ready, tools
 from graft_ipa.dump import backends, compat, flow, frida_client
 from graft_ipa.dump.backends import bagbak, frida_ios_dump
 from graft_ipa.dump.base import BAGBAK, FRIDA, DecryptError
+from tests.test_appstore_contract_pins import _swift_enum
+
+#: The Decrypt card's button to Set up jailbreak dumping, whose sheet lists the
+#: steps to frida-server 16.6.6: the app's own spelling.
+SET_UP = _swift_enum("DecryptLabel")["setUp"]
 
 # --- the table ------------------------------------------------------------------
 
@@ -209,6 +214,62 @@ class TestAnotherMajor:
         frida = next(c for c in decrypt_ready.check("U").checks if c.key == "frida")
         assert "frida-server 17" in frida.fix and "bagbak 5.x" in frida.fix
         assert "'frida==16.*'" not in frida.fix, "reinstalling our own major changes nothing"
+
+    @pytest.fixture
+    def rootless(self, refused, monkeypatch):
+        """SSH read the jailbreak type with the version, so Set up… lists the
+        steps to frida-server 16.6.6 (`compat.frida_server_setup`)."""
+        monkeypatch.setattr(frida_client, "ssh_read",
+                            lambda _u: frida_client.SSHRead(refused.server, "rootless"))
+        return refused
+
+    def test_a_frida_17_phone_is_pointed_at_the_proven_setup_first(self, rootless):
+        """No dump is proven against frida-server 17, and the setup sheet
+        shows this fix right under the steps to 16.6.6: "dump it with bagbak
+        5.x" sent the person down the unproven path. The proven frida-server,
+        and the button with its steps, come first; bagbak 5 is called unproven.
+        The app shows it, so no flag."""
+        rootless.server = "17.0.2"
+        report = decrypt_ready.check("U")
+        assert report.frida_server_setup is not None, "premise: Set up… lists the steps"
+        fix = next(c for c in report.checks if c.key == "frida").fix
+        assert fix == (f"the device runs frida-server 17, which Graft hasn't proven: install "
+                       f"frida-server 16.6.6 with {SET_UP}, or try bagbak 5.x (unproven)"), fix
+        assert fix.index("16.6.6") < fix.index("bagbak 5")
+        assert "dump it with" not in fix and "--" not in fix
+
+    def test_the_card_s_line_says_the_same_in_short(self, rootless):
+        """bagbak 4.x can't speak frida 17, so nothing can dump: the card's
+        one line is the frida check's short fix. Set up… is right under it on
+        the card, and Terminal prints the line too, so it names no button."""
+        rootless.server = "17.0.2"
+        report = decrypt_ready.check("U")
+        assert not report.can_dump_from_list, "premise: the frida check leads the line"
+        assert report.summary.endswith(
+            "— install frida-server 16.6.6, or try bagbak 5.x (unproven)"), report.summary
+        assert len(report.summary) <= decrypt_ready.SUMMARY_MAX
+
+    def test_terminal_names_the_steps_it_prints(self, rootless, capsys):
+        """Terminal has no Set up…: `--decrypt-check` prints the steps
+        themselves, under the checks."""
+        rootless.server = "17.0.2"
+        frida = next(c for c in decrypt_ready.check("U").checks if c.key == "frida")
+        assert frida.cli_fix is not None and SET_UP not in frida.cli_fix
+        assert "install frida-server 16.6.6 with the steps below, or try bagbak 5.x (unproven)" in frida.cli_fix
+        cli._do_decrypt_check(SimpleNamespace(default_device_udid="U"), device="U", emitter=None)
+        out = " ".join(capsys.readouterr().out.split())
+        assert "with the steps below" in out and SET_UP not in out
+        assert out.index("with the steps below") < out.index("Steps to frida-server 16.6.6")
+
+    def test_with_no_steps_to_show_it_names_no_button(self, refused):
+        """The jailbreak type wasn't read, so there is no deb to pick and no
+        steps behind Set up…: still the proven setup first, with no button."""
+        refused.server = "17.0.2"
+        report = decrypt_ready.check("U")
+        assert report.frida_server_setup is None, "premise"
+        fix = next(c for c in report.checks if c.key == "frida").fix
+        assert "install frida-server 16.6.6, or try bagbak 5.x (unproven)" in fix
+        assert SET_UP not in fix
 
     def test_a_frida_16_phone_with_a_drifted_virtualenv_is_told_to_put_16_back(self, refused):
         refused.server, refused.ours = "16.6.6", "17.1.0"

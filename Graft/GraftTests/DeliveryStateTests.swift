@@ -809,3 +809,79 @@ final class LiveContainerSentTests: XCTestCase {
         XCTAssertTrue(texts.contains(AppDetailView.sentFileLine("example.ipa")), "\(texts)")
     }
 }
+
+/// The app page's main button after a build (2.5 RC hands-on, B3): "Done"
+/// only while the device has what that build sent. An edit saved afterwards
+/// makes the delivery stale, and pressing the button would build again, so it
+/// names that action: Build & Install. Right after a build the delivery
+/// record is the one from before it, until the refresh lands, and that gap
+/// must not read as stale.
+final class BuildButtonStateTests: XCTestCase {
+    private func delivery(_ kind: DeliveryKind) -> DeliveryStateRecord {
+        DeliveryStateRecord(app: "example", kind: kind, summary: "", reasons: [], pushedAt: nil)
+    }
+
+    private func shown(_ state: BuildState, _ kind: DeliveryKind?, pending: Bool = false) -> BuildState {
+        AppDetailView.headerBuildState(state, delivery: kind.map(delivery), refreshPending: pending)
+    }
+
+    func testAnEditAfterASuccessfulBuildBringsBackBuildAndInstall() {
+        XCTAssertEqual(shown(.ok, .current), .ok)
+        XCTAssertEqual(shown(.ok, .stale), .idle)
+    }
+
+    /// The record from before the build is still stale until the refresh
+    /// after it lands: "Done", not a half-second "Build & Install".
+    func testDoneHoldsWhileTheRefreshAfterTheBuildIsPending() {
+        XCTAssertEqual(shown(.ok, .stale, pending: true), .ok)
+    }
+
+    func testDoneStaysWhenNothingSaysTheDeviceCopyIsOld() {
+        XCTAssertEqual(shown(.ok, nil), .ok)
+        XCTAssertEqual(shown(.ok, .unknown), .ok)
+        XCTAssertEqual(shown(.ok, .never), .ok)
+    }
+
+    func testOtherStatesAreShownAsTheyAre() {
+        for pending in [false, true] {
+            XCTAssertEqual(shown(.idle, .stale, pending: pending), .idle)
+            XCTAssertEqual(shown(.running(stage: "sign"), .stale, pending: pending), .running(stage: "sign"))
+            XCTAssertEqual(shown(.failed(message: "x"), .stale, pending: pending), .failed(message: "x"))
+            XCTAssertEqual(shown(.cancelled, .stale, pending: pending), .cancelled)
+        }
+    }
+
+    /// The flag goes up where a build finishes well and comes down only after
+    /// the delivery refresh that follows it, on both of runBuild's paths, and
+    /// with the app switch that resets the button. Source-scanned: the
+    /// ordering lives in an async view method no unit test drives.
+    func testTheRefreshPendingFlagIsSetAtTheFinishAndClearedAfterTheRefresh() throws {
+        let file = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Graft/Views/Apps/AppDetailView.swift")
+        guard FileManager.default.fileExists(atPath: file.path) else {
+            throw XCTSkip("app sources not found at \(file.path)")
+        }
+        let source = try String(contentsOf: file, encoding: .utf8)
+        func squashed(_ s: String) -> String { s.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ") }
+        let flat = squashed(source)
+        XCTAssertTrue(flat.contains(squashed("""
+            buildState = ok ? .ok : .failed(message: error ?? "failed")
+            deliveryRefreshPending = ok
+            """)), "a good finish must raise the flag")
+        XCTAssertTrue(flat.contains(squashed("""
+            if Task.isCancelled {
+                store.refreshDeliveryStatesDetached()
+            } else {
+                await store.refreshDeliveryStates()
+            }
+            deliveryRefreshPending = false
+            """)), "the flag must come down after the refresh, on both paths")
+        XCTAssertTrue(flat.contains(squashed("""
+            buildState = .idle
+            deliveryRefreshPending = false
+            """)), "an app switch must clear it with the button")
+        XCTAssertTrue(flat.contains("refreshPending: deliveryRefreshPending"), "the button must be given the flag")
+    }
+}

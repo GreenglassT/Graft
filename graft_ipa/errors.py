@@ -115,8 +115,20 @@ class DeveloperModeOffError(PreflightError):
 
 
 class DeviceIOSTooOldError(PreflightError):
-    """The app's `MinimumOSVersion` is above the iOS of the device a Sideload
-    build installs on, so installd would refuse it (`min_ios`)."""
+    """A Sideload build for a device whose iOS is older than the app's
+    minimum: its own `MinimumOSVersion`, a `-m` in `cyan.extra_args`, or Edit
+    App's Minimum iOS. installd refuses it (DeviceOSVersionTooLow, seen on a
+    device) after minutes of work, in words that name a staging path. Raised
+    before cyan (`min_ios.refuse_if_below`), and before Re-install's install
+    (`min_ios.refuse_if_archive_below`). A device that isn't ready, so a
+    `PreflightError`, with no code of its own."""
+
+    def __init__(self, message: str, *, hint: str | None = None,
+                 cli_hint: str | None = None) -> None:
+        super().__init__(message, hint=hint)
+        #: The hint as Terminal says it, naming commands where the app's
+        #: names its buttons; the CLI swaps it in when no app is reading.
+        self.cli_hint = cli_hint
 
 
 class IPANotFoundError(GraftError):
@@ -136,6 +148,14 @@ class CyanError(GraftError):
 
     exit_code = 6
 
+    def __init__(self, message: str, *, hint: str | None = None,
+                 cli_hint: str | None = None) -> None:
+        super().__init__(message, hint=hint)
+        #: The hint as Terminal says it, naming a command where the app's
+        #: names none (`cli._build_one` swaps it in); None when `hint`
+        #: serves both.
+        self.cli_hint = cli_hint
+
 
 class SigningError(GraftError):
     """Raised when zsign fails to sign the IPA."""
@@ -153,6 +173,9 @@ class InstallError(GraftError):
     """Raised when installing the IPA on the device fails."""
 
     exit_code = 8
+    #: The device's (or pymobiledevice3's) own words, when the install got
+    #: that far (`installer.refusal`); None otherwise.
+    output: str | None = None
 
 
 class NoDeviceConnectedError(InstallError):
@@ -210,6 +233,26 @@ class IPAValidationError(GraftError):
     wrong bundle id, unreadable zip)."""
 
     exit_code = 14
+
+
+class IPAUnusableError(IPAValidationError):
+    """An IPA Graft can't use, with the reason the app picks its own sentence
+    by (`ipa-info`'s `reason`, `CLIContract.IPAUnusable` on the Swift side):
+    no file there, one macOS won't let Graft read (`NOT_LET_READ`), not an
+    IPA, damaged, no app in it, app details that can't be read, or a link
+    that could lead outside the app (`archive_links`). The message is for
+    Terminal."""
+
+    REASONS = frozenset({
+        "missing", "not-allowed", "not-ipa", "damaged", "no-app", "bad-info", "unsafe-links",
+        "bad-layout",
+    })
+
+    def __init__(self, reason: str, message: str, *, hint: str | None = None) -> None:
+        if reason not in self.REASONS:
+            raise ValueError(f"unknown reason {reason!r}")
+        super().__init__(message, hint=hint)
+        self.reason = reason
 
 
 class TweakNotFoundError(GraftError):
@@ -280,7 +323,7 @@ class AppStoreError(GraftError):
 # behavior users of `pipefail` already expect.
 EXIT_BROKEN_PIPE = 141
 
-# Four error classes live beside the code that raises them; their codes live
+# Five error classes live beside the code that raises them; their codes live
 # here, so this file stays the one answer to "which exit codes are taken?".
 EXIT_CANISTER = 9
 EXIT_PORTAL = 10
@@ -288,6 +331,9 @@ EXIT_DECRYPT = 11
 #: LiveContainer's own, since it shared 11 with decrypt failures. 21, not 18
 #: or 19, for the reason AppStoreError's docstring gives for skipping them.
 EXIT_LIVECONTAINER = 21
+#: Open with JIT's own (`jit/diagnose.py`): every failure of `--jit`,
+#: `--jit-prepare` and `--jit-remove-ddi` that has no class of its own.
+EXIT_JIT = 23
 
 #: Every exit status graft uses, and what it means. Checked against every
 #: `exit_code` in the package (tests/test_exit_codes_and_usbmuxd.py), so a
@@ -313,6 +359,7 @@ EXIT_CODES: dict[int, str] = {
     20: "AppStoreError",
     EXIT_LIVECONTAINER: "LiveContainerError (lc_runner.py)",
     22: "SeveralDevicesError: several devices are connected, and none was named or picked",
+    EXIT_JIT: "JitError (jit/diagnose.py): Open with JIT failed",
     64: "a build with no app named (usage)",
     EXIT_BROKEN_PIPE: "the reader of stdout hung up",
     128 + 1: "Stopped by SIGHUP",
@@ -346,9 +393,9 @@ _FULL_WORDS = (
 _SYSTEM_WORDS = tuple(os.strerror(n).lower() for n in sorted(_FULL_ERRNOS))
 
 #: The errors whose words are the device's: an install, a LiveContainer push,
-#: a dump from a jailbroken device. "No space left on device" there is the
-#: phone's disk, not this Mac's.
-_DEVICE_EXIT_CODES = frozenset({InstallError.exit_code, EXIT_DECRYPT, EXIT_LIVECONTAINER})
+#: a dump from a jailbroken device, or Open with JIT. "No space left on
+#: device" there is the phone's disk, not this Mac's.
+_DEVICE_EXIT_CODES = frozenset({InstallError.exit_code, EXIT_DECRYPT, EXIT_LIVECONTAINER, EXIT_JIT})
 
 
 def _chain(exc: BaseException) -> list[BaseException]:

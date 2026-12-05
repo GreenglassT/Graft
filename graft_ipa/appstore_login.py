@@ -588,6 +588,23 @@ def sign_in(
     # silent after it.
     asked: bytes | None = None
     asked_at = 0.0
+
+    def take_stdout() -> None:
+        """Read what stdout has now and report its log lines and verdict."""
+        nonlocal verdict
+        chunk = _read(out_fd)
+        if chunk is None:
+            open_fds.remove(out_fd)
+            return
+        pending.extend(chunk)
+        for obj in _json_objects(pending):
+            if obj.get("message") == PREPARING:
+                _report(emitter, say, STATE_PREPARING)
+            if "success" in obj:
+                verdict = obj
+                if obj.get("success") is True:
+                    progress.signed_in = True
+
     try:
         try:
             while open_fds:
@@ -618,18 +635,7 @@ def sign_in(
                 # reported before that prompt is answered ("preparing" before
                 # "needs-code"), whichever the kernel says is ready.
                 if out_fd in ready:
-                    chunk = _read(out_fd)
-                    if chunk is None:
-                        open_fds.remove(out_fd)
-                    else:
-                        pending += chunk
-                        for obj in _json_objects(pending):
-                            if obj.get("message") == PREPARING:
-                                _report(emitter, say, STATE_PREPARING)
-                            if "success" in obj:
-                                verdict = obj
-                                if obj.get("success") is True:
-                                    progress.signed_in = True
+                    take_stdout()
                 if master in ready:
                     chunk = _read(master)
                     if chunk is None:
@@ -664,6 +670,13 @@ def sign_in(
                                 # again gets no second code: the first is wiped
                                 # (the `finally`) and the run ends.
                                 raise LoginFailed(REASON_OTHER, "ipatool asked for the 2FA code twice")
+                            # ipatool logs "preparing" on stdout before it asks
+                            # for the code on the pty, but `ready` is a snapshot:
+                            # taken between the two writes, or read late, it names
+                            # only the pty. Whatever stdout holds by now is
+                            # reported first, so needs-code is never before it.
+                            while out_fd in open_fds and select.select([out_fd], [], [], 0)[0]:
+                                take_stdout()
                             _report(emitter, say, STATE_NEEDS_CODE)
                             progress.awaiting_code = True
                             try:

@@ -385,15 +385,21 @@ RULES: tuple[Rule, ...] = (
         DEVICE,
     ),
     # "Unable to launch <id> because it is restricted": an app iOS knows but
-    # won't open, and that frida's app list leaves out.
+    # won't open, and that frida's app list leaves out. In 2.4's end-to-end
+    # test, a 17+ app behind Screen Time's age limit for apps: installed, but
+    # hidden from the Home Screen. The limit is named, and where it is set,
+    # step by step as Settings names them; "limited by Screen Time" said
+    # neither.
     Rule(
         "launch-restricted", LAUNCH,
         _re(r"because it is restricted"),
         "iOS won't launch {bundle_id}: it is restricted on the device",
-        "an app iOS keeps but won't open is usually offloaded (a cloud icon by its "
-        "name: tap it to download it again) or limited by Screen Time (Settings › "
-        "Screen Time › Content & Privacy Restrictions). Open it once by tapping its "
-        "icon, then retry",
+        "Screen Time hides an app rated above its age limit for apps, and won't "
+        "open it: raise the limit in Settings › Screen Time › Content & Privacy "
+        "Restrictions › App Store, Media, Web & Games › Apps (to Allow All, or to "
+        "the app's age rating). An offloaded app won't open either: tap the cloud "
+        "icon by its name to download it again. Then open it once by tapping its "
+        "icon, and retry",
         DEVICE,
     ),
     Rule(

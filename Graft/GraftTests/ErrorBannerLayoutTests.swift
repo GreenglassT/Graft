@@ -66,20 +66,21 @@ final class ErrorBannerLayoutTests: XCTestCase {
 @MainActor
 final class ErrorBannerContentTests: XCTestCase {
 
-    /// The real message, verbatim, from a frida-ios-dump run against Alpha.
+    /// The real message from a frida-ios-dump run against Alpha, in 2.5's
+    /// words: the hint names the button under the banner.
     private let realFailure =
         "5 of 128 binaries are still encrypted — all of them app extensions "
-        + "hint: these are all app extensions. `--strip-encrypted-extensions` removes "
-        + "them and stages the rest, which is usually what you want for a tweaked build "
-        + "— the app keeps working, minus its widgets and share sheet. frida-ios-dump "
-        + "cannot decrypt extensions at all (they run in their own processes), so "
-        + "retrying will not change this."
+        + "hint: these are all app extensions, and you asked to keep them. "
+        + "\(CLIContract.DecryptLabel.dropAndRetry) dumps it again without them and stages "
+        + "the rest: the app keeps working, minus its widgets and share sheet. "
+        + "frida-ios-dump can't decrypt extensions (they run in their own processes), so a "
+        + "dump that keeps them stops here every time."
 
     func test_the_advice_survives_intact() {
         let shown = ErrorBanner.displayed(realFailure)
-        XCTAssertTrue(shown.contains("--strip-encrypted-extensions"),
-                      "the flag that fixes it must reach the user")
-        XCTAssertTrue(shown.hasSuffix("retrying will not change this."),
+        XCTAssertTrue(shown.contains(CLIContract.DecryptLabel.dropAndRetry),
+                      "the button that fixes it must reach the user")
+        XCTAssertTrue(shown.hasSuffix("stops here every time."),
                       "the sentence must not be cut off mid-thought")
         XCTAssertFalse(shown.contains("…"), "nothing here needs shortening")
     }
@@ -117,9 +118,9 @@ extension ErrorBannerContentTests {
         ContentBlocker iOS.appex
           hint: these are not widgets — the app is a shell without them \
         (com.apple.Safari.content-blocker). No backend can decrypt an extension \
-        that cannot be launched on demand, so retrying will not help. \
-        `--strip-encrypted-extensions` removes them anyway if a partial app is \
-        still useful to you.
+        that cannot be launched on demand, so dumping it again as it is will not \
+        help. If a partial app is still useful to you, Drop them anyway and retry \
+        dumps it without them.
         """
     }
 
@@ -127,7 +128,7 @@ extension ErrorBannerContentTests {
         let shown = ErrorBanner.displayed(essentialRefusal)
         XCTAssertTrue(shown.contains("cannot be decrypted without losing what it is for"),
                       "the reason must survive")
-        XCTAssertTrue(shown.contains("--strip-encrypted-extensions"),
+        XCTAssertTrue(shown.contains("\(CLIContract.DecryptLabel.dropAndRetry) dumps it without them"),
                       "the remedy must survive — it is the whole point of the message")
         XCTAssertTrue(shown.contains("ContentBlocker iOS.appex"),
                       "and which extension it is about")

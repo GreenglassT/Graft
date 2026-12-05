@@ -151,6 +151,21 @@ def _stanza(path: Path) -> dict[str, str] | None:
     return None if text is None else _parse_stanza(text)
 
 
+def control_needs_zstd(path: Path) -> bool:
+    """Whether `path`'s control member is zstd and this Python has no zstd
+    module (`_zstd`): why `identity` can't read it, when that is this
+    Python's lack rather than the file's."""
+    if _zstd() is not None:
+        return False
+    try:
+        handle = path.open("rb")
+    except OSError:
+        return False
+    with handle:
+        member = next(_ar_members(handle), None)
+    return member is not None and member[0].endswith(".zst")
+
+
 def identity(path: Path) -> tuple[str, str, str | None] | None:
     """`(Package, Version, Architecture)` from `path`'s control stanza, or None
     when it isn't a .deb this can read, or names no package or version.

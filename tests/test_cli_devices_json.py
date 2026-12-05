@@ -100,6 +100,8 @@ def test_devices_json_reports_a_device_that_could_not_be_described(
             "type": "device-error",
             "udid": "00008130-001A2B3C0123456D",
             "error": "ConnectionFailedError: lockdown refused",
+            # A UDID: nothing else to be seen as (`test_devices_network_name`).
+            "seen_as": None,
         }
     ]
     end = next(e for e in events if e["type"] == "devices-end")

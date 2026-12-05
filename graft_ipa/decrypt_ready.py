@@ -281,15 +281,38 @@ class FridaCheck:
     said: str | None = None
 
 
-def _other_major_fix(major: int | None, refused: int | None, *, brief: bool = False) -> str:
+#: The Decrypt card's button whose sheet lists the steps to the proven
+#: frida-server (`CLIContract.DecryptLabel.setUp`).
+SET_UP_LABEL = "Set up…"
+
+
+def _other_major_fix(
+    major: int | None, refused: int | None, *, brief: bool = False, steps: bool = False,
+    cli: bool = False,
+) -> str:
     """What dumps against the phone's frida-server major, from the table, when
     Graft's frida (major `refused`) was refused for another one. `brief`, for
-    the summary: the names alone."""
+    the summary: the names alone.
+
+    A major no backend has dumped against on a real device (`compat.PROVEN`;
+    17, today) is told the proven frida-server first, and the table's backend
+    as unproven: "dump it with bagbak 5.x" sent the person down the path that
+    had failed, right under the steps to 16.6.6. `steps`: Graft has those
+    steps for this device (`compat.frida_server_setup`), which the app lists
+    under Set up… and Terminal's `--decrypt-check` prints below its checks
+    (`cli`). The brief one names neither: it is the card's line, with Set up…
+    right under it, and Terminal prints that line too."""
     pip = shlex.quote(str(frida_venv.pip()))
     if major is not None:
         need = compat.needs(major, pip=pip, brief=brief)
         if need is None:
             return f"the device runs frida-server {major}, which no backend Graft knows dumps against"
+        if not any(compat.proven(major, b) for b in compat.order_for(major)):
+            where = ("" if brief or not steps
+                     else " with the steps below" if cli else f" with {SET_UP_LABEL}")
+            proven = f"install frida-server {compat.PROVEN_SERVER}{where}, or try {need} (unproven)"
+            return proven if brief else (
+                f"the device runs frida-server {major}, which Graft hasn't proven: {proven}")
         return f"the device runs frida-server {major}: " + (f"install {need}" if brief else f"dump it with {need}")
     each = compat.each_major(besides=refused, pip=pip, brief=brief)
     if brief:
@@ -315,11 +338,34 @@ def check(udid: str | None = None, device_name: str | None = None) -> Readiness:
     # frida's own words decide the cause, where it said any.
     frida_said = frida.said or frida_detail
     on_this_mac = not frida_ok and (frida.this_mac or bool(_ON_THIS_MAC.search(frida_said)))
-    frida_fix = frida_short = None
+    # frida-server's own path first, with no login; when frida can't name it
+    # (frida-server 17, or none: the cases that need the steps, the owner's
+    # decision, 2026-11-28), the SSH login above. With nothing entered that
+    # login wasn't tried, so the type is None and no deb is picked.
+    r.jailbreak_type = (
+        (jailbreak_type_of(frida_client.server_path(udid)) if frida_ok else None)
+        or over_ssh.jailbreak_type
+    )
+    # The steps install the proven frida-server, so they're offered only on a
+    # device known not to run it: its version, when that was read, decides;
+    # unknown, only a frida-server that didn't answer at all (none, or
+    # stopped). Never when frida answered and only the exact version is
+    # unknown (no password stored, say): that device may run it already.
+    # Before the frida check's fix, which names them when there are some.
+    silent = not frida_ok and not on_this_mac and refused is None
+    if (server_version != compat.PROVEN_SERVER) if server_version is not None else silent:
+        r.frida_server_setup = compat.frida_server_setup(r.jailbreak_type, udid)
+    steps = r.frida_server_setup is not None
+    frida_fix = frida_short = frida_cli_fix = None
     if refused is not None:
-        frida_fix = diagnose.rule("frida-major-mismatch").hint.format(
-            remedy=_other_major_fix(r.frida_server_major, refused))
-        frida_short = _other_major_fix(r.frida_server_major, refused, brief=True)
+        mismatch = diagnose.rule("frida-major-mismatch").hint
+        frida_fix = mismatch.format(remedy=_other_major_fix(r.frida_server_major, refused, steps=steps))
+        frida_short = _other_major_fix(r.frida_server_major, refused, brief=True, steps=steps)
+        # Terminal's says where its own report puts the steps.
+        frida_cli_fix = mismatch.format(
+            remedy=_other_major_fix(r.frida_server_major, refused, steps=steps, cli=True))
+        if frida_cli_fix == frida_fix:
+            frida_cli_fix = None
     elif on_this_mac:
         frida_fix = frida.fix
         frida_short = "fix frida-ios-dump on this Mac (the frida check says how)"
@@ -380,6 +426,7 @@ def check(udid: str | None = None, device_name: str | None = None) -> Readiness:
         detail=frida_detail,
         fix=frida_fix,
         short_fix=frida_short,
+        cli_fix=frida_cli_fix,
         debug=f"frida said: {frida.said}" if frida.said else None,
     ))
     r.checks.append(Check(
@@ -416,22 +463,6 @@ def check(udid: str | None = None, device_name: str | None = None) -> Readiness:
             "unlock the device and open the app you want to decrypt"
         ),
     ))
-    # frida-server's own path first, with no login; when frida can't name it
-    # (frida-server 17, or none: the cases that need the steps, the owner's
-    # decision, 2026-11-28), the SSH login above. With nothing entered that
-    # login wasn't tried, so the type is None and no deb is picked.
-    r.jailbreak_type = (
-        (jailbreak_type_of(frida_client.server_path(udid)) if frida_ok else None)
-        or over_ssh.jailbreak_type
-    )
-    # The steps install the proven frida-server, so they're offered only on a
-    # device known not to run it: its version, when that was read, decides;
-    # unknown, only a frida-server that didn't answer at all (none, or
-    # stopped). Never when frida answered and only the exact version is
-    # unknown (no password stored, say): that device may run it already.
-    silent = not frida_ok and not on_this_mac and refused is None
-    if (server_version != compat.PROVEN_SERVER) if server_version is not None else silent:
-        r.frida_server_setup = compat.frida_server_setup(r.jailbreak_type, udid)
     return r
 
 

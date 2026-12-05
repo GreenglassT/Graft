@@ -257,6 +257,28 @@ final class ExportIPATests: XCTestCase {
         }
     }
 
+    /// The blurb, the Save panel's message and the tooltip follow the app's
+    /// export options: "unsigned" only when they sign nothing, and the
+    /// signing named in the CLI's own words otherwise.
+    func test_the_menus_words_follow_the_export_options() {
+        XCTAssertEqual(AppDetailView.exportBlurb(fakesigned: false, withEntitlements: false), AppDetailView.exportBlurb)
+        XCTAssertEqual(AppDetailView.exportHelp(fakesigned: false, withEntitlements: false), AppDetailView.exportHelp)
+        for (fakesigned, entitlements) in [(true, false), (true, true), (false, true)] {
+            let signing = IPAExportedRecord.signing(fakesigned: fakesigned, withEntitlements: entitlements)
+            let blurb = AppDetailView.exportBlurb(fakesigned: fakesigned, withEntitlements: entitlements)
+            let help = AppDetailView.exportHelp(fakesigned: fakesigned, withEntitlements: entitlements)
+            for text in [blurb, help] {
+                XCTAssertFalse(text.localizedCaseInsensitiveContains("unsigned"), text)
+                XCTAssertFalse(text.contains("Nothing is signed"), text)
+                XCTAssertTrue(text.contains(signing), text)
+                for word in ["AirDrop", "share", "upload", "link"] {
+                    XCTAssertFalse(text.localizedCaseInsensitiveContains(word), "\(word) in \(text)")
+                }
+            }
+            XCTAssertTrue(blurb.contains("your own devices"), blurb)
+        }
+    }
+
     /// The Save panel is a sheet on Graft's window, even in the moment after
     /// the popover closes when there is no main window yet.
     func test_the_save_panel_attaches_to_the_main_window_or_the_frontmost_usable_one() {

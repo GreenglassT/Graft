@@ -212,7 +212,8 @@ def test_the_stream_is_a_build_that_ends_naming_the_file(paid, out_dir: Path) ->
     assert exported == {
         "type": "ipa-exported", "app": "example", "version": "1.0", "path": str(dest),
         "filename": "Example.ipa", "size_bytes": dest.stat().st_size, "tweaks": [TWEAK],
-        "replaced": False, "dry_run": False,
+        "replaced": False, "dry_run": False, "fakesigned": False,
+        "signed_with_entitlements": False,
     }
     assert end["type"] == "build-end" and end["ok"] is True and end["stopped"] is False
 

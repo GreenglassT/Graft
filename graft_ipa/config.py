@@ -15,14 +15,14 @@ import tempfile
 import textwrap
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, TypeVar
 
 import yaml
 
-from . import child_env, data_dirs, mobileprovision, storefronts
+from . import app_icons, app_options, child_env, data_dirs, mobileprovision, storefronts
 from .errors import ConfigError, PaidAccountRequiredError
 
 T = TypeVar("T")
@@ -705,9 +705,22 @@ class CyanOptions:
     strip_supported_devices: bool = True
     compression_level: int = 6
     extra_args: list[str] = field(default_factory=list)
+    # The advanced options (`app_options.FIELDS`). Each is absent from
+    # config.yaml until set, so a config from before them reads as it did.
+    app_version: str | None = None
+    minimum_ios: str | None = None
+    icon: str | None = None
+    info_plist: dict[str, Any] = field(default_factory=dict)
+    export_entitlements: dict[str, Any] = field(default_factory=dict)
+    remove_watch_app: bool = False
+    enable_documents: bool = False
+    export_fakesign: bool = False
+    thin: bool = False
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any] | None, *, app: str = "?") -> CyanOptions:
+    def from_dict(
+        cls, data: dict[str, Any] | None, *, app: str = "?", notices: list[str] | None = None,
+    ) -> CyanOptions:
         data = data or {}
         level = data.get("compression_level", 6)
         try:
@@ -725,7 +738,64 @@ class CyanOptions:
             strip_supported_devices=bool(data.get("strip_supported_devices", True)),
             compression_level=compression_level,
             extra_args=_names(data.get("extra_args"), where=f"app '{app}': cyan.extra_args"),
+            **_advanced_options(data, app=app, notices=notices),
         )
+
+
+def _advanced_options(
+    data: dict[str, Any], *, app: str, notices: list[str] | None,
+) -> dict[str, Any]:
+    """The advanced fields (`app_options.FIELDS`) as config.yaml has them.
+
+    A value that fails its check reads as unset, with a notice naming it, as
+    a `store_country` that isn't a store does: every command loads this file
+    first, the one that would fix it included. An Info.plist key or an
+    entitlement that fails is dropped alone, and the rest kept.
+    """
+    out: dict[str, Any] = {}
+
+    def ignore(key: str, why: str) -> None:
+        if notices is not None:
+            notices.append(f"cyan.{key} for {app} in config.yaml {why}; ignoring it")
+
+    for key, check in (("app_version", app_options.check_app_version),
+                       ("minimum_ios", app_options.check_minimum_ios)):
+        value = _text(data.get(key))
+        if value is None:
+            continue
+        try:
+            out[key] = check(value, where=f"cyan.{key}")
+        except ConfigError as e:
+            ignore(key, f"isn't usable ({e.message})")
+    icon = _text(data.get("icon"))
+    if icon is not None:
+        if app_icons.is_icon_name(icon):
+            out["icon"] = icon
+        else:
+            ignore("icon", "isn't the name of an icon file Graft wrote")
+    for key in ("remove_watch_app", "enable_documents", "export_fakesign", "thin"):
+        out[key] = bool(data.get(key, False))
+    for key, check in (("info_plist", app_options.check_info_plist),
+                       ("export_entitlements", app_options.check_entitlements)):
+        raw = data.get(key)
+        if raw is None:
+            continue
+        if not isinstance(raw, dict):
+            ignore(key, "isn't a mapping")
+            continue
+        kept: dict[str, Any] = {}
+        for k, v in raw.items():
+            try:
+                kept.update(check({k: v}, where=f"cyan.{key}"))
+            except ConfigError as e:
+                ignore(f"{key}.{k}", f"isn't usable ({e.message})")
+        kept, left = app_options.within_caps(
+            kept, max_keys=app_options.MAX_KEYS if key == "info_plist" else None)
+        for k in left:
+            ignore(f"{key}.{k}", f"is past Graft's limit of {app_options.MAX_KEYS} keys or 16 KB"
+                   if key == "info_plist" else "is past Graft's limit of 16 KB")
+        out[key] = kept
+    return out
 
 
 @dataclass
@@ -783,7 +853,7 @@ class AppConfig:
             bundle_id=str(data["bundle_id"]),
             preferred_version=preferred_version,
             tweaks=_names(data.get("tweaks"), where=f"app '{name}': tweaks"),
-            cyan=CyanOptions.from_dict(data.get("cyan"), app=name),
+            cyan=CyanOptions.from_dict(data.get("cyan"), app=name, notices=notices),
             auto_profile=bool(data.get("auto_profile", False)),
             exact_app_id=bool(data.get("exact_app_id", False)),
             profile_override=_expand(profile_override) if profile_override else None,
@@ -1455,6 +1525,12 @@ def slugify_name(text: str) -> str:
     return slug or "app"
 
 
+#: The longest key `app_key` derives. A key names files (the build's
+#: `graft-<key>-` work folder among them, where a file name's 255 bytes end),
+#: and a name read from an IPA can be `ipa_inspect.MAX_NAME` long.
+MAX_APP_KEY = 64
+
+
 def app_key(name: str, bundle_id: str) -> str:
     """The YAML key an add derives for an app called `name`.
 
@@ -1465,7 +1541,8 @@ def app_key(name: str, bundle_id: str) -> str:
     de-duplicates whatever this returns.
     """
     slug = _SLUG_RE.sub("_", (name or "").lower()).strip("_")
-    return slug or slugify_name((bundle_id or "").rsplit(".", 1)[-1])
+    key = slug or slugify_name((bundle_id or "").rsplit(".", 1)[-1])
+    return key[:MAX_APP_KEY].rstrip("_") or "app"
 
 
 # --- apps: mutator envelope ------------------------------------------------
@@ -1574,6 +1651,19 @@ def _require_app_mapping(apps: dict[str, Any], name: str, path: Path) -> dict[st
     return entry
 
 
+def free_app_key(taken: Collection[str], name: str) -> str:
+    """`name`, or the first of `name_2`, `name_3`, … not in `taken`: the key
+    `add_app` writes for `name` when it de-duplicates. One rule for the add and
+    for `--inspect-ipa`, which says that key before anything is written, so
+    Add App shows the name the add will make."""
+    if name not in taken:
+        return name
+    i = 2
+    while f"{name}_{i}" in taken:
+        i += 1
+    return f"{name}_{i}"
+
+
 @_locked
 def add_app(
     path: Path,
@@ -1594,16 +1684,9 @@ def add_app(
     preserved.
     """
     raw, apps = _load_apps(path)
-    final_name = name
-    if final_name in apps:
-        if not dedup:
-            raise ConfigError(
-                f"an app named {final_name!r} already exists in {path}"
-            )
-        i = 2
-        while f"{name}_{i}" in apps:
-            i += 1
-        final_name = f"{name}_{i}"
+    if name in apps and not dedup:
+        raise ConfigError(f"an app named {name!r} already exists in {path}")
+    final_name = free_app_key(apps, name)
     apps[final_name] = app_config
     _commit_apps(path, raw, apps)
     return final_name
@@ -1820,6 +1903,10 @@ def set_app_options(
             dn = cyan["display_name"]
             if dn is None or (isinstance(dn, str) and not dn.strip()):
                 merged.pop("display_name", None)
+        # A None removes the key: an advanced field's `""` and `{}` (`cli._advanced_updates`),
+        # so a cleared field reads exactly as one never set (spec §3).
+        for key in [k for k, v in cyan.items() if v is None]:
+            merged.pop(key, None)
         entry["cyan"] = merged
 
     _commit_apps(path, raw, apps)

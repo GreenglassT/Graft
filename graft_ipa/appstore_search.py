@@ -35,6 +35,7 @@ from typing import Any
 from . import artwork, data_dirs, host, itunes, storefronts
 from .config import Config
 from .errors import ConfigError
+from .terminal_text import ESCAPE_SEQUENCE
 
 #: How long a search icon is kept. Artwork URLs change when the artwork does,
 #: so a cached file is never stale, only unused; this bounds the directory.
@@ -296,13 +297,9 @@ def price_label(result: itunes.SearchResult) -> str:
     return "Free" if result.price == 0 else f"{result.price:.2f}"
 
 
-#: An escape sequence: CSI (`ESC [ ... final`), OSC (`ESC ] ... BEL` or
-#: `ESC \\`), DCS/SOS/PM/APC (`ESC P|X|^|_ ... ESC \\`), or a two-byte one.
-_ESCAPE_SEQUENCE = re.compile(
-    r"\x1b(?:\[[0-?]*[ -/]*[@-~]?|\][^\x07\x1b]*(?:\x07|\x1b\\)?"
-    r"|[PX^_][^\x1b]*(?:\x1b\\)?|[ -~]?)"
-)
-#: C0 and C1 controls, and DEL.
+#: An escape sequence (`terminal_text`'s rule, shared with the CLI's errors).
+_ESCAPE_SEQUENCE = ESCAPE_SEQUENCE
+#: C0 and C1 controls, and DEL: in a table cell, line breaks and tabs too.
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 

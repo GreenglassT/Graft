@@ -211,6 +211,12 @@ def checked_name(downloaded: Path, tweaks_dir: Path, *, package_id: str | None =
     whose name no different file in `tweaks_dir` has. Raises `TweakFileError`.
     """
     found = deb.identity(downloaded)
+    if found is None and deb.control_needs_zstd(downloaded):
+        raise TweakFileError(
+            "the download is compressed with zstd, which this Python can't read, so it couldn't "
+            "be read and it wasn't added",
+            hint=f"{_NO_ZSTD_HINT}; nothing in your tweaks library changed",
+        )
     if found is None:
         raise TweakFileError(
             "the download isn't a .deb Graft can read, so it wasn't added",

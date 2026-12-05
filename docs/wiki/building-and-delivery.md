@@ -16,7 +16,7 @@ IPA… wait for the IPA too. To build without installing, turn on **Skip
 install** in Build options.
 
 To sign on your iPhone or iPad instead, or install with TrollStore,
-**Export IPA…** in Build options saves the IPA unsigned. See
+**Export IPA…** in Build options saves the IPA. See
 [Exporting an IPA](#exporting-an-ipa).
 
 Builds lists every build, with its log and archive. See [Building](#building).
@@ -83,7 +83,7 @@ is on.
 ## Building
 
 Build & Install runs this pipeline. Build options (beside it) picks the
-device and can build without installing. It can also export the IPA unsigned
+device and can build without installing. It can also export the IPA
 instead (see [Exporting an IPA](#exporting-an-ipa)).
 
 ![An app pane with two tweaks attached and the Build & Install button shown, under a bar saying to connect an iPhone or iPad.](img/app-ready.png "An app with two tweaks attached. The bar says to connect an iPhone or iPad.")
@@ -191,6 +191,81 @@ A clean-up never moves an archive that is still in use.
   another build is delivering, it skips this time and says so, and the next
   build catches up. Two clean-ups at once take turns.
 
+## Advanced options
+
+Each app's Edit sheet has an **Advanced** section for changes Graft makes to
+the app on every build, App Store updates included. They're saved with the
+app in config.yaml, so you set them once. The section is closed until you set
+one.
+
+![Edit App's Advanced section for a LiveContainer app: Version 99.0; Minimum iOS and Show its Documents in Files turned off, each saying why it has no effect in LiveContainer; and two Info.plist keys, the iPad one noting it works only with the app's Compatibility Mode on.](img/edit-app-advanced-livecontainer.png "Advanced, for a LiveContainer app.")
+
+- **Version.** The version the app reports. It stays as set through every
+  App Store update, which is the point when you set it to stop a
+  forced-update prompt. Leave it empty to keep the app's own.
+- **Minimum iOS.** Lets iOS install the app on an older version. The app may
+  crash there if it uses something newer. A Sideload build for a device on an
+  older iOS than the app needs stops before building and says which iOS the
+  app needs.
+- **Icon.** A square PNG or JPEG, at least 180 by 180 pixels. Graft keeps its
+  own copy, so the file can move. Transparent parts show black on the Home
+  Screen.
+- **Remove the Apple Watch app.** Always on while Keep bundle id is off: a
+  new bundle id always removes the Apple Watch app.
+- **Show its Documents in Files.** Shows the app's Documents folder in the
+  Files app. The folder appears there once the app saves a file in it.
+- **Keep only arm64 code.** Leaves out code for other processors, so the IPA
+  is smaller.
+- **Info.plist keys.** Added to the app's Info.plist on every build. **Add
+  key** lists the ones Graft knows: Full screen only on iPad, Run as an iPad
+  app on iPad, Allow 120 Hz on ProMotion iPhones, Allow Game Mode (three keys)
+  and Screen orientations. **Other key…** takes any key. Graft refuses the
+  keys it sets itself, such as `CFBundleIdentifier`, and names the option to
+  use instead. It can set a key but not remove one.
+- **For Export IPA…** Fakesign (for TrollStore) and Entitlements. Graft uses
+  these only when you export an IPA (see
+  [Exporting an IPA](#exporting-an-ipa)). Graft hasn't tried them with
+  TrollStore yet. Sideload builds are signed with the entitlements your
+  provisioning profile grants. To add one, turn on its capability for this
+  app's App ID at developer.apple.com; a wildcard App ID can't have any.
+
+![The end of the Advanced section for a Sideload app: two Info.plist keys marked Untested, Add key, and For Export IPA… with Fakesign off, Add entitlement, and the note that Sideload builds use the entitlements the provisioning profile grants.](img/edit-app-advanced-sideload.png "The same app as Sideload, at the end of Advanced.")
+
+What the known keys do, as far as Graft has tried them on a device:
+
+- **Allow Game Mode** works on Sideload. It has no effect in LiveContainer
+  (see
+  [What LiveContainer uses from an app's Info.plist](livecontainer.md#what-livecontainer-uses-from-an-apps-infoplist)).
+- **Run as an iPad app on iPad** works in LiveContainer only with the app's
+  Compatibility Mode on.
+- **Allow 120 Hz on ProMotion iPhones** is untested. It lifts iOS's 60 Hz cap
+  on ProMotion iPhones, and the app still has to ask for more than 60 Hz
+  itself.
+- Graft hasn't tried **Full screen only on iPad** or **Run as an iPad app on
+  iPad** on an iPad by Sideload yet.
+- Under PlayCover on this Mac, Allow 120 Hz has no effect, and Graft hasn't
+  tried the other keys, the icon or the version.
+
+A key Graft hasn't tried for the app's delivery says Untested on its row, and
+"untested" beside it in Add key.
+
+Which builds use each option:
+
+| Option | LiveContainer | Sideload | Export IPA | This Mac |
+|---|---|---|---|---|
+| Version, icon, Watch app, arm64, Info.plist keys | yes | yes | yes | yes |
+| Minimum iOS | no: LiveContainer doesn't check an app's minimum iOS | yes | yes | no: PlayCover lowers any minimum iOS above 11 to 11 |
+| Show its Documents in Files | no: iOS uses LiveContainer's own Files setting, which is already on | yes | yes | no: a Mac has no Files app for iOS apps |
+| Fakesign, entitlements | no | no | yes | no |
+
+An option the app's delivery doesn't use is locked in the sheet, with the
+reason under it, and kept: it applies again if you switch the app's delivery
+back. The build log says what was applied and what was left out. Graft checks
+the built app afterward, and a build stops if cyan didn't apply an option.
+
+Re-install sends an earlier build as it was built: a changed option needs a
+new build.
+
 ## Delivery state
 
 The app list and each app's pane say whether building now would produce
@@ -211,6 +286,13 @@ under **On device**, and `--delivery-state` the second's:
 
 Tweak contents are hashed, not just names, because a tweak rebuilt from source
 keeps its filename. The source IPA is identified, not hashed.
+
+A changed advanced option the app's delivery uses makes it out of date too,
+with a reason such as `reported version changed: (unset) → 99.0`,
+`minimum iOS changed: 16.0 → 15.0`, `icon changed`,
+`Info.plist keys changed: UIRequiresFullScreen` or
+`Keep only arm64 code changed: no → yes`. One its delivery doesn't use
+changes nothing.
 
 Limits worth knowing:
 
@@ -367,15 +449,24 @@ IPA instead of delivering it. **Export IPA…** in Build options builds the app
 as far as injecting its tweaks, then saves that IPA where you choose.
 
 - **What the file is.** The app's decrypted IPA with its tweaks injected and
-  the app's options applied, with your Apple ID's purchase data removed. It
-  isn't signed: the binaries cyan changed need re-signing before iOS runs
-  them.
+  the app's options applied, with your Apple ID's purchase data removed. How
+  it's signed depends on the app's For Export IPA… options in Edit App ›
+  Advanced (see [Advanced options](#advanced-options)), and Graft says which
+  as it saves the file:
+  - **unsigned**, with neither set: the binaries cyan changed need
+    re-signing before iOS runs them;
+  - **fakesigned**, with Fakesign (for TrollStore) on;
+  - **fakesigned, with the entitlements**, with Fakesign on and entitlements
+    added;
+  - **its main binary signed ad hoc with the entitlements**, with
+    entitlements added and Fakesign off.
 - **What to do with it.** Put it on your iPhone or iPad (in Files, say) and
   open it in your on-device signer, which signs it with your certificate and
   installs it. Or install it with TrollStore.
-- **What Graft doesn't do.** It signs nothing and sends nothing to a device,
-  whatever the app's delivery mode, so a free Apple ID can export a Sideload
-  app too. Graft only saves the file; moving it to the device is up to you.
+- **What Graft doesn't do.** It never signs with your certificate and sends
+  nothing to a device, whatever the app's delivery mode, so a free Apple ID
+  can export a Sideload app too. Graft only saves the file; moving it to the
+  device is up to you.
 - **It isn't a build in Builds.** An export adds no row to the build history
   and keeps no log, and archive clean-up never touches the file.
 - **For your own devices.** It's an app your Apple ID owns or got for free.

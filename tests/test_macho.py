@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import io
 import shutil
 import struct
 import subprocess
 import sys
 import sysconfig
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -537,3 +539,36 @@ def test_a_fat_slice_whose_header_is_cut_off_has_no_architectures(tmp_path):
     p.write_bytes(header + b"\0" * (0x1000 - len(header)) + whole[0x1000:0x1000 + 8])
     with pytest.raises(macho.MachOError, match="truncated"):
         macho.architectures(p)
+
+
+# --- cryptids_from: an open file, read front to back --------------------------
+
+
+def test_cryptids_from_reads_a_thin_binary_from_an_open_file() -> None:
+    data = mb.thin([mb.encryption_cmd(1)])
+    assert macho.cryptids_from(io.BytesIO(data), "App", len(data)) == [1]
+
+
+def test_cryptids_from_reads_each_slice_of_a_deflated_zip_member(tmp_path) -> None:
+    data = mb.fat([(mb.CPU_X86_64, mb.thin([mb.encryption_cmd(0)], cputype=mb.CPU_X86_64)),
+                   (mb.CPU_ARM64, mb.thin([mb.encryption_cmd(1)]))])
+    archive = tmp_path / "x.zip"
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("App", data)
+    with zipfile.ZipFile(archive) as zf, zf.open("App") as f:
+        assert macho.cryptids_from(f, "App", len(data)) == [0, 1]
+
+
+def test_cryptids_from_never_reads_past_size() -> None:
+    """The caller's bound: a slice that starts at or past `size` is a
+    MachOError, before anything is read from it."""
+    data = mb.fat([(mb.CPU_X86_64, mb.thin([mb.encryption_cmd(0)], cputype=mb.CPU_X86_64)),
+                   (mb.CPU_ARM64, mb.thin([mb.encryption_cmd(1)]))], align=0x10000)
+    assert macho.cryptids_from(io.BytesIO(data), "App", len(data)) == [0, 1], "premise"
+    with pytest.raises(macho.MachOError):
+        macho.cryptids_from(io.BytesIO(data), "App", 0x10000)
+
+
+def test_cryptids_from_says_a_file_is_no_macho() -> None:
+    with pytest.raises(macho.NotMachO):
+        macho.cryptids_from(io.BytesIO(b"\x00\x00"), "App", 2)

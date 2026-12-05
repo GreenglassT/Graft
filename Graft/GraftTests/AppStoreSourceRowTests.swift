@@ -63,6 +63,33 @@ final class AppStoreSourceRowTests: XCTestCase {
         )
     }
 
+    /// The 2.6 hands-on's P1: a manual app whose bundle id no store has read
+    /// "Couldn't check the App Store: no app found …", like a failure. The
+    /// check says which it is (`not_in_store`), and the line says so.
+    func test_an_app_the_app_store_has_not_got_is_not_on_it() throws {
+        let line = #"{"type":"appstore-version","app":"example","bundle_id":"com.example.app","store_version":null,"cached_version":"1.0","update_available":false,"held_version":null,"held_version_id":null,"held_build":null,"setup_missing":null,"error":"no app found for bundle id com.example.app in the US App Store","not_in_store":true}"#
+        guard case var .appStoreVersion(record) = try BuildEvent.decode(line: line) else {
+            return XCTFail("not decoded: \(line)")
+        }
+        XCTAssertEqual(record.notInStore, true)
+
+        XCTAssertEqual(AppStoreSourceRow.versionLine(record), "Not on the App Store")
+        record.heldVersion = "1.0"
+        XCTAssertEqual(AppStoreSourceRow.versionLine(record), "Held at 1.0 · not on the App Store")
+    }
+
+    /// Any other failure, and an older CLI's event without the field, still
+    /// says the check failed, in its own words.
+    func test_a_check_that_failed_is_still_said_as_one() {
+        var failed = record(store: nil, cached: "1.0", update: false, error: "offline")
+        failed.notInStore = false
+        XCTAssertEqual(AppStoreSourceRow.versionLine(failed), "Couldn't check the App Store: offline")
+        let older = record(store: nil, cached: "1.0", update: false, error: "no app found for x in the US App Store")
+        XCTAssertNil(older.notInStore)
+        XCTAssertEqual(AppStoreSourceRow.versionLine(older),
+                       "Couldn't check the App Store: no app found for x in the US App Store")
+    }
+
     func test_the_stage_labels() {
         XCTAssertEqual(AppStoreStage.download.label, "Downloading…")
         XCTAssertEqual(AppStoreStage.decrypt.label, "Decrypting…")

@@ -191,7 +191,7 @@ _STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
 _stops: contextvars.ContextVar[Sequence[int]] = contextvars.ContextVar("graft_stops", default=())
 
 
-def run(coro: Coroutine[Any, Any, T]) -> T:
+def run(coro: Coroutine[Any, Any, T], *, ctrl_c: bool = False) -> T:
     """`asyncio.run(coro)`, where a Stop cancels `coro` instead of tearing
     through it.
 
@@ -218,6 +218,12 @@ def run(coro: Coroutine[Any, Any, T]) -> T:
     cancels it as above. A tweak write is never cancelled. The update takes
     Ctrl-C as a Stop, so while its gate is installed the session does too.
 
+    `ctrl_c`: Ctrl-C (SIGINT) cancels too, as a Stop does, and counts as
+    one for `Teardown`, so a second Ctrl-C ends a polite clean-up. `--jit`
+    asks for it (spec §5.6): its clean-up is letting go of an app on the
+    device, and asyncio's own handling of a second Ctrl-C would raise at
+    whatever bytecode the loop was on.
+
     Off the main thread no handler is set: handlers can only be set on the
     main thread, and `--lc-install`'s worker is abandoned on a Stop by design
     (`lc_manage._install_one`).
@@ -232,7 +238,7 @@ def run(coro: Coroutine[Any, Any, T]) -> T:
     """
     received: list[int] = []
     try:
-        return asyncio.run(_cancelled_by_signals(coro, received))
+        return asyncio.run(_cancelled_by_signals(coro, received, ctrl_c))
     finally:
         if received:
             # The interrupted handler's turn. `raise_signal` runs a Python
@@ -251,7 +257,9 @@ def _quietly(_loop: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
 _log = logging.getLogger(__name__)
 
 
-async def _cancelled_by_signals(coro: Coroutine[Any, Any, T], received: list[int]) -> T:
+async def _cancelled_by_signals(
+    coro: Coroutine[Any, Any, T], received: list[int], ctrl_c: bool = False,
+) -> T:
     loop = asyncio.get_running_loop()
     # Kept after the loop closes: a future collected then still reports here.
     loop.set_exception_handler(_quietly)
@@ -277,8 +285,10 @@ async def _cancelled_by_signals(coro: Coroutine[Any, Any, T], received: list[int
     previous = {}
     # An update's gate takes Ctrl-C as a Stop too; so, while it is there,
     # does the session, so a second one cancels at an await rather than
-    # tearing through the loop.
-    signals = _STOP_SIGNALS + ((signal.SIGINT,) if stop_deferral.installed() else ())
+    # tearing through the loop. So does a run that asks (`ctrl_c`).
+    signals = _STOP_SIGNALS + (
+        (signal.SIGINT,) if ctrl_c or stop_deferral.installed() else ()
+    )
     for sig in signals:
         if signal.getsignal(sig) in (signal.SIG_IGN, None):
             continue

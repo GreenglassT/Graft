@@ -28,12 +28,33 @@ final class CLIContractTests: XCTestCase {
         /// Every global setting `--set-settings` writes. Optional for the same
         /// reason as the two above: an older installed CLI must skip, not fail.
         let settingFields: [String]?
+        /// The advanced options' tables (`app_options.describe`). Optional
+        /// for the same reason: an older installed CLI must skip, not fail.
+        let appOptionTargets: [String: [String]]?
+        let infoPlistKeys: [String: KeyRow]?
+        let infoPlistAddMenu: [MenuRow]?
+        let infoPlistOtherKeyNotes: [String: String?]?
+        let infoPlistReserved: [ReservedRow]?
+
+        struct KeyRow: Decodable {
+            let type: String
+            let allowed: [PlistValue]?
+            let effects: [String: String]
+            let notes: [String: String?]
+        }
+        struct MenuRow: Decodable { let label: String; let adds: [String: PlistValue] }
+        struct ReservedRow: Decodable { let key: String?; let prefix: String?; let reason: String }
 
         enum CodingKeys: String, CodingKey {
             case type, flags, events, stages
             case appOptionFields = "app_option_fields"
             case settingFields = "setting_fields"
             case cliOnlyEvents = "cli_only_events"
+            case appOptionTargets = "app_option_targets"
+            case infoPlistKeys = "info_plist_keys"
+            case infoPlistAddMenu = "info_plist_add_menu"
+            case infoPlistOtherKeyNotes = "info_plist_other_key_notes"
+            case infoPlistReserved = "info_plist_reserved"
         }
     }
 
@@ -377,6 +398,69 @@ final class CLIContractTests: XCTestCase {
             each one — reporting failure for a write that actually succeeded.
             """
         )
+    }
+
+    // MARK: - The advanced options' tables: the app's copy is the CLI's
+
+    func test_the_option_targets_are_the_clis() throws {
+        guard let targets = try loadContract().appOptionTargets else {
+            throw XCTSkip("installed graft predates app_option_targets")
+        }
+        XCTAssertEqual(targets.mapValues(Set.init), AdvancedOptions.targets)
+        XCTAssertTrue(Set(targets.keys).isSubset(of: Set(CLIContract.AppOptionField.allCases.map(\.rawValue))),
+                      "every targeted field is one the app requests")
+    }
+
+    /// The thirteen flags Edit App's Advanced section sends, each one the
+    /// CLI takes, and each one in `Flag.all`.
+    func test_the_advanced_option_flags_are_the_clis() throws {
+        typealias Flag = CLIContract.Flag
+        let sent = [Flag.appVersion, Flag.minimumIOS, Flag.icon, Flag.removeWatchApp, Flag.noRemoveWatchApp,
+                    Flag.enableDocuments, Flag.noEnableDocuments, Flag.thin, Flag.noThin, Flag.infoPlist,
+                    Flag.exportFakesign, Flag.noExportFakesign, Flag.exportEntitlements]
+        XCTAssertEqual(Set(sent).count, 13)
+        XCTAssertTrue(Set(sent).isSubset(of: Flag.all), "\(Set(sent).subtracting(Flag.all).sorted())")
+        let accepted = Set(try loadContract().flags)
+        XCTAssertEqual(Set(sent).subtracting(accepted).sorted(), [])
+    }
+
+    func test_the_known_keys_are_the_clis() throws {
+        guard let keys = try loadContract().infoPlistKeys else {
+            throw XCTSkip("installed graft predates info_plist_keys")
+        }
+        XCTAssertEqual(Set(keys.keys), Set(AdvancedOptions.knownKeys.keys))
+        for (key, row) in keys {
+            let mine = try XCTUnwrap(AdvancedOptions.knownKeys[key], key)
+            XCTAssertEqual(PlistKind(cliType: row.type), mine.kind, key)
+            XCTAssertEqual(row.allowed, mine.allowed, key)
+            XCTAssertEqual(row.effects, mine.effects, key)
+            XCTAssertEqual(row.notes, mine.notes, key)
+        }
+    }
+
+    func test_the_add_menu_is_the_clis() throws {
+        guard let menu = try loadContract().infoPlistAddMenu else {
+            throw XCTSkip("installed graft predates info_plist_add_menu")
+        }
+        XCTAssertEqual(menu.map(\.label), AdvancedOptions.addMenu.map(\.label))
+        for (row, mine) in zip(menu, AdvancedOptions.addMenu) {
+            XCTAssertEqual(row.adds, Dictionary(uniqueKeysWithValues: mine.adds.map { ($0.key, $0.value) }), row.label)
+        }
+    }
+
+    func test_the_other_key_notes_are_the_clis() throws {
+        guard let notes = try loadContract().infoPlistOtherKeyNotes else {
+            throw XCTSkip("installed graft predates info_plist_other_key_notes")
+        }
+        XCTAssertEqual(notes, AdvancedOptions.otherKeyNotes)
+    }
+
+    func test_the_refused_keys_are_the_clis() throws {
+        guard let reserved = try loadContract().infoPlistReserved else {
+            throw XCTSkip("installed graft predates info_plist_reserved")
+        }
+        XCTAssertEqual(reserved.map { AdvancedOptions.Reserved(key: $0.key, prefix: $0.prefix, reason: $0.reason) },
+                       AdvancedOptions.reserved)
     }
 
     // MARK: - The local half: does the app only send what it declares?

@@ -2,20 +2,29 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import plistlib
 import shutil
 import stat
+import struct
 import zipfile
+import zlib
 from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
-from . import macho
-from .archive_links import refuse_ipa_zip
-from .errors import IPAInspectionError
+from . import macho, zip_members
+from .archive_links import COMPRESSION_HINT, IPAShapeRefusal, Refusal, refuse_ipa_zip
+from .errors import (
+    NOT_LET_READ,
+    IPAInspectionError,
+    IPAUnusableError,
+    IPAValidationError,
+    not_let_read_hint,
+)
 
 IPA_ZIP_MAGIC = b"PK\x03\x04"
 
@@ -27,6 +36,340 @@ class IPAInfo:
     display_name: str
     executable: str
     info_plist_path_in_zip: str  # e.g. "Payload/Example.app/Info.plist"
+
+
+#: The most of an Info.plist `describe_ipa` reads: a real one is a few KB, and
+#: `plistlib` holds all of it (`capabilities.MAX_INFO_PLIST` caps its read too).
+MAX_INFO_PLIST = 4 * 1024 * 1024
+
+#: How much central directory `zipfile` is let read. It reads all of it at
+#: once and holds every entry as an object (300,000 entries measured +181 MB),
+#: and it reads entries until these bytes are used up, whatever count the end
+#: record gives, so the bytes are the bound: the smallest entry is 47 of them,
+#: about 357,000 at most. A real app's directory is a few MB.
+MAX_CENTRAL_DIRECTORY = 16 * 1024 * 1024
+
+#: The most links whose targets `describe_ipa` reads, through 2.4.1's
+#: `archive_links.refuse_ipa_zip`. Each target is at most 4 KB
+#: (`archive_links._MAX_TARGET`), so this bounds the reading at 4 MB. An iOS app
+#: almost never carries a link.
+MAX_LINKS = 1000
+
+#: The most of the main executable `describe_ipa` inflates for its cryptid. A
+#: thin binary's load commands are in its first few KB; a fat one is read
+#: forward to each slice, so one whose slice starts later than this is left
+#: unjudged (`encrypted` None), and staging and the build's verify stage judge
+#: it, as they always have.
+CRYPTID_READ_LIMIT = 64 * 1024 * 1024
+
+#: `UIDeviceFamily`'s numbers Add App names; any other stays its number, as text.
+_DEVICE_FAMILIES = {1: "iphone", 2: "ipad"}
+
+_DAMAGED_HINT = "get a fresh copy of the IPA; it may not have finished downloading"
+
+
+def unsafe_in_filename(value: str) -> bool:
+    """Whether `value`, from a plist this project didn't write, could escape
+    the cache as part of a staged file's name (`<bundle id>_<version>.ipa`)."""
+    # And no control character: an escape in a staged file's name reaches
+    # every line that prints the name.
+    return any(bad in value for bad in ("/", "\\", "\0", "..")) or any(
+        ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F for c in value)
+
+
+def _info_plist_member(zf: zipfile.ZipFile) -> str | None:
+    """The app's own `Payload/<App>.app/Info.plist`, the first in the archive."""
+    for name in zf.namelist():
+        if name.startswith("Payload/") and name.endswith(".app/Info.plist") and name.count("/") == 2:
+            return name
+    return None
+
+
+def _central_directory_size(f: BinaryIO) -> tuple[int, int]:
+    """(entries, bytes) of a zip's central directory, as `zipfile` will read
+    it, before it reads any of it. Raises `zipfile.BadZipFile` when there is no
+    end record (`damaged`).
+
+    The numbers are `zipfile._EndRecData`'s, the end record `ZipFile` itself
+    reads first: it takes the ZIP64 record whenever a ZIP64 locator sits
+    before the plain end record, whatever the plain one says, and then reads
+    and parses that many bytes of central directory. Judged on the plain
+    record alone, a crafted IPA could pass small numbers there and have
+    zipfile read a huge directory from the ZIP64 one. A private function, but
+    Graft.app bundles its own Python 3.13, so the zipfile it runs is pinned
+    (`tests/test_inspect_ipa.py` holds it to this reading).
+    """
+    endrec = zipfile._EndRecData(f)
+    if endrec is None:
+        raise zipfile.BadZipFile("no end of central directory record")
+    return endrec[zipfile._ECD_ENTRIES_TOTAL], endrec[zipfile._ECD_SIZE]
+
+
+def _os_refusal(path: Path, e: OSError) -> IPAUnusableError:
+    """An OSError reading `path`, by its errno: nothing there, macOS not
+    letting Graft read it (privacy settings, or the file's own permissions:
+    `errors.NOT_LET_READ`), or anything else, which is damage."""
+    if e.errno in (errno.ENOENT, errno.ENOTDIR):
+        return IPAUnusableError("missing", f"no file at {path}")
+    if e.errno in NOT_LET_READ:
+        return IPAUnusableError(
+            "not-allowed", f"macOS didn't let Graft read {path}",
+            hint=not_let_read_hint(str(path), e.errno),
+        )
+    return IPAUnusableError("damaged", f"couldn't read {path}: {e.strerror or e}", hint=_DAMAGED_HINT)
+
+
+@dataclass(frozen=True)
+class IPADescription:
+    """What `--inspect-ipa` says about an IPA (`describe_ipa`)."""
+
+    size_bytes: int
+    bundle_id: str
+    #: `CFBundleShortVersionString`, else `CFBundleVersion`, else None.
+    version: str | None
+    display_name: str
+    #: Which key `display_name` came from: `display_name`, `bundle_name`, or
+    #: `bundle_id` when the bundle names itself neither way.
+    name_source: str
+    minimum_ios: str | None
+    device_family: list[str]
+    #: The main executable's cryptid is non-zero. None when that couldn't be
+    #: judged: no executable, not a Mach-O the reader takes, or a slice past
+    #: `CRYPTID_READ_LIMIT`.
+    encrypted: bool | None
+
+
+#: The most of a name read from an IPA (its display name, its minimum iOS)
+#: that Graft keeps: a 3.5 MB `CFBundleDisplayName` became a 3.5 MB app key
+#: and display name, and config.yaml 7 MB.
+MAX_NAME = 256
+
+
+def _text(value: Any) -> str | None:
+    """A plist value as text, at most `MAX_NAME` of it, or None for one that
+    isn't any: a hand-made Info.plist may hold a number where a string belongs
+    (`read_info_plist`)."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (str, int, float)):
+        text = str(value).strip()[:MAX_NAME].strip()
+        return text or None
+    return None
+
+
+#: What `read_info_plist` gives a field its Info.plist lacks, or holds as a
+#: list or dictionary.
+_MISSING_FIELD = {"bundle_id": "", "version": "unknown", "display_name": "Unknown",
+                  "executable": "Unknown"}
+
+
+def _scalar(value: Any) -> bool:
+    """Not a list or a dictionary: a plist value whose text is bounded by its
+    own size. A container's isn't: one list shared between parents is
+    written out once per path by `str()`."""
+    return not isinstance(value, (list, tuple, dict))
+
+
+def _file_name(value: Any) -> str | None:
+    """A plist string naming a file, as iOS takes it: exactly, never stripped.
+    None for anything else, and for a name with a space at either end, which
+    a stripped reading would take for another file than the one iOS runs."""
+    if isinstance(value, str) and value and value == value.strip():
+        return value
+    return None
+
+
+#: How many of `UIDeviceFamily`'s items are read: iOS names seven families,
+#: and an app lists two or three. A crafted list of 310k ran past the app's
+#: 30 s timeout when every item was read.
+MAX_DEVICE_FAMILIES = 8
+
+
+def _device_family(value: Any) -> list[str]:
+    found: dict[str, None] = {}  # ordered, and a set's lookup
+    for item in (value if isinstance(value, list) else [value])[:MAX_DEVICE_FAMILIES]:
+        if isinstance(item, bool):
+            continue
+        if isinstance(item, int):
+            number = item
+        elif (isinstance(item, str) and item.strip().isascii() and item.strip().isdecimal()
+              and len(item.strip()) <= 4):
+            # Not `isdigit()`: "²" is a digit to it, and `int` refuses it. And
+            # short: `int` refuses a run past 4300 digits, and no family is
+            # more than one.
+            number = int(item)
+        else:
+            continue
+        found[_DEVICE_FAMILIES.get(number, str(number))] = None
+    # No usable `UIDeviceFamily` is an iPhone app, as iOS reads it.
+    return list(found) or ["iphone"]
+
+
+def _read_plist(zf: zipfile.ZipFile, member: str, label: str) -> dict[str, Any]:
+    too_big = IPAUnusableError("bad-info", f"{label}'s Info.plist is larger than an app's ever is")
+    info = zf.getinfo(member)
+    if not zip_members.readable(info):
+        raise IPAUnusableError(
+            "damaged", f"{label}'s Info.plist is compressed in a way Graft doesn't read", hint=COMPRESSION_HINT,
+        )
+    if info.file_size > MAX_INFO_PLIST:
+        raise too_big
+    with zf.open(member) as f:
+        raw = f.read(MAX_INFO_PLIST + 1)
+    if len(raw) > MAX_INFO_PLIST:
+        raise too_big
+    try:
+        plist = plistlib.loads(raw)
+    except Exception as e:  # XML or binary, any way it fails to parse (a binary one can recurse)
+        raise IPAUnusableError("bad-info", f"{label}'s Info.plist can't be read: {e}") from e
+    if not isinstance(plist, dict):
+        raise IPAUnusableError("bad-info", f"{label}'s Info.plist isn't a dictionary")
+    return plist
+
+
+def _encrypted_in_place(zf: zipfile.ZipFile, app_dir: str, executable: str | None) -> bool | None:
+    """Whether the main executable's cryptid is non-zero, read from its member
+    in place and never more than `CRYPTID_READ_LIMIT` into it; None when that
+    can't say. The build's verify stage still checks every binary."""
+    if executable is None or Path(executable).name != executable:
+        return None
+    try:
+        member = zf.getinfo(f"{app_dir}/{executable}")
+    except KeyError:
+        return None
+    if not zip_members.readable(member):
+        return None
+    try:
+        with zf.open(member) as f:
+            ids = macho.cryptids_from(f, executable, min(member.file_size, CRYPTID_READ_LIMIT))
+    except (macho.MachOError, OSError, EOFError, zipfile.BadZipFile, zlib.error,
+            NotImplementedError, RuntimeError):
+        return None
+    return any(c != 0 for c in ids)
+
+
+def describe_ipa(path: Path) -> IPADescription:
+    """`path`'s app, from its Info.plist and its main executable's load
+    commands, without unzipping it; or `IPAUnusableError`, saying why it can't
+    be used.
+
+    The zip's end record is read first, and `zipfile` reads the central
+    directory only within `MAX_CENTRAL_DIRECTORY`. Then
+    2.4.1's link check runs (at most `MAX_LINKS` targets read), and only the
+    members asked for are read: the plist (at most `MAX_INFO_PLIST`) and the
+    executable's head (at most `CRYPTID_READ_LIMIT`). So a large IPA costs
+    about what a small one does, and nothing is written to disk.
+    """
+    try:
+        return _describe(path)
+    except IPAUnusableError:
+        raise
+    except OSError as e:
+        raise _os_refusal(path, e) from e
+    except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError,
+            ValueError, struct.error) as e:
+        # ValueError includes UnicodeDecodeError: zipfile decoding an entry's
+        # name that has the UTF-8 flag and isn't UTF-8.
+        raise IPAUnusableError("damaged", f"{path.name} is damaged: {e}", hint=_DAMAGED_HINT) from e
+
+
+def _describe(path: Path) -> IPADescription:
+    """`describe_ipa`'s reading. Every exception it doesn't raise as an
+    `IPAUnusableError` itself, `describe_ipa` sorts by kind."""
+    # `stat`, not `is_file()`: on Python 3.13 `is_file()` raises PermissionError
+    # rather than answering, and every OSError here is sorted (`_os_refusal`).
+    info = path.stat()
+    if not stat.S_ISREG(info.st_mode):
+        # There, but not a file: a folder or an .app bundle dropped. Not
+        # "missing", which the app says as "can't find that file anymore".
+        raise IPAUnusableError("not-ipa", f"{path.name} isn't an IPA", hint="Graft takes a .ipa file")
+    if path.suffix.lower() != ".ipa":
+        raise IPAUnusableError("not-ipa", f"{path.name} isn't an IPA", hint="Graft takes a .ipa file")
+    with path.open("rb") as f:
+        if f.read(4) != IPA_ZIP_MAGIC:
+            raise IPAUnusableError(
+                "not-ipa", f"{path.name} isn't an IPA: it isn't a zip archive",
+                hint="the file may be an HTML error page or a partial download",
+            )
+        entries, cd_bytes = _central_directory_size(f)
+    if cd_bytes > MAX_CENTRAL_DIRECTORY:
+        raise IPAUnusableError(
+            "damaged", f"{path.name} lists {entries} entries in {cd_bytes} bytes, more than any app",
+            hint=_DAMAGED_HINT,
+        )
+    with zipfile.ZipFile(path) as zf:
+        # Before any member is read: zipfile bounds a read only for stored and
+        # deflated members (`zip_members`).
+        odd = zip_members.first_unreadable(zf)
+        if odd is not None:
+            raise IPAUnusableError(
+                "damaged", f"{path.name} has a file compressed in a way Graft doesn't read "
+                f"({Refusal(odd.filename).shown})", hint=COMPRESSION_HINT,
+            )
+        # 2.4.1's rule for links (`archive_links`), before any member is read:
+        # what cyan does with the app goes through them. Their count is bounded
+        # first, since each one's target is a member read.
+        links = sum(1 for entry in zf.infolist() if stat.S_ISLNK(entry.external_attr >> 16))
+        if links > MAX_LINKS:
+            raise IPAUnusableError(
+                "unsafe-links", f"{path.name} holds {links} links, more than an app ever does",
+            )
+        try:
+            refuse_ipa_zip(zf)
+        except IPAShapeRefusal as e:
+            # Two apps, a name twice, a backslash: not a link, and not damaged
+            # either. A repack's mistake, which its message names, and the app
+            # shows that message as it is.
+            raise IPAUnusableError("bad-layout", e.message, hint=e.hint) from e
+        except IPAValidationError as e:
+            raise IPAUnusableError("unsafe-links", e.message, hint=e.hint) from e
+        info_path = _info_plist_member(zf)
+        if info_path is None:
+            raise IPAUnusableError(
+                "no-app", f"{path.name} has no app in it (no Payload/<App>.app/Info.plist)",
+            )
+        plist = _read_plist(zf, info_path, path.name)
+        # The bundle id and the version as `read_info_plist` reads them, which
+        # `--provide-ipa` validates and stages by: never stripped, so the app
+        # added is the app the IPA can be staged for.
+        # Text only, never `str()` of whatever the plist holds: a binary plist
+        # can share one list between parents, which `str()` writes out once
+        # per path, 2^depth times (a 200-byte plist, seconds and 37 MB).
+        raw_id = plist.get("CFBundleIdentifier")
+        if not raw_id:
+            raise IPAUnusableError("bad-info", f"{path.name}'s Info.plist has no CFBundleIdentifier")
+        if not isinstance(raw_id, str):
+            raise IPAUnusableError("bad-info", f"{path.name}'s CFBundleIdentifier isn't text")
+        bundle_id = raw_id
+        if bundle_id != bundle_id.strip():
+            raise IPAUnusableError("bad-info", f"{path.name}'s bundle id {bundle_id!r} has spaces around it")
+        raw_version = plist.get("CFBundleShortVersionString") or plist.get("CFBundleVersion")
+        if raw_version and not _scalar(raw_version):
+            raise IPAUnusableError("bad-info", f"{path.name}'s version isn't text")
+        version = str(raw_version) if raw_version else None
+        # Staged as `<bundle id>_<version>.ipa`: past a file name's 255 bytes
+        # the add would go through and the staging fail.
+        if len(f"{bundle_id}_{version or ''}.ipa".encode()) > 255:
+            raise IPAUnusableError("bad-info", f"{path.name}'s bundle id and version are too long to stage")
+        for what, value in (("bundle id", bundle_id), ("version", version)):
+            if value is not None and unsafe_in_filename(value):
+                raise IPAUnusableError(
+                    "bad-info", f"{path.name}'s {what} {value!r} can't be used in a file name",
+                    hint="this IPA's Info.plist is malformed or was made to escape the cache",
+                )
+        display_name, name_source = bundle_id, "bundle_id"
+        for key, source in (("CFBundleDisplayName", "display_name"), ("CFBundleName", "bundle_name")):
+            if (text := _text(plist.get(key))) is not None:
+                display_name, name_source = text, source
+                break
+        encrypted = _encrypted_in_place(
+            zf, info_path.rsplit("/", 1)[0], _file_name(plist.get("CFBundleExecutable")),
+        )
+    return IPADescription(
+        size_bytes=info.st_size, bundle_id=bundle_id, version=version, display_name=display_name,
+        name_source=name_source, minimum_ios=_text(plist.get("MinimumOSVersion")),
+        device_family=_device_family(plist.get("UIDeviceFamily")), encrypted=encrypted,
+    )
 
 
 def verify_zip(ipa: Path) -> None:
@@ -42,26 +385,47 @@ def verify_zip(ipa: Path) -> None:
         )
 
 
+def open_bounded(ipa: Path) -> zipfile.ZipFile:
+    """`zipfile.ZipFile(ipa)`, once its end record says the central directory
+    is within `MAX_CENTRAL_DIRECTORY`: `zipfile` reads and holds all of it at
+    open. For every open of an IPA from anywhere (`--provide-ipa`'s reads, the
+    link check); `describe_ipa` checks the same before its own."""
+    with ipa.open("rb") as f:
+        entries, cd_bytes = _central_directory_size(f)
+    if cd_bytes > MAX_CENTRAL_DIRECTORY:
+        raise IPAInspectionError(
+            f"{ipa.name} lists {entries} entries in {cd_bytes} bytes, more than any app",
+            hint=_DAMAGED_HINT,
+        )
+    return zipfile.ZipFile(ipa)
+
+
 def read_info_plist(ipa: Path) -> IPAInfo:
-    """Open the IPA without extracting and parse Payload/<App>.app/Info.plist."""
+    """Open the IPA without extracting and parse Payload/<App>.app/Info.plist,
+    read bounded (`open_bounded`, `MAX_INFO_PLIST`) and parsed from bytes:
+    a binary plist's reader seeks backwards, which on a compressed stream
+    re-reads it from the start each time."""
     verify_zip(ipa)
     try:
-        with zipfile.ZipFile(ipa) as zf:
-            info_path = None
-            for name in zf.namelist():
-                if (
-                    name.startswith("Payload/")
-                    and name.endswith(".app/Info.plist")
-                    and name.count("/") == 2
-                ):
-                    info_path = name
-                    break
+        with open_bounded(ipa) as zf:
+            info_path = _info_plist_member(zf)
             if info_path is None:
                 raise IPAInspectionError(
                     f"could not find Payload/<App>.app/Info.plist inside {ipa}"
                 )
-            with zf.open(info_path) as f:
-                plist = plistlib.load(f)
+            member = zf.getinfo(info_path)
+            if not zip_members.readable(member):
+                raise IPAInspectionError(
+                    f"Info.plist in {ipa} is compressed in a way Graft doesn't read"
+                )
+            too_big = IPAInspectionError(f"Info.plist in {ipa} is larger than an app's ever is")
+            if member.file_size > MAX_INFO_PLIST:
+                raise too_big
+            with zf.open(member) as f:
+                raw = f.read(MAX_INFO_PLIST + 1)
+            if len(raw) > MAX_INFO_PLIST:
+                raise too_big
+            plist = plistlib.loads(raw)
     except zipfile.BadZipFile as e:
         raise IPAInspectionError(f"{ipa} is not a valid zip archive: {e}") from e
 
@@ -71,7 +435,9 @@ def read_info_plist(ipa: Path) -> IPAInfo:
     # guard blind to the falsy values it exists to reject. `raw_bundle_id`
     # itself is exactly as free to be a non-string legal plist value as the
     # other three fields below — see the coercion paragraph there for why.
-    if not raw_bundle_id:
+    # A list or dictionary is no bundle id, and `str()` of a shared nest is
+    # unbounded (`_scalar`).
+    if not raw_bundle_id or not _scalar(raw_bundle_id):
         raise IPAInspectionError(f"Info.plist in {ipa} has no CFBundleIdentifier")
 
     fields = {
@@ -108,10 +474,58 @@ def read_info_plist(ipa: Path) -> IPAInfo:
     #     crash `_do_staged_ipas` from `finally: memo.save()` mid-stream,
     #     before the `staged-ipas-end` sentinel. See `ipa_memo.save`'s own
     #     doc for the rest of that fix.
+    values = {field: str(value) if _scalar(value) else _MISSING_FIELD[field]
+              for field, value in fields.items()}
+    # A name is shown, and goes into config.yaml: at most `MAX_NAME` of it.
+    # (The bundle id and version name files, so `validate_ipa` refuses a
+    # long one rather than cut it.)
+    values["display_name"] = values["display_name"][:MAX_NAME]
     return IPAInfo(
-        **{field: str(value) for field, value in fields.items()},
+        # A list or dictionary reads as the field's default, as an absent one
+        # does: never `str()` of it (`_scalar`).
+        **values,
         info_plist_path_in_zip=info_path,
     )
+
+
+
+#: The most of an output's Info.plist `read_info_dict` reads (as
+#: `capabilities.MAX_INFO_PLIST`): a real one is a few KB.
+_MAX_INFO_PLIST = 4 * 1024 * 1024
+
+
+def read_info_dict(ipa: Path) -> tuple[dict[str, Any], str, list[str]]:
+    """The main app's whole Info.plist, its folder in the archive
+    (`Payload/Example.app/`), and every name in the archive: what
+    `cyan_runner.verify_applied` reads to check cyan did what it was asked."""
+    verify_zip(ipa)
+    try:
+        with zipfile.ZipFile(ipa) as zf:
+            names = zf.namelist()
+            info_path = next(
+                (n for n in names if n.startswith("Payload/") and n.endswith(".app/Info.plist")
+                 and n.count("/") == 2),
+                None,
+            )
+            if info_path is None:
+                raise IPAInspectionError(f"could not find Payload/<App>.app/Info.plist inside {ipa}")
+            info = zf.getinfo(info_path)
+            # As every other read of an Info.plist: only a member whose read
+            # can be bounded, and read to one byte past the cap.
+            if not zip_members.readable(info):
+                raise IPAInspectionError(f"the Info.plist in {ipa} is compressed in a way Graft doesn't read")
+            with zf.open(info) as f:
+                data = f.read(_MAX_INFO_PLIST + 1)
+            if len(data) > _MAX_INFO_PLIST:
+                raise IPAInspectionError(f"the Info.plist in {ipa} is larger than any app's")
+            plist = plistlib.loads(data)
+    except zipfile.BadZipFile as e:
+        raise IPAInspectionError(f"{ipa} is not a valid zip archive: {e}") from e
+    except (plistlib.InvalidFileException, ValueError) as e:
+        raise IPAInspectionError(f"the Info.plist in {ipa} doesn't parse: {e}") from e
+    if not isinstance(plist, dict):
+        raise IPAInspectionError(f"the Info.plist in {ipa} isn't a dictionary")
+    return plist, info_path[: -len("Info.plist")], names
 
 
 def list_macho_in_extract(extract_dir: Path) -> list[Path]:
@@ -354,6 +768,9 @@ def extract_ipa(ipa: Path, target_dir: Path) -> Path:
     try:
         with zipfile.ZipFile(ipa) as zf:
             refuse_ipa_zip(zf)
+            # zipfile writes each member's declared size, no more: those,
+            # against the room on the volume (`zip_members.refuse_unpacking`).
+            zip_members.refuse_unpacking(zf, target_dir, label=ipa.name)
             zf.extractall(target_dir)
             root = target_dir.resolve()
             for info in zf.infolist():

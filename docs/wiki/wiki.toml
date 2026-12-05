@@ -40,6 +40,11 @@ nav = "Building & Delivery"
 source = "building-and-delivery.md"
 
 [[group.page]]
+slug = "jit"
+nav = "Open Apps with JIT"
+source = "jit.md"
+
+[[group.page]]
 slug = "livecontainer"
 nav = "LiveContainer"
 source = "livecontainer.md"

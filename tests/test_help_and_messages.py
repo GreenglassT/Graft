@@ -57,5 +57,6 @@ def test_scratch_dirs_are_prefixed_graft() -> None:
     source = "".join(p.read_text() for p in PKG.rglob("*.py"))
     assert "tb-cryptid-" not in source
     assert "tweak-decrypt-" not in source
-    assert 'prefix="graft-cryptid-"' in source
+    # No `graft-cryptid-` folder any more: `main_binary_encrypted` reads the
+    # binary in place (06250e5c), with nothing to unpack.
     assert 'prefix="graft-decrypt-"' in source

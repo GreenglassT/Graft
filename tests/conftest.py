@@ -533,3 +533,34 @@ def stop_safety_net():
         for sig, handler in before.items():
             signal.signal(sig, handler)
         stop_deferral._gate = None
+
+
+@pytest.fixture
+def private_tempdir(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """This test's own folder as `tempfile`'s, what `gettempdir()` and a bare
+    `mkdtemp()` answer in this process.
+
+    For every module whose tests run frida-ios-dump's backend: its
+    `private_tmp` puts a `graft-fid-*` folder in `tempfile.gettempdir()` and
+    removes it however the run ends. Under the real $TMPDIR, a mutant that
+    skipped the removal left those folders in the developer's own temp folder
+    (once, in 2.4's mutation runs); here they go with the suite's. Beside
+    tmp_path, not in it, for `_no_real_home_or_tools`' reason. A test that
+    sets TMPDIR and clears `tempfile.tempdir` itself (`outer_tmp`) still
+    wins, being set up after this.
+    """
+    folder = tmp_path_factory.mktemp("tempfile")
+    monkeypatch.setattr(tempfile, "tempdir", str(folder))
+    return folder
+
+
+def assert_temp_folder_is_the_test_s_own(tmp_path_factory: pytest.TempPathFactory) -> None:
+    """`tempfile`'s answer in this process is a folder the suite made and
+    cleans up, never the real $TMPDIR: for a module whose tests run
+    frida-ios-dump's backend, whose `graft-fid-*` folder a mutant that skips
+    its removal (`frida_ios_dump.remove_private_tmp`) would leave there."""
+    temp = Path(tempfile.gettempdir()).resolve()
+    base = tmp_path_factory.getbasetemp().resolve()
+    assert temp != base and temp.is_relative_to(base), (
+        f"tempfile.gettempdir() is {temp}, outside the suite's {base}: "
+        "use the `private_tempdir` fixture")

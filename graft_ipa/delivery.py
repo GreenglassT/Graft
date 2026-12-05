@@ -27,12 +27,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-# Real (non-TYPE_CHECKING) import: sha256_of is called below, not just
+# Real (non-TYPE_CHECKING) imports: sha256_of is called below, not just
 # annotated with. `config` types, by contrast, only ever type-annotate
 # parameters this module never constructs, so they stay TYPE_CHECKING-only —
 # that keeps this module's runtime dependency surface to "hashlib + one
-# function from build_log", not the whole config/yaml stack.
+# function from build_log", not the whole config/yaml stack. `app_options`
+# (which imports only `errors`) and `app_icons` (only `data_dirs` and
+# `errors`) are as light: which builds use an advanced option, and where
+# its icon copy is.
+from . import app_icons, app_options
 from .build_log import sha256_of
+from .errors import ConfigError
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .config import AppConfig, Config
@@ -115,6 +120,30 @@ CYAN_KEYS = (
     "compression_level",
     "extra_args",
 )
+#: The advanced options (`app_options.FIELDS`) that change a delivered build.
+#: Each is hashed only when it's set **and** the app's delivery uses it, the
+#: way `held_version_id` is: an app that sets none hashes exactly the bytes
+#: it did before them, so no FORMAT_VERSION bump and no row read as
+#: `unknown`. The two export-only fields are never hashed: an export records
+#: nothing.
+CYAN_KEYS_WHEN_SET = (
+    "app_version",
+    "minimum_ios",
+    "icon",
+    "info_plist",
+    "remove_watch_app",
+    "enable_documents",
+    "thin",
+)
+#: The icon file's own SHA-256, beside its name: another image chosen under
+#: the same name is another build, as a rebuilt tweak is.
+ICON_SHA256 = "icon_sha256"
+#: The advanced toggles, as Edit App names them, for a reason.
+_TOGGLE_NAMES = {
+    "remove_watch_app": "Remove the Apple Watch app",
+    "enable_documents": "Show its Documents in Files",
+    "thin": "Keep only arm64 code",
+}
 
 
 def _fingerprint(name: str, path: Path) -> TweakFingerprint:
@@ -147,8 +176,12 @@ def _freeze(value: object) -> object:
     `app.cyan.extra_args` itself, so mutating the live config after computing
     a digest would silently change what the "frozen" record reports. A tuple
     serializes to the same JSON array as a list (verified: `json.dumps`
-    doesn't distinguish them), so this doesn't touch the hashed bytes.
+    doesn't distinguish them), so this doesn't touch the hashed bytes. And a
+    mapping (`info_plist`) as a deep copy, through JSON, so a later edit of
+    the live config can't reach it.
     """
+    if isinstance(value, dict):
+        return json.loads(json.dumps(value))
     return tuple(value) if isinstance(value, list) else value
 
 
@@ -157,6 +190,12 @@ def compute_inputs_digest(cfg: Config, app: AppConfig, *, source_version: str) -
     fingerprints = [_fingerprint(entry, cfg.tweak_path(entry)) for entry in app.tweaks]
 
     cyan: dict[str, object] = {k: _freeze(getattr(app.cyan, k)) for k in CYAN_KEYS}
+    for key in CYAN_KEYS_WHEN_SET:
+        value = getattr(app.cyan, key)
+        if app_options.is_set(value) and app_options.applies(key, app.delivery):
+            cyan[key] = _freeze(value)
+    if "icon" in cyan:
+        cyan[ICON_SHA256] = _icon_sha256(str(cyan["icon"]))
 
     # A hold by build, as `appstore.held_version_id` reads it: `latest` names
     # none, whatever an AppConfig built by hand carries.
@@ -195,6 +234,15 @@ def compute_inputs_digest(cfg: Config, app: AppConfig, *, source_version: str) -
         cyan=cyan,
         held_version_id=held_version_id,
     )
+
+
+def _icon_sha256(name: str) -> str | None:
+    """The icon copy's SHA-256, or None when it can't be read: a build then
+    stops before cyan anyway (`cyan_runner._icon_file`)."""
+    try:
+        return sha256_of(app_icons.path_of(name))
+    except (OSError, ConfigError):
+        return None
 
 
 @dataclass(frozen=True)
@@ -406,6 +454,7 @@ def diff_delivery(current: InputsDigest, delivered: DeliveredSnapshot | None) ->
                     f"{key.replace('_', ' ')} changed: "
                     f"{_render_option_value(before)} → {_render_option_value(after)}"
                 )
+        reasons += _advanced_reasons(delivered.cyan, current.cyan, delivery=current.delivery)
 
     # 6. The shape of the list itself, which only makes sense to report when
     #    the set is unchanged: after an add or a remove, a length or position
@@ -459,3 +508,37 @@ def diff_delivery(current: InputsDigest, delivered: DeliveredSnapshot | None) ->
         reasons=reasons,
         pushed_at=delivered.pushed_at,
     )
+
+
+def _advanced_reasons(before: dict, after: dict, *, delivery: str) -> list[str]:
+    """Bucket 5's reasons for the advanced options, in `CYAN_KEYS_WHEN_SET`
+    order. Only an option the current delivery uses is compared: after a
+    delivery change, one it doesn't use would read "changed" though it's
+    still set, and "delivery mode changed" already says what happened."""
+    out: list[str] = []
+    for key in CYAN_KEYS_WHEN_SET:
+        if not app_options.applies(key, delivery):
+            continue
+        was, now = before.get(key), after.get(key)
+        if key == "icon":
+            if (was, before.get(ICON_SHA256)) != (now, after.get(ICON_SHA256)):
+                out.append("icon changed")
+            continue
+        if app_options.same_value(_freeze(was), _freeze(now)):
+            continue
+        if key == "app_version":
+            # Not "app version changed": that's a new source version's reason.
+            out.append(f"reported version changed: {_render_option_value(was)} → "
+                       f"{_render_option_value(now)}")
+        elif key == "minimum_ios":
+            out.append(f"minimum iOS changed: {_render_option_value(was)} → "
+                       f"{_render_option_value(now)}")
+        elif key == "info_plist":
+            old, new = was or {}, now or {}
+            names = sorted(k for k in set(old) | set(new)
+                           if not app_options.same_value(old.get(k), new.get(k)))
+            out.append("Info.plist keys changed: " + ", ".join(names))
+        else:
+            out.append(f"{_TOGGLE_NAMES[key]} changed: {_render_option_value(bool(was))} → "
+                       f"{_render_option_value(bool(now))}")
+    return out

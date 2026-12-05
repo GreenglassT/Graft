@@ -32,7 +32,8 @@ final class AppOptionsDraftTests: XCTestCase {
         stripSupportedDevices: Bool = true,
         compressionLevel: Int = 6,
         pin: PinKey = .null,
-        autoProfile: Bool = false
+        autoProfile: Bool = false,
+        advanced: [String: Any]? = nil
     ) throws -> AppRecord {
         var json: [String: Any] = [
             "type": "app",
@@ -52,6 +53,16 @@ final class AppOptionsDraftTests: XCTestCase {
         case .absent: break
         case .null: json["lc_bundle_id"] = NSNull()
         case let .id(id): json["lc_bundle_id"] = id
+        }
+        // nil: the shape of a CLI before the advanced options, which every
+        // older test here uses; `[:]`: a CLI that has them, all unset.
+        if let advanced {
+            json.merge([
+                "app_version": NSNull(), "minimum_ios": NSNull(), "icon": NSNull(), "info_plist": [String: Any](),
+                "export_entitlements": [String: Any](), "remove_watch_app": false, "enable_documents": false,
+                "export_fakesign": false, "thin": false,
+            ]) { $1 }
+            json.merge(advanced) { $1 }
         }
         let line = try XCTUnwrap(
             String(data: JSONSerialization.data(withJSONObject: json), encoding: .utf8)
@@ -77,6 +88,15 @@ final class AppOptionsDraftTests: XCTestCase {
         if draft.changed(\.compressionLevel) != nil { names.append("compression_level") }
         if draft.changed(\.lcPin) != nil { names.append("lc_bundle_id") }
         if draft.changed(\.autoProfile) != nil { names.append("auto_profile") }
+        if draft.changed(\.appVersion) != nil { names.append("app_version") }
+        if draft.changed(\.minimumIOS) != nil { names.append("minimum_ios") }
+        if draft.changed(\.icon) != nil { names.append("icon") }
+        if draft.changed(\.infoPlist) != nil { names.append("info_plist") }
+        if draft.changed(\.exportEntitlements) != nil { names.append("export_entitlements") }
+        if draft.changed(\.removeWatchApp) != nil { names.append("remove_watch_app") }
+        if draft.changed(\.enableDocuments) != nil { names.append("enable_documents") }
+        if draft.changed(\.exportFakesign) != nil { names.append("export_fakesign") }
+        if draft.changed(\.thin) != nil { names.append("thin") }
         return names
     }
 
@@ -179,8 +199,193 @@ final class AppOptionsDraftTests: XCTestCase {
         _ = try await store.updateAppOptions(appName: "example", draft: draft)
 
         let captured = try String(contentsOfFile: capturePath, encoding: .utf8)
-        let lines = captured.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
+        // One line per argument, an empty one included: clearing a text
+        // field sends "" (`--icon ""`), which an empty line stands for.
+        var lines = captured.components(separatedBy: "\n")
+        if lines.last == "" { lines.removeLast() }
         return Array(lines.prefix(while: { $0 != "--reload-marker" }))
+    }
+
+    // MARK: - The advanced options
+
+    func test_each_advanced_field_flips_hasChanges_and_diffs_only_itself() throws {
+        let edits: [(field: String, apply: (inout AppOptionsDraft.Fields) -> Void)] = [
+            ("app_version", { $0.appVersion = "99.0" }),
+            ("minimum_ios", { $0.minimumIOS = "15.0" }),
+            ("icon", { $0.icon = .file(URL(fileURLWithPath: "/tmp/icon.png")) }),
+            ("info_plist", { $0.infoPlist.rows.append(PlistEntry(key: "UIRequiresFullScreen", value: .bool(true))) }),
+            ("export_entitlements", {
+                $0.exportEntitlements.rows.append(PlistEntry(key: "get-task-allow", value: .bool(true)))
+            }),
+            ("remove_watch_app", { $0.removeWatchApp = true }),
+            ("enable_documents", { $0.enableDocuments = true }),
+            ("export_fakesign", { $0.exportFakesign = true }),
+            ("thin", { $0.thin = true }),
+        ]
+        for edit in edits {
+            var draft = AppOptionsDraft(app: try makeApp(advanced: [:]))
+            XCTAssertFalse(draft.hasChanges, edit.field)
+            edit.apply(&draft.edited)
+            XCTAssertTrue(draft.hasChanges, edit.field)
+            XCTAssertEqual(changedFields(draft), [edit.field], edit.field)
+        }
+    }
+
+    func test_a_draft_starts_from_the_apps_advanced_options() throws {
+        let draft = AppOptionsDraft(app: try makeApp(advanced: [
+            "app_version": "99.0", "minimum_ios": "15.0", "icon": "/x/icons/example-1a2b3c4d.png",
+            "info_plist": ["UIRequiresFullScreen": true], "export_entitlements": ["get-task-allow": true],
+            "remove_watch_app": true, "enable_documents": true, "export_fakesign": true, "thin": true,
+        ]))
+        XCTAssertEqual(draft.edited.appVersion, "99.0")
+        XCTAssertEqual(draft.edited.minimumIOS, "15.0")
+        XCTAssertEqual(draft.edited.icon, .keep, "the saved icon is config's: nothing to send")
+        XCTAssertEqual(draft.edited.infoPlist.mapping, ["UIRequiresFullScreen": .bool(true)])
+        XCTAssertEqual(draft.edited.exportEntitlements.mapping, ["get-task-allow": .bool(true)])
+        XCTAssertTrue(draft.edited.removeWatchApp && draft.edited.enableDocuments)
+        XCTAssertTrue(draft.edited.exportFakesign && draft.edited.thin)
+        XCTAssertFalse(draft.hasChanges)
+    }
+
+    @MainActor
+    func test_each_icon_choice_maps_to_its_flag() async throws {
+        var draft = AppOptionsDraft(app: try makeApp(advanced: ["icon": "/x/icons/example-1a2b3c4d.png"]))
+        draft.edited.icon = .file(URL(fileURLWithPath: "/tmp/new icon.png"))
+        var args = try await capturedArgs(for: draft, echoing: ["icon"])
+        XCTAssertEqual(args, ["--json", "--set-app-options", "--app", "example", "--icon", "/tmp/new icon.png"])
+        draft.edited.icon = .remove
+        args = try await capturedArgs(for: draft, echoing: ["icon"])
+        XCTAssertEqual(args, ["--json", "--set-app-options", "--app", "example", "--icon", ""])
+    }
+
+    @MainActor
+    func test_each_text_field_sends_its_value_and_an_empty_one_clears_it() async throws {
+        var draft = AppOptionsDraft(app: try makeApp(advanced: ["app_version": "99.0"]))
+        draft.edited.appVersion = ""
+        draft.edited.minimumIOS = "15.0"
+        let args = try await capturedArgs(for: draft, echoing: ["app_version", "minimum_ios"])
+        XCTAssertEqual(args, ["--json", "--set-app-options", "--app", "example",
+                              "--app-version", "", "--minimum-ios", "15.0"])
+    }
+
+    @MainActor
+    func test_a_key_list_edit_sends_one_info_plist_with_the_whole_mapping() async throws {
+        var draft = AppOptionsDraft(app: try makeApp(advanced: ["info_plist": ["UIRequiresFullScreen": true]]))
+        draft.edited.infoPlist.rows.append(PlistEntry(key: "UIDeviceFamily", value: .list([.integer(1), .integer(2)])))
+        let args = try await capturedArgs(for: draft, echoing: ["info_plist"])
+        XCTAssertEqual(args, [
+            "--json", "--set-app-options", "--app", "example",
+            "--info-plist", #"{"UIDeviceFamily":[1,2],"UIRequiresFullScreen":true}"#,
+        ])
+    }
+
+    @MainActor
+    func test_removing_every_entitlement_sends_an_empty_object() async throws {
+        var draft = AppOptionsDraft(app: try makeApp(advanced: ["export_entitlements": ["get-task-allow": true]]))
+        draft.edited.exportEntitlements.rows.removeAll()
+        let args = try await capturedArgs(for: draft, echoing: ["export_entitlements"])
+        XCTAssertEqual(args, ["--json", "--set-app-options", "--app", "example", "--export-entitlements", "{}"])
+    }
+
+    @MainActor
+    func test_turning_toggles_on_and_off_sends_each_flag() async throws {
+        var draft = AppOptionsDraft(app: try makeApp(advanced: ["thin": true, "export_fakesign": true]))
+        draft.edited.thin = false
+        draft.edited.exportFakesign = false
+        draft.edited.removeWatchApp = true
+        draft.edited.enableDocuments = true
+        let args = try await capturedArgs(
+            for: draft, echoing: ["thin", "export_fakesign", "remove_watch_app", "enable_documents"]
+        )
+        XCTAssertEqual(args, ["--json", "--set-app-options", "--app", "example", "--remove-watch-app",
+                              "--enable-documents", "--no-export-fakesign", "--no-thin"])
+    }
+
+    func test_a_row_removed_and_added_back_is_no_change() throws {
+        var draft = AppOptionsDraft(app: try makeApp(advanced: ["info_plist": ["A": true, "B": 1]]))
+        let removed = draft.edited.infoPlist.rows.removeFirst()
+        draft.edited.infoPlist.rows.append(PlistEntry(key: removed.key, value: try XCTUnwrap(removed.value)))
+        XCTAssertFalse(draft.hasChanges)
+    }
+
+    func test_switching_to_livecontainer_drops_unsaved_minimum_ios_and_files_edits() throws {
+        var draft = AppOptionsDraft(app: try makeApp(delivery: .sideload, advanced: ["minimum_ios": "16.0"]))
+        draft.edited.minimumIOS = "15.0"
+        draft.edited.enableDocuments = true
+        draft.edited.delivery = .livecontainer
+        draft.revertEditsHiddenByDelivery(lcPinShown: false)
+        XCTAssertEqual(draft.edited.minimumIOS, "16.0", "the saved value stays")
+        XCTAssertFalse(draft.edited.enableDocuments)
+        XCTAssertEqual(changedFields(draft), ["delivery"])
+    }
+
+    func test_switching_to_sideload_keeps_minimum_ios_and_files_edits() throws {
+        var draft = AppOptionsDraft(app: try makeApp(delivery: .livecontainer, advanced: [:]))
+        draft.edited.delivery = .sideload
+        draft.edited.minimumIOS = "15.0"
+        draft.edited.enableDocuments = true
+        draft.revertEditsHiddenByDelivery(lcPinShown: false)
+        XCTAssertEqual(changedFields(draft), ["delivery", "minimum_ios", "enable_documents"])
+    }
+
+    func test_turning_keep_bundle_id_off_drops_an_unsaved_watch_edit() throws {
+        var draft = AppOptionsDraft(app: try makeApp(advanced: [:]))
+        draft.edited.removeWatchApp = true
+        draft.edited.keepBundleId = false
+        draft.revertEditsLockedByBundleId()
+        XCTAssertFalse(draft.edited.removeWatchApp)
+        var kept = AppOptionsDraft(app: try makeApp(advanced: [:]))
+        kept.edited.removeWatchApp = true
+        kept.revertEditsLockedByBundleId()
+        XCTAssertTrue(kept.edited.removeWatchApp, "with Keep bundle id on, the edit stays")
+    }
+
+    func test_a_bad_version_or_a_refused_key_is_the_drafts_problem() throws {
+        var draft = AppOptionsDraft(app: try makeApp(advanced: [:]))
+        XCTAssertNil(draft.problem)
+        draft.edited.appVersion = "v2"
+        XCTAssertEqual(draft.problem, AdvancedOptions.versionProblem)
+        draft.edited.appVersion = ""
+        draft.edited.minimumIOS = "8.0"
+        XCTAssertEqual(draft.problem, AdvancedOptions.minimumIOSProblem)
+        draft.edited.minimumIOS = ""
+        draft.edited.infoPlist.rows.append(PlistEntry(key: "CFBundleIdentifier", value: .text("x")))
+        XCTAssertEqual(draft.problem, "Graft sets this itself: use Keep bundle id.")
+        draft.edited.infoPlist.rows.removeAll()
+        draft.edited.exportEntitlements.rows.append(PlistEntry(key: "", value: .bool(true)))
+        XCTAssertEqual(draft.problem, AdvancedOptions.keyEmpty, "entitlements are checked too")
+    }
+
+    /// Reviewer S1 and S5, through the draft: a carriage return in an
+    /// entitlement's text, or a 33rd Info.plist key, holds Save.
+    func test_a_control_character_or_a_33rd_key_is_the_drafts_problem() throws {
+        var draft = AppOptionsDraft(app: try makeApp(advanced: [:]))
+        draft.edited.exportEntitlements.rows.append(PlistEntry(key: "com.example.group", value: .text("a\rb")))
+        XCTAssertEqual(draft.problem, AdvancedOptions.controlInValue)
+        draft.edited.exportEntitlements.rows.removeAll()
+        draft.edited.infoPlist = PlistList(Dictionary(uniqueKeysWithValues: (1...33).map {
+            ("UIExampleKey\($0)", PlistValue.bool(true))
+        }))
+        XCTAssertEqual(draft.problem, AdvancedOptions.tooManyKeys)
+        draft.edited.infoPlist.rows.removeLast()
+        XCTAssertNil(draft.problem)
+        draft.edited.exportEntitlements = PlistList(["A": .text(String(repeating: "x", count: 16_377))])
+        XCTAssertEqual(draft.problem, AdvancedOptions.tooLarge)
+    }
+
+    /// The legacy shape: from a CLI before the advanced options nothing new
+    /// is drawn or sent, and an old field's edit sends what it always did,
+    /// from either CLI.
+    @MainActor
+    func test_an_old_field_edit_sends_only_its_flag_from_either_cli() async throws {
+        for advanced in [nil, [String: Any]()] as [[String: Any]?] {
+            var draft = AppOptionsDraft(app: try makeApp(compressionLevel: 6, advanced: advanced))
+            draft.edited.compressionLevel = 9
+            XCTAssertNil(draft.problem)
+            let args = try await capturedArgs(for: draft, echoing: ["compression_level"])
+            XCTAssertEqual(args, ["--json", "--set-app-options", "--app", "example", "--compression-level", "9"],
+                           "advanced: \(String(describing: advanced))")
+        }
     }
 
     @MainActor

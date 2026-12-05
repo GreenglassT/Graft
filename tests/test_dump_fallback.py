@@ -24,7 +24,13 @@ from graft_ipa import decrypt_ready
 from graft_ipa.dump import flow, result
 from graft_ipa.dump.base import BAGBAK, FRIDA, AppWillNotRunError, DecryptError, Narration, StillEncryptedError
 from graft_ipa.json_output import JsonEmitter
+from tests.conftest import assert_temp_folder_is_the_test_s_own
 from tests.dump_standins import APP, UDID, StandIns, standins_fixture  # noqa: F401 — the fixture
+
+#: Every test here may run frida-ios-dump's backend, whose `graft-fid-*`
+#: folder goes in `tempfile.gettempdir()`: this test's own, never the real
+#: $TMPDIR (`private_tempdir`).
+pytestmark = pytest.mark.usefixtures("private_tempdir")
 
 #: What each tool prints when it fails a known way: the real texts
 #: test_dump_diagnose.py traces to bagbak 4.0.3, ssh2, frida and paramiko.
@@ -348,6 +354,13 @@ def test_bagbak_5_with_no_binary_in_its_zip_stops_before_the_copy(standins: Stan
         dump(tmp_path)
     assert e.value.failure == "overlay-mismatch" and "decrypted nothing" in e.value.message
     assert standins.ran() == ["bagbak"], "the app was never copied"
+
+
+def test_the_temp_folder_here_is_the_test_s_own(tmp_path_factory) -> None:
+    """Every test here may run frida-ios-dump's backend, whose `graft-fid-*`
+    folder goes in `tempfile.gettempdir()`: the suite's, never the real
+    $TMPDIR (`private_tempdir`)."""
+    assert_temp_folder_is_the_test_s_own(tmp_path_factory)
 
 
 # --- a dump that goes quiet (2.4.1: `base.STALL_SECONDS`) ---------------------------

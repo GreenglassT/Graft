@@ -53,6 +53,8 @@ enum CLIContract {
         /// `--appstore-check` and `--artwork` look the app up there.
         static let storeCountry = "--store-country"
         static let provideIPA = "--provide-ipa"
+        /// Reads an IPA in place and changes nothing: one `ipa-info` (Add App's From IPA).
+        static let inspectIPA = "--inspect-ipa"
         static let app = "--app"
         static let cachedIPA = "--cached-ipa"
         static let stagedIPAs = "--staged-ipas"
@@ -112,6 +114,21 @@ enum CLIContract {
         /// toggle sends one or the other.
         static let autoProfile = "--auto-profile"
         static let noAutoProfile = "--no-auto-profile"
+        /// The advanced options (`app_options.FIELDS`), each from Edit App's
+        /// Advanced section. A text field's "" and a JSON field's "{}" clear it.
+        static let appVersion = "--app-version"
+        static let minimumIOS = "--minimum-ios"
+        static let icon = "--icon"
+        static let removeWatchApp = "--remove-watch-app"
+        static let noRemoveWatchApp = "--no-remove-watch-app"
+        static let enableDocuments = "--enable-documents"
+        static let noEnableDocuments = "--no-enable-documents"
+        static let thin = "--thin"
+        static let noThin = "--no-thin"
+        static let infoPlist = "--info-plist"
+        static let exportFakesign = "--export-fakesign"
+        static let noExportFakesign = "--no-export-fakesign"
+        static let exportEntitlements = "--export-entitlements"
 
         // TweaksStore
         static let tweaks = "--tweaks"
@@ -155,6 +172,14 @@ enum CLIContract {
         /// Whether the device looks jailbroken: an SSH banner on its port 22,
         /// read only, with no login (spec 2.4 §3.1). Emits `jailbreak-probe`.
         static let jailbreakProbe = "--jailbreak-probe"
+        // JITStore: Open with JIT (spec §7).
+        /// Whether a device, and an app on it, is ready for Open with JIT.
+        /// Changes nothing on the device: no tunnel, no disk image.
+        static let jitCheck = "--jit-check"
+        /// Open an app with JIT, with `--app` and `--device`. Changes the device.
+        static let jit = "--jit"
+        /// Remove the developer disk image Graft set up (iOS 27 keeps it).
+        static let jitRemoveDDI = "--jit-remove-ddi"
         /// Show the decrypt backend's own output as it runs.
         ///
         /// The backends are the opaque part of a dump: bagbak and
@@ -344,6 +369,8 @@ enum CLIContract {
         /// anyway…", after a confirmation, to re-run a get or drop the CLI just
         /// refused with `appstore-refused` (C-UNVERIFIED). Never on a first try.
         static let allowUnverified = "--allow-unverified"
+        /// With `--provide-ipa`: hold the app at the staged IPA's version (Add App's hold box).
+        static let hold = "--hold"
         /// With `--appstore-get`: download, decrypt and stage the App Store's
         /// current version even when it is already staged. Without it, a get
         /// of a version already staged downloads nothing and answers
@@ -461,7 +488,7 @@ enum CLIContract {
         static let all: Set<String> = [
             json,
             list, addApp, addAppManual, name, bundleId,
-            displayName, delivery, storeCountry, provideIPA, app, cachedIPA, stagedIPAs, deleteStaged, force, installToMac, attachTweak,
+            displayName, delivery, storeCountry, provideIPA, inspectIPA, app, cachedIPA, stagedIPAs, deleteStaged, force, installToMac, attachTweak,
             detachTweak, removeApp, setAppOptions, reconcile, deliveryState,
             preferredVersion,
             settings, setSettings, defaultDevice, archiveKeep,
@@ -470,11 +497,14 @@ enum CLIContract {
             keepBundleId, noKeepBundleId, stripExtensions, noStripExtensions,
             stripSupportedDevices, noStripSupportedDevices, compressionLevel,
             lcBundleId, noLcBundleId, autoProfile, noAutoProfile,
+            appVersion, minimumIOS, icon, removeWatchApp, noRemoveWatchApp, enableDocuments,
+            noEnableDocuments, thin, noThin, infoPlist, exportFakesign, noExportFakesign, exportEntitlements,
             tweaks, tweakUpdates, updateTweak, trustTweak, update, updateAll, plan, quick, withAffected,
             dropUpdateTarget,
             deviceApps, decrypt, decryptFrontmost,
             stripEncryptedExtensions, keepEncryptedExtensions, decryptBackend,
             decryptCheck, jailbreakProbe, verbose,
+            jitCheck, jit, jitRemoveDDI,
             deleteTweak,
             repos, addRepo, removeRepo, repoPackages, refresh, fetch, fetchSha, fetchRepository,
             search,
@@ -484,7 +514,7 @@ enum CLIContract {
             devices, brief, deviceInfo, withIcons,
             lcStatus, lcInstall, lcPushCert, lcClean, instances, channel, certOnly,
             artwork, refreshArtwork,
-            appstoreStatus, appstoreCheck, appstoreGet, allowUnverified, again, versionId,
+            appstoreStatus, appstoreCheck, appstoreGet, allowUnverified, hold, again, versionId,
             appstoreVersions, offset, appstoreSearch, country,
             appstoreLogin, expectIpatool, appstoreLogout, appstoreClaim, expectEmail, appstoreEnrollCandidates, appstoreEnrollCommand,
             appstoreEnrollFinish, allowUnverifiedHelper,
@@ -558,6 +588,21 @@ enum CLIContract {
         /// it. The event carries `kind` (`UnverifiedHelperKind`), `helper` and
         /// the CLI's `message`.
         static let unverifiedHelper = "unverified-helper"
+    }
+
+    /// `ipa-info`'s `reason` when `ok` is false: why Graft can't use an IPA
+    /// (`errors.IPAUnusableError.REASONS`, pinned by tests/test_inspect_ipa.py).
+    enum IPAUnusable {
+        static let missing = "missing"
+        static let notAllowed = "not-allowed"
+        static let notIPA = "not-ipa"
+        static let damaged = "damaged"
+        static let noApp = "no-app"
+        static let badInfo = "bad-info"
+        static let unsafeLinks = "unsafe-links"
+        /// Two apps, a name twice, a name unzip would rewrite: the one reason
+        /// whose `message` the app shows (`FromIPAText.line(for:message:)`).
+        static let badLayout = "bad-layout"
     }
 
     /// `appstore-status`'s `ipatool.source`: where the ipatool that gets the
@@ -646,6 +691,32 @@ enum CLIContract {
         static let setUpAgain = "Set Up Again…"
     }
 
+    /// `decrypt-failed`'s `retry` values (`dump.base.RETRY_*`): what a
+    /// second run of the same dump can fix, as the CLI decides it. The card
+    /// offers its retry on this, not on the hint's words, which name the
+    /// button (`DeviceAppsStore.canRetryDroppingExtensions`). Pinned from both
+    /// sides: tests/test_decrypt_failed_event.py reads these literals, and
+    /// `DecryptRetryContractTests` reads the Python.
+    enum DecryptRetry {
+        /// App extensions left encrypted, which the dump was told to keep or
+        /// which the app can't work without: Drop them anyway and retry runs
+        /// it again with `--strip-encrypted-extensions`.
+        static let stripExtensions = "strip-extensions"
+    }
+
+    /// The Decrypt card's button labels that the CLI's fixes and hints name,
+    /// so a sentence and the button it sends the user to share one spelling.
+    /// Pinned from the Python side (tests/test_dump_compat.py,
+    /// tests/test_decrypt_failed_event.py). Each `…` is the ellipsis
+    /// character, never three full stops.
+    enum DecryptLabel {
+        /// Under the card's line: Set up jailbreak dumping, with the steps to
+        /// frida-server 16.6.6 when the device needs them.
+        static let setUp = "Set up…"
+        /// Under a failed dump's error, for `DecryptRetry.stripExtensions`.
+        static let dropAndRetry = "Drop them anyway and retry"
+    }
+
     /// `appstore-search-failed`'s `reason` values the app branches on. Pinned
     /// from the Python side: tests/test_itunes_search.py reads these literals
     /// against `itunes.OFFLINE` and `itunes.RATE_LIMITED`.
@@ -702,6 +773,42 @@ enum CLIContract {
         /// `reason`. The fallback only; the structured field decides when
         /// it is there.
         static let noServerDetail = "no SSH server answered"
+    }
+
+    /// Open with JIT's words the app branches on, pinned from the Python side
+    /// (tests/test_jit_events.py reads these literals).
+    enum JIT {
+        static let protocolUniversal = "universal"
+        static let protocolLegacy = "legacy"
+        static let protocolBoth = "both"
+        static let processLiveProcess = "liveprocess"
+        static let untilRemoved = "until-removed"
+        static let stepDDI = "ddi"
+        static let phaseDownload = "download"
+        static let phaseApprove = "approve"
+        static let phaseMount = "mount"
+        static let kindPrepare = "prepare"
+        static let letGoByExit = "exit"
+        static let failureAppExited = "app-exited"
+        static let nextStepDeveloperMode = "developer-mode"
+        static let connectionUSB = "usb"
+        /// `jit-check`'s iOS row (`readiness.check`): failed, the device's
+        /// iOS is too old for JIT.
+        static let checkIOS = "ios"
+        /// `jit-check`'s row for a device on the cable that Graft couldn't
+        /// read (`readiness.UNREAD`, the release review's J2): failed, its
+        /// `fix` says what to do (unlock it, tap Trust), written to follow
+        /// "Graft can't read <device>.".
+        static let checkReachable = "reachable"
+        /// `jit-check`'s field for when Graft set up the disk image that's
+        /// its own (`readiness.JitCheck.event`): the device page's
+        /// "Graft set up this disk image on …" (`DeviceJITSection.setUpLine`).
+        static let ddiSetUpAt = "ddi_set_up_at"
+        /// The hints that end the two untested notices' warning lines
+        /// (`diagnose.py`'s `universal-untested` and `ios-untested`): a
+        /// notice, never why a run ended as it did (`JITStore.endingLine`).
+        static let universalUntestedHint = "Graft answers it all the same, and says whether it worked."
+        static let iosUntestedHint = "Graft tries all the same, and says whether it worked."
     }
 
 
@@ -914,8 +1021,18 @@ enum CLIContract {
         "device-apps-end",
         "decrypt-start",
         "decrypt-end",
+        "decrypt-failed",
         "decrypt-check",
         "jailbreak-probe",
+        "jit-check",
+        "jit-step",
+        "jit-attached",
+        "jit-waiting",
+        "jit-request",
+        "jit-region",
+        "jit-stopping",
+        "jit-end",
+        "jit-ddi-removed",
         "build-start",
         "log",
         "build-end",
@@ -957,6 +1074,7 @@ enum CLIContract {
         "delivery-state",
         "reconcile-checked",
         "cached-ipa",
+        "ipa-info",
         "ipa-provided",
         "staged-ipa",
         "staged-ipas-end",
@@ -1034,6 +1152,11 @@ enum CLIContract {
         // `BuildEvent` case would put the vocabulary listing into whatever
         // panel happened to be reading the stream.
         "cli-contract",
+        // `--jit-prepare`'s answer: the app sets the disk image up inside
+        // `--jit` and follows it with `jit-step`, never this verb.
+        "jit-prepared",
+        // `--jit --dry-run`'s plan: the app never previews Open with JIT.
+        "jit-plan",
     ]
 
     /// The field names `ConfigStore.updateAppOptions` puts in its
@@ -1061,6 +1184,16 @@ enum CLIContract {
         case autoProfile = "auto_profile"
         /// `--store-country`: the App Store the app's lookups ask.
         case storeCountry = "store_country"
+        /// The advanced options, in the cyan block (`app_options.FIELDS`).
+        case appVersion = "app_version"
+        case minimumIOS = "minimum_ios"
+        case icon
+        case infoPlist = "info_plist"
+        case exportEntitlements = "export_entitlements"
+        case removeWatchApp = "remove_watch_app"
+        case enableDocuments = "enable_documents"
+        case exportFakesign = "export_fakesign"
+        case thin
     }
 
     static let appOptionFieldsSent: Set<String> = Set(

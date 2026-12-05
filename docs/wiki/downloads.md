@@ -7,8 +7,8 @@ connections of its own: its CLI does, for something you asked for or a pane
 you opened; to look up the icon of an app that has none yet; once a day to
 ask GitHub whether a newer Graft is out, and to download it; and once a day to
 check whether your apps and tweaks have updates. Settings › Updates turns
-off the daily checks and the download. Device names and UDIDs never leave
-your Mac.
+off the daily checks and the download. Device names never leave your Mac,
+and neither does what identifies a device, except for Open with JIT (below).
 
 | When | Who it contacts | What for |
 |---|---|---|
@@ -21,6 +21,7 @@ your Mac.
 | A paid account with an App Store Connect key makes a profile, or a build signed with a profile Graft makes, or a LiveContainer install, targets a device missing from the saved list (Graft lists your registered devices; it never registers one) | Apple's App Store Connect API | Provisioning profiles |
 | You sign in, get an app or an older version of one, list an app's older versions, or get a free one | Apple's App Store, through the bundled ipatool | Your sign-in, the license, the IPA, the versions' numbers and dates |
 | The first App Store action on a Mac (usually the first sign-in) | PyPI (`files.pythonhosted.org`), and Apple's software CDN | ipatool's Unicorn emulator (a few MB) and its App Store components (about 320 MB), once |
+| You open an app with JIT, and the device needs Apple's developer disk image: usually the first time after it restarts | GitHub (`raw.githubusercontent.com`), once per disk image version; and Apple's signing server, which approves the disk image for the device | The disk image (about 18 MB), and Apple's approval of it. Before iOS 27, Apple receives the device's chip ID and ECID (together they make up its UDID on recent devices), two one-time numbers, its board and security-domain IDs and security settings, and the disk image's checksums. On iOS 27, Apple receives the device's chip ID and UDID (which includes its ECID), a one-time number, and the disk image's checksums and version. |
 
 About that first App Store action:
 - Graft.app doesn't include Unicorn. The bundled ipatool downloads Unicorn
@@ -33,5 +34,6 @@ About that first App Store action:
   and try again."
 
 UnfairPlay has no network code, and talking to your iPhone or iPad stays on
-your Mac and your local network. [What Graft connects to](../network.md)
+your Mac and your local network, but for one thing: Apple approves Open with
+JIT's disk image for each device, from the device's chip ID. [What Graft connects to](../network.md)
 lists every host, when, and what is sent.

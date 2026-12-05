@@ -430,6 +430,20 @@ class BuildLog:
             )
             return int(cur.lastrowid or 0)
 
+    def last_sideload_team(self, app: str, udid: str) -> str | None:
+        """The team that signed the newest build of `app` installed on `udid`:
+        a successful device build that recorded both, or None. What tells a
+        build refused for MismatchedApplicationIdentifierEntitlement that the
+        copy in the way is Graft's own (`cli._name_the_installed_copy`)."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT signing_team FROM builds WHERE app = ? AND lower(udid) = lower(?)"
+                " AND success = 1 AND signing_team IS NOT NULL"
+                " AND (target IS NULL OR target != 'mac') ORDER BY id DESC LIMIT 1",
+                (app, udid),
+            ).fetchone()
+        return str(row[0]) if row else None
+
     def recorded_delivery_of(self, app: str, ipa_sha256: str) -> sqlite3.Row | None:
         """The newest delivery of `app` that shipped exactly these bytes and
         recorded what went into them, or None.
@@ -445,6 +459,20 @@ class BuildLog:
                 " AND inputs_digest IS NOT NULL ORDER BY id DESC LIMIT 1",
                 (app, ipa_sha256),
             ).fetchone()
+
+    def archive_of(self, app: str, ipa_sha256: str | None) -> Path | None:
+        """The archived IPA with these bytes (a delivery's `ipa_sha256`),
+        while it's still on disk: what Open with JIT's scan reads."""
+        if not ipa_sha256:
+            return None
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT ipa_path FROM builds WHERE app = ? AND ipa_sha256 = ? AND ipa_path IS NOT NULL"
+                " ORDER BY id DESC LIMIT 1", (app, ipa_sha256)).fetchone()
+        if row is None:
+            return None
+        path = Path(row[0])
+        return path if path.is_file() else None
 
     def delivery_udids(self, app: str) -> dict[str | None, int]:
         """Every device `app` was delivered to, with the id of its newest

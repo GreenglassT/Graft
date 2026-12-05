@@ -41,6 +41,19 @@ from ..errors import EXIT_DECRYPT, GraftError
 BAGBAK = "bagbak"
 FRIDA = "frida-ios-dump"
 
+#: What a second run of the same dump can fix, as a failed dump's `retry`
+#: (`DecryptError.retry`, the `decrypt-failed` event's): a stable word the
+#: app offers its retry on, so no hint's wording is load-bearing. It used to
+#: find the flag names in the hint, which kept the hint from naming its
+#: button. Pinned from both sides: tests/test_decrypt_failed_event.py reads
+#: `CLIContract.DecryptRetry`, and `DecryptRetryContractTests` reads these.
+#:
+#: App extensions left encrypted, which this dump was told to keep or which
+#: the app can't work without: dump it again, dropping them
+#: (`--strip-encrypted-extensions`).
+RETRY_STRIP_EXTENSIONS = "strip-extensions"
+RETRIES = frozenset({RETRY_STRIP_EXTENSIONS})
+
 
 class DecryptError(GraftError):
     """A dump that failed.
@@ -53,17 +66,20 @@ class DecryptError(GraftError):
     `cli_hint`: the hint as Terminal says it, when it needs a command where
     the app has a button. The app runs a dump with --json and shows `hint` as
     printed; a run without --json prints this instead (`cli._dispatch_decrypt`).
+
+    `retry`: what a second run of the same dump can fix (`RETRIES`), or None.
     """
 
     exit_code = EXIT_DECRYPT
 
     def __init__(
         self, message: str, *, hint: str | None = None, failure: str | None = None,
-        cli_hint: str | None = None,
+        cli_hint: str | None = None, retry: str | None = None,
     ) -> None:
         super().__init__(message, hint=hint)
         self.failure = failure
         self.cli_hint = cli_hint
+        self.retry = retry
 
 
 class AppWillNotRunError(DecryptError):
@@ -92,8 +108,9 @@ class StillEncryptedError(DecryptError):
     def __init__(
         self, message: str, *, hint: str | None = None,
         paths: list[str] | None = None, extensions_only: bool = False,
+        cli_hint: str | None = None, retry: str | None = None,
     ) -> None:
-        super().__init__(message, hint=hint)
+        super().__init__(message, hint=hint, cli_hint=cli_hint, retry=retry)
         self.paths = paths or []
         self.extensions_only = extensions_only
 

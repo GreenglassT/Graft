@@ -28,6 +28,7 @@ from dataclasses import dataclass
 
 from pymobiledevice3.lockdown import create_using_usbmux
 from pymobiledevice3.services.amfi import AmfiService
+from pymobiledevice3.services.installation_proxy import InstallationProxyService
 
 from . import device_session
 from .device_session import PAIR_TIMEOUT_SECONDS, Teardown, closing_best_effort
@@ -200,6 +201,46 @@ async def _check_developer_mode_async(udid: str, reveal: bool) -> DeveloperModeC
             reason = "no answer in time" if isinstance(e, TimeoutError) else str(e) or type(e).__name__
             return DeveloperModeCheck(on=on, name=name, model_name=model_name, reveal_error=reason)
         return DeveloperModeCheck(on=on, name=name, model_name=model_name, revealed=True)
+
+
+def is_installed(udid: str, bundle_id: str) -> bool | None:
+    """Whether an app with `bundle_id` is installed on `udid`, asked now in a
+    short read-only session of its own: one installation_proxy lookup for
+    that id. True, False, or None when the device couldn't be asked or gave
+    no answer in time.
+
+    For the hint after installd refuses a Sideload install with
+    MismatchedApplicationIdentifierEntitlement (`cli._name_the_installed_copy`),
+    where None keeps the neutral hint. Bounded and unpaired as
+    `check_developer_mode` is: the opening and the lookup each within
+    `DEVELOPER_MODE_SECONDS`, and the close within one `Teardown`. Never
+    raises: the build's own failure is what's reported."""
+    try:
+        return device_session.run(_is_installed_async(udid, bundle_id))
+    except Exception:
+        # Broad, as `read_device_info`: whatever stopped the lookup (a phone
+        # gone, a lookup that timed out), the answer is "don't know".
+        return None
+
+
+async def _is_installed_async(udid: str, bundle_id: str) -> bool | None:
+    lockdown = await asyncio.wait_for(
+        create_using_usbmux(serial=udid, autopair=False), DEVELOPER_MODE_SECONDS
+    )
+    teardown = Teardown()
+    async with closing_best_effort(lockdown, within=teardown):
+        proxy = InstallationProxyService(lockdown=lockdown)
+        # Closed on its own: closing the lockdown session doesn't close the
+        # service's connection (`device_session`).
+        async with closing_best_effort(proxy, within=teardown):
+            found = await asyncio.wait_for(proxy.lookup({
+                "ApplicationType": "Any",
+                "BundleIDs": [bundle_id],
+                "ReturnAttributes": ["CFBundleIdentifier"],
+            }), DEVELOPER_MODE_SECONDS)
+    if found is None:  # no LookupResult: the device didn't say
+        return None
+    return any(str(key).lower() == bundle_id.lower() for key in found)
 
 
 def _device_name(lockdown) -> str | None:

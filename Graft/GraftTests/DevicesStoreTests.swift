@@ -336,11 +336,67 @@ final class DevicesStoreTests: XCTestCase {
     /// with what to do on a 6 pt dot's tooltip. It says what to do, under
     /// the device's name when Graft has seen it before.
     func test_an_unreadable_row_says_what_to_do_under_the_name_graft_knows() {
+        let failure = DeviceErrorRecord(udid: "00008030-0000000000000009", error: "locked")
         XCTAssertEqual(UndescribableDeviceRow.subtitle, "Unlock it and tap Trust")
-        XCTAssertEqual(UndescribableDeviceRow.title(udid: "00008030-0000000000000009", remembered: "Example iPad"),
+        XCTAssertEqual(UndescribableDeviceRow.title(failure, remembered: Self.seen(failure.udid, name: "Example iPad")),
                        "Example iPad")
-        XCTAssertEqual(UndescribableDeviceRow.title(udid: "00008030-0000000000000009", remembered: nil),
-                       "00008030-0000000000000009")
+        XCTAssertEqual(UndescribableDeviceRow.title(failure, remembered: nil), "00008030-0000000000000009")
+    }
+
+    static func seen(_ udid: String, name: String? = nil, model: String? = nil) -> SeenDeviceRecord {
+        SeenDeviceRecord(udid: udid, name: name, model: model, iosVersion: nil, isDefault: false)
+    }
+
+    /// The 2.6 hands-on's F3: a locked Wi-Fi iPhone usbmux listed by its
+    /// network service name, `<Wi-Fi MAC>@<IPv6 address>`, showed in the
+    /// sidebar named by a run of that address. The record as the CLI sends it.
+    static let serviceName = "02:00:00:00:00:01@fe80::ff:fe00:1"
+    static let phone = "0000XXXX-XXXXXXXXXXXXXX01"
+
+    func test_a_device_listed_by_its_service_name_is_never_named_by_it() throws {
+        let line = #"{"type":"device-error","udid":"\#(Self.serviceName)","error":"unlock it and tap Trust","seen_as":null}"#
+        guard case let .deviceError(failure)? = line.buildEvents().first else { return XCTFail("not decoded: \(line)") }
+
+        let title = UndescribableDeviceRow.title(failure, remembered: nil)
+
+        XCTAssertEqual(title, "iPhone or iPad (locked)")
+        XCTAssertFalse(title.contains(":") || title.contains("@"), title)
+        XCTAssertFalse(UndescribableDeviceRow.looksLikeUDID(failure.knownUDID), "no Copy UDID for it")
+    }
+
+    /// Seen as a device Graft remembers (`seen_as`, by its Wi-Fi MAC): that
+    /// device's name; else its kind, from what it was; else its UDID.
+    func test_a_service_name_seen_as_a_known_device_is_named_as_it() throws {
+        let line = #"{"type":"device-error","udid":"\#(Self.serviceName)","error":"unlock it and tap Trust","seen_as":"\#(Self.phone)"}"#
+        guard case let .deviceError(failure)? = line.buildEvents().first else { return XCTFail("not decoded: \(line)") }
+        XCTAssertEqual(failure.seenAs, Self.phone)
+        XCTAssertEqual(failure.knownUDID, Self.phone)
+
+        func title(name: String?, model: String?) -> String {
+            UndescribableDeviceRow.title(failure, remembered: Self.seen(Self.phone, name: name, model: model))
+        }
+        XCTAssertEqual(title(name: "Example iPhone", model: "iPhone16,1"), "Example iPhone")
+        XCTAssertEqual(title(name: "  ", model: "iPhone16,1"), "iPhone (locked)")
+        XCTAssertEqual(title(name: nil, model: "iPad13,16"), "iPad (locked)")
+        XCTAssertEqual(title(name: nil, model: nil), Self.phone)
+        XCTAssertEqual(UndescribableDeviceRow.title(failure, remembered: nil), Self.phone)
+    }
+
+    /// The same chain for a locked phone usbmux lists by its UDID, and an
+    /// older CLI's event, which says nothing of `seen_as`.
+    func test_a_udid_is_named_by_memory_then_kind_then_itself() throws {
+        let line = #"{"type":"device-error","udid":"\#(Self.phone)","error":"the device is locked"}"#
+        guard case let .deviceError(failure)? = line.buildEvents().first else { return XCTFail("not decoded: \(line)") }
+        XCTAssertNil(failure.seenAs)
+
+        XCTAssertEqual(UndescribableDeviceRow.title(failure, remembered: Self.seen(Self.phone, model: "iPhone16,1")),
+                       "iPhone (locked)")
+        XCTAssertEqual(UndescribableDeviceRow.title(failure, remembered: nil), Self.phone)
+        XCTAssertTrue(UndescribableDeviceRow.looksLikeUDID(Self.phone))
+        XCTAssertTrue(UndescribableDeviceRow.looksLikeUDID("00008030001A2B3C4D5E6F01"))
+        for address in ["02:00:00:00:00:01", "fe80::1", "192.168.0.2", "", "x y"] {
+            XCTAssertFalse(UndescribableDeviceRow.looksLikeUDID(address), address)
+        }
     }
 
     /// The re-verify's nit: a phone that stays locked all day cost a full

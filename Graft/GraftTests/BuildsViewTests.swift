@@ -90,6 +90,14 @@ final class BuildsViewTests: XCTestCase {
         )
     }
 
+    /// A re-install of an app open with JIT waits (S7), and its title says
+    /// why, not the paid account's reason.
+    func test_a_reinstall_waiting_for_open_with_jit_says_so_in_its_title() throws {
+        let refusal = try XCTUnwrap(JITStore.buildWait(appName: "Example", running: true))
+        XCTAssertEqual(BuildsView.installItem(for: try record(target: "device"), refusal: refusal),
+                       .init(title: "Re-install… (stop Open with JIT first)", enabled: false))
+    }
+
     func test_an_item_with_nothing_to_act_on_says_why() throws {
         XCTAssertEqual(
             BuildsView.installItem(for: try record(target: "device", success: false), refusal: nil),

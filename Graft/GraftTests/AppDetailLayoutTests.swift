@@ -23,6 +23,12 @@ import XCTest
 /// produce is a pane waiting for a longer one.
 @MainActor
 final class AppDetailLayoutTests: XCTestCase {
+    private final class InertControl: TerminationControl, @unchecked Sendable {
+        func disableSuddenTermination() {}
+        func enableSuddenTermination() {}
+        func disableAutomaticTermination(_ reason: String) {}
+        func enableAutomaticTermination(_ reason: String) {}
+    }
 
     private func store(events: String) async -> ConfigStore {
         let s = ConfigStore(
@@ -168,6 +174,9 @@ final class AppDetailLayoutTests: XCTestCase {
         /// the longest thing it can say, and it is `lineLimit(1)` so it cannot
         /// widen the pane.
         @ObservedObject var appStore: AppStoreStore
+        /// Open with JIT's store, for the case that measures its button; nil
+        /// for every other case, which then shows no button.
+        @ObservedOptionalObject var jit: JITStore? = nil
         var body: some View {
             NavigationSplitView {
                 List { Text("Bravo"); Text("Delta"); Text("Example+") }
@@ -184,7 +193,8 @@ final class AppDetailLayoutTests: XCTestCase {
                     // pane only needs it to be constructible.
                     showSettings: {},
                     // Never asked: no case here opens Build options.
-                    playCover: .inert
+                    playCover: .inert,
+                    jit: jit
                 )
             }
         }
@@ -212,6 +222,8 @@ final class AppDetailLayoutTests: XCTestCase {
         /// The tweak library the attached rows are named from. nil hands the
         /// pane an empty unloaded one, so every row falls back to its filename.
         tweaks: TweaksStore? = nil,
+        /// Open with JIT's store; nil shows no Open with JIT.
+        jit: JITStore? = nil,
         width: CGFloat = 1200,
         height: CGFloat = 700,
         file: StaticString = #filePath,
@@ -298,7 +310,8 @@ final class AppDetailLayoutTests: XCTestCase {
                 app: app, store: s, artwork: ArtworkStore(runner: s.runner),
                 devices: deviceStore, tweaks: library,
                 staged: StagedIPAStore(runner: s.runner),
-                appStore: AppStoreStore(runner: s.runner, shell: NoAdminShell())
+                appStore: AppStoreStore(runner: s.runner, shell: NoAdminShell()),
+                jit: jit
             ),
             label, width: width, height: height, file: file, line: line
         )
@@ -1515,5 +1528,80 @@ extension AppDetailLayoutTests {
             XCTAssertGreaterThanOrEqual(width + 0.5, Double(needed),
                                         "\"\(part)\" was cut to \(width)pt of \(needed)pt")
         }
+    }
+
+    /// The header with Open with JIT beside Edit…, at 1000 pt (spec §10):
+    /// Build & Install, the button and the pills still fit.
+    func test_fits_with_the_open_with_jit_button_at_1000pt() async throws {
+        let udid = JITStoreTests.udid
+        let devices = await devicesStore(printing: Self.deviceLine(udid: udid, connection: "USB", isDefault: true)
+                                         + #"{"type":"devices-end","count":1,"failed":0}\n"#)
+        let cli = try ScriptCLI("echo '\(JITStoreTests.checkLine(txm: "false"))'", test: self)
+        let jit = JITStore(runner: cli.runner, hold: TerminationHold(control: InertControl()))
+        await jit.refresh(app: "example", udid: udid)
+        XCTAssertEqual(JITStore.placement(check: jit.check(app: "example", udid: udid)), .header,
+                       "premise: the check puts the button in the header")
+        await assertFits(store(events: Self.appLine("example") + Self.ordinaryDelivery),
+                         "the Open with JIT button", devices: devices, jit: jit, width: 1000)
+    }
+
+    /// At 1000 pt, Open with JIT beside Edit… takes none of Build & Install's
+    /// width, nor Edit…'s. The fit check above can't see a truncation: each
+    /// button's width is read off the accessibility tree (which skips when
+    /// macOS isn't serving it), against the same pane at 1600 pt, where
+    /// nothing in the header is short.
+    func test_build_and_install_is_whole_beside_open_with_jit_at_1000pt() async throws {
+        try AccessibilityTree.requireServed()
+        let udid = JITStoreTests.udid
+        let devices = await devicesStore(printing: Self.deviceLine(udid: udid, connection: "USB", isDefault: true)
+                                         + #"{"type":"devices-end","count":1,"failed":0}\n"#)
+        let cli = try ScriptCLI("echo '\(JITStoreTests.checkLine(txm: "false"))'", test: self)
+        let jit = JITStore(runner: cli.runner, hold: TerminationHold(control: InertControl()))
+        await jit.refresh(app: "example", udid: udid)
+        XCTAssertEqual(JITStore.placement(check: jit.check(app: "example", udid: udid)), .header,
+                       "premise: the check puts the button in the header")
+        let s = await store(events: Self.appLine("example") + Self.ordinaryDelivery)
+        let app = try XCTUnwrap(s.apps.first, "premise: the fixture's app")
+        let library = await tweaksStore(loaded: false)
+        let names = ["Build & Install", "Edit…", JITStore.buttonLabel]
+
+        func widths(at width: CGFloat) throws -> [String: Double] {
+            let (_, window) = hosted(
+                Harness(app: app, store: s, artwork: ArtworkStore(runner: s.runner), devices: devices,
+                        tweaks: library, staged: StagedIPAStore(runner: s.runner),
+                        appStore: AppStoreStore(runner: s.runner, shell: NoAdminShell()), jit: jit),
+                width: width, height: 700)
+            window.orderFront(nil)
+            defer { window.orderOut(nil) }
+            let deadline = Date().addingTimeInterval(0.6)
+            while Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+            window.contentView?.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            var found: [String: Double] = [:]
+            for node in try AccessibilityTree.nodes(in: window) where node.role == kAXButtonRole
+                && names.contains(node.name) {
+                let element = node.element
+                found[node.name] = AccessibilityTree.offMain { () -> Double? in
+                    guard let raw = AccessibilityTree.attribute(element, kAXSizeAttribute),
+                          CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
+                    var size = CGSize.zero
+                    AXValueGetValue(raw as! AXValue, .cgSize, &size)
+                    return Double(size.width)
+                } ?? nil
+            }
+            return found
+        }
+
+        let whole = try widths(at: 1600)
+        let narrow = try widths(at: 1000)
+        XCTAssertEqual(Set(whole.keys), Set(names), "premise: the header's three buttons at 1600 pt")
+        XCTAssertNotNil(narrow[JITStore.buttonLabel], "premise: Open with JIT is in the header at 1000 pt")
+        for name in ["Build & Install", "Edit…"] {
+            let needed = try XCTUnwrap(whole[name], "no \(name) at 1600 pt")
+            let given = try XCTUnwrap(narrow[name], "no \(name) at 1000 pt")
+            XCTAssertGreaterThanOrEqual(given + 0.5, needed, "\"\(name)\" was cut to \(given)pt of \(needed)pt")
+        }
+        print("AppDetailLayoutTests: at 1000 pt, Open with JIT is \(narrow[JITStore.buttonLabel] ?? 0)pt "
+              + "of \(whole[JITStore.buttonLabel] ?? 0)pt")
     }
 }

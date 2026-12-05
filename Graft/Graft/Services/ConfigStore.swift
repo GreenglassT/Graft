@@ -1233,6 +1233,116 @@ final class ConfigStore: ObservableObject, CLIStore {
         }
     }
 
+    /// What `--inspect-ipa` said about a file, as the From IPA tab acts on it.
+    enum IPAInspection: Equatable {
+        case read(IPAInfoRecord)
+        /// The CLI read it and can't use it, saying why, and its line.
+        case unusable(IPAInfoReason, message: String? = nil)
+        /// No `ipa-info` and a usage error: a CLI from before the verb. The
+        /// tab falls back to Manual (both shapes).
+        case olderCLI
+        /// The read didn't answer in time (`inspectTimeout`): most often an
+        /// iCloud Drive file still downloading. Its CLI is stopped.
+        case timedOut
+        /// Any other failure, in the CLI's own words, for the sheet's banner.
+        case failed(String)
+    }
+
+    /// Long enough for a large IPA on a slow disk (the hands-on measures one);
+    /// short enough that a stalled read doesn't strand the tab on "Reading…".
+    /// `nonisolated`: `FromIPAReader`'s nonisolated initializer defaults to it.
+    nonisolated static let inspectTimeout: Duration = .seconds(30)
+
+    static func inspectArgs(_ file: URL) -> [String] {
+        [Flag.json, Flag.inspectIPA, file.path]
+    }
+
+    /// One run's result as an `IPAInspection`. Keyed on the event and the
+    /// exit status, never on the CLI's words.
+    static func inspection(exitCode: Int32, events: [BuildEvent], stderr: String) -> IPAInspection {
+        let info = events.lazy.compactMap { event -> IPAInfoRecord? in
+            if case let .ipaInfo(record) = event { return record }
+            return nil
+        }.first
+        if let info {
+            if exitCode == 0, info.isUsable { return .read(info) }
+            return .unusable(info.reason ?? .unknown, message: info.message)
+        }
+        // No `ipa-info` at all. A CLI from before `--inspect-ipa` refuses the
+        // flag as a usage error: Click's exit 2, before it prints anything,
+        // and no `error:` line of Graft's own. Exit 2 is also every config
+        // problem, which Graft says with that line (`CLIFailure.parse`), so a
+        // config error is a failure in its own words, never an older CLI.
+        // And it is every other usage error of Click's, which isn't one
+        // either (the 2.6 hands-on's F2): only the one naming this flag is.
+        if exitCode == CLIContract.Exit.configError, CLIFailure.parse(stderr: stderr) == nil,
+           Self.refusesInspectFlag(stderr: stderr) {
+            return .olderCLI
+        }
+        return .failed(CLIError.exited(doing: "Read the IPA", code: exitCode, stderr: stderr).localizedDescription)
+    }
+
+    /// Whether `stderr` is Click refusing `--inspect-ipa` as an option it
+    /// doesn't have ("No such option: --inspect-ipa", boxed or not, with or
+    /// without a "Did you mean" after it): the one usage error that means a
+    /// CLI from before the verb. Any other is a failure in its own words. An
+    /// unreadable IPA was one, Click's "Invalid value for '--inspect-ipa':
+    /// path … is not readable.", and fell back to Manual instead of the
+    /// not-allowed line (the CLI now leaves that file to Graft's own check).
+    static func refusesInspectFlag(stderr: String) -> Bool {
+        stderr.range(of: "No such option: \(Flag.inspectIPA)", options: .caseInsensitive) != nil
+    }
+
+    /// Read `file` with `--inspect-ipa`. The answer comes within `timeout`
+    /// either way: a read that stalls (an iCloud Drive file still
+    /// downloading) is stopped and answers `.timedOut` at once, without waiting
+    /// for the stopped CLI to be gone. Canceling the caller stops the CLI too.
+    func inspectIPA(at file: URL, timeout: Duration = ConfigStore.inspectTimeout) async -> IPAInspection {
+        let args = Self.inspectArgs(file)
+        let run = Task { await self.runInspect(args) }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (cont: CheckedContinuation<IPAInspection, Never>) in
+                let first = FirstAnswer(cont)
+                let timer = Task {
+                    try? await Task.sleep(for: timeout)
+                    guard !Task.isCancelled, !first.given else { return }
+                    run.cancel()
+                    first.give(.timedOut)
+                }
+                Task {
+                    first.give(await run.value)
+                    timer.cancel()  // not 30 idle seconds per read
+                }
+            }
+        } onCancel: {
+            run.cancel()
+        }
+    }
+
+    private func runInspect(_ args: [String]) async -> IPAInspection {
+        do {
+            let result = try await runner.runOnce(arguments: args)
+            if Task.isCancelled { return .timedOut }
+            return Self.inspection(exitCode: result.exitCode, events: result.stdout.buildEvents(), stderr: result.stderr)
+        } catch {
+            return Task.isCancelled ? .timedOut : .failed(error.localizedDescription)
+        }
+    }
+
+    /// `inspectIPA`'s continuation, resumed once: by the read or by the timeout.
+    @MainActor
+    private final class FirstAnswer {
+        private var cont: CheckedContinuation<IPAInspection, Never>?
+        var given: Bool { cont == nil }
+
+        init(_ cont: CheckedContinuation<IPAInspection, Never>) { self.cont = cont }
+
+        func give(_ answer: IPAInspection) {
+            cont?.resume(returning: answer)
+            cont = nil
+        }
+    }
+
     /// What a drop staged, and whether the CLI had to decrypt it first — the
     /// difference between "your file is in the cache" and "a decrypted copy of
     /// your file is", which the app pane's confirmation says.
@@ -1247,6 +1357,10 @@ final class ConfigStore: ObservableObject, CLIStore {
         /// saying it staged a decrypt UnfairPlay could not verify. The pane
         /// keeps it on screen under the confirmation.
         var warnings: [String] = []
+        /// The same run changed the app's hold (`appstore-hold`): `--hold`, or
+        /// `let_go_of_the_build` turning a hold by build into one by version.
+        /// `AppStoreStore` then asks for the app list again (`lastHoldChange`).
+        var holdChanged: Bool = false
     }
 
     /// Validate `fileURL` and stage it in cache_dir for the given app.
@@ -1271,11 +1385,12 @@ final class ConfigStore: ObservableObject, CLIStore {
         appName: String,
         fileURL: URL,
         allowUnverified: Bool = false,
+        hold: Bool = false,
         argsOverride: [String]? = nil,
         onStage: (@MainActor (AppStoreStage) -> Void)? = nil
     ) async throws -> ProvidedIPA? {
         let args = argsOverride ?? Self.provideArgs(
-            appName: appName, fileURL: fileURL, allowUnverified: allowUnverified
+            appName: appName, fileURL: fileURL, allowUnverified: allowUnverified, hold: hold
         )
         let events = try await runner.streamEvents(
             args, failing: "Provide IPA", refusal: .unverifiedDecrypt
@@ -1285,9 +1400,12 @@ final class ConfigStore: ObservableObject, CLIStore {
         return Self.provided(in: events)
     }
 
-    static func provideArgs(appName: String, fileURL: URL, allowUnverified: Bool = false) -> [String] {
+    static func provideArgs(
+        appName: String, fileURL: URL, allowUnverified: Bool = false, hold: Bool = false
+    ) -> [String] {
         [Flag.json, Flag.provideIPA, fileURL.path, Flag.app, appName]
             + (allowUnverified ? [Flag.allowUnverified] : [])
+            + (hold ? [Flag.hold] : [])
     }
 
     /// The `ipa-provided` record in a stream, with whether the same stream
@@ -1303,7 +1421,10 @@ final class ConfigStore: ObservableObject, CLIStore {
             if case .appStoreDecrypted = event { return true }
             return false
         }
-        return ProvidedIPA(record: record, decrypted: decrypted, warnings: events.warningLines)
+        return ProvidedIPA(
+            record: record, decrypted: decrypted, warnings: events.warningLines,
+            holdChanged: AppStoreStore.holdChanged(in: events)
+        )
     }
 
     /// Look up what IPA the build pipeline would use for the given app.
@@ -1391,6 +1512,15 @@ final class ConfigStore: ObservableObject, CLIStore {
         lcPin: AppOptionsDraft.LCPin? = nil,
         autoProfile: Bool? = nil,
         storeCountry: String? = nil,
+        appVersion: String? = nil,
+        minimumIOS: String? = nil,
+        icon: AppOptionsDraft.IconChoice? = nil,
+        infoPlist: [String: PlistValue]? = nil,
+        exportEntitlements: [String: PlistValue]? = nil,
+        removeWatchApp: Bool? = nil,
+        enableDocuments: Bool? = nil,
+        exportFakesign: Bool? = nil,
+        thin: Bool? = nil,
         argsOverride: [String]? = nil
     ) async throws -> AppUpdatedRecord? {
         var args = [Flag.json, Flag.setAppOptions, Flag.app, appName]
@@ -1451,6 +1581,50 @@ final class ConfigStore: ObservableObject, CLIStore {
             args += [Flag.storeCountry, storeCountry]
             request(.storeCountry)
         }
+        // The advanced options. "" clears a text field; a key list sends its
+        // whole mapping, which the CLI puts in place of the old one.
+        if let appVersion {
+            args += [Flag.appVersion, appVersion]
+            request(.appVersion)
+        }
+        if let minimumIOS {
+            args += [Flag.minimumIOS, minimumIOS]
+            request(.minimumIOS)
+        }
+        switch icon {
+        case let .file(url)?:
+            args += [Flag.icon, url.path]
+            request(.icon)
+        case .remove?:
+            args += [Flag.icon, ""]
+            request(.icon)
+        case .keep?, nil:
+            break
+        }
+        if let infoPlist {
+            args += [Flag.infoPlist, PlistValue.json(infoPlist)]
+            request(.infoPlist)
+        }
+        if let exportEntitlements {
+            args += [Flag.exportEntitlements, PlistValue.json(exportEntitlements)]
+            request(.exportEntitlements)
+        }
+        if let removeWatchApp {
+            args.append(removeWatchApp ? Flag.removeWatchApp : Flag.noRemoveWatchApp)
+            request(.removeWatchApp)
+        }
+        if let enableDocuments {
+            args.append(enableDocuments ? Flag.enableDocuments : Flag.noEnableDocuments)
+            request(.enableDocuments)
+        }
+        if let exportFakesign {
+            args.append(exportFakesign ? Flag.exportFakesign : Flag.noExportFakesign)
+            request(.exportFakesign)
+        }
+        if let thin {
+            args.append(thin ? Flag.thin : Flag.noThin)
+            request(.thin)
+        }
 
         let events = try await mutateEvents(
             argsOverride ?? args, failing: "Update app", succeeded: "App updated"
@@ -1494,7 +1668,18 @@ final class ConfigStore: ObservableObject, CLIStore {
             autoProfile: draft.changed(\.autoProfile),
             // `String??`: nil is unchanged. A change to nil can't be drawn
             // (`EditAppSheet.storeChoices`), so it flattens to unchanged too.
-            storeCountry: draft.changed(\.storeCountry) ?? nil
+            storeCountry: draft.changed(\.storeCountry) ?? nil,
+            appVersion: draft.changed(\.appVersion),
+            minimumIOS: draft.changed(\.minimumIOS),
+            icon: draft.changed(\.icon),
+            // nil while a row has no value; Save waits on that
+            // (`AppOptionsDraft.problem`), so a changed list always has one.
+            infoPlist: draft.changed(\.infoPlist)?.mapping,
+            exportEntitlements: draft.changed(\.exportEntitlements)?.mapping,
+            removeWatchApp: draft.changed(\.removeWatchApp),
+            enableDocuments: draft.changed(\.enableDocuments),
+            exportFakesign: draft.changed(\.exportFakesign),
+            thin: draft.changed(\.thin)
         )
     }
 }

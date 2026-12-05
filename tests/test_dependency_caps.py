@@ -1,9 +1,10 @@
 """The pymobiledevice3 range is enforced, not only declared (re-check #41).
 
-`>=10.4.0,<12` is the range the suite has run against (10.4.0 and 11.x);
-12 is a major version nobody has. Nothing read the specifier: dropping the
-cap, or a re-lock that pinned 12.x into the bundle, stayed green, and the
-bundle installs its lock with --no-deps, so pip never compares the two.
+`>=11.57,<12` is the range (`>=10.4.0` until Open with JIT, 2.5, needed
+the userspace tunnel); 12 is a major version nobody has. Nothing read the
+specifier: dropping the cap, or a re-lock that pinned 12.x into the bundle,
+stayed green, and the bundle installs its lock with --no-deps, so pip never
+compares the two.
 pytest needs `packaging`, so it is always here.
 """
 
@@ -27,9 +28,56 @@ def _declared() -> Requirement:
 
 def test_the_declared_range_has_its_floor_and_its_cap() -> None:
     spec = _declared().specifier
-    assert Version("10.4.0") in spec and Version("11.99.99") in spec
-    assert Version("10.3.9") not in spec
+    # 11.57: the userspace tunnel by default, debugserver over it (Open with JIT, 2.5).
+    assert Version("11.57.0") in spec and Version("11.99.99") in spec
+    assert Version("11.56.9") not in spec
     assert Version("12.0.0") not in spec, "the <12 cap is gone"
+
+
+def test_the_jit_engine_s_pymobiledevice3_calls_exist() -> None:
+    """Every pymobiledevice3 name `graft_ipa/jit/` reaches, on the version
+    installed (inside the declared range)."""
+    import inspect
+
+    from pymobiledevice3 import usbmux
+    from pymobiledevice3.exceptions import MissingManifestError  # noqa: F401
+    from pymobiledevice3.remote.remote_service_discovery import RemoteServiceDiscoveryService
+    from pymobiledevice3.remote.tunnel_service import CoreDeviceTunnelProxy
+    from pymobiledevice3.remote.userspace_tunnel import TunnelProvider, UserspaceRsdTunnel
+    from pymobiledevice3.restore.tss import TSS_CONTROLLER_ACTION_URL, TSSRequest  # noqa: F401
+    from pymobiledevice3.services.cryptexd import (
+        DDI_CRYPTEX_IDENTIFIER,  # noqa: F401
+        CryptexdService,
+        load_cryptex1_assets,  # noqa: F401
+        require_ddi_cryptex_support,  # noqa: F401
+    )
+    from pymobiledevice3.services.dvt.instruments.device_info import DeviceInfo
+    from pymobiledevice3.services.dvt.instruments.dvt_provider import DvtProvider  # noqa: F401
+    from pymobiledevice3.services.dvt.instruments.process_control import ProcessControl
+    from pymobiledevice3.services.mobile_image_mounter import (
+        PersonalizedImageMounter,
+        remove_personalized_ddi,  # noqa: F401
+        select_build_identity,  # noqa: F401
+    )
+
+    assert "provider_factory" in inspect.signature(UserspaceRsdTunnel).parameters
+    assert {"aopen", "aclose"} <= set(dir(UserspaceRsdTunnel))
+    assert TunnelProvider._fields == ("service", "lockdown")
+    assert callable(CoreDeviceTunnelProxy.create)
+    assert {"start_suspended", "kill_existing"} <= set(inspect.signature(ProcessControl.launch).parameters)
+    assert callable(DeviceInfo.proclist)
+    assert callable(RemoteServiceDiscoveryService.start_lockdown_developer_service)
+    for name in ("is_image_mounted", "raise_if_cannot_mount", "query_personalization_manifest",
+                 "query_personalization_identifiers", "query_nonce", "lookup_image", "upload_image",
+                 "mount_image"):
+        assert callable(getattr(PersonalizedImageMounter, name)), name
+    for name in ("copy_installed", "uninstall", "read_personalization_identifiers", "cryptex_nonce",
+                 "install"):
+        assert callable(getattr(CryptexdService, name)), name
+    assert hasattr(CryptexdService, "__aenter__") and callable(ProcessControl.kill)
+    assert callable(TSSRequest.tags) and callable(TSSRequest.add_cryptex1_tags)
+    assert callable(TSSRequest.apply_restore_request_rules)
+    assert callable(usbmux.list_devices)
 
 
 def test_the_bundle_pins_a_version_inside_it() -> None:
@@ -40,7 +88,7 @@ def test_the_bundle_pins_a_version_inside_it() -> None:
 
 #: Every public method of `HouseArrestService` (and so of `AfcService` and
 #: `LockdownService`, which it extends) in pymobiledevice3 10.4.0, the
-#: declared floor, read off the 10.4.0 sources. No `fseek` or `ftell`: those
+#: declared floor before 2.5, read off the 10.4.0 sources. No `fseek` or `ftell`: those
 #: came later (11.58.0 has both), so a call to one failed with AttributeError
 #: on a floor install (combined fix check #5).
 FLOOR_AFC_API = frozenset({
@@ -77,9 +125,10 @@ def _afc_uses() -> tuple[set[str], set[str]]:
 
 
 def test_every_afc_call_graft_makes_exists_at_the_declared_floor() -> None:
-    """The floor is 10.4.0 because the AFC calls installs make exist there:
-    a call to a method 10.4.0 lacks has to sit behind a getattr fallback."""
-    assert Version("10.4.0") in _declared().specifier and Version("10.3.9") not in _declared().specifier
+    """The AFC calls installs make exist at 10.4.0 (`FLOOR_AFC_API` is read
+    off its sources), and so at the declared floor, now 11.57: a call to a
+    method 10.4.0 lacks still sits behind a getattr fallback."""
+    assert Version("11.57.0") in _declared().specifier and Version("11.56.9") not in _declared().specifier
     called, looked_up = _afc_uses()
     assert "fopen" in called and "fread" in called, "premise: the scan sees the tail read"
     assert called - FLOOR_AFC_API == set(), "not in pymobiledevice3 10.4.0: raise the floor, or fall back"

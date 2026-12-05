@@ -30,7 +30,8 @@ EVENT_TYPES: frozenset[str] = frozenset(
         # LiveContainer delivery only) or `"paid"`. Config-wide, repeated on
         # every app because this is the event the GUI reads at launch. And
         # `needs_developer_mode`: true when the app is signed with a
-        # development profile, null when its profile can't be read.
+        # development profile, null when its profile can't be read. And
+        # the nine advanced options (`app_options.FIELDS`), each always present.
         "app",
         "app-added",
         "app-removed",
@@ -86,6 +87,9 @@ EVENT_TYPES: frozenset[str] = frozenset(
         # (`appstore.held_build`). `setup_missing`: why no get can run on this
         # Mac yet ("decryption isn't set up on this Mac", "not signed in to
         # the App Store"), from files alone, or null (`appstore.setup_missing`).
+        # `not_in_store`: true when the store answered with no app for the
+        # bundle id (`itunes.NotInStore`), which the app says as "Not on the
+        # App Store" rather than as a check that failed; `error` still says it.
         "appstore-version",
         # `--appstore-versions`, one per version the App Store serves this
         # Apple ID for the app, newest first: `app`, `bundle_id`,
@@ -365,6 +369,11 @@ EVENT_TYPES: frozenset[str] = frozenset(
         # same shape and the same meaning on both, so one name costs nothing
         # there. The rule is about shape, not about which verb emitted it.
         "device-brief",
+        # A device usbmux listed that couldn't be described (locked, or not
+        # trusted yet): `udid` (what usbmux listed it by: its UDID, or for a
+        # Wi-Fi device its network service name, `<Wi-Fi MAC>@<IPv6
+        # address>`), `error`, and `seen_as`: the UDID of the device Graft
+        # remembers with that name's Wi-Fi MAC, null for a UDID or no match.
         "device-error",
         # A device Graft has seen before that this `--devices` didn't
         # describe (unplugged, or connected and locked), from
@@ -403,6 +412,16 @@ EVENT_TYPES: frozenset[str] = frozenset(
         "device-info",
         "decrypt-start",
         "decrypt-end",
+        # A dump that failed (`--decrypt`, or `--decrypt-frontmost` once it
+        # has read the app on screen), once, before the error and hint go to
+        # stderr: `bundle_id`; `error` and `hint`, as stderr says them, in
+        # the app's words; `failure`, the key of the rule in
+        # `dump.diagnose.RULES` that explained it, or null; and `retry`, what
+        # a second run of the same dump can fix, as a stable word
+        # (`dump.base.RETRIES`: "strip-extensions"), or null for nothing,
+        # always sent. The app offers its retry on `retry` alone, never on
+        # the hint's wording (`DeviceAppsStore.canRetryDroppingExtensions`).
+        "decrypt-failed",
         # Whether a dump could run right now, and what is blocking it. Read-only
         # and quick, so a pane can ask before offering the action rather than
         # after spending thirty seconds failing.
@@ -411,6 +430,31 @@ EVENT_TYPES: frozenset[str] = frozenset(
         # (`device`, `ssh_banner`, `jailbroken`, `checked_at`), read only with
         # no login, so the app can ask on connect.
         "jailbreak-probe",
+        # --- Open with JIT (`jit/command.py`, spec §4.1) ---
+        #
+        # `--jit-check`, once, always: whether the device (and an app on it)
+        # is ready, read only; an unreachable device is `reachable: false`.
+        "jit-check",
+        # `--jit`: each step's start, end, skip or (the download's) progress.
+        "jit-step",
+        # `--jit`: attached to the app, or LiveContainer's LiveProcess.
+        "jit-attached",
+        # `--jit`: waiting for the app to ask (`for`: "request").
+        "jit-waiting",
+        # `--jit`: each request the app makes, and whether it was answered.
+        "jit-request",
+        # `--jit`: a region's pages as they're prepared, then once at the end.
+        "jit-region",
+        # `--jit`: a Stop or Ctrl-C came, and Graft is letting go.
+        "jit-stopping",
+        # `--jit`: exactly once, last (but after `--dry-run`, which emits only `jit-plan`).
+        "jit-end",
+        # `--jit-prepare`'s answer (CLI only).
+        "jit-prepared",
+        # `--jit-remove-ddi`'s answer.
+        "jit-ddi-removed",
+        # `--jit --dry-run`'s plan (CLI only).
+        "jit-plan",
         "devices-end",
         # Binaries that are still encrypted after stage 2.5. A warning, not a
         # failed build — the pipeline carries on, and `--skip-decrypt-check`
@@ -477,14 +521,44 @@ EVENT_TYPES: frozenset[str] = frozenset(
         # `init-result`. The password is never in either event.
         "init-result",
         "init-step",
-        # `--export-ipa` wrote the tweak-injected IPA, unsigned, where it was
-        # told: `app`, `version` (the staged IPA's), `path` (absolute),
+        # `--export-ipa` wrote the tweak-injected IPA, unsigned unless cyan
+        # signed it (below), where it was told: `app`, `version` (the staged IPA's), `path` (absolute),
         # `filename`, `size_bytes`, `tweaks` (the app's, as config.yaml lists
-        # them), `replaced` (a file was there and `--overwrite` replaced it)
-        # and `dry_run`. Emitted once the file is in place, as the export's
+        # them), `replaced` (a file was there and `--overwrite` replaced it),
+        # `dry_run`, `fakesigned` (cyan fakesigned it: the app's
+        # `export_fakesign`) and `signed_with_entitlements` (cyan merged the
+        # app's `export_entitlements` into the main binary, which signs it ad
+        # hoc, fakesigned or not). Emitted once the file is in place, as the export's
         # last event before `build-end`; under `--dry-run` it says where the
         # file would go, with `size_bytes` null, and nothing is written.
         "ipa-exported",
+        # `--inspect-ipa`: one per run, reading the IPA in place and writing
+        # nothing. `ok` true: `path`, `filename`, `size_bytes`, `bundle_id`,
+        # `version` (null when the plist has none), `display_name`
+        # (CFBundleDisplayName, else CFBundleName, else the bundle id) with
+        # `name_source` (`display_name`, `bundle_name` or `bundle_id`),
+        # `suggested_name` (the key an add would write now, de-duplicated:
+        # `config.free_app_key`), `minimum_ios`, `device_family` (`iphone`,
+        # `ipad`, any other as its number in text), `encrypted` (null when
+        # not judged), `decrypt_ready` (only when encrypted: this Mac could
+        # decrypt it now, from files alone), `configured_as` (the app with
+        # that bundle id, case-folded as Search matches, or null),
+        # `bundle_id_case_differs` (that app's bundle id differs from the
+        # file's in case, so `--provide-ipa` can't stage it for that app)
+        # and `builds_from_instead` (the version builds would use rather
+        # than this file once staged, or null). `ok` false: `path`,
+        # `filename`, `reason` (`missing`, `not-allowed`, `not-ipa`,
+        # `damaged`, `no-app`, `bad-info`, `unsafe-links`, `bad-layout`)
+        # and `message`, then exit 14. `bad-layout` (two apps, a name
+        # twice, a name unzip would rewrite) is the one whose `message` the
+        # app shows: it names what's wrong in words for anyone.
+        "ipa-info",
+        # An IPA staged in the cache: `app`, `bundle_id`, `version`,
+        # `filename`, `path`, `size_bytes`. From `--provide-ipa` (and
+        # `--add-app-manual --provide-ipa`) also `builds_from_instead`: the
+        # version builds use rather than this one (a newer copy staged, or the
+        # version the app is held at; `ipa-info`'s rule), null when they use
+        # this one, as with `--hold`. A get's has no such field.
         "ipa-provided",
         # Which LiveContainer the IPA was pushed into, when more than one is
         # installed. The count used to ride in the `stage` event's extra fields
@@ -558,6 +632,10 @@ EVENT_TYPES: frozenset[str] = frozenset(
         "repo-refresh-start",
         "repo-removed",
         "repos-end",
+        # A build's step, {name, status}. The `cyan` stage's `end` also has
+        # `options_applied` (the set advanced options, `app_options.FIELDS`, this
+        # build gave cyan) and `options_skipped` ([{field, reason}]: set, and
+        # not used by this build's target).
         "stage",
         # One IPA sitting in cache_dir, as its own Info.plist describes it:
         # bundle_id, version, display_name, filename, path, size_bytes, and
@@ -762,6 +840,14 @@ CLI_ONLY_EVENTS: dict[str, str] = {
         "is consumed by CLIContractTests and by tests/test_cli_describe.py, "
         "never by a view. A GUI that rendered it would be rendering the schema."
     ),
+    "jit-prepared": (
+        "`--jit-prepare`'s answer. The app never runs it: Open with JIT sets the disk image "
+        "up inside `--jit`, and says so step by step with `jit-step`."
+    ),
+    "jit-plan": (
+        "`--jit --dry-run`'s plan, for an agent or a person in Terminal. The app never "
+        "previews Open with JIT; its sheet says what will happen in its own words."
+    ),
 }
 
 # The other side of the partition: every registered event some front-end is
@@ -828,7 +914,8 @@ STAGE_NAMES: frozenset[str] = frozenset(
     }
 )
 
-# App-option fields stored under an app's `cyan:` block in config.yaml.
+# App-option fields stored under an app's `cyan:` block in config.yaml. The
+# last nine are the advanced options (`app_options.FIELDS`).
 CYAN_OPTION_FIELDS: frozenset[str] = frozenset(
     {
         "display_name",
@@ -836,6 +923,15 @@ CYAN_OPTION_FIELDS: frozenset[str] = frozenset(
         "strip_extensions",
         "strip_supported_devices",
         "compression_level",
+        "app_version",
+        "minimum_ios",
+        "icon",
+        "info_plist",
+        "export_entitlements",
+        "remove_watch_app",
+        "enable_documents",
+        "export_fakesign",
+        "thin",
     }
 )
 

@@ -277,10 +277,11 @@ async def _is_foreign(
 ARCHIVE_TAIL_BYTES = 1024 * 1024
 #: Without `AfcService.fseek`, how far `_read_end` reads forward, and throws
 #: away, to reach the end. fseek came after 10.4.0, the oldest pymobiledevice3
-#: pyproject.toml allows (combined fix check #5): 10.4.0 has only the
-#: FILE_SEEK opcode, and 11.58.0, 11.59.0 and 11.61.x have the method. Beyond
-#: this the file can't be told from a stranger's, which is refused, the safe
-#: way to be wrong; at USB speed this is seconds.
+#: pyproject.toml allowed before 2.5 (combined fix check #5): 10.4.0 has only
+#: the FILE_SEEK opcode, and 11.58.0, 11.59.0 and 11.61.x have the method. The
+#: floor is 11.57 now, which wasn't checked for it. Beyond this the file can't
+#: be told from a stranger's, which is refused, the safe way to be wrong; at
+#: USB speed this is seconds.
 ARCHIVE_SKIP_LIMIT = 256 * 1024 * 1024
 #: One read while skipping: AFC's own largest (`MAXIMUM_READ_SIZE`).
 ARCHIVE_SKIP_CHUNK = 4 * 1024 * 1024

@@ -169,7 +169,12 @@ def test_the_data_item_says_its_frida_ios_dump_is_a_pipx_install_s(security: Fak
 
     assert "pipx" in detail and "frida-ios-dump" in detail
     assert detail.index("pipx") < detail.index("frida-ios-dump"), detail
-    assert detail.endswith("Graft.app carries its own."), detail
+    assert detail.endswith("Graft.app carries its own tools."), detail
+
+
+def test_the_data_folder_names_the_developer_disk_image(security: FakeSecurity) -> None:
+    detail = _item(_survey(), "data").detail
+    assert "developer disk image" in detail and "Open with JIT" in detail
 
 
 def test_the_rename_links_go_with_their_folders(security: FakeSecurity) -> None:
@@ -916,3 +921,8 @@ def test_items_without_the_verb_is_a_stray_flag(temp_config_env: Path) -> None:
     assert result.exit_code == 0  # above the gate, --list ignores it, as it ignores --app
     result = _invoke("--builds", "--items", "cache")
     assert result.exit_code == 2 and "--items" in result.output
+
+
+def test_the_data_folder_says_it_holds_the_icons_chosen_in_edit_app() -> None:
+    (detail,) = [d for key, _root, _label, d in remove_data._FOLDERS if key == "data"]
+    assert "the icons you chose in Edit App" in detail

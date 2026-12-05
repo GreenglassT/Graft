@@ -289,3 +289,32 @@ def test_without_json_a_verbs_narration_stays_on_stdout(temp_config_env: Path) -
 
     assert result.exit_code == 0, result.output
     assert "narration from --install-to-mac" in result.stdout
+
+
+
+# --- an IPA's own text is printed, not read as markup (the security pass on intake) --
+
+#: A version a crafted Info.plist can carry: Rich would make the rest of the
+#: line an OSC 8 link to System Settings, and `[@x(]` would vanish.
+MARKUP_VERSION = "2.0[link=x-apple.systempreferences:x]click[@x(]"
+
+
+def test_the_builds_using_line_prints_the_ipas_text_as_it_is(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cfg = _stub_config(tmp_path)
+    cyan, _zsign, _push = _fakes(tmp_path)
+    with patch.object(cli_mod, "run_all_checks", return_value=[]), \
+         patch.object(cli_mod, "acquire_ipa") as acquire, \
+         patch.object(cli_mod, "run_cyan", side_effect=cyan):
+        acquire.return_value.path = tmp_path / f"com.example.app_{MARKUP_VERSION}.ipa"
+        acquire.return_value.version = MARKUP_VERSION
+        cli_mod._verb_build_apps(
+            cfg=cfg, apps=["example"], dry_run=True, skip_install=True, for_playcover=False,
+            skip_decrypt_check=True, verbose=False, device=None, json_mode=False,
+        )
+
+    out = "".join(capsys.readouterr().out.split())
+    assert f"com.example.app_{MARKUP_VERSION}.ipa" in out
+    assert f"(v{MARKUP_VERSION})" in out
+    assert "\x1b]8" not in out

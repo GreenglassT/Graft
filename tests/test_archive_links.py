@@ -48,7 +48,7 @@ LINK_MODE = (stat.S_IFLNK | 0o777) << 16
 #: and once `sub/y` really is the app, the six `..` climb six levels above it.
 CHAIN = {
     "Payload/X.app/sub/y": "..",
-    "Payload/X.app/x": "sub/y/sub/y/sub/y/../../../../../..",
+    "Payload/X.app/esc": "sub/y/sub/y/sub/y/../../../../../..",
 }
 
 
@@ -80,18 +80,18 @@ def _said(result) -> str:
 
 REFUSED_IPAS = {
     "an absolute target": {"Payload/X.app/Frameworks": "/Users"},
-    "climbing out of the app": {"Payload/X.app/x": "../../../../Users"},
+    "climbing out of the app": {"Payload/X.app/esc": "../../../../Users"},
     "a `..` that stays inside": {"Payload/X.app/a/b/x": "../c"},
     "its own folder": {"Payload/X.app/a/x": "."},
     "the reviewer's chain": CHAIN,
-    "through another link": {"Payload/X.app/a": "b", "Payload/X.app/x": "a/c"},
-    "pointing at another link": {"Payload/X.app/a": "b", "Payload/X.app/x": "a"},
-    "through another link, by another case": {"Payload/X.app/Sub": "b", "Payload/X.app/x": "sub/c"},
+    "through another link": {"Payload/X.app/a": "b", "Payload/X.app/esc": "a/c"},
+    "pointing at another link": {"Payload/X.app/a": "b", "Payload/X.app/esc": "a"},
+    "through another link, by another case": {"Payload/X.app/Sub": "b", "Payload/X.app/esc": "sub/c"},
     "a link in a linked folder": {"Payload/X.app/a": "b", "Payload/X.app/a/x": "c"},
     "outside any app": {"Payload/x": "X.app/Frameworks"},
     "the app itself": {"Payload/X.app": "Frameworks"},
     "a `..` in its own name": {"Payload/X.app/a/../x": "c"},
-    "a target too long to be one": {"Payload/X.app/x": "a/" * 3000},
+    "a target too long to be one": {"Payload/X.app/esc": "a/" * 3000},
 }
 
 
@@ -101,7 +101,12 @@ def test_an_ipa_with_a_link_that_could_lead_out_is_refused(tmp_path: Path, links
     with pytest.raises(IPAValidationError) as e:
         archive_links.refuse_ipa(ipa)
     assert e.value.exit_code == 14
-    assert e.value.message.startswith("This IPA contains a link that points outside the app (")
+    # A `..` in a name is refused for the name's form before the link rule
+    # reads it (`refuse_ipa_shape`); refused either way.
+    assert e.value.message.startswith((
+        "This IPA contains a link that points outside the app (",
+        "This IPA has a name Graft takes only in its plain form (",
+    ))
     assert e.value.message.endswith("), so Graft won't use it.")
 
 
@@ -111,7 +116,7 @@ ALLOWED_IPAS = {
         "Payload/X.app/Frameworks/Y.framework/Y": "Versions/A/Y",
         "Payload/X.app/Frameworks/Y.framework/Versions/Current": "A",
     },
-    "down, with `./`": {"Payload/X.app/x": "./Frameworks/Y.framework"},
+    "down, with `./`": {"Payload/X.app/esc": "./Frameworks/Y.framework"},
 }
 
 
@@ -121,11 +126,11 @@ def test_a_link_pointing_down_inside_the_app_is_allowed(tmp_path: Path, links):
 
 
 def test_the_refusal_names_the_entry(tmp_path: Path):
-    ipa = _ipa(tmp_path / "bad.ipa", {"Payload/X.app/x": "/Users"})
+    ipa = _ipa(tmp_path / "bad.ipa", {"Payload/X.app/esc": "/Users"})
     with pytest.raises(IPAValidationError) as e:
         archive_links.refuse_ipa(ipa)
     assert e.value.message == (
-        "This IPA contains a link that points outside the app (Payload/X.app/x), "
+        "This IPA contains a link that points outside the app (Payload/X.app/esc), "
         "so Graft won't use it."
     )
     assert "points down inside its app" in (e.value.hint or "")
@@ -133,7 +138,7 @@ def test_the_refusal_names_the_entry(tmp_path: Path):
 
 def test_a_link_is_a_link_whatever_system_the_zip_says_made_it(tmp_path: Path):
     """`unzip` makes links only for some systems; Graft counts them all."""
-    ipa = _ipa(tmp_path / "bad.ipa", {"Payload/X.app/x": "/Users"}, create_system=0)
+    ipa = _ipa(tmp_path / "bad.ipa", {"Payload/X.app/esc": "/Users"}, create_system=0)
     with pytest.raises(IPAValidationError):
         archive_links.refuse_ipa(ipa)
 
@@ -568,7 +573,7 @@ def test_run_cyan_refuses_before_it_starts_cyan(tmp_path: Path, cyan: _Cyan):
 
     cfg, app = make_cfg(tmp_path), make_app()  # its a.deb is a good one
     good_ipa = _ipa(tmp_path / "ok.ipa")
-    bad_ipa = _ipa(tmp_path / "bad.ipa", {"Payload/X.app/x": "/Users"})
+    bad_ipa = _ipa(tmp_path / "bad.ipa", {"Payload/X.app/esc": "/Users"})
     _deb(cfg.tweaks_dir / "bad.deb", [("./x", HARD, "/etc/hosts")])
 
     with pytest.raises(IPAValidationError):
@@ -588,7 +593,7 @@ def test_a_dry_run_reads_nothing(tmp_path: Path, cyan: _Cyan):
     from .test_cyan_runner import make_app, make_cfg
 
     cfg, app = make_cfg(tmp_path), make_app()
-    bad_ipa = _ipa(tmp_path / "bad.ipa", {"Payload/X.app/x": "/Users"})
+    bad_ipa = _ipa(tmp_path / "bad.ipa", {"Payload/X.app/esc": "/Users"})
     cyan_runner.run_cyan(cfg, app, bad_ipa, tmp_path / "out.ipa", dry_run=True)
     assert cyan.runs == []
 
@@ -708,3 +713,252 @@ def test_a_fetch_refuses_a_zstd_deb_on_a_python_without_zstd_saying_why(tmp_path
     assert NO_ZSTD_HINT in (e.value.hint or "")
     assert "nothing in your tweaks library changed" in (e.value.hint or "")
     assert not list(library.glob("*.deb"))
+
+
+
+def test_a_fetch_whose_control_member_is_zstd_says_so_on_a_python_without_zstd(
+    tmp_path: Path, monkeypatch
+):
+    """A zstd control member stops the fetch earlier, where its name and
+    version are read (`deb.identity`): said as this Python's lack, as a zstd
+    data member is, not as a download that isn't a .deb."""
+    zstd = deb._zstd()
+    if zstd is None:
+        pytest.skip("no zstd module in this Python to make one with")
+    downloaded = tmp_path / "dl" / "packed.deb"
+    downloaded.parent.mkdir(parents=True)
+    downloaded.write_bytes(_ar([
+        ("debian-binary", b"2.0\n"),
+        ("control.tar.zst", zstd.compress(_control_tar(CONTROL, mode="w"))),
+        ("data.tar.gz", _data_tar(["./a.dylib"])),
+    ]))
+    library = tmp_path / "tweaks"
+    assert deb.identity(downloaded) is not None, "premise: readable with zstd"
+    _without_zstd(monkeypatch)
+
+    with pytest.raises(TweakFileError) as e:
+        tweak_sources.place(downloaded, library, package_id="com.example.atweak", version="1.0")
+
+    assert e.value.exit_code == 9
+    assert e.value.message == (
+        "the download is compressed with zstd, which this Python can't read, so it couldn't be "
+        "read and it wasn't added"
+    )
+    assert NO_ZSTD_HINT in (e.value.hint or "")
+    assert "nothing in your tweaks library changed" in (e.value.hint or "")
+    assert not list(library.glob("*.deb"))
+
+
+def test_a_download_that_isnt_a_deb_still_says_so_without_zstd(tmp_path: Path, monkeypatch):
+    downloaded = tmp_path / "dl" / "page.deb"
+    downloaded.parent.mkdir(parents=True)
+    downloaded.write_bytes(b"<html>not found</html>")
+    _without_zstd(monkeypatch)
+
+    with pytest.raises(TweakFileError) as e:
+        tweak_sources.place(downloaded, tmp_path / "tweaks")
+
+    assert e.value.message == "the download isn't a .deb Graft can read, so it wasn't added"
+
+
+# --- Members whose reads can't be bounded (`zip_members`) --------------------------
+
+UNBOUNDED = [zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA]
+ODD_MEMBERS = {
+    "the Info.plist": "Payload/X.app/Info.plist",
+    "the main binary": "Payload/X.app/X",
+    "a link": "Payload/X.app/Frameworks/Current",
+}
+
+
+def _odd_ipa(path: Path, odd: str, method: int) -> Path:
+    """`_ipa`, with the member `odd` compressed by `method` and the rest stored."""
+    members = {
+        "Payload/X.app/Info.plist": plistlib.dumps({
+            "CFBundleIdentifier": APP, "CFBundleShortVersionString": "1.0", "CFBundleExecutable": "X",
+        }),
+        "Payload/X.app/X": macho(0),
+        "Payload/X.app/Frameworks/Current": b"A",
+    }
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as zf:
+        for name, data in members.items():
+            info = zipfile.ZipInfo(name)
+            info.compress_type = method if name == odd else zipfile.ZIP_STORED
+            if name.endswith("/Current"):
+                info.create_system = 3
+                info.external_attr = LINK_MODE
+            zf.writestr(info, data)
+    return path
+
+
+@pytest.fixture
+def nothing_unbounded_inflates(monkeypatch):
+    """zipfile's decompressor asked for any method but stored and deflated
+    fails the test: a refusal has to come before the first byte is inflated.
+    Noted and checked afterwards, not raised: the readers catch every
+    exception (an unread link is a refused one), which would hide it."""
+    real = zipfile._get_decompressor
+    asked: list[int] = []
+
+    def noting(compress_type):
+        if compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            asked.append(compress_type)
+        return real(compress_type)
+
+    monkeypatch.setattr(zipfile, "_get_decompressor", noting)
+    yield
+    assert asked == [], "an unbounded member was read"
+
+
+@pytest.mark.parametrize("method", UNBOUNDED, ids=["bzip2", "lzma"])
+@pytest.mark.parametrize("odd", ODD_MEMBERS.values(), ids=ODD_MEMBERS.keys())
+def test_an_ipa_with_a_member_compressed_past_zipfiles_bounds_is_refused_unread(
+    tmp_path: Path, odd: str, method: int, nothing_unbounded_inflates
+) -> None:
+    """Python's zipfile bounds a read only for stored and deflated members:
+    a bzip2 or LZMA one is inflated a whole compressed chunk at a time, so
+    under a kilobyte can take gigabytes before a short read returns."""
+    ipa = _odd_ipa(tmp_path / "odd.ipa", odd, method)
+    with pytest.raises(IPAValidationError) as e:
+        archive_links.refuse_ipa(ipa)
+    assert "compressed in a way Graft doesn't read" in e.value.message
+    assert odd in e.value.message
+    assert e.value.hint == archive_links.COMPRESSION_HINT
+    with pytest.raises(IPAValidationError):
+        provide_ipa.validate_ipa(ipa, APP)
+
+
+@pytest.mark.parametrize("method", UNBOUNDED, ids=["bzip2", "lzma"])
+def test_a_links_target_in_such_a_member_is_never_read(tmp_path: Path, method: int,
+                                                       nothing_unbounded_inflates) -> None:
+    ipa = _odd_ipa(tmp_path / "odd.ipa", ODD_MEMBERS["a link"], method)
+    with zipfile.ZipFile(ipa) as zf:
+        assert archive_links.ipa_links(zf) == [Link(ODD_MEMBERS["a link"], None)]
+
+
+def test_stored_and_deflated_members_are_read(tmp_path: Path) -> None:
+    for method in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+        ipa = _odd_ipa(tmp_path / f"{method}.ipa", ODD_MEMBERS["a link"], method)
+        archive_links.refuse_ipa(ipa)  # `Current -> A` points down: allowed
+
+
+# --- The rule's cost --------------------------------------------------------------
+
+
+def test_judging_links_costs_one_step_per_name_in_their_paths(monkeypatch) -> None:
+    """Each link's folders, and each step to its target, are looked up once
+    each: a name of tens of thousands of folders (a zip entry's name can be
+    64 KiB) can't make the check take the square of that."""
+    deep = "Payload/X.app/" + "a/" * 20000 + "x"
+    links = [Link(deep, "y"), Link("Payload/X.app/b", "c"), Link(deep.replace("/x", "/z"), "w/v")]
+    calls = []
+    real = archive_links._norm
+    monkeypatch.setattr(archive_links, "_norm", lambda part: calls.append(part) or real(part))
+    assert refused_link(links, home=archive_links._in_an_app) is None
+    steps = sum(len(archive_links._parts(link.name)) * 2 + len(archive_links._parts(link.target)) for link in links)
+    assert len(calls) <= 2 * steps, f"{len(calls)} name lookups for {steps} names"
+
+
+
+# --- one app, named one way (the security pass on intake, 2026-12-01) -------------
+
+def _zip_of(path: Path, names: list[str]) -> Path:
+    """A stored zip of `names`, each a small file (duplicates written twice)."""
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # zipfile warns on a duplicate name
+        with zipfile.ZipFile(path, "w") as zf:
+            for i, name in enumerate(names):
+                zf.writestr(name, f"x{i}")
+    return path
+
+
+@pytest.mark.parametrize("names, says", [
+    (["Payload/A.app/Info.plist", "Payload/Z.app/Info.plist"], "more than one app"),
+    (["Payload/A.app/Info.plist", "payload/a.APP/Info.plist"], "twice"),  # one name, by case
+    (["Payload/A.app/Info.plist", "Payload/A.app/Info.plist"], "twice"),
+    (["Payload/A.app/App", "Payload/A.app/app"], "twice"),
+    (["Payload/A.app/Info.plist", "Payload\\A.app\\Info.plist"], "backslash"),
+], ids=["two-apps", "two-apps-by-case", "duplicate-plist", "case-variant-executable", "backslash"])
+def test_an_ipa_graft_would_read_one_way_and_cyan_another_is_refused(
+    tmp_path: Path, names: list[str], says: str
+) -> None:
+    """Graft reads the zip with Python, cyan with `unzip` and the first
+    `Payload/*.app`: two apps, a name twice, or a backslash that unzip makes
+    folders of would let the app checked differ from the app built."""
+    path = _zip_of(tmp_path / "x.ipa", names)
+    with zipfile.ZipFile(path) as zf, pytest.raises(IPAValidationError) as caught:
+        archive_links.refuse_ipa_zip(zf)
+    assert says in caught.value.message
+    assert isinstance(caught.value, archive_links.IPAShapeRefusal)
+    with pytest.raises(IPAValidationError):
+        archive_links.refuse_ipa(path)  # what runs before cyan
+
+
+def test_one_app_with_its_folders_and_files_is_fine(tmp_path: Path) -> None:
+    path = _zip_of(tmp_path / "x.ipa", ["Payload/", "Payload/A.app/", "Payload/A.app/Info.plist",
+                                        "Payload/A.app/App", "Payload/A.app/Frameworks/F.framework/F",
+                                        "iTunesMetadata.plist"])
+    with zipfile.ZipFile(path) as zf:
+        archive_links.refuse_ipa_zip(zf)
+
+
+
+@pytest.mark.parametrize("odd", ["./Payload/Z.app/Info.plist", "/Payload/Z.app/Info.plist",
+                                 "Payload//Z.app/Info.plist", "Payload/A.app/../Z.app/Info.plist",
+                                 "Payload/./A.app/x"])
+def test_a_name_unzip_would_rewrite_is_refused(tmp_path: Path, odd: str) -> None:
+    """unzip makes `./`, a leading `/`, `//` and `..` into another path than
+    the name says, which could hide a second app from the count. Real IPAs
+    name every member plainly."""
+    path = _zip_of(tmp_path / "x.ipa", ["Payload/A.app/Info.plist", odd])
+    with zipfile.ZipFile(path) as zf, pytest.raises(archive_links.IPAShapeRefusal):
+        archive_links.refuse_ipa_zip(zf)
+
+
+def _without_utf8_flag(path: Path, placeholder: str, raw: bytes) -> Path:
+    """`path` with the ASCII name `placeholder` replaced by `raw` (the same
+    length) in its local and central headers, its UTF-8 flag left unset."""
+    data = path.read_bytes().replace(placeholder.encode(), raw)
+    path.write_bytes(data)
+    return path
+
+
+def test_names_are_compared_as_unzip_writes_them(tmp_path: Path) -> None:
+    """A name without the UTF-8 flag is raw bytes to macOS's unzip, which the
+    file system reads as UTF-8; zipfile decodes it as cp437. A composed
+    `é` (flagged) and a decomposed one (unflagged, raw) are one file on the
+    Mac, so the first copy wins there while Graft might read the other."""
+    path = tmp_path / "x.ipa"
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("Payload/A.app/Info.plist", "x")
+        zf.writestr("Payload/A.app/\u00e9", "composed")
+        zf.writestr("Payload/A.app/eXX", "decomposed")
+    _without_utf8_flag(path, "Payload/A.app/eXX", "Payload/A.app/e\u0301".encode())
+    with zipfile.ZipFile(path) as zf:
+        assert any(i.flag_bits & 0x800 == 0 and not i.filename.isascii() for i in zf.infolist()), "premise"
+        with pytest.raises(archive_links.IPAShapeRefusal, match="twice"):
+            archive_links.refuse_ipa_zip(zf)
+
+
+
+def test_a_name_twice_as_zipfile_reads_it_is_refused_whatever_unzip_writes(tmp_path: Path) -> None:
+    """Graft reads the last copy of a name zipfile sees twice, even when unzip
+    would write the two as different files: checked in both forms (the
+    automated review of ed5db58c). Two unflagged names whose raw bytes differ
+    as UTF-8 but decode to one cp437 name aren't possible, so a cased pair
+    zipfile folds stands in: `É` (cp437 0x90) and `é` (0x82)."""
+    path = tmp_path / "x.ipa"
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("Payload/A.app/Info.plist", "x")
+        zf.writestr("Payload/A.app/aX", "one")
+        zf.writestr("Payload/A.app/aY", "two")
+    data = path.read_bytes().replace(b"Payload/A.app/aX", b"Payload/A.app/a\x90").replace(
+        b"Payload/A.app/aY", b"Payload/A.app/a\x82")
+    path.write_bytes(data)
+    with zipfile.ZipFile(path) as zf:
+        names = [i.filename for i in zf.infolist()]
+        assert archive_links._norm(names[1]) == archive_links._norm(names[2]), f"premise: {names}"
+        with pytest.raises(archive_links.IPAShapeRefusal, match="twice"):
+            archive_links.refuse_ipa_zip(zf)

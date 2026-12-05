@@ -289,6 +289,24 @@ final class ConfigStoreTests: XCTestCase {
     }
 
     @MainActor
+    func test_updateAppOptions_reports_an_info_plist_the_cli_didnt_apply() async {
+        let runner = CLIRunner(executable: URL(fileURLWithPath: "/bin/sh"))
+        let updateScript = #"""
+        printf '{"type":"app-updated","name":"example","changed":["thin"]}\n'
+        """#
+        let store = ConfigStore(runner: runner, cliArgs: ["-c", "true"], notify: { _ in })
+        do {
+            _ = try await store.updateAppOptions(
+                appName: "example", infoPlist: ["UIRequiresFullScreen": .bool(true)], thin: true,
+                argsOverride: ["-c", updateScript]
+            )
+            XCTFail("expected a throw when the CLI dropped info_plist")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("info_plist"), error.localizedDescription)
+        }
+    }
+
+    @MainActor
     func test_updateAppOptions_throws_when_cli_drops_a_requested_field() async {
         // Regression test for the silent-data-loss class of bug: the CLI can
         // report success (exit 0, an `app-updated` event) while having quietly

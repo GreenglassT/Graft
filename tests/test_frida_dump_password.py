@@ -19,7 +19,13 @@ import pytest
 
 from graft_ipa.dump import frida_venv, launch, tunnel
 from graft_ipa.dump.backends import frida_ios_dump
+from tests.conftest import assert_temp_folder_is_the_test_s_own
 from tests.dump_standins import launcher_python
+
+#: Every test here may run frida-ios-dump's backend, whose `graft-fid-*`
+#: folder goes in `tempfile.gettempdir()`: this test's own, never the real
+#: $TMPDIR (`private_tempdir`).
+pytestmark = pytest.mark.usefixtures("private_tempdir")
 
 SECRET = "the-devices-root-password"
 
@@ -162,3 +168,10 @@ def test_dump_py_s_own_parser_reads_any_password(tmp_path: Path, password: str) 
     )
     assert proc.returncode == 0, proc.stderr
     assert json.loads(proc.stdout) == {"password": password, "target": "com.example.app"}
+
+
+def test_the_temp_folder_here_is_the_test_s_own(tmp_path_factory) -> None:
+    """Every test here may run frida-ios-dump's backend, whose `graft-fid-*`
+    folder goes in `tempfile.gettempdir()`: the suite's, never the real
+    $TMPDIR (`private_tempdir`)."""
+    assert_temp_folder_is_the_test_s_own(tmp_path_factory)

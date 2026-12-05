@@ -407,3 +407,14 @@ def test_make_jwt_still_reaches_jwt(tmp_path: Path) -> None:
 
     assert json.loads(_unpad(header_b64))["alg"] == "ES256"
     assert json.loads(_unpad(payload_b64))["aud"] == apple_portal.JWT_AUDIENCE
+
+
+def test_importing_the_cli_does_not_import_the_jit_engine() -> None:
+    """`graft_ipa.jit` (and the pymobiledevice3 it reaches) loads only when a
+    JIT verb runs (spec §5)."""
+    out = subprocess.run(
+        [sys.executable, "-c", "import sys, graft_ipa.cli; "
+         "print(any(m == 'graft_ipa.jit' or m.startswith('graft_ipa.jit.') for m in sys.modules))"],
+        capture_output=True, text=True, cwd=_REPO_ROOT)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == "False"

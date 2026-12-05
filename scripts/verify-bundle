@@ -1421,6 +1421,70 @@ def check_cyan_inject(app: Path, sb: Sandbox, report: Report) -> None:
                  not problems, f"{len(problems)} wrong" if problems else "", output="\n".join(problems) + "\n" + both(r))
 
 
+
+def png_bytes(size: int) -> bytes:
+    """A plain RGB PNG, `size` square, written without Pillow (this script's
+    Python needn't have it; the bundle's must)."""
+    import struct
+    import zlib
+    row = b"\x00" + b"\x40\x80\xc0" * size
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return (struct.pack(">I", len(data)) + kind + data
+                + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(row * size)) + chunk(b"IEND", b""))
+
+
+def cyan_options_problems(output: str, info: dict, names: list[str], app_dir: str) -> list[str]:
+    """What's wrong with cyan's run of `-v 99.0 -m 14.0 -k -l -d`: a
+    soft-failure line (cyan exits 0 on them), or an Info.plist or icon file
+    that says it didn't apply."""
+    problems = []
+    if "pillow is not installed" in output:
+        problems.append("the bundled cyan has no Pillow: -k did nothing")
+    if "couldn't parse" in output:
+        problems.append("cyan couldn't parse the -l plist")
+    for key, want in (("CFBundleShortVersionString", "99.0"), ("CFBundleVersion", "99.0"),
+                      ("MinimumOSVersion", "14.0"), ("UIRequiresFullScreen", True),
+                      ("UIFileSharingEnabled", True)):
+        if info.get(key) != want:
+            problems.append(f"{key} is {info.get(key)!r}, not {want!r}")
+    files = ((info.get("CFBundleIcons") or {}).get("CFBundlePrimaryIcon") or {}).get("CFBundleIconFiles") or []
+    if not files or not all(any(n.startswith(app_dir + f) and n.endswith(".png") for n in names) for f in files):
+        problems.append(f"the icon files {files} aren't in the app")
+    return problems
+
+
+def check_cyan_options(app: Path, sb: Sandbox, report: Report) -> None:
+    """The advanced options with the bundled cyan: -v -m -k -l -d all apply,
+    and -k has its Pillow (Graft checks the same after every build:
+    cyan_runner.verify_applied)."""
+    import plistlib
+    import zipfile
+    f = sb.fixtures / "options"
+    f.mkdir()
+    (f / "main.c").write_text("int main(void) { return 0; }\n")
+    r = run(["clang", "-arch", "arm64", "-o", f / "X", f / "main.c"])
+    if not report.check("fixture: an arm64 executable (clang)", r.returncode == 0, output=both(r)):
+        return
+    ipa = ipa_of(f / "in.ipa", "X", (f / "X").read_bytes(), "com.example.verifybundle.options")
+    (f / "icon.png").write_bytes(png_bytes(180))
+    (f / "keys.plist").write_bytes(plistlib.dumps({"UIRequiresFullScreen": True}))
+    out = sb.work / "options.ipa"
+    r = sb.run([app / "Contents" / "Helpers" / "bin" / "cyan", "-i", ipa, "-o", out, "-v", "99.0",
+                "-m", "14.0", "-k", f / "icon.png", "-l", f / "keys.plist", "-d"])
+    if not report.check("cyan applies -v -m -k -l -d", r.returncode == 0 and out.is_file(),
+                        f"exit {r.returncode}", output=both(r)):
+        return
+    with zipfile.ZipFile(out) as z:
+        names = z.namelist()
+        info = plistlib.loads(z.read("Payload/X.app/Info.plist"))
+    problems = cyan_options_problems(both(r), info, names, "Payload/X.app/")
+    report.check("the bundled cyan's -k has Pillow, and the options are in the output",
+                 not problems, f"{len(problems)} wrong" if problems else "",
+                 output="\n".join(problems) + "\n" + both(r))
+
 #: File names that run `touch PWNED` if anything puts them into a shell
 #: command line unquoted (review #2): a tweak in a .deb, and an app's
 #: CFBundleExecutable.
@@ -2071,6 +2135,7 @@ def runtime_checks(app: Path, sb: Sandbox, report: Report, arch: str = "arm64") 
     report.check("Helpers/bin/cyan --help", r.returncode == 0 and "cyan" in r.stdout, output=both(r))
     check_cyan_helpers(app, sb, report, arch=arch)
     check_cyan_inject(app, sb, report)
+    check_cyan_options(app, sb, report)
     check_cyan_hostile_names(app, sb, report)
     check_offline_builds(app, sb, report)
     check_ca_overrides(app, sb, report)

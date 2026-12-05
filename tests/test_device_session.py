@@ -10,10 +10,14 @@ consequence. These two are about the rule itself, which now exists once.
 from __future__ import annotations
 
 import asyncio
+import os
+import signal
+import time
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from graft_ipa import device_session
 from graft_ipa.device_session import closing_best_effort
 
 
@@ -59,3 +63,51 @@ def test_a_failure_inside_the_block_still_propagates() -> None:
     with pytest.raises(ConnectionError, match="never answered"):
         asyncio.run(read())
     session.close.assert_awaited_once()
+
+
+async def _ran(order: list[str]) -> None:
+    order.append("ran")
+
+
+def test_with_ctrl_c_taken_a_second_ctrl_c_ends_the_clean_up_and_skips_the_rest() -> None:
+    """`--jit` takes Ctrl-C as a Stop (spec §5.6): the first cancels at the
+    await, the second ends the polite clean-up, and every later wait is
+    skipped, as two SIGTERMs do."""
+    order: list[str] = []
+
+    async def session() -> None:
+        loop = asyncio.get_running_loop()
+        loop.call_later(0.05, os.kill, os.getpid(), signal.SIGINT)
+        try:
+            await asyncio.sleep(5)
+        except asyncio.CancelledError:
+            loop.call_later(0.05, os.kill, os.getpid(), signal.SIGINT)
+            teardown = device_session.Teardown()
+            try:
+                await teardown(asyncio.sleep(3))
+            except asyncio.CancelledError:
+                order.append("clean-up cut short")
+            await teardown(_ran(order))
+            raise
+
+    started = time.monotonic()
+    with pytest.raises(KeyboardInterrupt):
+        device_session.run(session(), ctrl_c=True)
+    assert order == ["clean-up cut short"]
+    assert time.monotonic() - started < 2
+
+
+def test_a_first_ctrl_c_with_ctrl_c_taken_cancels_at_the_await() -> None:
+    seen: list[str] = []
+
+    async def session() -> None:
+        asyncio.get_running_loop().call_later(0.05, os.kill, os.getpid(), signal.SIGINT)
+        try:
+            await asyncio.sleep(5)
+        except asyncio.CancelledError:
+            seen.append("cancelled at the await")
+            raise
+
+    with pytest.raises(KeyboardInterrupt):
+        device_session.run(session(), ctrl_c=True)
+    assert seen == ["cancelled at the await"]

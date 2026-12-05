@@ -50,7 +50,8 @@ Follow these even when a command's hint suggests something else.
    device (from `--devices`) and what will change, and get a yes, before a
    build without `--skip-install`, `--update` without `--plan`,
    `--reinstall-build`, `--lc-install`, `--lc-push-cert`, `--lc-clean`,
-   `--decrypt` or `--decrypt-frontmost`. `--update` installs each app on
+   `--decrypt`, `--decrypt-frontmost`, `--jit`, `--jit-prepare` or
+   `--jit-remove-ddi`. `--update` installs each app on
    every device it's on: its plan (`--update … --plan`) lists them as
    `targets`, so name each device that will install (`install: true`) and
    what will change, and the ones that are waiting or blocked, in the one
@@ -62,6 +63,18 @@ Follow these even when a command's hint suggests something else.
    Never run the `steps` in `--decrypt-check`'s `frida_server_setup`
    yourself, even with a yes: they install software as root on the person's
    device. Show them to the person, who runs them.
+   `--jit` closes the app if it's open and opens it again (unsaved work in it
+   is lost), and may set up Apple's developer disk image on the device, which
+   stays there until the device restarts (on iOS 27, until it's removed).
+   Name the device and the app, and get a yes. For an app delivered to
+   LiveContainer, the person first sets Multitask to Yes for it in
+   LiveContainer (touch and hold the app, tap Settings), closes it if it's
+   already open there (swipes it away in the App Switcher: Graft attaches
+   only to one that starts while it watches), and taps it there once
+   `--jit` is watching for it, at `jit-step` {step: "watch", status:
+   "start"}; a tap before that is missed. Ask them to, and tell them when.
+   Don't wait for `jit-waiting`: it comes only after Graft has attached to
+   the app the tap started.
 8. **Ask before removing anything:** `--remove-app`, `--detach-tweak`,
    `--delete-tweak`, `--delete-staged`, `--remove-repo` and `--prune-builds`.
    `--drop-update-target` too: it changes no device and reads no keychain,
@@ -84,11 +97,11 @@ Follow these even when a command's hint suggests something else.
 
 These report, change nothing on a device or an account, and are safe to run
 without asking: `--version`, `--describe`, `--help`, `--list`, `--tweaks`,
-`--repos`, `--staged-ipas`, `--cached-ipa`, `--builds`, `--delivery-state`,
+`--repos`, `--staged-ipas`, `--cached-ipa`, `--inspect-ipa`, `--builds`, `--delivery-state`,
 `--settings`, `--appstore-search`, `--appstore-check`, `--appstore-versions`, `--update --plan` (with or without `--quick`),
-`--search`, `--devices`, `--lc-status`, `--reconcile`, `--check-update`,
-`--remove-data` (listing only, without `--items`), and a build with
-`--dry-run`. The steps below that change only Graft's own files (`--add-app`,
+`--search`, `--devices`, `--lc-status`, `--jit-check`, `--reconcile`, `--check-update`,
+`--remove-data` (listing only, without `--items`), and a build or a `--jit`
+with `--dry-run`. The steps below that change only Graft's own files (`--add-app`,
 `--appstore-get` for an app the Apple ID has, `--provide-ipa`, `--fetch`,
 `--attach-tweak`) need no yes beyond the person's request, with one
 exception: if `--appstore-check` shows `held_version`, ask before a plain
@@ -114,8 +127,11 @@ finish its first run.
   each with a `type`. Narration, warnings and errors go to stderr.
 - `graft --describe` prints the contract as one JSON object: `flags` (every
   flag), `events` (every event `type`), `stages` (a build's stage names),
-  `app_option_fields` and `setting_fields`. Check a flag there before you use
-  one this file doesn't show. `graft --help` explains each flag, but doesn't
+  `app_option_fields`, `setting_fields`, and for the advanced app options
+  (step 4b) `app_option_targets` (which builds use each field),
+  `info_plist_keys`, `info_plist_add_menu`, `info_plist_other_key_notes` and
+  `info_plist_reserved`. Check a flag there before you use one this file
+  doesn't show. `graft --help` explains each flag, but doesn't
   list `--describe`.
 - Not in events: `--version`, `--describe` (always JSON), `--build-log` (a
   saved JSON Lines log, as it is), `--reveal-build` (prints nothing), and the
@@ -155,6 +171,27 @@ graft --add-app https://apps.apple.com/app/id123456789 --delivery livecontainer 
   `app-added` event gives `name`, the app's name in Graft, which `--app` and
   the build take.
 - `--delivery sideload` needs a paid Apple Developer account.
+
+To add an app from an IPA the person gives you:
+
+```bash
+graft --inspect-ipa ~/Downloads/Example.ipa --json                   # ipa-info, changes nothing
+graft --add-app-manual --provide-ipa ~/Downloads/Example.ipa --json  # app-added, then ipa-provided
+```
+
+- `--inspect-ipa` says what the IPA is, the name an add would give it
+  (`suggested_name`) and whether an app already has its bundle id
+  (`configured_as`). If one does, give that app the IPA with
+  `--provide-ipa <path> --app <configured_as>` instead of adding a second
+  entry, unless `bundle_id_case_differs` is true. A file Graft can't use is
+  `ok` false with a `reason`, then exit 14.
+- `--add-app-manual --provide-ipa` takes the name and bundle id from the
+  IPA; `--name`, `--display-name` and `--delivery` still apply. If the add
+  succeeds and staging fails, the app is in Graft: retry with the command
+  the error's hint gives (`--provide-ipa <path> --app <name>`, with the same
+  `--hold` or `--allow-unverified`), and don't add it again.
+- One verb per command: two are refused (exit 2), except `--add-app-manual`
+  with `--provide-ipa`.
 
 ### 2. Get the IPA
 
@@ -213,6 +250,9 @@ graft --provide-ipa ~/Downloads/Example.ipa --app example --json   # ipa-provide
   null, and a warning. `--decrypt` does the same for every app of its bundle
   id. Tell the person; a `--version-id` get of that build holds it by build
   again.
+- `--hold` beside it holds the app at the IPA's version, so builds use it
+  even when a newer copy is staged (`appstore-hold`). Ask the person first,
+  as for any hold.
 
 From a jailbroken iPhone or iPad, before a `--decrypt` (rule 7):
 
@@ -303,6 +343,30 @@ graft --attach-tweak some-tweak.deb --app example --json    # tweak-attached {tw
 
 Use the `filename` from `canister-fetch-end`.
 
+### 4b. Change how the app is built
+
+```bash
+graft --set-app-options --app example --app-version 99.0 --json   # app-updated {name, changed}
+graft --set-app-options --app example --info-plist '{"UIRequiresFullScreen": true}' --json
+graft --set-app-options --app example --icon ~/Pictures/example.png --json
+```
+
+- Change these only when the person asks. They're saved with the app and
+  applied on every build, App Store updates included.
+- `--describe`'s `app_option_targets` says which builds use each field. A
+  save for an app whose delivery doesn't use one succeeds, with a `log`
+  warning saying why; so does an Info.plist key that does nothing there.
+  Tell the person what it says.
+- `--info-plist` and `--export-entitlements` take a JSON object and replace
+  the whole list; `'{}'` clears it. `info_plist_reserved` lists the keys
+  Graft refuses and the option to use instead.
+- `--export-fakesign` and `--export-entitlements` are used only by
+  `--export-ipa`.
+- A changed option makes the app's `delivery-state` `stale`. The next build
+  or `--update` applies it.
+- A Sideload build for a device on an older iOS than the app needs stops
+  before building: its `build-end` error says which iOS the app needs.
+
 ### 5. Build and deliver
 
 ```bash
@@ -347,9 +411,14 @@ developer.apple.com. Graft never registers a device.
   need it, as `needs_developer_mode` on each `app`.
 - `--skip-install` builds without touching the device.
 - `graft example --export-ipa <path>.ipa --json` builds as far as injecting
-  the tweaks and saves that IPA, unsigned, at the path, for the person's
-  on-device signer or TrollStore. It signs nothing and touches no device, and
-  its last event before `build-end` is `ipa-exported` {path, size_bytes}.
+  the tweaks and saves that IPA at the path, for the person's on-device
+  signer or TrollStore. It's unsigned unless the app's export options say
+  otherwise: fakesigned when `export_fakesign` is on, and its main binary
+  signed ad hoc with the entitlements when `export_entitlements` has any
+  (`ipa-exported`'s `fakesigned` and `signed_with_entitlements`). It never
+  signs with the person's certificate and touches no device, and its last
+  event before `build-end` is `ipa-exported` {path, size_bytes, fakesigned,
+  signed_with_entitlements}.
   Save it only where the person asks, and don't send the file anywhere (rule
   1). It refuses a file already at the path; ask before adding
   `--overwrite`, which replaces it.
@@ -480,6 +549,98 @@ graft --drop-update-target example --device <UDID> --json   # after a yes: stop 
 - LiveContainer delivery ends as a build's does: the person imports the IPA
   in LiveContainer.
 
+### 8. Open an app with JIT
+
+```bash
+graft --jit-check --app example --device <UDID> --json   # jit-check: changes nothing on the device
+graft --jit --app example --device <UDID> --json         # after a yes (rule 7)
+```
+
+- `jit-check` {udid, device_name, reachable, ios_version, product_type,
+  connection, developer_mode, ddi, ddi_persists, ddi_ours, ddi_set_up_at,
+  txm, txm_source, ios_untested, ready, summary, checks[] {key, label, ok,
+  detail, fix, blocking}, app {name, bundle_id, delivery, installed,
+  get_task_allow, get_task_allow_source, protocol_seen, protocol_tested,
+  opened_before, lc_bundle_id}}. `txm` true means apps on the device get JIT only by
+  asking for it; null means Graft can't tell, and `--jit` waits as if
+  true. `protocol_seen` says whether the app's code holds a request
+  ("universal", "legacy", "both", "none"); `protocol_tested` false means
+  that way of asking hasn't passed a test on a device yet.
+- `reachable` false with `connection` "usb" or "network" is a device
+  usbmuxd lists that Graft couldn't read, such as one that's locked,
+  doesn't trust this Mac, or was too slow to answer. Its `ios_version`, `ddi`,
+  `ddi_persists`, `txm` and `app.installed` are then null and `ready` is
+  false, and a `reachable` check ("Unlocked and trusted", blocking) gives
+  why as its `detail` and what to do as its `fix`, such as "Unlock it, then
+  try again." or "Unplug it and plug it back in, then tap Trust when it
+  asks.": pass that on. `connection` null means it isn't connected.
+- `--jit` emits `jit-step` {step, status, detail, phase, bytes,
+  total_bytes}, `jit-attached` {pid, process, mode, txm}, `jit-waiting`
+  {for}, `jit-request` {kind, address, size, ok}, `jit-region` {address,
+  size, pages, pages_done, seconds}, `jit-stopping` {waiting_for_request},
+  and `jit-end` last {app, bundle_id, udid, device_name, ok, stopped, txm,
+  mode, asked, regions, prepared_bytes, let_go_by, elapsed_seconds, error,
+  hint, failure, next_step}.
+- On a device with `txm` true, `--jit` may run as long as the person uses
+  the app: don't wait on it as you would on a build. `jit-waiting` means
+  Graft has attached and the app hasn't asked yet. A Stop (SIGTERM) or
+  Ctrl-C lets go of the app; if it asks for JIT after that, it closes.
+- `--jit-wait SECONDS`, a number above 0, sets a limit. Past it Graft lets
+  go, and `jit-end`'s `failure` is `wait-cap` when the app never asked
+  ("… didn't ask for JIT within 10 minutes") or `wait-cap-answered` when
+  Graft had answered it ("Graft answered …'s request for JIT, then stopped
+  waiting after 10 minutes"). The limit reads in seconds, minutes or hours.
+- For an app in LiveContainer, `jit-step` {step: "watch", status: "start"}
+  is when the person taps it in LiveContainer (rule 7); `jit-waiting` comes
+  only after the attach. Without a tap, the run ends `lc-no-process` after
+  2 minutes.
+- `--jit`, `--jit-prepare` and `--jit-remove-ddi` take one lock per device
+  before anything reaches it: a second one on that device stops at once
+  ("Graft is already opening an app with JIT on …", or "setting up" /
+  "removing the developer disk image", whichever holds it; exit 23;
+  `--jit`'s `jit-end` has `failure` `busy`), before any Trust prompt or Developer
+  Mode's switch. `--bundle-id com.apple.*` is refused (exit 2) before
+  anything reaches the device: those are parts of iOS.
+- `--jit --dry-run` checks and emits `jit-plan` {udid, device_name, app,
+  bundle_id, route, ddi, mode, txm}. It reads the device as `--jit-check`
+  does: it doesn't pair, so it never shows the Trust prompt, it takes no
+  lock, and it changes nothing on the device, so it's on the safe list. A
+  refusal ends in `jit-end`, as `--jit`'s do: a device that doesn't trust
+  this Mac, or is locked, is `not-paired`.
+- `failure` names the rule: `already-debugged` means the app is still held
+  by an earlier session (closing it in the App Switcher clears it);
+  `link-dropped` means the cable came out; `app-exited` that it closed
+  before asking; `lc-no-process` that nothing started in LiveContainer
+  within 2 minutes. `not-paired` means a device on the cable that's locked
+  or doesn't trust this Mac, and its `hint` says what to do (one that
+  didn't answer in time is `tunnel-failed`); such a device is never
+  `needs-usb`, which means it isn't on the cable. `ddi-not-ours` means
+  that, on iOS 27, another tool's developer disk image is installed and not
+  in use: Graft leaves it alone, and the person removes it with the tool
+  that set it up.
+- A request to run a script of the app's own (`app-script`) or a command
+  Graft doesn't know (`unknown-command`) is a `log` warning once per
+  session, at the first, and once more as the session ends with the total
+  if it came again ("… 5 times in all"). Each is still its own
+  `jit-request`.
+- `--jit-remove-ddi` removes only the disk image Graft itself set up
+  (`ddi_ours`), and only on a device that keeps it until it's removed
+  (iOS 27; earlier iOS takes it off at a restart): otherwise
+  `jit-ddi-removed` {udid, removed: false, reason} says why, and for a
+  device Graft couldn't read, "Graft couldn't read this device (…). …".
+  On iOS 27 the device reports nothing that tells one setup of the image
+  from another, so `ddi_ours` there means Graft's record says it set one up
+  on that device, and the device reports the same version for it; another
+  tool that sets up the same version again reads as Graft's. With no
+  record, or another version, the reason starts "Graft can't tell whether
+  the developer disk image on this device is the one it set up", and Graft
+  leaves it. Earlier iOS goes by the signature the device reports.
+  `ddi_set_up_at` is when Graft set up the image that's `ddi_ours` (UTC,
+  ending in `Z`), and null otherwise. `--jit-prepare` sets it up ahead
+  (`jit-prepared` {udid, ddi, developer_mode, steps}).
+- A `--jit` that waits stops itself, as a Stop, if whatever started it goes
+  away.
+
 ## Reading results
 
 - Exit status 0 is success. Otherwise stderr ends with `error: <message>`,
@@ -568,9 +729,10 @@ graft --drop-update-target example --device <UDID> --json   # after a yes: stop 
 | 20 | App Store download or decryption (ipatool or UnfairPlay) |
 | 21 | LiveContainer |
 | 22 | Several devices are connected and none was named: ask the person which, then pass `--device` |
+| 23 | Open with JIT (`--jit`, `--jit-prepare`, `--jit-remove-ddi`) |
 | 64 | A build with no app named |
 | 141 | Whatever read stdout stopped reading |
-| 129, 130, 143 | Stopped by a hang-up, by Ctrl-C (`--update`), or by SIGTERM (the app's Stop) |
+| 129, 130, 143 | Stopped by a hang-up, by Ctrl-C (`--update`, `--jit`), or by SIGTERM (the app's Stop) |
 
 ## Troubleshooting
 

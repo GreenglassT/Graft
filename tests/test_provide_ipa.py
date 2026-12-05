@@ -160,3 +160,58 @@ def test_provide_raises_on_mismatch_without_writing(tmp_path: Path) -> None:
             source_path=src,
         )
     assert not any(cache.iterdir())  # nothing copied on failure
+
+
+
+# --- a name the Mac takes for another app's (the security pass on intake) ---------
+
+
+@pytest.mark.parametrize("theirs, ours", [
+    ("com.example.x", "com.Example.x"),        # letter case
+    ("com.caf\u00e9.x", "com.cafe\u0301.x"),    # how an accent is composed
+], ids=["case", "composition"])
+@pytest.mark.parametrize("staged", ["ipa", "note-only"])
+def test_staging_refuses_a_name_this_mac_takes_for_another_apps(
+    tmp_path: Path, theirs: str, ours: str, staged: str
+) -> None:
+    """APFS compares names regardless of case and composition: staging
+    com.Example.x 9.1 over com.example.x 9.1 replaced the other app's IPA
+    under its name, and clearing the new one's note cleared the other's."""
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    other = cache / f"{theirs}_9.1.ipa"
+    if staged == "ipa":
+        _make_ipa(other, bundle_id=theirs, version="9.1")
+        before = other.read_bytes()
+    ipa_inspect.mark_stripped(other, ["Payload/X.app/PlugIns/W.appex"])
+    note = [p for p in cache.iterdir() if p.name.endswith(ipa_inspect.STRIPPED_SUFFIX)]
+    assert len(note) == 1, "premise: the other app's note is there"
+    src = _make_ipa(tmp_path / "src.ipa", bundle_id=ours, version="9.1")
+
+    with pytest.raises(IPAValidationError) as caught:
+        provide_ipa.provide(cache_dir=cache, expected_bundle_id=ours, source_path=src)
+
+    assert "same file" in caught.value.message
+    assert sorted(p.name for p in cache.iterdir()) == sorted(
+        [note[0].name] + ([other.name] if staged == "ipa" else []))
+    if staged == "ipa":
+        assert other.read_bytes() == before
+
+
+def test_the_same_name_exactly_is_restaged(tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    _make_ipa(cache / "com.example.x_9.1.ipa", bundle_id="com.example.x", version="9.1", app_name="Old")
+    src = _make_ipa(tmp_path / "src.ipa", bundle_id="com.example.x", version="9.1")
+    dest, _ = provide_ipa.provide(cache_dir=cache, expected_bundle_id="com.example.x", source_path=src)
+    assert dest.read_bytes() == src.read_bytes()
+
+
+def test_scrubbing_in_place_is_not_a_clash(tmp_path: Path) -> None:
+    """`scrub_staged` stages a file over itself: nothing new enters."""
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    ipa = _make_ipa(cache / "com.example.x_9.1.ipa", bundle_id="com.example.x", version="9.1")
+    with zipfile.ZipFile(ipa, "a") as zf:
+        zf.writestr("iTunesMetadata.plist", plistlib.dumps({"appleId": "x"}))
+    assert provide_ipa.scrub_staged(ipa) == ["iTunesMetadata.plist"]

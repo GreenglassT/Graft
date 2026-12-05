@@ -115,6 +115,42 @@ def test_a_device_below_the_apps_minimum_stops_the_build_before_cyan(tmp_path: P
     assert opened == [(UDID, {"autopair": False})]
 
 
+def _stop(tmp_path: Path, emitter: JsonEmitter | None) -> GraftError:
+    """The stop `_build` makes, with or without an app reading (`emitter`)."""
+    cfg = _config(tmp_path, "sideload")
+    ipa = _ipa(cfg.cache_dir / "com.example.app_2.0.ipa", "17.0")
+
+    async def create_using_usbmux(serial=None, **kwargs):
+        await asyncio.sleep(0)
+        return _Session("16.7")
+
+    with patch.object(cli_mod, "run_all_checks", return_value=[]), \
+         patch.object(cli_mod, "resolve_target",
+                      MagicMock(return_value=cli_mod.Target(UDID, "iPad mini", "usb"))), \
+         patch.object(cli_mod, "acquire_ipa",
+                      MagicMock(return_value=CachedIPA(ipa, "com.example.app", "2.0"))), \
+         patch.object(cli_mod, "_check_lc_target_early", MagicMock()), \
+         patch.object(cli_mod, "run_cyan", MagicMock(side_effect=CyanError("cyan reached"))), \
+         patch.object(pmd_lockdown, "create_using_usbmux", create_using_usbmux), \
+         pytest.raises(DeviceIOSTooOldError) as failed:
+        cli_mod._build_one(
+            cfg=cfg, log=BuildLog(tmp_path / "log.sqlite"), app_name="example",
+            dry_run=False, skip_install=False, skip_decrypt_check=True,
+            verbose=False, device=None, emitter=emitter, outcome=None,
+        )
+    return failed.value
+
+
+def test_terminal_s_hint_names_commands_and_the_app_s_its_buttons(tmp_path: Path, capsys) -> None:
+    (tmp_path / "app").mkdir()
+    (tmp_path / "terminal").mkdir()
+    for_app = _stop(tmp_path / "app", JsonEmitter())
+    for_terminal = _stop(tmp_path / "terminal", None)
+
+    assert "Edit App › Advanced" in (for_app.hint or "") and "--" not in (for_app.hint or "")
+    assert "graft --set-app-options --app example --minimum-ios" in (for_terminal.hint or "")
+
+
 def test_a_dry_run_says_so_too(tmp_path: Path, capsys) -> None:
     _end, raised, cyan, _ = _build(tmp_path, capsys, dry_run=True)
 

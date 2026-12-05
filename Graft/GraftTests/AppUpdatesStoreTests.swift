@@ -2159,6 +2159,35 @@ final class AppUpdatesStoreTests: XCTestCase {
         await eventually { store.lastFinished != nil }
     }
 
+    /// An update of an app open with JIT waits, before any other reason
+    /// (review S6): its install would close the app.
+    func test_update_waits_while_its_app_is_open_with_jit() async throws {
+        let cli = try fakeCLI(full: F.planLine([F.app("example", to: "2.0", readiness: "checked")], quick: false),
+                              run: F.end(ok: true, updated: ["example"]))
+        let (store, config) = try makeStore(cli)
+        let session = try ScriptCLI(#"""
+            trap 'kill $! 2>/dev/null; exit 143' TERM
+            echo '{"type":"jit-waiting","for":"request"}'
+            /bin/sleep 30 & wait $!
+            """#, test: self)
+        let jit = JITStore(runner: session.runner, hold: hold, stopGrace: 1)
+        store.jit = jit
+        XCTAssertNil(store.waitsFor(["example"]), "premise: nothing waits before it opens")
+        jit.start(app: "example", appName: "Example+", device: try JITStoreTests.device(), livecontainer: false)
+        let opening = "Graft is opening Example+ with JIT. Stop it first; an install would close it."
+
+        store.setAppWork(["example": "Example+ is getting from the App Store — wait for it to finish"])
+
+        XCTAssertEqual(store.waitsFor(["bravo", "example"]), opening)
+        XCTAssertNil(store.waitsFor(["bravo"]))
+        XCTAssertFalse(store.start(apps: ["example"], withAffected: false, plan: nil))
+        XCTAssertNil(config.busy)
+        jit.quitStop()
+        await jit.waitForEnd()
+        XCTAssertEqual(store.waitsFor(["example"]), "Example+ is getting from the App Store — wait for it to finish",
+                       "once it's over, the app's own work")
+    }
+
     /// What each app is doing, from the window's stores: its get or drop,
     /// and an update of a tweak it uses.
     func test_an_apps_own_work_is_its_get_its_drop_or_a_tweak_it_uses() {

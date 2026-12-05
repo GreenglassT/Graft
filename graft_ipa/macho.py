@@ -4,6 +4,8 @@ Graft asks four things of a Mach-O, and all three are in its load commands:
 
 * `cryptids`: the `cryptid` of every `LC_ENCRYPTION_INFO(_64)`, one per command
   per slice, like `otool -l`. Is this binary still FairPlay-encrypted?
+* `cryptids_from`: the same, of an open file read front to back and never
+  past a bound (an IPA's main executable, in place: `ipa_inspect.describe_ipa`).
 * `dylib_names`: what it links (`LC_LOAD_DYLIB` and its weak, re-export, lazy
   and upward variants), never its own `LC_ID_DYLIB`, which `otool -L` prints on
   line two and once made every tweak look Substrate-linked.
@@ -268,6 +270,37 @@ def cryptids(path: Path) -> list[int]:
         for lc in cmds
         if lc.cmd in ENCRYPTION_COMMANDS
     ]
+
+
+def cryptids_from(f: BinaryIO, name: str, size: int) -> list[int]:
+    """`cryptids` of an open file `size` bytes long; `name` names it in errors.
+
+    For an IPA's member read in place (`ZipFile.open`), as `entitlements_from`
+    reads one: front to back once (`_Forward`), each slice's load commands in
+    file order, and never past `size`. The caller bounds the work by `size`:
+    a slice that starts at or past it is a `MachOError`, never a read.
+    """
+    label = Path(name)
+    reader = _Forward(f, name, size)
+    head = reader.read(8)
+    if len(head) < 4:
+        raise NotMachO(f"{name} is too short to be a Mach-O")
+    magic = struct.unpack(">I", head[:4])[0]
+    if magic in (FAT_CIGAM, FAT_CIGAM_64):
+        raise NotMachO(f"{name} has a byte-swapped fat magic, which no fat binary has")
+    budget = _Budget(label)
+    if magic in (FAT_MAGIC, FAT_MAGIC_64):
+        slices = [
+            cmds for offset in sorted(set(_fat_offsets(reader, head, label, size)))
+            if (cmds := _thin(reader, offset, label, budget, in_fat=True)) is not None
+        ]
+        if not slices:
+            raise NotMachO(f"{name} is a universal file with no Mach-O slice in it")
+    else:
+        only = _thin(reader, 0, label, budget, in_fat=False)
+        assert only is not None
+        slices = [only]
+    return [lc.u32(16) for cmds in slices for lc in cmds if lc.cmd in ENCRYPTION_COMMANDS]
 
 
 def dylib_names(path: Path) -> list[str]:
@@ -627,3 +660,42 @@ def _thin(
         cmds.append(LoadCommand(cmd=cmd, data=blob[pos:pos + cmdsize], little=little))
         pos += cmdsize
     return cmds
+
+
+LC_SEGMENT_64 = 0x19
+
+
+def text_ranges(f: BinaryIO, size: int, *, name: str = "binary") -> list[tuple[int, int]]:
+    """Every arm64 slice's `__TEXT,__text` as a file range (offset, length):
+    where an instruction scan looks (`jit.readiness.scan_binary`). Slices of
+    any other architecture, and 32-bit or big-endian ones, have none."""
+    path = Path(name)
+    f.seek(0)
+    head = f.read(8)
+    if len(head) < 4:
+        raise NotMachO(f"{name} is too short to be a Mach-O")
+    magic = struct.unpack(">I", head[:4])[0]
+    if magic in (FAT_MAGIC, FAT_MAGIC_64):
+        slices = [(offset, True) for _cpu, _sub, offset, _len in _fat_entries(f, head, path, size)]
+    else:
+        slices = [(0, False)]
+    budget = _Budget(path)
+    ranges: list[tuple[int, int]] = []
+    for offset, in_fat in slices:
+        f.seek(offset)
+        header = f.read(8)
+        if len(header) < 8 or struct.unpack("<I", header[:4])[0] != MH_MAGIC_64:
+            continue
+        if struct.unpack("<i", header[4:8])[0] != CPU_TYPE_ARM64:
+            continue
+        for cmd in _thin(f, offset, path, budget, in_fat=in_fat) or []:
+            if cmd.cmd != LC_SEGMENT_64 or cmd.data[8:24].rstrip(b"\0") != b"__TEXT":
+                continue
+            for i in range(cmd.u32(64)):
+                section = cmd.data[72 + 80 * i:152 + 80 * i]
+                if len(section) < 80:
+                    raise MachOError(f"{name}: a section runs past its segment")
+                if section[:16].rstrip(b"\0") == b"__text":
+                    length = struct.unpack_from("<Q", section, 40)[0]
+                    ranges.append((offset + struct.unpack_from("<I", section, 48)[0], length))
+    return ranges

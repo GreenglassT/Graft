@@ -55,7 +55,8 @@ def load_key_and_certificates(data: bytes, password: bytes | None) -> tuple[Any,
         return pkcs12.load_key_and_certificates(data, password)
 
 
-def write_reencrypted(src: Path, password: str, dest: Path, new_password: str) -> None:
+def write_reencrypted(src: Path, password: str, dest: Path, new_password: str, *,
+                      development_profile: bool | None = None) -> None:
     """Re-encrypt the identity in `src` under `new_password` into `dest` (0600).
 
     The legacy PBES1 / 3DES / SHA-1 MAC profile, not cryptography's default
@@ -82,6 +83,17 @@ def write_reencrypted(src: Path, password: str, dest: Path, new_password: str) -
         ) from e
     if key is None or cert is None:
         raise SigningError(f"{src} does not hold both a private key and a certificate")
+    # Every copy made here signs for a device (zsign, LiveContainer): never
+    # with a Developer ID certificate, and a distribution one not with a
+    # development profile (`cert_kind`; None when no profile is in hand).
+    from cryptography.x509.oid import NameOID
+
+    from . import cert_kind
+
+    names = cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
+    name = str(names[0].value) if names else None
+    if (why := cert_kind.refusal(name, development_profile=development_profile)) is not None:
+        raise SigningError(f"the certificate in {src.name}: {why}", hint=cert_kind.HINT)
     encryption = (
         PrivateFormat.PKCS12.encryption_builder()
         .kdf_rounds(50000)
@@ -96,7 +108,8 @@ def write_reencrypted(src: Path, password: str, dest: Path, new_password: str) -
 
 
 @contextmanager
-def private_identity(src: Path, password: str, *, prefix: str = "graft-p12-") -> Iterator[tuple[Path, str]]:
+def private_identity(src: Path, password: str, *, prefix: str = "graft-p12-",
+                     development_profile: bool | None = None) -> Iterator[tuple[Path, str]]:
     """`(copy, one_time_password)`: `src`'s identity, re-encrypted, for one tool.
 
     The copy is 0600 inside a fresh 0700 directory (`mkdtemp`), and the
@@ -110,7 +123,7 @@ def private_identity(src: Path, password: str, *, prefix: str = "graft-p12-") ->
     try:
         one_time = secrets.token_hex(16)
         copy = work / "identity.p12"
-        write_reencrypted(src, password, copy, one_time)
+        write_reencrypted(src, password, copy, one_time, development_profile=development_profile)
         yield copy, one_time
     finally:
         # SIGTERM and SIGHUP held for the removal: a second Stop arriving

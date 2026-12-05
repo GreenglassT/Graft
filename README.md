@@ -14,7 +14,8 @@ delivers the result to your iPhone or iPad over USB or Wi-Fi.
   free, then decrypts them on this Mac, including an older version when a new
   one breaks a tweak. It also takes an IPA you already have, or a dump from
   your own jailbroken device.
-- Exports the tweaked IPA unsigned instead, for an on-device signer or
+- Exports the tweaked IPA instead, unsigned, fakesigned, or with entitlements
+  you add (its main binary signed ad hoc), for an on-device signer or
   TrollStore on your own devices.
 - Finds tweaks on canister.me and in APT repositories, and checks them for
   updates.
@@ -344,8 +345,8 @@ connections of its own: its CLI does, for something you asked for or a pane
 you opened; to look up the icon of an app that has none yet; once a day to
 ask GitHub whether a newer Graft is out, and to download it; and once a day to
 check whether your apps and tweaks have updates. Settings › Updates turns
-off the daily checks and the download. Device names and UDIDs never leave
-your Mac.
+off the daily checks and the download. Device names never leave your Mac,
+and neither does what identifies a device, except for Open with JIT (below).
 
 | When | Who it contacts | What for |
 |---|---|---|
@@ -358,6 +359,7 @@ your Mac.
 | A paid account with an App Store Connect key makes a profile, or a build signed with a profile Graft makes, or a LiveContainer install, targets a device missing from the saved list (Graft lists your registered devices; it never registers one) | Apple's App Store Connect API | Provisioning profiles |
 | You sign in, get an app or an older version of one, list an app's older versions, or get a free one | Apple's App Store, through the bundled ipatool | Your sign-in, the license, the IPA, the versions' numbers and dates |
 | The first App Store action on a Mac (usually the first sign-in) | PyPI (`files.pythonhosted.org`), and Apple's software CDN | ipatool's Unicorn emulator (a few MB) and its App Store components (about 320 MB), once |
+| You open an app with JIT, and the device needs Apple's developer disk image: usually the first time after it restarts | GitHub (`raw.githubusercontent.com`), once per disk image version; and Apple's signing server, which approves the disk image for the device | The disk image (about 18 MB), and Apple's approval of it. Before iOS 27, Apple receives the device's chip ID and ECID (together they make up its UDID on recent devices), two one-time numbers, its board and security-domain IDs and security settings, and the disk image's checksums. On iOS 27, Apple receives the device's chip ID and UDID (which includes its ECID), a one-time number, and the disk image's checksums and version. |
 
 About that first App Store action:
 - Graft.app doesn't include Unicorn. The bundled ipatool downloads Unicorn
@@ -370,7 +372,8 @@ About that first App Store action:
   and try again."
 
 UnfairPlay has no network code, and talking to your iPhone or iPad stays on
-your Mac and your local network. [What Graft connects to](docs/network.md)
+your Mac and your local network, but for one thing: Apple approves Open with
+JIT's disk image for each device, from the device's chip ID. [What Graft connects to](docs/network.md)
 lists every host, when, and what is sent.
 
 ## Updating your apps
@@ -495,7 +498,8 @@ time it opens, and writes what happened to `~/Library/Logs/Graft/update.log`.
 
 ## Adding an app
 
-Add App (**+** at the top of the sidebar) has three ways in.
+Add App (**+** at the top of the sidebar) has four ways in. On a Mac that
+can't get apps from the App Store, it opens on **From IPA**.
 
 **Search**, the default. Type an app's name, and the App Store's iPhone apps
 that match appear as you type, each with its icon, developer and price.
@@ -514,9 +518,28 @@ that match appear as you type, each with its icon, developer and price.
   while the sheet is open is answered from memory, and if Apple does say no,
   the sheet says to try again shortly.
 
-**From App Store URL:** paste the app's `apps.apple.com` link.
+**From IPA:** drop an .ipa anywhere on Add App, or press **Choose an IPA…**.
+Graft reads the app's name, bundle id, version, the oldest iOS it runs on and
+whether it's for iPhone, iPad or both, and fills them in. Change the name if
+you like, choose its delivery, and press **Add**. The app is added with that
+IPA as its source.
+- An IPA that is still encrypted is decrypted on the way in, on a Mac with
+  Apple silicon where decryption is set up (Settings › App Store). That works
+  for apps downloaded with the Apple ID decryption was set up with. Anywhere
+  else, Add App says so, and **Add Without IPA** adds the app on its own: give
+  it a decrypted IPA on its pane to build it.
+- An app that's already in Graft is offered **Use This IPA for …**, which
+  gives that app the file instead of adding it twice. When builds would use a
+  newer copy Graft already has, **Hold … at …** (on) holds the app at this
+  IPA's version.
+- Drop one IPA at a time. A file that isn't an IPA, is damaged or still
+  downloading, or holds a link that points outside the app, is said plainly,
+  and nothing is added. If macOS doesn't let Graft read the file, allow Graft
+  in System Settings › Privacy & Security › Files and Folders.
 
-**Manual:** a name and a bundle id, and optionally an IPA you already have.
+**From URL:** paste the app's `apps.apple.com` link.
+
+**Manual:** a name and a bundle id, typed in.
 
 **Which store an app is looked up in.** Graft remembers the store an app came
 from (`store_country` in config.yaml), and checks its updates, its icon and
@@ -688,6 +711,31 @@ Notes:
     Files app, then build again. A re-push of Graft's own earlier delivery
     replaces it as before.
 
+### What LiveContainer uses from an app's Info.plist
+
+An app in LiveContainer runs inside LiveContainer. The app itself reads its
+own Info.plist, so a version or an Info.plist key the app reads for itself
+works. But iOS reads most settings that change how it treats an app from
+LiveContainer's own Info.plist: full screen on iPad, Game Mode and the Files
+app. And LiveContainer never checks an app's minimum iOS. For a
+LiveContainer app, Edit App locks those options, or turns off their entries
+in Add key, and says why (see [Advanced options](#advanced-options)).
+
+- **Compatibility Mode.** With LiveContainer's per-app Compatibility Mode on,
+  an iPhone-only app runs in an iPhone-sized window on iPad, and Run as an
+  iPad app on iPad makes it fill the screen. With it off, every app already
+  runs at LiveContainer's size, and the key changes nothing.
+- **Game Mode.** Allow Game Mode has no effect in LiveContainer. Set it on a
+  LiveContainer copy in LiveContainer's own Settings ("Install another
+  LiveContainer", then Allow Game Mode and Set Category as Game).
+- **Files.** iOS uses LiveContainer's own Files setting, which is already on,
+  so Show its Documents in Files isn't used.
+- **Orientation.** LiveContainer's own list limits what iOS allows on iPhone.
+  Its Orientation Lock is the sure way to fix an app's orientation there.
+- **120 Hz.** LiveContainer already allows 120 Hz. Either way, the app has to
+  ask for more than 60 Hz itself, and Graft hasn't confirmed the key changes
+  anything.
+
 ## Other ways to get an IPA
 
 A build needs a **decrypted** IPA of the app, staged in
@@ -699,9 +747,9 @@ lists the ways to get one. The App Store route is above, under
 
 ### Bring your own
 
-Drop the IPA on the app's pane, or choose it in Add App's Manual mode. Graft
-checks that the IPA's bundle id matches the app's and stages it under its
-canonical name. An IPA that is still encrypted (straight from the App Store)
+Drop the IPA on Add App to add the app from it (From IPA), or on an app's
+pane to give it to that app. Graft checks that the IPA's bundle id matches the
+app's and stages it under its canonical name. An IPA that is still encrypted (straight from the App Store)
 is decrypted with UnfairPlay on the way in if decryption is set up, and
 refused if it isn't.
 
@@ -859,7 +907,7 @@ repository or releases.
 ## Building
 
 Build & Install runs this pipeline. Build options (beside it) picks the
-device and can build without installing. It can also export the IPA unsigned
+device and can build without installing. It can also export the IPA
 instead (see [Exporting an IPA](#exporting-an-ipa)).
 
 1. **Pre-flight.** Tools, signing files, password, device, and that the device
@@ -963,6 +1011,77 @@ A clean-up never moves an archive that is still in use.
   another build is delivering, it skips this time and says so, and the next
   build catches up. Two clean-ups at once take turns.
 
+## Advanced options
+
+Each app's Edit sheet has an **Advanced** section for changes Graft makes to
+the app on every build, App Store updates included. They're saved with the
+app in config.yaml, so you set them once. The section is closed until you set
+one.
+
+- **Version.** The version the app reports. It stays as set through every
+  App Store update, which is the point when you set it to stop a
+  forced-update prompt. Leave it empty to keep the app's own.
+- **Minimum iOS.** Lets iOS install the app on an older version. The app may
+  crash there if it uses something newer. A Sideload build for a device on an
+  older iOS than the app needs stops before building and says which iOS the
+  app needs.
+- **Icon.** A square PNG or JPEG, at least 180 by 180 pixels. Graft keeps its
+  own copy, so the file can move. Transparent parts show black on the Home
+  Screen.
+- **Remove the Apple Watch app.** Always on while Keep bundle id is off: a
+  new bundle id always removes the Apple Watch app.
+- **Show its Documents in Files.** Shows the app's Documents folder in the
+  Files app. The folder appears there once the app saves a file in it.
+- **Keep only arm64 code.** Leaves out code for other processors, so the IPA
+  is smaller.
+- **Info.plist keys.** Added to the app's Info.plist on every build. **Add
+  key** lists the ones Graft knows: Full screen only on iPad, Run as an iPad
+  app on iPad, Allow 120 Hz on ProMotion iPhones, Allow Game Mode (three keys)
+  and Screen orientations. **Other key…** takes any key. Graft refuses the
+  keys it sets itself, such as `CFBundleIdentifier`, and names the option to
+  use instead. It can set a key but not remove one.
+- **For Export IPA…** Fakesign (for TrollStore) and Entitlements. Graft uses
+  these only when you export an IPA (see
+  [Exporting an IPA](#exporting-an-ipa)). Graft hasn't tried them with
+  TrollStore yet. Sideload builds are signed with the entitlements your
+  provisioning profile grants. To add one, turn on its capability for this
+  app's App ID at developer.apple.com; a wildcard App ID can't have any.
+
+What the known keys do, as far as Graft has tried them on a device:
+
+- **Allow Game Mode** works on Sideload. It has no effect in LiveContainer
+  (see
+  [What LiveContainer uses from an app's Info.plist](#what-livecontainer-uses-from-an-apps-infoplist)).
+- **Run as an iPad app on iPad** works in LiveContainer only with the app's
+  Compatibility Mode on.
+- **Allow 120 Hz on ProMotion iPhones** is untested. It lifts iOS's 60 Hz cap
+  on ProMotion iPhones, and the app still has to ask for more than 60 Hz
+  itself.
+- Graft hasn't tried **Full screen only on iPad** or **Run as an iPad app on
+  iPad** on an iPad by Sideload yet.
+- Under PlayCover on this Mac, Allow 120 Hz has no effect, and Graft hasn't
+  tried the other keys, the icon or the version.
+
+A key Graft hasn't tried for the app's delivery says Untested on its row, and
+"untested" beside it in Add key.
+
+Which builds use each option:
+
+| Option | LiveContainer | Sideload | Export IPA | This Mac |
+|---|---|---|---|---|
+| Version, icon, Watch app, arm64, Info.plist keys | yes | yes | yes | yes |
+| Minimum iOS | no: LiveContainer doesn't check an app's minimum iOS | yes | yes | no: PlayCover lowers any minimum iOS above 11 to 11 |
+| Show its Documents in Files | no: iOS uses LiveContainer's own Files setting, which is already on | yes | yes | no: a Mac has no Files app for iOS apps |
+| Fakesign, entitlements | no | no | yes | no |
+
+An option the app's delivery doesn't use is locked in the sheet, with the
+reason under it, and kept: it applies again if you switch the app's delivery
+back. The build log says what was applied and what was left out. Graft checks
+the built app afterward, and a build stops if cyan didn't apply an option.
+
+Re-install sends an earlier build as it was built: a changed option needs a
+new build.
+
 ## Delivery state
 
 The app list and each app's pane say whether building now would produce
@@ -982,6 +1101,13 @@ of these. An app's pane shows the first column's words under **On device**, and
 
 Tweak contents are hashed, not just names, because a tweak rebuilt from source
 keeps its filename. The source IPA is identified, not hashed.
+
+A changed advanced option the app's delivery uses makes it out of date too,
+with a reason such as `reported version changed: (unset) → 99.0`,
+`minimum iOS changed: 16.0 → 15.0`, `icon changed`,
+`Info.plist keys changed: UIRequiresFullScreen` or
+`Keep only arm64 code changed: no → yes`. One its delivery doesn't use
+changes nothing.
 
 Limits worth knowing:
 
@@ -1052,15 +1178,24 @@ IPA instead of delivering it. **Export IPA…** in Build options builds the app
 as far as injecting its tweaks, then saves that IPA where you choose.
 
 - **What the file is.** The app's decrypted IPA with its tweaks injected and
-  the app's options applied, with your Apple ID's purchase data removed. It
-  isn't signed: the binaries cyan changed need re-signing before iOS runs
-  them.
+  the app's options applied, with your Apple ID's purchase data removed. How
+  it's signed depends on the app's For Export IPA… options in Edit App ›
+  Advanced (see [Advanced options](#advanced-options)), and Graft says which
+  as it saves the file:
+  - **unsigned**, with neither set: the binaries cyan changed need
+    re-signing before iOS runs them;
+  - **fakesigned**, with Fakesign (for TrollStore) on;
+  - **fakesigned, with the entitlements**, with Fakesign on and entitlements
+    added;
+  - **its main binary signed ad hoc with the entitlements**, with
+    entitlements added and Fakesign off.
 - **What to do with it.** Put it on your iPhone or iPad (in Files, say) and
   open it in your on-device signer, which signs it with your certificate and
   installs it. Or install it with TrollStore.
-- **What Graft doesn't do.** It signs nothing and sends nothing to a device,
-  whatever the app's delivery mode, so a free Apple ID can export a Sideload
-  app too. Graft only saves the file; moving it to the device is up to you.
+- **What Graft doesn't do.** It never signs with your certificate and sends
+  nothing to a device, whatever the app's delivery mode, so a free Apple ID
+  can export a Sideload app too. Graft only saves the file; moving it to the
+  device is up to you.
 - **It isn't a build in Builds.** An export adds no row to the build history
   and keeps no log, and archive clean-up never touches the file.
 - **For your own devices.** It's an app your Apple ID owns or got for free.
@@ -1107,6 +1242,18 @@ apps:
       strip_extensions: false
       strip_supported_devices: true
       compression_level: 6
+      # Advanced (Edit App › Advanced), each absent until set:
+      # app_version: "99.0"
+      # minimum_ios: "15.0"
+      # icon: example-1a2b3c4d.png       # Graft's copy, in ~/.local/share/graft/icons
+      # remove_watch_app: true
+      # enable_documents: true
+      # thin: true
+      # info_plist:
+      #   UIRequiresFullScreen: true
+      # export_fakesign: true           # Export IPA only
+      # export_entitlements:            # Export IPA only
+      #   get-task-allow: true
 ```
 
 The app re-reads your config each time its window comes back to the front, so
@@ -1140,6 +1287,12 @@ indentation) are an error naming them, not a free config.
 cyan renames it (to `new_bundle_id`, or the original plus `.plus`) in both
 delivery modes, LiveContainer included. Renaming the bundle id also removes any
 Apple Watch app, which can't install under a new id.
+
+**Advanced options.** Edit App's Advanced section (see
+[Advanced options](#advanced-options)) writes these into the app's `cyan:`
+block. Quote a version (`"1.10"`), or YAML reads `1.10` as the number 1.1. A
+value Graft can't use (a refused Info.plist key, a minimum iOS below 9) is
+ignored with a warning, not an error.
 
 **Per-app profiles (paid only).** "Create the provisioning profile
 automatically" in an app's Edit sheet (`auto_profile: true`) has Graft create
@@ -1188,6 +1341,8 @@ keep the config in a dotfiles repository and symlink it, add
 └── tweak-rollback/      # previous versions kept when a tweak is updated
 
 ~/.local/share/graft/    # tools a pipx install of Graft uses (frida-ios-dump, UnfairPlay)
+├── icons/               # the icons you chose in Edit App
+└── ddi/                 # Apple's developer disk image, kept for Open with JIT
 ```
 
 These four `graft` directories are owner-only (0700): Graft creates them that
@@ -1209,10 +1364,15 @@ Graft](#removing-graft) lists everything.
 | Symptom | Likely cause |
 |---|---|
 | `ApplicationVerificationFailed` | The `.p12` and profile are from different teams, or the device's UDID isn't in the profile. |
-| `MismatchedApplicationIdentifierEntitlement` | The profile doesn't allow this bundle id; use a wildcard profile. Installing LiveContainer: delete an old zsign-signed copy on the device first. |
+| `MismatchedApplicationIdentifierEntitlement` | A copy of this app signed differently is already installed on the device (the App Store's, or an earlier build signed with another team or profile): delete it, or turn off Keep bundle id in Edit App to install alongside it. Installing LiveContainer: delete an old zsign-signed copy on the device first. |
 | `DeviceLocked` | Unlock the device. |
 | `Developer Mode is off on <device>` | The device runs iOS 16 or later with Developer Mode off, and the app is signed with a development profile, so it wouldn't open. Turn it on in Settings › Privacy & Security › Developer Mode (a real build has made the switch appear), then confirm after the device restarts. |
-| An app, such as an emulator, says it needs JIT | Graft doesn't turn on JIT. [StikDebug](https://github.com/StikDebug/StikDebug), an app on the iPhone, does. On iOS 26 and recent iPhones, only apps built to support it can get JIT, whatever tool you use. |
+| An app, such as an emulator, says it needs JIT | Press Open with JIT on its pane, or Open with JIT… in Build options (see [Open Apps with JIT](docs/wiki/jit.md)). On iOS 26 and later, recent iPhones and iPads give JIT only to apps built to ask for it. |
+| "… closed before it asked for JIT" | The app may not support JIT on that device, or its JIT setting needs to be the one that waits for a debugger. |
+| "The connection to … dropped while Graft was opening … with JIT" | Reconnect the cable, close the app in the App Switcher, and open it with JIT again. |
+| Build & Install, Update & Install, Install Update, Update All or Re-install waits with "Graft is opening … with JIT. Stop it first; an install would close it.", or the Builds menu says "Re-install… (stop Open with JIT first)" | That app is open with JIT, and an install would close it. Press Stop on the app's pane, then try again. |
+| Open with JIT is grayed out with "Graft can't read …" | The device is on the cable, but locked or not trusting this Mac. The tooltip says what to do, such as "Unlock it, then try again." |
+| Open with JIT is grayed out with "Graft is already opening … with JIT on …. Stop it first; Graft opens one app with JIT at a time." | Graft opens one app with JIT at a time, on any device. Press Stop on that app's pane or its device's page, then try again. |
 | `wrong password` from zsign | The `.p12` password is wrong. |
 | `Library not loaded: @rpath/libexample.dylib` | Add a copy of that library to the app's tweaks; see [Shared libraries](#shared-libraries). |
 | `couldn't extract some-tweak.deb` | The download is probably an HTML error page; fetch it again. |
@@ -1265,7 +1425,7 @@ This is the whole list, by the name `--items` takes:
 | `config` | Your setup: `config.yaml`, the `.p12` and profile Graft copied in when you set it up, your App Store Connect key and the profiles made with it, and your tweaks. The files you picked during setup stay where they were. | `~/.config/graft` |
 | `cache` | Staged IPAs, archived builds and app icons, often several GB | `~/.cache/graft` |
 | `state` | Build history and logs, repository indexes, earlier versions of tweaks you updated, Graft's record of its App Store sign-in, the names of the iPhones and iPads Graft has seen, the PlayCover settings it keeps for your apps, which devices you stopped updating an app on, and which App Store versions your Apple ID was refused | `~/.local/state/graft` |
-| `data` | Tools a pipx install of Graft uses: frida-ios-dump and UnfairPlay | `~/.local/share/graft` |
+| `data` | Tools a pipx install of Graft uses (frida-ios-dump and UnfairPlay), the icons you chose in Edit App, and Apple's developer disk image, kept for Open with JIT (about 18 MB) | `~/.local/share/graft` |
 | `legacy` | `tweak-build` folders from before the rename that Graft left beside its own, because both held files. Only when you name it. | `~/.config/tweak-build` and the like |
 | `appstore-signin` | Your App Store sign-in: three items in your login keychain (service `ipatool-auth.service`, accounts `account`, `anisette-v4` and `kbsync-v1`) and ipatool's session cookies. Off when another ipatool made the sign-in. | the keychain, and `~/.ipatool` (or `$XDG_STATE_HOME/ipatool`) |
 | `ipatool-cache` | ipatool's App Store components and its Unicorn emulator, about 320 MB | `~/Library/Caches/ipatool`, and `ipatool-*` folders in your temp folder |
@@ -1459,6 +1619,7 @@ graft --appstore-search "example"                  # iPhone apps that match, fro
 graft --appstore-search "example" --country GB --limit 10
 graft --add-app https://apps.apple.com/app/id123456789 [--delivery livecontainer]
 graft --add-app-manual --name example --bundle-id com.example.app --display-name Example --store-country GB
+graft --add-app-manual --provide-ipa ~/Downloads/Example.ipa      # the app, from the IPA's own name and bundle id, then the IPA staged for it
 graft --remove-app example                         # cached IPAs and build history are kept
 ```
 
@@ -1472,6 +1633,11 @@ graft --remove-app example                         # cached IPAs and build histo
   region, or the US store if it can't read one or the region has none.
 - `--limit` defaults to 25 and stops at 50. `--json` adds each result's icon,
   cached for a week in `~/.cache/graft/appstore-search-icons/`.
+- `--add-app-manual --provide-ipa` refuses a file it can't use, a
+  `--bundle-id` that isn't the file's, and an encrypted file this Mac can't
+  decrypt, before anything is added. A staging that still fails leaves the
+  app added and says how to stage the IPA again. It is the one pair of verbs
+  Graft runs together in one command: any other two are refused.
 
 **App options**
 
@@ -1481,6 +1647,9 @@ graft --set-app-options --app example --store-country GB          # the store it
 graft --set-app-options --app example --lc-bundle-id com.kdt.LiveContainer2.ABCDE12345
 graft --set-app-options --app example --no-lc-bundle-id           # drop the pin
 graft --set-app-options --app example --auto-profile              # or --no-auto-profile
+graft --set-app-options --app example --app-version 99.0          # "" keeps the app's own
+graft --set-app-options --app example --info-plist '{"UIRequiresFullScreen": true}'   # '{}' clears
+graft --set-app-options --app example --icon ~/Pictures/example.png   # "" removes it
 ```
 
 `--set-app-options` also takes `--preferred-version`, `--display-name`,
@@ -1488,6 +1657,15 @@ graft --set-app-options --app example --auto-profile              # or --no-auto
 `--[no-]strip-supported-devices` and `--compression-level`.
 `--auto-profile` on a LiveContainer app still saves it, with a warning that it
 has no effect until the app is delivered by sideload.
+
+For the advanced options (see [Advanced options](#advanced-options)),
+`--set-app-options` also takes `--minimum-ios`, `--[no-]remove-watch-app`,
+`--[no-]enable-documents`, `--[no-]thin`, `--[no-]export-fakesign` and
+`--export-entitlements`, besides the three above. `--info-plist` and
+`--export-entitlements` take a JSON object and replace the whole list.
+`--describe`'s `app_option_targets` says which builds use each. One the app's
+delivery doesn't use still saves, with a warning; the two export options, used
+only by `--export-ipa`, save without one.
 
 **App Store**
 
@@ -1548,6 +1726,8 @@ graft --decrypt-frontmost                   # dump whatever app is on screen
 graft --decrypt com.example.app --decrypt-backend bagbak
 graft --set-ssh-password                    # the device's root SSH password, into the Keychain
 graft --usbmux-connect <UDID> 22            # ssh's ProxyCommand in the frida-server steps: stdin and stdout to that device port, over USB
+graft --inspect-ipa ~/Downloads/Example.ipa  # what an IPA is and what adding it would do; changes nothing
+graft --provide-ipa ~/Downloads/Example.ipa --app example --hold   # and hold the app at its version, so builds use it
 graft --staged-ipas                         # every staged IPA, and anything stripped from it
 graft --cached-ipa example                  # which IPA a build of "example" would use
 graft --delete-staged com.example.app_1.2.3.ipa
@@ -1603,7 +1783,7 @@ graft example --skip-install        # build (and sign, for sideload) only
 graft example --device <UDID>       # this build to that device (it must be connected)
 graft example --for-playcover       # also make the build loadable on this Mac under PlayCover
 graft --install-to-mac <filename>   # hand a staged IPA or an archived build to PlayCover
-graft example --export-ipa ~/Desktop/Example.ipa   # inject the tweaks, save the IPA unsigned
+graft example --export-ipa ~/Desktop/Example.ipa   # inject the tweaks, save the IPA
 graft example -v                    # verbose, and keep the temp directory
 graft --update example              # newer tweaks, newer App Store version, then build once and install on each device it's on
 graft --update --all --plan         # what an update of every app would change; changes nothing
@@ -1611,7 +1791,7 @@ graft --update example --with-affected   # also install the apps that share an u
 graft --drop-update-target example --device <UDID>   # stop updating it on a device that's gone
 ```
 
-`--export-ipa` signs nothing and touches no device (see
+`--export-ipa` never signs with your certificate and touches no device (see
 [Exporting an IPA](#exporting-an-ipa)). It takes one app, refuses `--device`,
 `--skip-install` and `--for-playcover`, and won't replace a file that's
 already there unless you add `--overwrite`. Under `--json` its last event
@@ -1679,7 +1859,7 @@ graft --delivery-state [--app example]   # would building now produce something 
 graft --reconcile [--app example]        # check the device first, then report
 ```
 
-`--dry-run` previews only a build, `--export-ipa`, `--prune-builds`,
+`--dry-run` previews only a build, `--export-ipa`, `--jit`, `--prune-builds`,
 `--init --account` and `--remove-data --items`.
 Every other command refuses it, before doing anything, rather than running for
 real under a flag that said it wouldn't.
@@ -1707,6 +1887,55 @@ graft --devices                     # connected devices over USB and Wi-Fi
 graft --device-info [--device <UDID>]   # storage, battery, Developer Mode
 graft --device-apps [--with-icons]  # user apps on the device
 ```
+
+**Open with JIT**
+
+```bash
+graft --jit-check [--app example]   # is the device, and the app on it, ready? Changes nothing on the device
+graft --jit --app example           # open the app with JIT over the USB cable (closes it first if it's open)
+graft --jit --bundle-id com.example.app     # an app Graft didn't build, by its bundle id
+graft --jit --livecontainer         # the app LiveContainer starts next in multitask mode
+graft --jit --livecontainer --lc-bundle-id com.kdt.livecontainer.ABCDE12345   # in that LiveContainer
+graft --jit --app example --jit-protocol wait   # auto (the default), attach (let go at once) or wait (answer its requests)
+graft --jit --app example --jit-wait 600        # let go after 600 seconds if it hasn't finished (no limit by default)
+graft --jit --app example --dry-run # what it would do: which app and process, the disk image, the mode
+graft --jit-prepare                 # set up Apple's developer disk image ahead
+graft --jit-remove-ddi              # remove the disk image Graft set up (iOS 27, which keeps it until it's removed)
+```
+
+Each takes `--device <UDID>`. All but `--jit-check` need the device connected
+with a USB cable; `--jit-check` says when it isn't. A device on the cable that
+Graft can't read, because it's locked or doesn't trust this Mac, is told what
+to do, such as "Unlock it, then try again.", never to plug it in.
+
+`--jit-check` changes nothing on the device: it opens no tunnel, sets up no
+disk image, and never asks the device to trust this Mac. On this Mac it keeps
+what it found in the app's code (a scan cache in `~/.cache/graft`), and
+forgets Graft's record of a disk image the device no longer has. Graft.app
+runs it each time you select an app, when the device on the app's bar
+changes or moves between the cable and Wi-Fi, when a build ends, when Open
+with JIT ends, and each time you open a device's page while you have apps;
+never on a device while an app is open with JIT on it. `--jit --dry-run`
+reads the device as `--jit-check` does, so it never asks the device to trust
+this Mac either, and changes nothing on it.
+
+`--jit`, `--jit-prepare` and `--jit-remove-ddi` take one lock per device
+before they reach it: a second one on the same device stops at once, before
+any Trust prompt. `--jit` and `--jit-prepare` may set up Apple's developer
+disk image, which stays on the device until it restarts (on iOS 27, until
+it's removed). `--jit-remove-ddi` removes only one Graft set up itself. On
+iOS 27, Graft knows its own by its record of setting it up on that device
+and the version the device reports for it: with no record, or another
+version, Graft can't tell, and doesn't remove it. `--jit-check` says when
+Graft set it up (`ddi_set_up_at`). A `--jit` on a device that needs apps
+to ask for JIT runs until the app lets go, until Ctrl-C, which lets go of
+it, or for `--jit-wait`'s seconds, a number above 0. `--bundle-id` refuses an
+app that's part of iOS (`com.apple.*`). [Open Apps with JIT](docs/wiki/jit.md) says which
+devices need apps to ask, and what Graft.app shows.
+
+A failed `--jit`, `--jit-prepare` or `--jit-remove-ddi` exits 23. Developer
+Mode off exits 3, a LiveContainer problem 21, several devices connected with
+none named 22, and a refused option, such as `--bundle-id com.apple.…`, 2.
 
 **Settings and account**
 

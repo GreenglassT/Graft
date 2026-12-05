@@ -123,10 +123,14 @@ struct AppStoreSourceRow: View {
         return "Download, decrypt and stage the App Store's latest version, and stop holding this app at \(held)"
     }
 
+    /// The line for an app the App Store has no app for (`notInStore`).
+    static let notOnAppStore = "Not on the App Store"
+
     static func versionLine(_ record: AppStoreVersionRecord?) -> String {
         guard let record else { return "Checking the App Store…" }
         if let held = record.heldVersion { return heldLine(held, record) }
         guard let store = record.storeVersion else {
+            if record.notInStore == true { return notOnAppStore }
             return "Couldn't check the App Store: \(record.error ?? "no answer")"
         }
         guard let cached = record.cachedVersion else {
@@ -154,6 +158,7 @@ struct AppStoreSourceRow: View {
         let staged = record.cachedVersion == held ? "" : " (not staged)"
         let shown = "\(held)\(build)\(staged)"
         guard let store = record.storeVersion else {
+            if record.notInStore == true { return "Held at \(shown) · not on the App Store" }
             return "Held at \(shown) · couldn't check the App Store: \(record.error ?? "no answer")"
         }
         if store == held, let heldBuild = record.heldBuild, heldBuild.number < heldBuild.count {

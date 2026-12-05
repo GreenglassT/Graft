@@ -14,7 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from .config import AppConfig, Config
+from .config import AppConfig, Config, CyanOptions
 from .errors import IPANotFoundError
 from .ipa_memo import IPAInfoMemo
 from .repo import version_key
@@ -210,6 +210,30 @@ def find_in_cache(cfg: Config, app: AppConfig) -> CachedIPA | None:
     # Compare the version parsed out of each Info.plist instead, which is also
     # what this function's docstring has always claimed to do.
     return max(matches, key=lambda c: version_key(c.version))
+
+
+def version_used_instead(
+    cfg: Config, app: AppConfig | None, bundle_id: str, version: str,
+) -> str | None:
+    """The version a build would use rather than an IPA of `version` staged
+    for `bundle_id` under its plain name (`--provide-ipa`), or None when it
+    would use that IPA. `app` is the app it would be given to; None for one
+    not added yet, which builds from `latest`.
+
+    `find_in_cache`'s rule, never a second copy. A hold keeps its version (a
+    hold by build at this version becomes one by version as the IPA is
+    staged, `appstore.let_go_of_the_build`, and then uses it). `latest` takes
+    the newest staged by `version_key`, so `21.9.0` is older than `21.16.2`.
+    """
+    if app is not None and app.preferred_version != "latest":
+        return None if app.preferred_version == version else app.preferred_version
+    stand_in = app if app is not None else AppConfig(
+        name="", bundle_id=bundle_id, preferred_version="latest", tweaks=[], cyan=CyanOptions(),
+    )
+    used = find_in_cache(cfg, stand_in)
+    if used is None or version_key(used.version) <= version_key(version):
+        return None
+    return used.version
 
 
 def acquire_ipa(cfg: Config, app: AppConfig) -> CachedIPA:

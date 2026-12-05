@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct AddAppSheet: View {
     @ObservedObject var store: ConfigStore
@@ -15,16 +16,24 @@ struct AddAppSheet: View {
     /// decrypt card. Wiring that button is Task 9 — this only says what the
     /// sheet shows once it has one.
     var prefill: Prefill? = nil
-    /// Where the mode picker starts for an unprefilled sheet: Search
-    /// (`defaultMode`). A prefilled sheet always opens Manual (`.onAppear`).
-    var initialMode: Mode = AddAppSheet.defaultMode
+    /// Where the mode picker starts for an unprefilled sheet: this, when
+    /// given, else `openingMode`'s choice. A prefilled sheet always opens Manual.
+    var initialMode: Mode? = nil
+    /// A read's outcome to open with, as if a file had just been read: nil,
+    /// except for tests and the wiki's renders, which show a read file, a
+    /// refusal, or an older CLI's fallback to Manual without a CLI (`apply`).
+    var initialOutcome: FromIPA.Outcome? = nil
+    /// A file to read as if just dropped: nil, except for tests, which drive
+    /// the sheet's own read through it (`take`) and its stop on close.
+    var initialFile: URL? = nil
     @Environment(\.dismiss) private var dismiss
     /// Whether a get could run here at all (`MacSupport`).
     @Environment(\.macSupport) private var mac
 
     enum Mode: String, CaseIterable, Identifiable {
         case search = "Search"
-        case url = "From App Store URL"
+        case fromIPA = "From IPA"
+        case url = "From URL"
         case manual = "Manual"
         var id: String { rawValue }
     }
@@ -304,6 +313,12 @@ struct AddAppSheet: View {
     @State private var stagedIPASize: Int = 0
     @State private var isWorking: Bool = false
     @State private var errorMessage: String?
+    @State private var fromIPA: FromIPAState = .empty
+    @State private var ipaName: String = ""
+    @State private var ipaDisplayName: String = ""
+    @State private var ipaDelivery: DeliveryMode?
+    @State private var holdTicked: Bool = true
+    @State private var reader = FromIPAReader()
     /// The last delivery mode a paid account's add actually used, so the next
     /// one starts where the last one left off; nil until there has been one.
     /// Shared with the unprefilled sheet: it is a fact about this bench (a
@@ -333,6 +348,13 @@ struct AddAppSheet: View {
 
     /// Search first: finding the app by name needs no URL from a browser.
     static let defaultMode: Mode = .search
+
+    /// Search, where an App Store get can follow the add; From IPA where none
+    /// can (an Intel Mac or download, `MacSupport.unavailableLine`), since a
+    /// decrypted IPA is the way in there. A mode asked for wins.
+    static func openingMode(requested: Mode?, unavailable: String?) -> Mode {
+        requested ?? (unavailable == nil ? defaultMode : .fromIPA)
+    }
 
     /// The delivery an add actually sends, for both add paths: on a free
     /// Apple ID always LiveContainer, whatever the picker or `lastDeliveryMode`
@@ -368,6 +390,13 @@ struct AddAppSheet: View {
         }
         .frame(width: 480)
         .background(Palette.bg)
+        // A drop anywhere on the sheet goes to From IPA, on any tab. Not on a
+        // prefilled sheet: its IPA is already staged.
+        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+            // Refused, not accepted and dropped, while Add works.
+            guard prefill == nil, !isWorking else { return false }
+            return FromIPADrop.accept(providers, onFile: take, onSeveral: refuseSeveral)
+        }
         // `@State` initial values are only honoured on first construction, so
         // an `init`-based fill was the alternative to this. It would have
         // worked just as well: `dismiss()` sets the presenting item back to
@@ -384,7 +413,12 @@ struct AddAppSheet: View {
             // this add's.
             appStore.search.reset()
             guard let prefill else {
-                mode = initialMode
+                mode = Self.openingMode(requested: initialMode, unavailable: mac.unavailableLine)
+                if let initialOutcome {
+                    mode = .fromIPA
+                    apply(initialOutcome)  // `.manual` moves it on to Manual
+                }
+                if let initialFile { take(initialFile) }
                 return
             }
             mode = .manual
@@ -401,7 +435,7 @@ struct AddAppSheet: View {
             manualDisplayName = prefill.prefilledDisplayName
         }
         // Kills a search still running when the sheet closes.
-        .onDisappear { appStore.search.reset() }
+        .onDisappear { reader.cancel(); appStore.search.reset() }
         // Search offers Get right after the add. That needs to know whether
         // ipatool and UnfairPlay are ready, which `--appstore-status` asks
         // `ipatool auth info`, and that reads the keychain. So it runs only
@@ -485,6 +519,8 @@ struct AddAppSheet: View {
         switch mode {
         case .search:
             searchForm
+        case .fromIPA:
+            fromIPAForm
         case .url:
             urlForm
         case .manual:
@@ -519,7 +555,10 @@ struct AddAppSheet: View {
                 // contradictory at worst. `stagedLine`/`versionLine` say what
                 // is already known instead.
                 stagedInfo(prefill)
-            } else {
+            } else if stagedIPAURL != nil {
+                // Only after a CLI too old for `--inspect-ipa` read the file
+                // (`FromIPA.Outcome.manual`): it waits here, and the add
+                // stages it, as Manual did before From IPA.
                 IPADropZone(
                     title: "Source IPA (optional)",
                     cached: stagedIPAURL.map { url in
@@ -544,6 +583,132 @@ struct AddAppSheet: View {
                 )
             }
             deliveryPicker(selection: $manualDelivery)
+        }
+    }
+
+    @ViewBuilder
+    private var fromIPAForm: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if case let .read(record, _) = fromIPA {
+                ipaReadForm(record)
+            } else {
+                // One target in one place for every state before a read lands,
+                // so its Choose button keeps keyboard and VoiceOver focus while
+                // the state below it changes.
+                IPAFileTarget(onFile: take, onSeveral: refuseSeveral, accepting: !isWorking)
+                switch fromIPA {
+                case let .reading(url):
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        note(FromIPAText.reading(url.lastPathComponent))
+                    }
+                case let .refused(line):
+                    Text(line)
+                        .font(AppFont.monoSmall).foregroundStyle(Palette.danger)
+                        .fixedSize(horizontal: false, vertical: true)
+                case .empty, .read:
+                    EmptyView()
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func ipaReadForm(_ record: IPAInfoRecord) -> some View {
+        let action = FromIPA.action(record, mac: mac, holdTicked: holdTicked)
+        let existing = record.configuredAs.map { FromIPA.label(of: $0, in: store.apps) }
+        // The app in two lines, the title beside Choose Another… and the
+        // details under it at the sheet's full width, then the file. Side by
+        // side, the file squeezed the details onto three lines and itself to
+        // "Example.i…".
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(FromIPAText.title(record)).font(AppFont.bodyMedium).foregroundStyle(Palette.text)
+                Spacer()
+                ChooseIPAButton(title: FromIPAText.chooseAnother, onFile: take)
+            }
+            Text(FromIPAText.details(record)).font(AppFont.monoSmall).foregroundStyle(Palette.textDim)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(FromIPAText.file(record))
+                .font(AppFont.monoSmall).foregroundStyle(Palette.textDim)
+                .lineLimit(1).truncationMode(.middle)
+        }
+        if let existing {
+            Text(FromIPAText.alreadyInGraft(existing)).font(AppFont.body).foregroundStyle(Palette.text)
+            // Why "Use This IPA for …" is disabled, when it's for the case;
+            // the encrypted reason is `encryptedLines`, just below.
+            if let line = FromIPA.caseLine(record, label: existing) { note(line, warn: true) }
+        } else {
+            field("Name in Graft", text: $ipaName, placeholder: "example")
+            field("Name in the sidebar", text: $ipaDisplayName, placeholder: "Example")
+            if record.namedByBundleID { note(FromIPAText.nameFromBundleID) }
+            deliveryPicker(selection: $ipaDelivery)
+        }
+        ForEach(FromIPA.encryptedLines(record, mac: mac), id: \.self) { note($0, warn: true) }
+        if action == .addWithoutIPA { note(FromIPAText.withoutIPA) }
+        if FromIPA.offersHold(record, mac: mac), let version = record.version, let instead = record.buildsFromInstead {
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle(FromIPAText.hold(existing ?? (ipaDisplayName.isEmpty ? (record.displayName ?? "") : ipaDisplayName),
+                                        at: version), isOn: $holdTicked)
+                    .toggleStyle(.checkbox).font(AppFont.body)
+                    .fixedSize(horizontal: false, vertical: true)
+                note(FromIPAText.holdNote(existing: existing, instead: instead))
+            }
+        }
+    }
+
+    private func note(_ text: String, warn: Bool = false) -> some View {
+        Text(text)
+            .font(AppFont.monoSmall)
+            .foregroundStyle(warn ? Palette.warn : Palette.textDim)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// A file for From IPA: dropped anywhere on the sheet, on the tab's own
+    /// target, or chosen. A newer one stops the read of an older one. Ignored
+    /// while Add is working: the request it sends was made from the file on
+    /// screen, and a drop must not change that file under it.
+    private func take(_ url: URL) {
+        guard prefill == nil, !isWorking else { return }
+        mode = .fromIPA
+        errorMessage = nil
+        fromIPA = .reading(url)
+        announce(.reading(url))
+        reader.read(url, with: store) { outcome in apply(outcome) }
+    }
+
+    /// What VoiceOver hears as the tab changes: nothing else says "Reading…",
+    /// a refusal, or that the form filled in.
+    private func announce(_ state: FromIPAState) {
+        if let line = FromIPAText.announcement(for: state) { VoiceOverAnnouncement.thisMac.post(line) }
+    }
+
+    private func refuseSeveral() {
+        guard prefill == nil, !isWorking else { return }
+        reader.cancel()
+        mode = .fromIPA
+        fromIPA = .refused(FromIPAText.oneAtATime)
+        announce(fromIPA)
+    }
+
+    private func apply(_ outcome: FromIPA.Outcome) {
+        switch outcome {
+        case let .show(state):
+            fromIPA = state
+            announce(state)
+            if case let .read(record, _) = state {
+                ipaName = record.suggestedName ?? ""
+                ipaDisplayName = record.displayName ?? ""
+                holdTicked = true
+            }
+        case let .manual(url):
+            fromIPA = .empty
+            stagedIPAURL = url
+            stagedIPASize = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
+            mode = .manual
+        case let .failed(message):
+            fromIPA = .empty
+            errorMessage = message
         }
     }
 
@@ -779,7 +944,7 @@ struct AddAppSheet: View {
                 if isWorking {
                     ProgressView().controlSize(.small)
                 } else {
-                    Text("Add")
+                    Text(addTitle)
                 }
             }
             .keyboardShortcut(.defaultAction)
@@ -788,10 +953,24 @@ struct AddAppSheet: View {
         .padding(20)
     }
 
+    private var addTitle: String {
+        guard mode == .fromIPA, case let .read(record, _) = fromIPA else { return "Add" }
+        return FromIPA.buttonTitle(FromIPA.action(record, mac: mac, holdTicked: holdTicked)) {
+            FromIPA.label(of: $0, in: store.apps)
+        }
+    }
+
     private var canSubmit: Bool {
         switch mode {
         case .search:
             return picked.map { $0.result.configuredAs == nil } ?? false
+        case .fromIPA:
+            guard case let .read(record, _) = fromIPA else { return false }
+            switch FromIPA.action(record, mac: mac, holdTicked: holdTicked) {
+            case .unavailable: return false
+            case .useFor: return true
+            case .add, .addWithoutIPA: return !ipaName.trimmingCharacters(in: .whitespaces).isEmpty
+            }
         case .url:
             return !appStoreURL.trimmingCharacters(in: .whitespaces).isEmpty
         case .manual:
@@ -814,6 +993,20 @@ struct AddAppSheet: View {
             name: String, bundleId: String, displayName: String?,
             delivery: DeliveryMode, ipa: URL?
         )
+        /// From IPA: the app, from the file's own details, then that file
+        /// staged for the name `app-added` reports, never the field's.
+        case fromIPA(
+            name: String, bundleId: String, displayName: String?,
+            delivery: DeliveryMode, ipa: URL, hold: Bool
+        )
+        /// From IPA, for a bundle id already in Graft: the file, staged for that app.
+        case useIPA(app: String, ipa: URL, hold: Bool)
+
+        /// Whether the add used the delivery picker, so `lastDeliveryMode` remembers it.
+        var choosesDelivery: Bool {
+            if case .useIPA = self { return false }
+            return true
+        }
     }
 
     /// The request the form makes: its fields trimmed, and the delivery an
@@ -828,6 +1021,15 @@ struct AddAppSheet: View {
                 getAfterAdd: getAfterAdd,
                 offer: Self.getOffer(status: appStore.status, hasLoaded: appStore.hasLoadedStatus,
                                      unavailable: mac.unavailableLine)
+            )
+        case .fromIPA:
+            guard case let .read(record, file) = fromIPA else { return nil }
+            let trimmedDisplay = ipaDisplayName.trimmingCharacters(in: .whitespaces)
+            return FromIPA.request(
+                record, file: file, action: FromIPA.action(record, mac: mac, holdTicked: holdTicked),
+                name: ipaName.trimmingCharacters(in: .whitespaces),
+                displayName: trimmedDisplay.isEmpty ? nil : trimmedDisplay,
+                delivery: Self.delivery(chosen: ipaDelivery ?? seededDelivery, account: store.account)
             )
         case .url:
             return .url(
@@ -864,6 +1066,7 @@ struct AddAppSheet: View {
     private var chosenDelivery: DeliveryMode {
         switch mode {
         case .search: return searchDelivery ?? seededDelivery
+        case .fromIPA: return ipaDelivery ?? seededDelivery
         case .url: return urlDelivery ?? seededDelivery
         case .manual: return manualDelivery ?? seededDelivery
         }
@@ -914,6 +1117,17 @@ struct AddAppSheet: View {
                 appStore.startProvide(app: added, fileURL: ipa, config: store)
             }
             return added
+        case let .fromIPA(name, bundleId, displayName, delivery, ipa, hold):
+            let added = try await store.addAppManual(
+                name: name, bundleId: bundleId, displayName: displayName, delivery: delivery
+            )
+            if let added {
+                appStore.startProvide(app: added, fileURL: ipa, config: store, hold: hold)
+            }
+            return added
+        case let .useIPA(app, ipa, hold):
+            appStore.startProvide(app: app, fileURL: ipa, config: store, hold: hold)
+            return app
         }
     }
 
@@ -921,6 +1135,9 @@ struct AddAppSheet: View {
 
     private func submit() {
         guard canSubmit, !isWorking, let request = self.request else { return }
+        // A read still running (a file dropped, then another tab's Add) must
+        // not land mid-add and move the sheet under it.
+        reader.cancel()
         errorMessage = nil
         isWorking = true
         Task {
@@ -944,7 +1161,7 @@ struct AddAppSheet: View {
             // sent whatever was remembered), and it must not overwrite a paid
             // account's choice, nor leave LiveContainer remembered for an
             // account that later turns paid and should start on Sideload.
-            if !store.account.isFree { lastDelivery = chosenDelivery }
+            if !store.account.isFree, request.choosesDelivery { lastDelivery = chosenDelivery }
             dismiss()
         }
     }

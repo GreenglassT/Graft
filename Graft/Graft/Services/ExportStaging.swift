@@ -487,7 +487,8 @@ extension IPAExportedRecord {
     func placed(at url: URL, replaced: Bool) -> IPAExportedRecord {
         IPAExportedRecord(
             app: app, version: version, path: url.path, filename: url.lastPathComponent,
-            sizeBytes: sizeBytes, tweaks: tweaks, replaced: replaced, dryRun: dryRun
+            sizeBytes: sizeBytes, tweaks: tweaks, replaced: replaced, dryRun: dryRun,
+            fakesigned: fakesigned, signedWithEntitlements: signedWithEntitlements
         )
     }
 }

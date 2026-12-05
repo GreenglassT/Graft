@@ -81,9 +81,10 @@ def test_the_verbs_that_preview_are_the_ones_whose_handlers_take_dry_run() -> No
     `--remove-data` joined them: with `--items` it removes things that can't
     be put back, so saying what would go first is worth having. So did
     `--export-ipa`, which is a build: it says where the file would go and
-    writes nothing."""
+    writes nothing. `--jit` joined them: its plan says which process and disk
+    image it would touch, and touches none."""
     assert {v.flag for v in _verbs() if v.honours_dry_run} == {
-        "--init", "--prune-builds", "--remove-data", "--export-ipa",
+        "--init", "--prune-builds", "--remove-data", "--export-ipa", "--jit",
     }
     for v in _verbs():
         assert v.honours_dry_run == ("dry_run" in inspect.signature(v.run).parameters)
@@ -118,7 +119,8 @@ def test_every_verb_that_cannot_preview_is_refused_first(verb: _Verb) -> None:
 
 def test_the_gate_neither_loads_a_config_nor_migrates() -> None:
     gate = next(step for step in _VERBS if isinstance(step, _DryRunGate))
-    assert _VERBS.index(gate) == 0, "a verb above the gate runs before it is checked"
+    assert isinstance(_VERBS[0], cli_mod._TwoVerbsGate), "only the two-verbs gate comes first"
+    assert _VERBS.index(gate) == 1, "a verb above the gate runs before it is checked"
     assert gate.needs is cli_mod._Needs.NOTHING
     assert gate.migrates is False
 

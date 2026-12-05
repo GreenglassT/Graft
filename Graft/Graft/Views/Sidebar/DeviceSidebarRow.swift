@@ -130,9 +130,10 @@ struct DeviceSidebarRow: View {
 /// sentence off the row and on the `help`.
 struct UndescribableDeviceRow: View {
     let failure: DeviceErrorRecord
-    /// The name Graft last saw this device under (`device-seen`), or nil for
-    /// one it has never read: a new phone waiting on Trust.
-    var remembered: String? = nil
+    /// What Graft remembers of this device (`device-seen`, by
+    /// `failure.knownUDID`), or nil for one it has never read: a new phone
+    /// waiting on Trust.
+    var remembered: SeenDeviceRecord? = nil
     /// Mirrors `DevicesStore.isLoading`, so the retry can say it is working
     /// rather than just going dead.
     let isRetrying: Bool
@@ -144,10 +145,37 @@ struct UndescribableDeviceRow: View {
     /// couldn't be read", with what to do on the dot's tooltip.
     static let subtitle = "Unlock it and tap Trust"
 
-    /// The row's first line: the name Graft last saw the device under
-    /// (`device-seen`), else its UDID.
-    static func title(udid: String, remembered: String?) -> String {
-        remembered ?? udid
+    /// The row's first line, never a fragment of a network address (the 2.6
+    /// hands-on's F3: a locked Wi-Fi iPhone usbmux listed by its service name,
+    /// `<Wi-Fi MAC>@<IPv6 address>`, showed as a run of it):
+    /// - the name Graft last saw the device under (`device-seen`);
+    /// - else "iPhone (locked)" or "iPad (locked)", when what Graft remembers
+    ///   of it says which;
+    /// - else its UDID, the one it was seen as or the one usbmux listed;
+    /// - else, for a service name no remembered device matches,
+    ///   `unnamed`.
+    static func title(_ failure: DeviceErrorRecord, remembered: SeenDeviceRecord?) -> String {
+        if let name = remembered?.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            return name
+        }
+        let model = remembered?.model ?? ""
+        if model.hasPrefix("iPhone") { return "iPhone (locked)" }
+        if model.hasPrefix("iPad") { return "iPad (locked)" }
+        return looksLikeUDID(failure.knownUDID) ? failure.knownUDID : unnamed
+    }
+
+    /// The row's name for a device usbmux knows only by its network service
+    /// name, which Graft can't tie to a device it has seen: usbmux lists
+    /// iPhones and iPads, and the row's subtitle says to unlock it.
+    static let unnamed = "iPhone or iPad (locked)"
+
+    /// Letters, digits and dashes, as every UDID is (`00008030-…`, or 40 hex
+    /// digits for an older device): never the colons and `@` of a network
+    /// address.
+    static func looksLikeUDID(_ text: String) -> Bool {
+        !text.isEmpty && text.unicodeScalars.allSatisfy {
+            $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "-")
+        }
     }
 
     var body: some View {
@@ -160,7 +188,7 @@ struct UndescribableDeviceRow: View {
             DeviceSilhouette(productType: "", size: CGSize(width: 14, height: 21))
                 .opacity(0.6)
             VStack(alignment: .leading, spacing: 2) {
-                Text(Self.title(udid: failure.udid, remembered: remembered))
+                Text(Self.title(failure, remembered: remembered))
                     .font(AppFont.monoSmall)
                     .foregroundStyle(Palette.text)
                     .lineLimit(1)

@@ -68,6 +68,13 @@ def normalize_url(url: str) -> str:
     return cleaned.rstrip("/")
 
 
+def _number(run: str) -> tuple[int, str]:
+    """A run of ASCII digits as a key that orders as its number, at any length:
+    without `int`, which refuses a run past 4300 digits."""
+    digits = run.lstrip("0") or "0"
+    return (len(digits), digits)
+
+
 def _upstream_version_key(version: str) -> tuple:
     """Key for the epoch-stripped portion, recursing on `~` prerelease markers.
 
@@ -76,8 +83,10 @@ def _upstream_version_key(version: str) -> tuple:
     """
     base, sep, rest = version.partition("~")
     runs: list[tuple[int, object]] = []
-    for run in re.findall(r"\d+|\D+", base):
-        runs.append((1, int(run)) if run.isdigit() else (0, run))
+    # ASCII digits only: `str.isdigit` also takes `²`, which `int` refuses, and
+    # a version can come from an IPA anyone made.
+    for run in re.findall(r"[0-9]+|[^0-9]+", base):
+        runs.append((1, _number(run)) if run.isascii() and run.isdigit() else (0, run))
     if sep:
         return (runs, 0, _upstream_version_key(rest))
     return (runs, 1, ())
@@ -93,11 +102,11 @@ def version_key(version: str) -> tuple:
     """
     version = version or ""
     epoch, sep, rest = version.partition(":")
-    if sep and epoch.isdigit():
-        epoch_val = int(epoch)
+    if sep and epoch.isascii() and epoch.isdigit():
+        epoch_val = _number(epoch)
         version = rest
     else:
-        epoch_val = 0
+        epoch_val = _number("0")
     return (epoch_val, *_upstream_version_key(version))
 
 

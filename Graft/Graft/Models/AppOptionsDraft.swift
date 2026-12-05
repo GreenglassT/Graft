@@ -33,6 +33,27 @@ struct AppOptionsDraft: Equatable {
         /// unset. The picker offers nil only to an app that has none, so an
         /// edit can set or change it but never send a clear.
         var storeCountry: String? = nil
+        // The advanced options (spec §6). Each starts at its unset value for
+        // a CLI that doesn't report them, so nothing is sent for them.
+        var appVersion: String = ""
+        var minimumIOS: String = ""
+        var icon: IconChoice = .keep
+        var infoPlist = PlistList()
+        var exportEntitlements = PlistList()
+        var removeWatchApp: Bool = false
+        var enableDocuments: Bool = false
+        var exportFakesign: Bool = false
+        var thin: Bool = false
+    }
+
+    /// The icon, as the picker holds it. An enum for `LCPin`'s reason.
+    enum IconChoice: Hashable {
+        /// What config says: nothing to send.
+        case keep
+        /// Remove Graft's copy (an empty icon path).
+        case remove
+        /// A new image, which the CLI copies.
+        case file(URL)
     }
 
     /// The app's LiveContainer pin, as the Edit sheet's picker holds it.
@@ -70,7 +91,16 @@ struct AppOptionsDraft: Equatable {
             compressionLevel: app.compressionLevel,
             lcPin: LCPin(app.lcBundleId),
             autoProfile: app.autoProfile,
-            storeCountry: app.storeCountry
+            storeCountry: app.storeCountry,
+            appVersion: app.appVersion ?? "",
+            minimumIOS: app.minimumIOS ?? "",
+            icon: .keep,
+            infoPlist: PlistList(app.infoPlist),
+            exportEntitlements: PlistList(app.exportEntitlements),
+            removeWatchApp: app.removeWatchApp,
+            enableDocuments: app.enableDocuments,
+            exportFakesign: app.exportFakesign,
+            thin: app.thin
         )
         edited = original
     }
@@ -89,12 +119,46 @@ struct AppOptionsDraft: Equatable {
     /// - `auto_profile`, on a switch to LiveContainer, which locks its toggle
     ///   (`EditAppSheet.autoProfileLock`). One turned on under Sideload stayed
     ///   on, grayed, and Save sent `--auto-profile`.
+    /// - Minimum iOS and Show its Documents in Files, on a switch to
+    ///   LiveContainer, which locks both (`AdvancedOptionsSection`).
     ///
     /// Each goes back to `original`, what config holds, so only an unsaved
     /// edit is dropped. A saved value is never changed by the switch.
     mutating func revertEditsHiddenByDelivery(lcPinShown: Bool) {
         if !lcPinShown { edited.lcPin = original.lcPin }
-        if edited.delivery == .livecontainer { edited.autoProfile = original.autoProfile }
+        if edited.delivery == .livecontainer {
+            edited.autoProfile = original.autoProfile
+            edited.minimumIOS = original.minimumIOS
+            edited.enableDocuments = original.enableDocuments
+        }
+    }
+
+    /// Keep bundle id off locks Remove the Apple Watch app on (a new id
+    /// always removes it), so an unsaved edit to it is taken back.
+    mutating func revertEditsLockedByBundleId() {
+        if !edited.keepBundleId { edited.removeWatchApp = original.removeWatchApp }
+    }
+
+    /// Why Save can't send this edit, or nil: a version or minimum iOS the
+    /// CLI would refuse, a key row with a problem (spec §7), or a list past
+    /// the CLI's limits (reviewer S5). Save waits on it.
+    var problem: String? {
+        if !edited.appVersion.isEmpty, edited.appVersion != original.appVersion,
+           !AdvancedOptions.isVersion(edited.appVersion) { return AdvancedOptions.versionProblem }
+        if !edited.minimumIOS.isEmpty, edited.minimumIOS != original.minimumIOS,
+           !AdvancedOptions.isMinimumIOS(edited.minimumIOS) { return AdvancedOptions.minimumIOSProblem }
+        let lists: [(KeyPath<Fields, PlistList>, Bool)] = [(\.infoPlist, true), (\.exportEntitlements, false)]
+        for (field, refusing) in lists {
+            // Only a list this edit changed, as for version and minimum iOS:
+            // one left as the CLI stored it can't block a Save of something
+            // else (a hand edit an older CLI loaded, a value it accepts).
+            guard let list = changed(field) else { continue }
+            for row in list.rows {
+                if let p = AdvancedOptions.problem(of: row, in: list, refusing: refusing) { return p }
+            }
+            if let p = AdvancedOptions.problem(of: list, refusing: refusing) { return p }
+        }
+        return nil
     }
 
     /// The edited value of `field`, or nil when it still matches the original.
