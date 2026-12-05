@@ -53,6 +53,7 @@
 <a href="/wiki/app-store/">App Store Downloads</a>
 <a href="/wiki/tweaks/">Tweaks</a>
 <a href="/wiki/building-and-delivery/">Building &amp; Delivery</a>
+<a href="/wiki/jit/">Open Apps with JIT</a>
 <a href="/wiki/livecontainer/" aria-current="page">LiveContainer</a>
 <p class="sidebar-label">Terminal</p>
 <a href="/wiki/cli-install/">Installing the CLI</a>
@@ -163,6 +164,31 @@ no AltStore to take a certificate from, and its JIT-less mode needs one.
 Import it in LiveContainer's Settings, then select <strong>I imported the
 certificate</strong> in the sheet, or press <strong>Remove it</strong> on the device's pane.
 Until then the certificate sits where guest apps can read it.</p>
+<h2 id="what-livecontainer-uses-from-an-apps-infoplist">What LiveContainer uses from an app's Info.plist</h2>
+<p>An app in LiveContainer runs inside LiveContainer. The app itself reads its
+own Info.plist, so a version or an Info.plist key the app reads for itself
+works. But iOS reads most settings that change how it treats an app from
+LiveContainer's own Info.plist: full screen on iPad, Game Mode and the Files
+app. And LiveContainer never checks an app's minimum iOS. For a
+LiveContainer app, Edit App locks those options, or turns off their entries
+in Add key, and says why (see
+<a href="/wiki/building-and-delivery/#advanced-options">Advanced options</a>).</p>
+<ul>
+<li><strong>Compatibility Mode.</strong> With LiveContainer's per-app Compatibility Mode on,
+an iPhone-only app runs in an iPhone-sized window on iPad, and Run as an
+iPad app on iPad makes it fill the screen. With it off, every app already
+runs at LiveContainer's size, and the key changes nothing.</li>
+<li><strong>Game Mode.</strong> Allow Game Mode has no effect in LiveContainer. Set it on a
+LiveContainer copy in LiveContainer's own Settings (&quot;Install another
+LiveContainer&quot;, then Allow Game Mode and Set Category as Game).</li>
+<li><strong>Files.</strong> iOS uses LiveContainer's own Files setting, which is already on,
+so Show its Documents in Files isn't used.</li>
+<li><strong>Orientation.</strong> LiveContainer's own list limits what iOS allows on iPhone.
+Its Orientation Lock is the sure way to fix an app's orientation there.</li>
+<li><strong>120 Hz.</strong> LiveContainer already allows 120 Hz. Either way, the app has to
+ask for more than 60 Hz itself, and Graft hasn't confirmed the key changes
+anything.</li>
+</ul>
 <h2 id="files-in-livecontainers-documents">Files in LiveContainer's Documents</h2>
 <p>Graft never deletes or replaces a file in LiveContainer's Documents unless
 it knows the file is its own: a delivery record for that device and that
@@ -180,7 +206,7 @@ Graft's stops instead of overwriting it. Rename or remove that file in the
 Files app, then build again. A re-push of Graft's own earlier delivery
 replaces it as before.</li>
 </ul>
-<nav class="pager"><a rel="prev" href="/wiki/building-and-delivery/">← Building &amp; Delivery</a><a rel="next" href="/wiki/cli-install/">Installing the CLI →</a></nav>
+<nav class="pager"><a rel="prev" href="/wiki/jit/">← Open Apps with JIT</a><a rel="next" href="/wiki/cli-install/">Installing the CLI →</a></nav>
 </main>
 </div>
 <footer>

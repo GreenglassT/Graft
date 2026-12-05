@@ -53,6 +53,7 @@
 <a href="/wiki/app-store/">App Store Downloads</a>
 <a href="/wiki/tweaks/">Tweaks</a>
 <a href="/wiki/building-and-delivery/">Building &amp; Delivery</a>
+<a href="/wiki/jit/">Open Apps with JIT</a>
 <a href="/wiki/livecontainer/">LiveContainer</a>
 <p class="sidebar-label">Terminal</p>
 <a href="/wiki/cli-install/">Installing the CLI</a>
@@ -83,10 +84,10 @@
 <li>Your Apple ID, your password and the 2FA code, if Apple asks for one, go only to Apple, through the bundled ipatool. You type them into Graft's sign-in sheet (Settings › App Store › Sign In…), or <code>graft --appstore-login</code> asks for them in Terminal. Graft passes them over stdin to ipatool's own prompts and never stores them. ipatool keeps the sign-in, including the password, in your login keychain.</li>
 <li>The first App Store action on a Mac (usually the first sign-in) downloads ipatool's Unicorn emulator from PyPI and about 320 MB of App Store components from Apple, once.</li>
 <li>On an Intel Mac, and in the Intel build (<code>Graft-Intel.zip</code>) anywhere, Graft makes no App Store sign-in or download at all, so none of the ipatool hosts below is contacted. Searching the App Store and adding an app by name use Apple's public lookup and need no sign-in.</li>
-<li>Device UDIDs never leave your Mac.</li>
+<li>Device names never leave your Mac, and neither does what identifies a device, with one exception: Open with JIT. To set up Apple's developer disk image, usually once after each restart of the device, Graft asks Apple's signing server to approve it for the device. Before iOS 27, Apple receives the device's chip ID and ECID (together they make up its UDID on recent devices), two one-time numbers, its board and security-domain IDs and security settings, and the disk image's checksums. On iOS 27, Apple receives the device's chip ID and UDID (which includes its ECID), a one-time number, and the disk image's checksums and version.</li>
 </ul>
 <h2 id="grafts-own-requests">Graft's own requests</h2>
-<p>The CLI sends <code>User-Agent: graft/&lt;version&gt; (+https://github.com/GreenglassT/Graft)</code> with every request it makes through <code>requests</code>. There are two exceptions. Downloading icon images (<code>--artwork</code>, and the icons of <code>--appstore-search</code> results) sends the library's default User-Agent. The update check and the update download send <code>User-Agent: Graft</code>, without the version.</p>
+<p>The CLI sends <code>User-Agent: graft/&lt;version&gt; (+https://github.com/GreenglassT/Graft)</code> with every request it makes through <code>requests</code>. There are three exceptions. Downloading icon images (<code>--artwork</code>, and the icons of <code>--appstore-search</code> results) sends the library's default User-Agent. The update check and the update download send <code>User-Agent: Graft</code>, without the version. Asking Apple to approve the developer disk image (<code>gs.apple.com</code>) sends <code>User-Agent: InetURL/1.0</code>, as Apple's own tools do.</p>
 <p><strong>Bold</strong> marks user data.</p>
 <div class="table-wrap"><table>
 <thead>
@@ -145,6 +146,18 @@
 <td>CLI: <code>--download-update</code></td>
 <td><strong>On its own</strong>, when a check (the daily one, or Help › Check for Updates…) found a newer Graft and Settings › Updates' Download and install updates automatically is on (it is by default): once per new version each time Graft is open, and not again on its own for a version that failed its checks. With that off, only when you choose Update on the banner or in Check for Updates…. Not when Graft can't replace itself where it is (a copy macOS runs from Downloads, or a folder your account can't change); the banner then links to the release page. About 150 MB, kept in Graft's cache (<code>~/.cache/graft/updates</code>) until it's installed.</td>
 <td>The request only, with <code>User-Agent: Graft</code>, and not a <code>~/.netrc</code> login. Before it calls the download ready, Graft checks that it matches the SHA-256 GitHub lists for it, then that the app inside is Graft (its bundle id), newer than yours, the same build as yours (Apple silicon or Intel: its Info.plist says so, and its main executable and embedded Python have code for that processor), signed by the same developer as your Graft (its Developer ID team) and notarized by Apple, with macOS's <code>codesign</code> and <code>spctl</code>. A download that fails any check is deleted. <code>spctl</code> is Gatekeeper, which may ask Apple whether that signature or ticket has been revoked, as it does when you open any newly downloaded app. Installing it needs no connection.</td>
+</tr>
+<tr>
+<td><code>raw.githubusercontent.com</code> (a public repository of Apple's developer disk images, at a commit Graft pins: <code>…/&lt;commit&gt;/PersonalizedImages/…</code>)</td>
+<td>CLI: <code>--jit</code>, <code>--jit-prepare</code></td>
+<td>The first time Open with JIT needs Apple's developer disk image and this Mac has no good copy: about 18 MB, once per disk image version, kept in <code>~/.local/share/graft/ddi/</code>. Graft gives up after 10 seconds without a connection, 60 seconds without data, or 3 minutes in all, and Stop ends it at once.</td>
+<td>The request only. Each file is checked against the size and SHA-256 Graft expects before it's used.</td>
+</tr>
+<tr>
+<td><code>gs.apple.com</code> (<code>/TSS/controller</code>)</td>
+<td>CLI: <code>--jit</code>, <code>--jit-prepare</code></td>
+<td>When the device needs the disk image approved (after a restart) and kept no approval from before. Graft gives up after 10 seconds without a connection or 30 seconds in all, and Stop ends it at once; after the limit or a Stop, it reads no more of the answer. Plain HTTP, as for Xcode, so Graft never follows a redirect, such as a network's sign-in page sends: it counts as an answer that isn't Apple's, and the request goes nowhere else. Graft reads at most 1 MB of an answer.</td>
+<td>Before iOS 27: the device's <strong>chip ID</strong> and <strong>ECID</strong> (together they make up its UDID on recent devices), its board ID, security domain, security and production mode, two nonces, and the PersonalizedDMG and LoadableTrustCache digests. On iOS 27, where the disk image goes on as a cryptex, Apple receives the device's <strong>chip ID</strong> and <strong>UDID</strong> (which includes its ECID), a one-time number, and the disk image's checksums and version.</td>
 </tr>
 <tr>
 <td><code>github.com</code>, <code>api.github.com</code>, and <code>release-assets.githubusercontent.com</code>, where GitHub redirects the release files (the LiveContainer project's)</td>
@@ -263,6 +276,12 @@
 <td>Commands and files for the device</td>
 </tr>
 <tr>
+<td>Your iPhone or iPad, over USB only, through pymobiledevice3's userspace tunnel (in the CLI's own process, with no root)</td>
+<td>CLI: <code>--jit</code>, <code>--jit-prepare</code>, <code>--jit-remove-ddi</code></td>
+<td>When you open an app with JIT, or set up or remove the developer disk image. <code>--jit-check</code> opens no tunnel: it reads lockdown values and the installed apps, as other device features do.</td>
+<td>Commands to the device's debugger and process list, and the developer disk image</td>
+</tr>
+<tr>
 <td>A device that may be jailbroken, its SSH port</td>
 <td>CLI: <code>--jailbreak-probe</code> (through macOS's usbmuxd, over USB, with no local port)</td>
 <td>When a device connects (not again within 5 minutes of an answer), and when you open its page</td>
@@ -294,10 +313,17 @@
 <li>
 <p><strong>pymobiledevice3:</strong> everything Graft calls is local, through usbmuxd:</p>
 <ul>
-<li>device listing and lockdown values;</li>
-<li>InstallationProxy, AFC, HouseArrest and SpringBoardServices.</li>
+<li>
+<p>device listing and lockdown values;</p>
+</li>
+<li>
+<p>InstallationProxy, AFC, HouseArrest and SpringBoardServices.</p>
+</li>
+<li>
+<p>for Open with JIT, its userspace tunnel to the device over USB, the device's debugger, and mounting Apple's developer disk image.</p>
+</li>
 </ul>
-<p>The library's own network code isn't on any path Graft calls: personalization (TSS to <code>gs.apple.com</code>), developer disk image downloads, restore, activation and tunnels. Graft never mounts a developer image.</p>
+<p>Graft downloads the developer disk image itself, and posts its approval request (TSS to <code>gs.apple.com</code>) itself, both as above; the library builds that request but doesn't send it. The library's own disk image downloads, restore and activation aren't on any path Graft calls.</p>
 </li>
 <li>
 <p><strong>frida 16.6.6 and frida-ios-dump:</strong> for dumping from a jailbroken device. Graft asks frida (<code>graft_ipa/frida_probe.py</code>) about a USB device only, never frida's local device (this Mac), and never uses remote frida.</p>

@@ -53,6 +53,7 @@
 <a href="/wiki/app-store/">App Store Downloads</a>
 <a href="/wiki/tweaks/">Tweaks</a>
 <a href="/wiki/building-and-delivery/">Building &amp; Delivery</a>
+<a href="/wiki/jit/">Open Apps with JIT</a>
 <a href="/wiki/livecontainer/">LiveContainer</a>
 <p class="sidebar-label">Terminal</p>
 <a href="/wiki/cli-install/">Installing the CLI</a>
@@ -84,6 +85,7 @@ graft --appstore-search &quot;example&quot;                  # iPhone apps that 
 graft --appstore-search &quot;example&quot; --country GB --limit 10
 graft --add-app https://apps.apple.com/app/id123456789 [--delivery livecontainer]
 graft --add-app-manual --name example --bundle-id com.example.app --display-name Example --store-country GB
+graft --add-app-manual --provide-ipa ~/Downloads/Example.ipa      # the app, from the IPA's own name and bundle id, then the IPA staged for it
 graft --remove-app example                         # cached IPAs and build history are kept
 </code></pre>
 <ul>
@@ -97,6 +99,11 @@ with no store is refused. Without it, Graft uses the store of this Mac's
 region, or the US store if it can't read one or the region has none.</li>
 <li><code>--limit</code> defaults to 25 and stops at 50. <code>--json</code> adds each result's icon,
 cached for a week in <code>~/.cache/graft/appstore-search-icons/</code>.</li>
+<li><code>--add-app-manual --provide-ipa</code> refuses a file it can't use, a
+<code>--bundle-id</code> that isn't the file's, and an encrypted file this Mac can't
+decrypt, before anything is added. A staging that still fails leaves the
+app added and says how to stage the IPA again. It is the one pair of verbs
+Graft runs together in one command: any other two are refused.</li>
 </ul>
 <h2 id="app-options">App options</h2>
 <pre><code class="language-bash">graft --set-app-options --app example --delivery livecontainer   # or sideload
@@ -104,12 +111,24 @@ graft --set-app-options --app example --store-country GB          # the store it
 graft --set-app-options --app example --lc-bundle-id com.kdt.LiveContainer2.ABCDE12345
 graft --set-app-options --app example --no-lc-bundle-id           # drop the pin
 graft --set-app-options --app example --auto-profile              # or --no-auto-profile
+graft --set-app-options --app example --app-version 99.0          # &quot;&quot; keeps the app's own
+graft --set-app-options --app example --info-plist '{&quot;UIRequiresFullScreen&quot;: true}'   # '{}' clears
+graft --set-app-options --app example --icon ~/Pictures/example.png   # &quot;&quot; removes it
 </code></pre>
 <p><code>--set-app-options</code> also takes <code>--preferred-version</code>, <code>--display-name</code>,
 <code>--[no-]keep-bundle-id</code>, <code>--[no-]strip-extensions</code>,
 <code>--[no-]strip-supported-devices</code> and <code>--compression-level</code>.
 <code>--auto-profile</code> on a LiveContainer app still saves it, with a warning that it
 has no effect until the app is delivered by sideload.</p>
+<p>For the advanced options (see
+<a href="/wiki/building-and-delivery/#advanced-options">Advanced options</a>),
+<code>--set-app-options</code> also takes <code>--minimum-ios</code>, <code>--[no-]remove-watch-app</code>,
+<code>--[no-]enable-documents</code>, <code>--[no-]thin</code>, <code>--[no-]export-fakesign</code> and
+<code>--export-entitlements</code>, besides the three above. <code>--info-plist</code> and
+<code>--export-entitlements</code> take a JSON object and replace the whole list.
+<code>--describe</code>'s <code>app_option_targets</code> says which builds use each. One the app's
+delivery doesn't use still saves, with a warning; the two export options, used
+only by <code>--export-ipa</code>, save without one.</p>
 <h2 id="app-store">App Store</h2>
 <pre><code class="language-bash">graft --appstore-status                     # ipatool installed and signed in? UnfairPlay enrolled?
 graft --appstore-login                      # asks for the Apple ID, the password, then the code if Apple asks
@@ -162,6 +181,8 @@ graft --decrypt-frontmost                   # dump whatever app is on screen
 graft --decrypt com.example.app --decrypt-backend bagbak
 graft --set-ssh-password                    # the device's root SSH password, into the Keychain
 graft --usbmux-connect &lt;UDID&gt; 22            # ssh's ProxyCommand in the frida-server steps: stdin and stdout to that device port, over USB
+graft --inspect-ipa ~/Downloads/Example.ipa  # what an IPA is and what adding it would do; changes nothing
+graft --provide-ipa ~/Downloads/Example.ipa --app example --hold   # and hold the app at its version, so builds use it
 graft --staged-ipas                         # every staged IPA, and anything stripped from it
 graft --cached-ipa example                  # which IPA a build of &quot;example&quot; would use
 graft --delete-staged com.example.app_1.2.3.ipa
@@ -208,14 +229,14 @@ graft example --skip-install        # build (and sign, for sideload) only
 graft example --device &lt;UDID&gt;       # this build to that device (it must be connected)
 graft example --for-playcover       # also make the build loadable on this Mac under PlayCover
 graft --install-to-mac &lt;filename&gt;   # hand a staged IPA or an archived build to PlayCover
-graft example --export-ipa ~/Desktop/Example.ipa   # inject the tweaks, save the IPA unsigned
+graft example --export-ipa ~/Desktop/Example.ipa   # inject the tweaks, save the IPA
 graft example -v                    # verbose, and keep the temp directory
 graft --update example              # newer tweaks, newer App Store version, then build once and install on each device it's on
 graft --update --all --plan         # what an update of every app would change; changes nothing
 graft --update example --with-affected   # also install the apps that share an updated tweak
 graft --drop-update-target example --device &lt;UDID&gt;   # stop updating it on a device that's gone
 </code></pre>
-<p><code>--export-ipa</code> signs nothing and touches no device (see
+<p><code>--export-ipa</code> never signs with your certificate and touches no device (see
 <a href="/wiki/building-and-delivery/#exporting-an-ipa">Exporting an IPA</a>). It takes one
 app, refuses <code>--device</code>, <code>--skip-install</code> and <code>--for-playcover</code>, and won't
 replace a file that's already there unless you add <code>--overwrite</code>. Under
@@ -313,7 +334,7 @@ graft --prune-builds [--keep 1]     # apply it now
 graft --delivery-state [--app example]   # would building now produce something different?
 graft --reconcile [--app example]        # check the device first, then report
 </code></pre>
-<p><code>--dry-run</code> previews only a build, <code>--export-ipa</code>, <code>--prune-builds</code>,
+<p><code>--dry-run</code> previews only a build, <code>--export-ipa</code>, <code>--jit</code>, <code>--prune-builds</code>,
 <code>--init --account</code> and <code>--remove-data --items</code>. Every other command refuses
 it, before doing anything, rather than running for real under a flag that
 said it wouldn't.</p>
@@ -334,6 +355,48 @@ LiveContainer a push would use.</p>
 graft --device-info [--device &lt;UDID&gt;]   # storage, battery, Developer Mode
 graft --device-apps [--with-icons]  # user apps on the device
 </code></pre>
+<h2 id="open-with-jit">Open with JIT</h2>
+<pre><code class="language-bash">graft --jit-check [--app example]   # is the device, and the app on it, ready? Changes nothing on the device
+graft --jit --app example           # open the app with JIT over the USB cable (closes it first if it's open)
+graft --jit --bundle-id com.example.app     # an app Graft didn't build, by its bundle id
+graft --jit --livecontainer         # the app LiveContainer starts next in multitask mode
+graft --jit --livecontainer --lc-bundle-id com.kdt.livecontainer.ABCDE12345   # in that LiveContainer
+graft --jit --app example --jit-protocol wait   # auto (the default), attach (let go at once) or wait (answer its requests)
+graft --jit --app example --jit-wait 600        # let go after 600 seconds if it hasn't finished (no limit by default)
+graft --jit --app example --dry-run # what it would do: which app and process, the disk image, the mode
+graft --jit-prepare                 # set up Apple's developer disk image ahead
+graft --jit-remove-ddi              # remove the disk image Graft set up (iOS 27, which keeps it until it's removed)
+</code></pre>
+<p>Each takes <code>--device &lt;UDID&gt;</code>. All but <code>--jit-check</code> need the device connected
+with a USB cable; <code>--jit-check</code> says when it isn't. A device on the cable that
+Graft can't read, because it's locked or doesn't trust this Mac, is told what
+to do, such as &quot;Unlock it, then try again.&quot;, never to plug it in.</p>
+<p><code>--jit-check</code> changes nothing on the device: it opens no tunnel, sets up no
+disk image, and never asks the device to trust this Mac. On this Mac it keeps
+what it found in the app's code (a scan cache in <code>~/.cache/graft</code>), and
+forgets Graft's record of a disk image the device no longer has. Graft.app
+runs it each time you select an app, when the device on the app's bar
+changes or moves between the cable and Wi-Fi, when a build ends, when Open
+with JIT ends, and each time you open a device's page while you have apps;
+never on a device while an app is open with JIT on it. <code>--jit --dry-run</code>
+reads the device as <code>--jit-check</code> does, so it never asks the device to trust
+this Mac either, and changes nothing on it.</p>
+<p><code>--jit</code>, <code>--jit-prepare</code> and <code>--jit-remove-ddi</code> take one lock per device
+before they reach it: a second one on the same device stops at once, before
+any Trust prompt. <code>--jit</code> and <code>--jit-prepare</code> may set up Apple's developer
+disk image, which stays on the device until it restarts (on iOS 27, until
+it's removed). <code>--jit-remove-ddi</code> removes only one Graft set up itself. On
+iOS 27, Graft knows its own by its record of setting it up on that device
+and the version the device reports for it: with no record, or another
+version, Graft can't tell, and doesn't remove it. <code>--jit-check</code> says when
+Graft set it up (<code>ddi_set_up_at</code>). A <code>--jit</code> on a device that needs apps
+to ask for JIT runs until the app lets go, until Ctrl-C, which lets go of
+it, or for <code>--jit-wait</code>'s seconds, a number above 0. <code>--bundle-id</code> refuses an
+app that's part of iOS (<code>com.apple.*</code>). <a href="/wiki/jit/">Open Apps with JIT</a> says which
+devices need apps to ask, and what Graft.app shows.</p>
+<p>A failed <code>--jit</code>, <code>--jit-prepare</code> or <code>--jit-remove-ddi</code> exits 23. Developer
+Mode off exits 3, a LiveContainer problem 21, several devices connected with
+none named 22, and a refused option, such as <code>--bundle-id com.apple.…</code>, 2.</p>
 <h2 id="settings-and-account">Settings and account</h2>
 <pre><code class="language-bash">graft --settings                    # the global settings
 graft --set-settings --default-device &lt;UDID&gt;      # '' to unset

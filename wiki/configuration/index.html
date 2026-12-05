@@ -53,6 +53,7 @@
 <a href="/wiki/app-store/">App Store Downloads</a>
 <a href="/wiki/tweaks/">Tweaks</a>
 <a href="/wiki/building-and-delivery/">Building &amp; Delivery</a>
+<a href="/wiki/jit/">Open Apps with JIT</a>
 <a href="/wiki/livecontainer/">LiveContainer</a>
 <p class="sidebar-label">Terminal</p>
 <a href="/wiki/cli-install/">Installing the CLI</a>
@@ -109,6 +110,18 @@ apps:
       strip_extensions: false
       strip_supported_devices: true
       compression_level: 6
+      # Advanced (Edit App › Advanced), each absent until set:
+      # app_version: &quot;99.0&quot;
+      # minimum_ios: &quot;15.0&quot;
+      # icon: example-1a2b3c4d.png       # Graft's copy, in ~/.local/share/graft/icons
+      # remove_watch_app: true
+      # enable_documents: true
+      # thin: true
+      # info_plist:
+      #   UIRequiresFullScreen: true
+      # export_fakesign: true           # Export IPA only
+      # export_entitlements:            # Export IPA only
+      #   get-task-allow: true
 </code></pre>
 <p>The app re-reads your config each time its window comes back to the front, so
 a change made in an editor or in Terminal shows without a relaunch. If
@@ -141,6 +154,11 @@ the config folder (0600, never through a link).</li>
 cyan renames it (to <code>new_bundle_id</code>, or the original plus <code>.plus</code>) in both
 delivery modes, LiveContainer included. Renaming the bundle id also removes any
 Apple Watch app, which can't install under a new id.</p>
+<p><strong>Advanced options.</strong> Edit App's Advanced section (see
+<a href="/wiki/building-and-delivery/#advanced-options">Advanced options</a>) writes these
+into the app's <code>cyan:</code> block. Quote a version (<code>&quot;1.10&quot;</code>), or YAML reads <code>1.10</code>
+as the number 1.1. A value Graft can't use (a refused Info.plist key, a
+minimum iOS below 9) is ignored with a warning, not an error.</p>
 <p><strong>Per-app profiles (paid only).</strong> &quot;Create the provisioning profile
 automatically&quot; in an app's Edit sheet (<code>auto_profile: true</code>) has Graft create
 and cache a profile for the app through the App Store Connect API;
@@ -186,6 +204,8 @@ keep the config in a dotfiles repository and symlink it, add
 └── tweak-rollback/      # previous versions kept when a tweak is updated
 
 ~/.local/share/graft/    # tools a pipx install of Graft uses (frida-ios-dump, UnfairPlay)
+├── icons/               # the icons you chose in Edit App
+└── ddi/                 # Apple's developer disk image, kept for Open with JIT
 </code></pre>
 <p>These four <code>graft</code> directories are owner-only (0700): Graft creates them that
 way and tightens them on every run if they aren't. Staged IPAs, archived

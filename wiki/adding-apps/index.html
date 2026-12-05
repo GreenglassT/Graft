@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Adding Apps | Graft Docs</title>
-<meta name="description" content="Add an app to Graft by searching the App Store, or from its App Store URL or a name and bundle id.">
+<meta name="description" content="Add an app to Graft by searching the App Store, from an IPA you have, or from its App Store URL or a name and bundle id.">
 <link rel="canonical" href="https://graftipa.com/wiki/adding-apps/">
 <meta property="og:type" content="article">
 <meta property="og:title" content="Adding Apps | Graft Docs">
-<meta property="og:description" content="Add an app to Graft by searching the App Store, or from its App Store URL or a name and bundle id.">
+<meta property="og:description" content="Add an app to Graft by searching the App Store, from an IPA you have, or from its App Store URL or a name and bundle id.">
 <meta property="og:url" content="https://graftipa.com/wiki/adding-apps/">
 <meta property="og:site_name" content="Graft">
 <meta property="og:image" content="https://graftipa.com/og.png">
@@ -53,6 +53,7 @@
 <a href="/wiki/app-store/">App Store Downloads</a>
 <a href="/wiki/tweaks/">Tweaks</a>
 <a href="/wiki/building-and-delivery/">Building &amp; Delivery</a>
+<a href="/wiki/jit/">Open Apps with JIT</a>
 <a href="/wiki/livecontainer/">LiveContainer</a>
 <p class="sidebar-label">Terminal</p>
 <a href="/wiki/cli-install/">Installing the CLI</a>
@@ -73,16 +74,18 @@
 <main class="wiki-content">
 <nav class="breadcrumb" aria-label="Breadcrumb"><a href="/wiki/">Docs</a> › User Guide</nav>
 <h1>Adding Apps</h1>
-<p>Add an app to Graft by searching the App Store, or from its App Store URL or a
-name and bundle id.</p>
+<p>Add an app to Graft by searching the App Store, from an IPA you have, or from
+its App Store URL or a name and bundle id.</p>
 <ol>
 <li>Press <strong>+</strong> at the top of the sidebar. Add App opens on <strong>Search</strong>.</li>
 <li>Type an app's name, and pick it from the results.</li>
 <li>Choose its delivery, and press <strong>Add</strong>.</li>
 </ol>
-<p>You can also paste its App Store URL, or fill in a name and bundle id by hand.</p>
+<p>You can also paste its App Store URL, or fill in a name and bundle id by hand.
+On a Mac that can't get apps from the App Store, Add App opens on <strong>From IPA</strong>
+instead.</p>
 <h2 id="add-app">Add App</h2>
-<p>Add App (<strong>+</strong> at the top of the sidebar) has three ways in.</p>
+<p>Add App (<strong>+</strong> at the top of the sidebar) has four ways in.</p>
 <h3 id="search">Search</h3>
 <p><strong>Search</strong> is the default. Type an app's name, and the App Store's iPhone apps
 that match appear as you type, each with its icon, developer and price.</p>
@@ -103,10 +106,31 @@ can sign them.</li>
 while the sheet is open is answered from memory, and if Apple does say no,
 the sheet says to try again shortly.</li>
 </ul>
-<h3 id="from-app-store-url">From App Store URL</h3>
+<h3 id="from-ipa">From IPA</h3>
+<p>Drop an .ipa anywhere on Add App, or press <strong>Choose an IPA…</strong>. Graft reads the
+app's name, bundle id, version, the oldest iOS it runs on and whether it's for
+iPhone, iPad or both, and fills them in. Change the name if you like, choose
+its delivery, and press <strong>Add</strong>. The app is added with that IPA as its source.</p>
+<ul>
+<li>An IPA that is still encrypted is decrypted on the way in, on a Mac with
+Apple silicon where decryption is set up (Settings › App Store). That works
+for apps downloaded with the Apple ID decryption was set up with. Anywhere
+else, Add App says so, and <strong>Add Without IPA</strong> adds the app on its own: give
+it a decrypted IPA on its pane to build it.</li>
+<li>An app that's already in Graft is offered <strong>Use This IPA for …</strong>, which
+gives that app the file instead of adding it twice. When builds would use a
+newer copy Graft already has, <strong>Hold … at …</strong> (on) holds the app at this
+IPA's version.</li>
+<li>Drop one IPA at a time. A file that isn't an IPA, is damaged or still
+downloading, or holds a link that points outside the app, is said plainly,
+and nothing is added. If macOS doesn't let Graft read the file, allow Graft
+in System Settings › Privacy &amp; Security › Files and Folders.</li>
+</ul>
+<figure class="wiki-shot"><img src="/wiki/img/add-app-from-ipa.png" alt="The Add App sheet on From IPA, with an example app&#x27;s name, bundle id, version and size filled in." width="960" height="848" loading="lazy"><figcaption>Add App on From IPA, after reading Example.ipa.</figcaption></figure>
+<h3 id="from-url">From URL</h3>
 <p>Paste the app's <code>apps.apple.com</code> link.</p>
 <h3 id="manual">Manual</h3>
-<p>A name and a bundle id, and optionally an IPA you already have.</p>
+<p>A name and a bundle id, typed in.</p>
 <h2 id="which-store-an-app-is-looked-up-in">Which store an app is looked up in</h2>
 <p>Graft remembers the store an app came from (<code>store_country</code> in config.yaml),
 and checks its updates, its icon and its price there. Edit App shows it under

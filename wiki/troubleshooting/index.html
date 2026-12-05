@@ -53,6 +53,7 @@
 <a href="/wiki/app-store/">App Store Downloads</a>
 <a href="/wiki/tweaks/">Tweaks</a>
 <a href="/wiki/building-and-delivery/">Building &amp; Delivery</a>
+<a href="/wiki/jit/">Open Apps with JIT</a>
 <a href="/wiki/livecontainer/">LiveContainer</a>
 <p class="sidebar-label">Terminal</p>
 <a href="/wiki/cli-install/">Installing the CLI</a>
@@ -88,7 +89,7 @@
 </tr>
 <tr>
 <td><code>MismatchedApplicationIdentifierEntitlement</code></td>
-<td>The profile doesn't allow this bundle id; use a wildcard profile. Installing LiveContainer: delete an old zsign-signed copy on the device first.</td>
+<td>A copy of this app signed differently is already installed on the device (the App Store's, or an earlier build signed with another team or profile): delete it, or turn off Keep bundle id in Edit App to install alongside it. Installing LiveContainer: delete an old zsign-signed copy on the device first.</td>
 </tr>
 <tr>
 <td><code>DeviceLocked</code></td>
@@ -100,7 +101,27 @@
 </tr>
 <tr>
 <td>An app, such as an emulator, says it needs JIT</td>
-<td>Graft doesn't turn on JIT. <a href="https://github.com/StikDebug/StikDebug">StikDebug</a>, an app on the iPhone, does. On iOS 26 and recent iPhones, only apps built to support it can get JIT, whatever tool you use.</td>
+<td>Press Open with JIT on its pane, or Open with JIT… in Build options (see <a href="/wiki/jit/">Open Apps with JIT</a>). On iOS 26 and later, recent iPhones and iPads give JIT only to apps built to ask for it.</td>
+</tr>
+<tr>
+<td>&quot;… closed before it asked for JIT&quot;</td>
+<td>The app may not support JIT on that device, or its JIT setting needs to be the one that waits for a debugger.</td>
+</tr>
+<tr>
+<td>&quot;The connection to … dropped while Graft was opening … with JIT&quot;</td>
+<td>Reconnect the cable, close the app in the App Switcher, and open it with JIT again.</td>
+</tr>
+<tr>
+<td>Build &amp; Install, Update &amp; Install, Install Update, Update All or Re-install waits with &quot;Graft is opening … with JIT. Stop it first; an install would close it.&quot;, or the Builds menu says &quot;Re-install… (stop Open with JIT first)&quot;</td>
+<td>That app is open with JIT, and an install would close it. Press Stop on the app's pane, then try again.</td>
+</tr>
+<tr>
+<td>Open with JIT is grayed out with &quot;Graft can't read …&quot;</td>
+<td>The device is on the cable, but locked or not trusting this Mac. The tooltip says what to do, such as &quot;Unlock it, then try again.&quot;</td>
+</tr>
+<tr>
+<td>Open with JIT is grayed out with &quot;Graft is already opening … with JIT on …. Stop it first; Graft opens one app with JIT at a time.&quot;</td>
+<td>Graft opens one app with JIT at a time, on any device. Press Stop on that app's pane or its device's page, then try again.</td>
 </tr>
 <tr>
 <td><code>wrong password</code> from zsign</td>

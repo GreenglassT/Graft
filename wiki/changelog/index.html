@@ -53,6 +53,7 @@
 <a href="/wiki/app-store/">App Store Downloads</a>
 <a href="/wiki/tweaks/">Tweaks</a>
 <a href="/wiki/building-and-delivery/">Building &amp; Delivery</a>
+<a href="/wiki/jit/">Open Apps with JIT</a>
 <a href="/wiki/livecontainer/">LiveContainer</a>
 <p class="sidebar-label">Terminal</p>
 <a href="/wiki/cli-install/">Installing the CLI</a>
@@ -75,8 +76,184 @@
 <h1>Changelog</h1>
 <p>What changed in each release of Graft, newest first. Each release's download
 is on <a href="https://github.com/GreenglassT/Graft/releases">GitHub Releases</a>.</p>
-<h2 id="242-2026-11-30">2.4.2 (2026-11-30)</h2>
+<h2 id="25-2026-12-05">2.5 (2026-12-05)</h2>
+<h3 id="new">New</h3>
+<ul>
+<li><strong>Advanced options in Edit App.</strong> An app's Edit sheet has an Advanced
+section for changes Graft makes to the app on every build, App Store
+updates included: the version the app reports, the oldest iOS it installs
+on, its icon, removing its Apple Watch app, showing its Documents in the
+Files app, keeping only arm64 code, and Info.plist keys you add, such as
+Allow Game Mode.</li>
+<li>Each option says when it does nothing for the app's delivery. An app in
+LiveContainer runs inside LiveContainer, and iOS reads settings such as
+full screen, Game Mode and Files access from LiveContainer's own
+Info.plist, so Edit App locks those for a LiveContainer app and says why.
+A saved value stays, and applies again if you switch the app to Sideload.</li>
+<li>An Info.plist key Graft hasn't tried for the app's delivery says Untested.</li>
+<li>Edit App refuses Info.plist keys Graft sets itself, such as
+CFBundleIdentifier, and names the option to use instead.</li>
+<li>For Export IPA…, Edit App can fakesign the IPA, for TrollStore, and add
+entitlements, which signs its main binary ad hoc. Graft says how the file
+is signed when it saves it. Sideload builds are signed with the
+entitlements your provisioning profile grants, and Edit App says so.</li>
+<li>Changing an option the app's delivery uses marks the app out of date, and
+the next Build &amp; Install or update applies it.</li>
+<li>A build stops when an option wasn't applied, so an app is never
+delivered without it.</li>
+<li>The check before a Sideload build counts the Minimum iOS set in Edit App,
+and Re-install makes the same check before installing.</li>
+<li>For agents: <code>--set-app-options</code> takes <code>--app-version</code>, <code>--minimum-ios</code>,
+<code>--icon</code>, <code>--[no-]remove-watch-app</code>, <code>--[no-]enable-documents</code>,
+<code>--[no-]thin</code>, <code>--info-plist</code>, <code>--[no-]export-fakesign</code> and
+<code>--export-entitlements</code>, and <code>--describe</code> lists which builds use each
+one and the Info.plist keys Graft refuses.</li>
+</ul>
+<h3 id="add-app">Add App</h3>
+<ul>
+<li>Add App reads an IPA. Drop one on it, or use Choose an IPA… on From IPA,
+and Graft fills in the app's name, bundle ID and version, then adds the app
+with that IPA. On a Mac with Apple silicon where decryption is set up, an
+encrypted IPA is decrypted first; anywhere else, Add Without IPA adds the
+app on its own. An app already in Graft is offered the IPA, and isn't
+added a second time. An IPA with a link that points outside the app is refused. A
+Mac that can't get apps from the App Store opens Add App on From IPA.
+Manual is for typing a name and bundle ID.</li>
+<li>For agents: <code>--inspect-ipa</code> reads an IPA's details without changing
+anything, and <code>--add-app-manual --provide-ipa</code> adds an app from an IPA in
+one step, refusing what it can tell it couldn't stage before the app is
+added. Any other two verbs in one command are refused, naming both.</li>
+</ul>
+<h3 id="open-with-jit">Open with JIT</h3>
+<ul>
+<li><strong>Open with JIT.</strong> For an app that needs JIT, such as an emulator or a
+virtual machine, Open with JIT opens it on your iPhone or iPad with JIT on,
+over the USB cable. Graft closes the app if it's open, opens it again with
+a debugger attached from the Mac, and lets go when the app is done. It
+needs iOS 17.4 or later, Developer Mode, the device on a USB cable, and an
+app Graft installed signed for debugging: a Sideload app with a
+development profile, or an app in LiveContainer. In Terminal:
+<code>graft --jit --app &lt;name&gt;</code>.</li>
+<li>On iOS 26 and later, iPhone 13 and later and iPads with an M2, A16, A17
+Pro or later chip, except the 11-inch iPad Pro with M2, give JIT only to
+apps built to ask for it, and on iOS 27 every device does but the A12Z
+iPad Pros, where Graft can't tell. Nor can it for the iPad mini (6th
+generation) and the 11-inch iPad Pro with M2 on iOS 26, or from iOS 26.6
+for iPhone 12 and earlier and iPads with an A14, M1 or earlier chip; there
+it waits as if the app must ask. Graft says so before it starts, waits
+while you use the app, answers when it asks, and says whether it did.
+Apps ask in one of two ways; Graft has been tested on a device with one of
+them so far, and says so for an app that uses the other. While Graft
+waits, the Mac doesn't go to sleep when idle.</li>
+<li>Open with JIT sits in the app's header when there's a reason to think the
+app can use JIT on that device, and in Build options otherwise. For a
+device on the cable that's locked or doesn't trust this Mac, it says what
+to do, such as unlock it, not to plug it in. Graft opens one app with JIT
+at a time, and waits while it removes the disk image from that device.</li>
+<li>For an app in LiveContainer, Open with JIT uses LiveContainer's multitask
+mode: the sheet says to set Multitask to Yes for the app in LiveContainer,
+to close it first if it's already open there, then to tap it there once
+Graft says it's watching, and Graft turns JIT on for it.</li>
+<li>The first time after a device restarts, Open with JIT sets up Apple's
+developer disk image on it: about 18 MB from GitHub, downloaded once and
+kept on this Mac, then approved by Apple for that device, which needs this
+Mac online. Before iOS 27, Apple receives the device's chip ID and ECID
+(together they make up its UDID on recent devices), two one-time numbers,
+its board and security-domain IDs and security settings, and the disk
+image's checksums. On iOS 27, Apple receives the device's chip ID and
+UDID (which includes its ECID), a one-time number, and the disk image's
+checksums and version. Graft follows no redirect there. The disk image
+stays on the device until it restarts, and the device's page says so.</li>
+<li>On iOS 27, where a restart doesn't take the disk image off, the device's
+page has Remove for one Graft set up, and says when Graft set it up. The
+device reports nothing that tells one setup from another, so Graft goes
+by its own record of setting it up on that device and the version the
+device reports for it. With no record, or another version, Graft can't
+tell, and leaves the disk image on the device. Graft leaves another
+tool's unused disk image alone.</li>
+<li>Hide puts the sheet away and leaves one line on the app's pane, with Show
+and Stop. While Graft waits for the app to ask, Stop asks first: if the app
+asks for JIT after Graft lets go, it closes.</li>
+<li>Build &amp; Install, Update &amp; Install, Install Update, Update All and
+Re-install of an app wait while it's open with JIT, since an install would
+close it, and say so.</li>
+<li>If the cable comes out while Graft is attached, Graft notices within a few
+seconds and says what to do. Quitting Graft while an app is open with JIT
+asks first, then lets go of the app, and if Graft is closed some other way
+while it waits, it still lets go.</li>
+<li>VoiceOver announces when to tap an app in LiveContainer, the wait, JIT on,
+and how it ended.</li>
+<li>A device's page has a JIT section: the developer disk image (or that
+Graft couldn't read it), and whether apps on it have to ask for JIT.</li>
+<li>Remove Graft's Data counts the disk image Graft keeps on this Mac.</li>
+<li>For agents: <code>--jit-check</code> reports whether a device and an app are ready
+for JIT and changes nothing on the device. <code>--jit</code>, <code>--jit-prepare</code> and
+<code>--jit-remove-ddi</code> change the device, so ask first; each takes the
+device's lock first, so a second one stops before any Trust prompt.
+<code>--jit --dry-run</code> changes nothing there and never asks the device to trust
+this Mac. <code>--bundle-id com.apple.*</code> is refused. Exit code 23 is Open with
+JIT's.</li>
+</ul>
+<h3 id="jailbreak-dumping">Jailbreak dumping</h3>
+<ul>
+<li>When a dump stops at app extensions it can't decrypt, the Decrypt card's
+message names the Drop them anyway and retry button under it. After a dump that left extensions out, the card says to
+add a complete decrypted IPA on the app's Source IPA. Terminal still gives
+the commands.</li>
+<li>When iOS won't open an app because it's restricted, the hint names
+Screen Time's age limit for apps. An app rated above the limit in Settings ›
+Screen Time › Content &amp; Privacy Restrictions › App Store, Media, Web &amp; Games
+› Apps stays installed but hidden, and won't open until the limit is raised.</li>
+<li>On a device running frida-server 17, the frida check says Graft hasn't
+proven it there. It points to installing frida-server 16.6.6 with Set up…
+first, and calls bagbak 5 unproven.</li>
+</ul>
 <h3 id="fixed">Fixed</h3>
+<ul>
+<li>When a Sideload install is refused with
+MismatchedApplicationIdentifierEntitlement and Graft can tell why, it says
+so: a copy of this app signed differently is already installed on the
+device (the App Store's, or an earlier build signed with another team or
+profile). Delete it, or turn off Keep bundle id in Edit App to install
+alongside it.</li>
+<li>A Developer ID certificate, or a distribution certificate with a
+development profile, is refused at setup and before a build, saying what
+kind of certificate it is and to export an Apple Development certificate.
+A distribution certificate with an Ad Hoc or Enterprise profile is
+accepted.</li>
+<li>Graft checks every IPA when you add, drop or stage one, and before a
+build. An IPA with more than one app, a file listed twice (in any letter
+case), or a file name that would unpack somewhere other than it says is
+refused, saying why. A build refuses an IPA whose files wouldn't
+fit on the disk with 2 GB to spare, saying how much it needs and how much
+is free, and one with a file that unpacks to more than it says. Reading an
+IPA's details takes bounded time and memory, whatever the IPA holds.</li>
+<li>An IPA whose bundle ID differs from an already staged IPA's only in
+letter case, or in how an accented letter is written, is refused, so it
+can't replace that app's IPA. Adding an app with such an IPA is refused
+before the app is added.</li>
+<li>Text from apps, IPAs, tweaks and tools that Graft prints in Terminal,
+error and warning messages included, can't change the Terminal window:
+escape sequences and control characters are dropped, and line breaks are
+kept.</li>
+<li>Signing in to the App Store asks for the two-factor code even when
+Apple's answer arrives in an unusual order.</li>
+<li>A tweak package whose control part is compressed with zstd says this
+Mac's Python can't read it, as one with zstd-compressed contents does.</li>
+<li>Dropping an older IPA on an app's page says builds use the newer copy
+already staged, and offers to hold the app at the dropped version, as Add
+App does.</li>
+<li>A Wi-Fi iPhone or iPad that's locked, or doesn't trust this Mac, shows in
+the sidebar by the name Graft remembers for it, or as &quot;iPhone (locked)&quot;.</li>
+<li>An app that isn't on the App Store says &quot;Not on the App Store&quot;.</li>
+<li>After a build, the app page's main button reads Done only while the
+device has what that build sent. Once an edit changes what a build would
+send, it reads Build &amp; Install.</li>
+<li>Setup's check, and every build before signing, catch a signing
+certificate Graft can't read, and say so.</li>
+</ul>
+<h2 id="242-2026-11-30">2.4.2 (2026-11-30)</h2>
+<h3 id="fixed-1">Fixed</h3>
 <ul>
 <li>A Sideload build for a device whose iOS is older than the app needs now
 stops before building, and says which iOS the app needs and which the
@@ -140,7 +317,7 @@ the install has finished.</li>
 cuts the build off. Graft stays open, and the update installs at a later
 quit.</li>
 </ul>
-<h3 id="fixed-1">Fixed</h3>
+<h3 id="fixed-2">Fixed</h3>
 <ul>
 <li>A dump logs in with only the root password you entered, or the SSH key
 you named. It never tries a default password, or other keys on the Mac.</li>
@@ -169,7 +346,7 @@ of a command a signal ended as Terminal does: 143 for a Stop, 137 for a
 Force Stop.</li>
 </ul>
 <h2 id="24-2026-11-29">2.4 (2026-11-29)</h2>
-<h3 id="jailbreak-dumping">Jailbreak dumping</h3>
+<h3 id="jailbreak-dumping-1">Jailbreak dumping</h3>
 <ul>
 <li>Dumping from a jailbroken device is now set up and run from the app.
 Settings › Jailbreak has a switch, Dump apps from a jailbroken device, off
@@ -287,7 +464,7 @@ longer keeps the app's Update chip from the last check.
 <code>graft --repo-packages</code> fetches the index again, and the update sheet says
 the index is out of date when the app has other updates.</li>
 </ul>
-<h3 id="fixed-2">Fixed</h3>
+<h3 id="fixed-3">Fixed</h3>
 <ul>
 <li>When Graft reaches only one of the App Store and canister.me, an app keeps
 the Update chip the other one gave it at the last check, while a device it
@@ -319,7 +496,7 @@ Mode card after you stop a build, or for a moment as a build or an update
 ends.</li>
 </ul>
 <h2 id="233-2026-11-28">2.3.3 (2026-11-28)</h2>
-<h3 id="fixed-3">Fixed</h3>
+<h3 id="fixed-4">Fixed</h3>
 <ul>
 <li>Updates install again. From 2.0.2 through 2.3.2, Restart to Update,
 Update and installing on quit each closed Graft without installing the
@@ -521,7 +698,7 @@ pins <code>--fetch</code> to one Canister repository. The update plan adds
 <code>needs_confirmation</code>; <code>tweak-update</code> adds <code>confirm_key</code>.</li>
 </ul>
 <h2 id="23-2026-11-26">2.3 (2026-11-26)</h2>
-<h3 id="new">New</h3>
+<h3 id="new-1">New</h3>
 <ul>
 <li><strong>Updates for your apps.</strong> Graft now says when an app has something to update:
 a newer version on the App Store, a newer build of a tweak it uses, or a
@@ -666,7 +843,7 @@ plus the tweak's name. The Tweaks filter's placeholder fits its field.</li>
 <code>GraftBundleArch</code> now reads Swift the way a Release build compiles it.</li>
 </ul>
 <h2 id="221-2026-11-25">2.2.1 (2026-11-25)</h2>
-<h3 id="new-1">New</h3>
+<h3 id="new-2">New</h3>
 <ul>
 <li><strong>macOS 13 on Intel Macs.</strong> <code>Graft-Intel.zip</code> now runs on macOS 13
 Ventura, as well as macOS 14 and later. It's still a test build.
@@ -696,7 +873,7 @@ run on, and a test build of the app keeps its settings apart from the
 Graft you use.</li>
 </ul>
 <h2 id="22-2026-11-25">2.2 (2026-11-25)</h2>
-<h3 id="new-2">New</h3>
+<h3 id="new-3">New</h3>
 <ul>
 <li><strong>Intel Macs, as a test build.</strong> <code>Graft-Intel.zip</code>, beside <code>Graft.zip</code> on
 the release page, runs on an Intel Mac with macOS 14 or later. It stays a
@@ -737,7 +914,7 @@ says so.</li>
 temporary folder Graft built it in.</li>
 </ul>
 <h2 id="21-2026-11-24">2.1 (2026-11-24)</h2>
-<h3 id="new-3">New</h3>
+<h3 id="new-4">New</h3>
 <ul>
 <li>
 <p><strong>Get an older version.</strong> When a new version of an app breaks a tweak, Get
