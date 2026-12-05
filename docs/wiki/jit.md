@@ -109,7 +109,7 @@ For an app in LiveContainer, Graft uses LiveContainer's multitask mode.
 4. When Graft says it's watching ("Tap … in LiveContainer now"), tap the app
    in LiveContainer. Graft finds it within a second or two and attaches.
 
-![The Open Sample with JIT in LiveContainer sheet: set Multitask to Yes for Sample in LiveContainer on iPhone 15 Pro, press Start Watching and tap Sample once Graft is watching, then the notes on the app's JIT setting, the developer disk image and another JIT tool, with Cancel and Start Watching.](img/open-with-jit-livecontainer.png "Open with JIT for an example app in LiveContainer.")
+![The Open Sample with JIT in LiveContainer sheet: set Multitask to Yes for Sample in LiveContainer on iPhone 15 Pro, close Sample first if it's already open, press Start Watching and tap Sample once Graft is watching, then the notes on the app's JIT setting, the developer disk image and another JIT tool, with Cancel and Start Watching.](img/open-with-jit-livecontainer.png "Open with JIT for an example app in LiveContainer.")
 
 Don't tap the app before Graft says it's watching. Graft first connects to
 the device, and the first time, sets up the disk image; it misses a tap made
