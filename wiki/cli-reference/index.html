@@ -185,8 +185,22 @@ graft --inspect-ipa ~/Downloads/Example.ipa  # what an IPA is and what adding it
 graft --provide-ipa ~/Downloads/Example.ipa --app example --hold   # and hold the app at its version, so builds use it
 graft --staged-ipas                         # every staged IPA, and anything stripped from it
 graft --cached-ipa example                  # which IPA a build of &quot;example&quot; would use
+graft example --save-ipa ~/Desktop/Example.ipa   # save that IPA, as it is
 graft --delete-staged com.example.app_1.2.3.ipa
 </code></pre>
+<p><code>--save-ipa</code> saves the IPA <code>--cached-ipa</code> names, a hold honored:
+decrypted, not signed, no tweaks or app options, and no Apple ID account
+data. If the staged IPA still holds that data, Graft takes it out of the
+staged file first, as a build does; otherwise it's saved byte for byte.
+It's for your own use. It changes nothing else in Graft. It takes one app,
+refuses an IPA that's still encrypted (exit 5) or no staged IPA (exit 4),
+warns when it can't tell whether the IPA is encrypted, and checks the path
+as <code>--export-ipa</code> does, with its exit codes: it won't save into Graft's own
+folders, and won't replace a file that's already there unless you add
+<code>--overwrite</code>. It writes to a hidden temp file beside the path and moves it
+into place, so a stopped or failed save leaves nothing behind. Under
+<code>--json</code> it emits <code>ipa-saved</code> {app, path, version, bundle_id, size,
+sha256}. <code>--dry-run</code> says which staged file it would save, and where.</p>
 <p><code>--decrypt-mode</code> accepts only <code>all</code>, the default: bagbak's other modes dump
 bare binaries or extensions, which a build can't use. Pass
 <code>--keep-encrypted-extensions</code> to fail a dump instead of dropping extensions it
@@ -334,8 +348,8 @@ graft --prune-builds [--keep 1]     # apply it now
 graft --delivery-state [--app example]   # would building now produce something different?
 graft --reconcile [--app example]        # check the device first, then report
 </code></pre>
-<p><code>--dry-run</code> previews only a build, <code>--export-ipa</code>, <code>--jit</code>, <code>--prune-builds</code>,
-<code>--init --account</code> and <code>--remove-data --items</code>. Every other command refuses
+<p><code>--dry-run</code> previews only a build, <code>--export-ipa</code>, <code>--save-ipa</code>, <code>--jit</code>,
+<code>--prune-builds</code>, <code>--init --account</code> and <code>--remove-data --items</code>. Every other command refuses
 it, before doing anything, rather than running for real under a flag that
 said it wouldn't.</p>
 <h2 id="livecontainer">LiveContainer</h2>

@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Getting an IPA | Graft Docs</title>
-<meta name="description" content="A build needs a decrypted IPA of the app. There are three ways to get one.">
+<meta name="description" content="A build needs a decrypted IPA of the app. Graft can get one for you, and save it where you choose.">
 <link rel="canonical" href="https://graftipa.com/wiki/getting-an-ipa/">
 <meta property="og:type" content="article">
 <meta property="og:title" content="Getting an IPA | Graft Docs">
-<meta property="og:description" content="A build needs a decrypted IPA of the app. There are three ways to get one.">
+<meta property="og:description" content="A build needs a decrypted IPA of the app. Graft can get one for you, and save it where you choose.">
 <meta property="og:url" content="https://graftipa.com/wiki/getting-an-ipa/">
 <meta property="og:site_name" content="Graft">
 <meta property="og:image" content="https://graftipa.com/og.png">
@@ -74,7 +74,46 @@
 <main class="wiki-content">
 <nav class="breadcrumb" aria-label="Breadcrumb"><a href="/wiki/">Docs</a> › User Guide</nav>
 <h1>Getting an IPA</h1>
-<p>A build needs a decrypted IPA of the app. There are three ways to get one.</p>
+<p>A build needs a decrypted IPA of the app. Graft can get one for you, and save
+it where you choose.</p>
+<h2 id="save-an-apps-ipa">Save an app's IPA</h2>
+<p>Graft can save an app's decrypted IPA for you. To get one with your own
+Apple ID and save it:</p>
+<ol>
+<li><strong>Add App › Search</strong>, and add the app.</li>
+<li>On its page, <strong>Get latest from App Store</strong>. Graft downloads the app and
+decrypts it on this Mac.</li>
+<li><strong>Save IPA…</strong>, the button at the right end of the IPA line under Source
+IPA.</li>
+<li>Choose where.</li>
+</ol>
+<figure class="wiki-shot"><img src="/wiki/img/ipa-save.png" alt="An app&#x27;s page with its IPA staged: under Source IPA, the line &quot;IPA: com.example.app_21.16.2.ipa (86.2 MB)&quot; ending in Export IPA and Save IPA buttons, above Get Again, and under it the line &quot;Export IPA… adds your tweaks and Edit App options, ready to sign on your device. Save IPA… is the app as Graft holds it: no tweaks, none of your account data. Both are for your own use: don&#x27;t share them.&quot;" width="1600" height="1040" loading="lazy"><figcaption>Export IPA… and Save IPA… on the IPA line.</figcaption></figure>
+<p>The file is the decrypted app as Graft holds it: not signed, with no
+tweaks, and with none of your account data in it. An IPA you dropped, or
+dumped from your own jailbroken device, saves the same way. If the app is
+held at an older version, that's the version saved. It's for <strong>personal
+use</strong>: your own Apple ID, apps you own or got for free. Don't share it or
+redistribute it.</p>
+<ul>
+<li><strong>The file builds use, as it is.</strong> Save IPA… saves the IPA a build would
+start from. If it still holds your Apple ID's data, Graft takes that out
+first, as a build does. For one with your tweaks and Edit App options,
+ready to sign on your device, use Export IPA…, beside Save IPA… on the
+same line (see <a href="/wiki/building-and-delivery/#exporting-an-ipa">Exporting an IPA</a>).</li>
+<li><strong>Where it goes.</strong> The Save panel opens in the folder you last saved in,
+or Desktop the first time, and asks before replacing a file. A save that's
+stopped or fails leaves nothing in your folder. Graft won't save into its
+own folders for staged IPAs and archived builds.</li>
+<li><strong>An IPA that's still encrypted</strong> (one you dropped that this Mac couldn't
+decrypt) isn't saved: Graft says to get it from the App Store on this Mac,
+or to dump it from a jailbroken device.</li>
+<li><strong>Intel Macs too.</strong> Save IPA… decrypts nothing, so it works on an Intel
+Mac for an IPA you dropped or dumped.</li>
+</ul>
+<p>In Terminal, <code>graft example --save-ipa ~/Desktop/Example.ipa</code> does the same
+(see <a href="/wiki/cli-reference/#other-ipa-sources">the CLI reference</a>).</p>
+<h2 id="ways-to-get-one">Ways to get one</h2>
+<p>There are three ways to get a decrypted IPA.</p>
 <ul>
 <li><strong>From the App Store.</strong> Once you've signed in and set up decryption (see
 <a href="/wiki/app-store/">App Store Downloads</a>), the app's Source IPA section
