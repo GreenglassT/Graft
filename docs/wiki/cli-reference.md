@@ -128,8 +128,23 @@ graft --inspect-ipa ~/Downloads/Example.ipa  # what an IPA is and what adding it
 graft --provide-ipa ~/Downloads/Example.ipa --app example --hold   # and hold the app at its version, so builds use it
 graft --staged-ipas                         # every staged IPA, and anything stripped from it
 graft --cached-ipa example                  # which IPA a build of "example" would use
+graft example --save-ipa ~/Desktop/Example.ipa   # save that IPA, as it is
 graft --delete-staged com.example.app_1.2.3.ipa
 ```
+
+`--save-ipa` saves the IPA `--cached-ipa` names, a hold honored:
+decrypted, not signed, no tweaks or app options, and no Apple ID account
+data. If the staged IPA still holds that data, Graft takes it out of the
+staged file first, as a build does; otherwise it's saved byte for byte.
+It's for your own use. It changes nothing else in Graft. It takes one app,
+refuses an IPA that's still encrypted (exit 5) or no staged IPA (exit 4),
+warns when it can't tell whether the IPA is encrypted, and checks the path
+as `--export-ipa` does, with its exit codes: it won't save into Graft's own
+folders, and won't replace a file that's already there unless you add
+`--overwrite`. It writes to a hidden temp file beside the path and moves it
+into place, so a stopped or failed save leaves nothing behind. Under
+`--json` it emits `ipa-saved` {app, path, version, bundle_id, size,
+sha256}. `--dry-run` says which staged file it would save, and where.
 
 `--decrypt-mode` accepts only `all`, the default: bagbak's other modes dump
 bare binaries or extensions, which a build can't use. Pass
@@ -259,8 +274,8 @@ graft --delivery-state [--app example]   # would building now produce something 
 graft --reconcile [--app example]        # check the device first, then report
 ```
 
-`--dry-run` previews only a build, `--export-ipa`, `--jit`, `--prune-builds`,
-`--init --account` and `--remove-data --items`. Every other command refuses
+`--dry-run` previews only a build, `--export-ipa`, `--save-ipa`, `--jit`,
+`--prune-builds`, `--init --account` and `--remove-data --items`. Every other command refuses
 it, before doing anything, rather than running for real under a flag that
 said it wouldn't.
 

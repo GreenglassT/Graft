@@ -16,7 +16,7 @@ IPA… wait for the IPA too. To build without installing, turn on **Skip
 install** in Build options.
 
 To sign on your iPhone or iPad instead, or install with TrollStore,
-**Export IPA…** in Build options saves the IPA. See
+**Export IPA…** on the IPA line under Source IPA saves the IPA. See
 [Exporting an IPA](#exporting-an-ipa).
 
 Builds lists every build, with its log and archive. See [Building](#building).
@@ -445,8 +445,9 @@ page.
 
 If you sign apps on your iPhone or iPad, with an on-device signer and a
 certificate service, or install them with TrollStore, Graft can give you the
-IPA instead of delivering it. **Export IPA…** in Build options builds the app
-as far as injecting its tweaks, then saves that IPA where you choose.
+IPA instead of delivering it. **Export IPA…**, on the IPA line under Source
+IPA beside Save IPA…, builds the app as far as injecting its tweaks, then
+saves that IPA where you choose.
 
 - **What the file is.** The app's decrypted IPA with its tweaks injected and
   the app's options applied, with your Apple ID's purchase data removed. How

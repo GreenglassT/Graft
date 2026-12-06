@@ -239,6 +239,9 @@ struct ContentView: View {
     /// Handed to each app pane, for Build options' "This Mac" section. See
     /// `PlayCover`.
     private let playCover: PlayCover
+    /// Finder and the Save panel, for an app page's Save IPA…; the Decrypt
+    /// card's are the same, through `deviceAppsStore`.
+    private let stagedIPAFiles: StagedIPAFiles
 
     /// - Parameter selection: what to open on, for a test that needs to reach a
     ///   pane it cannot click its way to.
@@ -276,8 +279,9 @@ struct ContentView: View {
     /// default, which every test here takes, finds no PlayCover and opens
     /// nothing.
     /// `stagedIPAFiles` is the Decrypt card's Show in Finder and Save IPA…
-    /// for a dump's IPA. `GraftApp` passes Finder and the Save panel; the
-    /// default, which every test here takes, shows nothing and saves nothing.
+    /// for a dump's IPA, and an app page's Save IPA…. `GraftApp` passes
+    /// Finder and the Save panel; the default, which every test here takes,
+    /// shows nothing and saves nothing.
     /// `jit` is `GraftApp`'s Open with JIT store; nil, the default, offers
     /// no Open with JIT.
     init(
@@ -295,6 +299,7 @@ struct ContentView: View {
         self._appUpdates = PassedThrough(wrappedValue: appUpdates)
         self._jit = PassedThrough(wrappedValue: jit)
         self.playCover = playCover
+        self.stagedIPAFiles = stagedIPAFiles
         self._tweaksStore = StateObject(wrappedValue: TweaksStore(runner: store.runner))
         self._canisterStore = KeptState(wrappedValue: CanisterStore(runner: store.runner))
         self._repoStore = StateObject(wrappedValue: RepoStore(runner: store.runner))
@@ -1077,6 +1082,9 @@ struct ContentView: View {
                     // The bar's Set Up LiveContainer…, for a target with none:
                     // the sheet presented below, over this pane.
                     setUpLiveContainer: { setUpLiveContainer(udid: $0) },
+                    // Save IPA…'s Save panel and Show in Finder: the Decrypt
+                    // card's, from `GraftApp`.
+                    files: stagedIPAFiles,
                     // Open with JIT: the header's button or Build options'
                     // entry, the sheet, and the session line.
                     jit: jit

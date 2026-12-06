@@ -308,6 +308,23 @@ graft --decrypt-check --json     # decrypt-check
     reads and writes nothing else: no file, no keychain, no other port or
     device. ssh runs it; you have no reason to.
 
+To save the IPA builds use, whichever way it was staged:
+
+```bash
+graft example --save-ipa <path>.ipa --json   # ipa-saved
+```
+
+- It saves the staged IPA `--cached-ipa` names, a hold honored: decrypted,
+  unsigned, no tweaks, no account data. If the staged IPA still holds that
+  data, Graft takes it out of the staged file first, with a warning, as a
+  build does; otherwise it's saved byte for byte. It writes
+  only where asked, and ends with `ipa-saved` {path, version, bundle_id,
+  size, sha256}. Save it only where the person asks, and don't send the
+  file anywhere (rule 1).
+- It refuses an IPA that's still encrypted (exit 5), and a file already at
+  the path (exit 2): ask before adding `--overwrite`. When Graft can't tell
+  whether the IPA is encrypted, it saves it with a warning: pass that on.
+
 ### 3. Find and fetch tweaks
 
 ```bash

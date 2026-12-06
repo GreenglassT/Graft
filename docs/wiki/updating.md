@@ -86,4 +86,4 @@ by itself once, the first time a new version of Graft starts, on what's new
 since the version you used before. **Show earlier releases** adds the rest. The
 [Changelog](../../CHANGELOG.md) has every release.
 
-![The What's New window showing the newest release's notes, from Jailbreak dumping on.](img/whats-new.png "Help › What's New…")
+![The What's New window showing the newest release's notes, starting with Save IPA… on an app's page.](img/whats-new.png "Help › What's New…")

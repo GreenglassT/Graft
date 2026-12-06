@@ -93,6 +93,10 @@ struct AppDetailView: View {
     /// presents the sheet over this pane, so Build is one press away once
     /// it's done. Nil, the default, offers no button.
     let setUpLiveContainer: ((String) -> Void)?
+    /// Save IPA…'s Save panel and Show in Finder (`StagedIPAFiles`).
+    /// `ContentView` passes `GraftApp`'s, which are Finder and the panel; the
+    /// default, `inert`, shows nothing and saves nothing.
+    let files: StagedIPAFiles
     /// Open with JIT (spec §7): the header's button or Build options' entry,
     /// the sheet, and the session line under the header. Observed (B5), so
     /// the pane redraws as its checks and its session change. Nil, in a test
@@ -134,6 +138,19 @@ struct AppDetailView: View {
     /// The last build's push into LiveContainer, for its next-step card;
     /// gone when the next build starts or another app is shown.
     @State private var sentToLiveContainer: LiveContainerSent?
+    /// The app whose Save IPA… is writing, for its spinner. What keeps a
+    /// second save from starting is `saveIPAPending`.
+    @State private var savingIPA: String?
+    /// From Save IPA…'s press until its save ends, the Save panel included:
+    /// a second press, on this page or another, starts nothing.
+    @State private var saveIPAPending = false
+    /// How the last Save IPA… ended, for the app it was for; gone when
+    /// another app, or another pin, is shown.
+    @State private var saveOutcome: SaveIPA.Outcome?
+    /// The folder the last Save IPA… panel chose, where the next one opens;
+    /// empty until the first, which is also when the page's note shows.
+    /// Written only once a Save panel has answered (`saveIPA`).
+    @AppStorage(SaveIPA.folderKey) private var saveIPAFolder = ""
 
     /// What the last `--reconcile` said about itself, as opposed to what it
     /// changed — which arrives separately, as a re-reported delivery state on
@@ -174,6 +191,7 @@ struct AppDetailView: View {
         playCover: PlayCover,
         appUpdates: AppUpdatesStore? = nil,
         setUpLiveContainer: ((String) -> Void)? = nil,
+        files: StagedIPAFiles = .inert,
         jit: JITStore? = nil
     ) {
         self.app = app
@@ -190,6 +208,7 @@ struct AppDetailView: View {
         self.playCover = playCover
         self._appUpdates = ObservedOptionalObject(wrappedValue: appUpdates)
         self.setUpLiveContainer = setUpLiveContainer
+        self.files = files
         self._jit = ObservedOptionalObject(wrappedValue: jit)
     }
 
@@ -319,6 +338,7 @@ struct AppDetailView: View {
         // triggers, so first appearance still fetches exactly once.
         .task(id: "\(app.id)\u{0}\(app.preferredVersion)") {
             cachedIPA = nil  // don't show the old app's / old pin's answer while re-resolving
+            saveOutcome = nil
             await refreshCachedIPA()
             // Same key, for the same reason: `cached_version` is the file the
             // pin selects. After the cache read, so the CLI's two answers about
@@ -856,7 +876,8 @@ struct AppDetailView: View {
     /// `missingIPA` for this pane's app, on this Mac.
     private var ipaWait: String? { Self.missingIPA(cachedIPA, appStore: mac.unavailableLine == nil) }
 
-    /// Build options' two actions that build (`popoverWait`).
+    /// The two actions that build without installing (`popoverWait`): Build
+    /// for this Mac, in Build options, and Export IPA…, on the IPA line.
     enum PopoverAction { case macBuild, export }
 
     /// Why Build for this Mac or Export IPA… waits, beyond the build slot, or
@@ -1137,41 +1158,18 @@ struct AppDetailView: View {
                 onBuild: { startMacBuild() }
             )
 
-            Divider().background(Palette.line)
-
-            // An action too, beside Build for this Mac and for its reasons:
-            // a toggle left on would turn the next Build & Install into a
-            // file on disk. Not gated on `buildRefusal`: an export uses no
-            // certificate (fakesigning and an ad hoc signature need none), so
-            // a sideload app on a free Apple ID can still have one.
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Export")
-                    .labelCaps()
-                Text(Self.exportBlurb(fakesigned: app.exportFakesign,
-                                      withEntitlements: !app.exportEntitlements.isEmpty))
-                    .font(AppFont.monoSmall)
-                    .foregroundStyle(Palette.textDim)
-                    .fixedSize(horizontal: false, vertical: true)
-                Button(Self.exportLabel) { chooseExportDestination() }
+            // Open with JIT for an app with no reason yet to think it can
+            // use JIT here (Decided 2: the universal protocol alone is here
+            // until its phone test passes). Export IPA… isn't here: it's on
+            // the IPA line under Source IPA, beside Save IPA….
+            if let jit, let device = jitDevice, let check = jitCheck,
+               JITStore.placement(check: check) == .buildOptions {
+                Divider().background(Palette.line)
+                let why = jitDisabled(check: check, device: device, jit: jit)
+                Button(JITStore.menuLabel) { showingOptions = false; openWithJIT(jit, device: device) }
                     .controlSize(.small)
-                    // The build slot, as Build for this Mac: there is one.
-                    // And an IPA to export (B3).
-                    .disabled(store.buildingApp != nil || appStore.isBusy(app.name)
-                              || popoverWait(.export) != nil)
-                    .help(popoverWait(.export) ?? Self.exportHelp(
-                        fakesigned: app.exportFakesign, withEntitlements: !app.exportEntitlements.isEmpty
-                    ))
-                // Open with JIT for an app with no reason yet to think it
-                // can use JIT here (Decided 2: the universal protocol alone
-                // is here until its phone test passes).
-                if let jit, let device = jitDevice, let check = jitCheck,
-                   JITStore.placement(check: check) == .buildOptions {
-                    let why = jitDisabled(check: check, device: device, jit: jit)
-                    Button(JITStore.menuLabel) { showingOptions = false; openWithJIT(jit, device: device) }
-                        .controlSize(.small)
-                        .disabled(why != nil)
-                        .help(why ?? JITStore.buttonHelp(appName: app.shownName))
-                }
+                    .disabled(why != nil)
+                    .help(why ?? JITStore.buttonHelp(appName: app.shownName))
             }
         }
         .font(AppFont.body)
@@ -1277,13 +1275,14 @@ struct AppDetailView: View {
             + "device with an on-device signer."
     }
 
-    /// Ask where to save the export, then start it there.
+    /// Ask where to save the export, then start it there: Export IPA… on
+    /// the IPA line.
     ///
     /// A Save panel and nothing else: no share sheet, no upload, nothing that
     /// sends the file anywhere. Where it goes from the folder is the user's.
     ///
-    /// On the next turn of the run loop, after the popover has closed: a
-    /// sheet attached while it is still up lands on the popover's window.
+    /// On the next turn of the run loop, with Build options closed: a sheet
+    /// attached while the popover is up lands on the popover's window.
     private func chooseExportDestination() {
         showingOptions = false
         // Graft's own folders, which `startExport` refuses: read now, while
@@ -1324,8 +1323,8 @@ struct AppDetailView: View {
     }
 
     /// The window Export IPA's Save panel attaches to as a sheet: the main
-    /// window, or, while there is none (the Build options popover has just
-    /// closed), the frontmost usable one. Nil only when no window can take
+    /// window, or, while there is none (a popover or panel has just closed),
+    /// the frontmost usable one. Nil only when no window can take
     /// it, and then the panel runs on its own.
     static func sheetParent<Window>(
         main: Window?, frontToBack: [Window], usable: (Window) -> Bool
@@ -2196,8 +2195,32 @@ struct AppDetailView: View {
                 onPick: { url in
                     appStore.startProvide(app: app.name, fileURL: url, config: store)
                 },
-                workingLabel: appStore.stages[app.name]?.label
+                workingLabel: appStore.stages[app.name]?.label,
+                // On the "IPA:" line, for the file builds would use, and only
+                // from a CLI that can save it (`SaveIPA.offers`).
+                onSave: SaveIPA.offers(cachedIPA) ? { saveIPA() } : nil,
+                isSaving: savingIPA == app.name,
+                // A get or a drop is about to replace the file, or a save
+                // is under way (`SaveIPA.isDisabled`).
+                saveDisabled: SaveIPA.isDisabled(
+                    appBusy: appStore.isBusy(app.name), saving: saveIPAPending
+                ),
+                // Left of Save IPA…, for a staged file. It's an action, not
+                // an option: a toggle left on would turn the next Build &
+                // Install into a file on disk. It waits for the build slot,
+                // as Build for this Mac does (there is one), for a get or a
+                // drop replacing the file, and for an IPA (B3). Not gated on
+                // `buildRefusal`: an export uses no certificate (fakesigning
+                // and an ad hoc signature need none), so a sideload app on a
+                // free Apple ID can still have one.
+                onExport: cachedIPA?.exists == true ? { chooseExportDestination() } : nil,
+                exportDisabled: store.buildingApp != nil || appStore.isBusy(app.name)
+                    || popoverWait(.export) != nil,
+                exportHelp: popoverWait(.export) ?? Self.exportHelp(
+                    fakesigned: app.exportFakesign, withEntitlements: !app.exportEntitlements.isEmpty
+                )
             )
+            saveIPALines
             AppStoreSourceRow(
                 version: appStore.versions[app.name],
                 isGetting: appStore.isGetting(app.name),
@@ -2316,6 +2339,99 @@ struct AppDetailView: View {
                 ),
                 onGet: { appStore.startGet(app: app.name, versionId: $0.externalId) }
             )
+        }
+    }
+
+    /// Under the IPA line: how Export IPA… and Save IPA… differ, while both
+    /// are on it, then how the last save on this page ended ("Saved …" with
+    /// Show in Finder, or why it didn't). An export's outcome is its own
+    /// card (`exportedCard`).
+    @ViewBuilder
+    private var saveIPALines: some View {
+        if SaveIPA.offers(cachedIPA) {
+            Text(SaveIPA.differs)
+                .font(AppFont.monoSmall)
+                .foregroundStyle(Palette.textDim)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if let outcome = saveOutcome, SaveIPA.shows(outcome, for: app.name, cached: cachedIPA) {
+            switch outcome {
+            case let .saved(_, record):
+                HStack(spacing: 8) {
+                    Text(SaveIPA.savedLine(record.filename))
+                        .font(AppFont.monoSmall)
+                        .foregroundStyle(Palette.success)
+                        .textSelection(.enabled)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Button(Self.showInFinderLabel) {
+                        files.reveal(URL(fileURLWithPath: record.path))
+                    }
+                    .controlSize(.small)
+                    .fixedSize()
+                    .help(record.path)
+                    Spacer(minLength: 0)
+                }
+            case let .failed(_, message):
+                ErrorBanner(message: message, onDismiss: { saveOutcome = nil })
+            }
+        }
+    }
+
+    /// Save IPA…: ask where, suggesting "<sidebar name> <version>.ipa" in
+    /// the folder last chosen (Desktop the first time), then save the file
+    /// builds would use there (`ConfigStore.saveIPA`). A Cancel saves
+    /// nothing. Graft's own folders are refused here, as Export IPA… refuses
+    /// them: the CLI only sees the staging folder.
+    private func saveIPA() {
+        guard SaveIPA.offers(cachedIPA), let cached = cachedIPA, !saveIPAPending else {
+            return
+        }
+        saveIPAPending = true
+        let owner = app.name
+        let suggested = StagedIPAFiles.suggestedName(appName: app.shownName, version: cached.version)
+        let folder = SaveIPA.startFolder(
+            last: saveIPAFolder,
+            desktop: FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first,
+            isFolder: { path in
+                var isDirectory: ObjCBool = false
+                return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory)
+                    && isDirectory.boolValue
+            }
+        )
+        // Graft's own folders, which a save is refused: read now, while the
+        // user picks a place, if nothing has read them yet; awaited, not
+        // started again, once the panel answers.
+        let settingsRead: Task<Void, Never>? = settings.paths == nil
+            ? Task { _ = try? await settings.loadSettings() }
+            : nil
+        Task { @MainActor in
+            defer { saveIPAPending = false }
+            saveOutcome = nil
+            guard let url = await files.chooseAppIPASaveURL(suggested, folder) else { return }
+            // The panel's answer, read as it closes: a file already there
+            // only once the user chose Replace.
+            let replacing = FileManager.default.fileExists(atPath: url.path)
+            savingIPA = owner
+            defer { savingIPA = nil }
+            await settingsRead?.value
+            if settings.paths == nil {
+                _ = try? await settings.loadSettings()
+            }
+            if let refusal = SaveIPA.refusal(for: url, paths: settings.paths) {
+                saveOutcome = .failed(app: owner, refusal)
+                return
+            }
+            do {
+                let saved = try await store.saveIPA(appName: owner, to: url, replacing: replacing)
+                // Only a save that happened moves the next panel's folder.
+                saveIPAFolder = url.deletingLastPathComponent().path
+                saveOutcome = .saved(app: owner, saved)
+            } catch is CancellationError {
+                return
+            } catch {
+                saveOutcome = .failed(app: owner, error.localizedDescription)
+            }
         }
     }
 

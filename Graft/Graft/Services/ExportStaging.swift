@@ -154,6 +154,11 @@ struct ExportStaging {
     /// replaced; one that appears while the build runs is left alone.
     let replacing: Bool
     let ops: ExportFileOps
+    /// What `userFacing` calls `folder`: Export IPA…'s words unless the
+    /// caller gave its own (Save IPA…).
+    var folderWords: String = ExportStaging.exportFolderWords
+
+    static let exportFolderWords = "the export's temporary folder"
 
     /// `--export-ipa`'s path: `folder`, and the name the user chose.
     var stagedFile: URL { folder.appendingPathComponent(destination.lastPathComponent) }
@@ -163,11 +168,13 @@ struct ExportStaging {
     /// temp folder when there isn't one. Throws when neither can be made,
     /// with a sentence to show; it never hands back nothing.
     static func prepare(
-        for destination: URL, replacing: Bool = false, ops: ExportFileOps = .live
+        for destination: URL, replacing: Bool = false, ops: ExportFileOps = .live,
+        folderWords: String = ExportStaging.exportFolderWords
     ) throws -> ExportStaging {
         if let folder = try? ops.replacementDirectory(destination) {
             return ExportStaging(
-                destination: destination, folder: folder, copies: false, replacing: replacing, ops: ops
+                destination: destination, folder: folder, copies: false, replacing: replacing, ops: ops,
+                folderWords: folderWords
             )
         }
         let folder = ops.temporaryDirectory()
@@ -178,7 +185,8 @@ struct ExportStaging {
             throw ExportStagingError.noFolder(destination: destination, underlying: error)
         }
         return ExportStaging(
-            destination: destination, folder: folder, copies: true, replacing: replacing, ops: ops
+            destination: destination, folder: folder, copies: true, replacing: replacing, ops: ops,
+            folderWords: folderWords
         )
     }
 
@@ -343,15 +351,14 @@ struct ExportStaging {
     }
 
     /// `text` with the staging paths the CLI was given said as the user's:
-    /// the staged file as the file they chose, and the folder alone as "the
-    /// export's temporary folder". The CLI's errors name the only path it
-    /// knows, and a failure card naming /var/folders/…/NSIRD_Graft_… tells
-    /// the user nothing. Each path as given and as /private/var spells it.
+    /// the staged file as the file they chose, and the folder alone in
+    /// `folderWords` ("the export's temporary folder", or Save IPA…'s own).
+    /// The CLI's errors name the only path it knows, and a failure card
+    /// naming /var/folders/…/NSIRD_Graft_… tells the user nothing. Each path
+    /// as given and as /private/var spells it.
     func userFacing(_ text: String) -> String {
         var said = text
-        for (path, words) in [
-            (stagedFile.path, destination.path), (folder.path, "the export's temporary folder"),
-        ] {
+        for (path, words) in [(stagedFile.path, destination.path), (folder.path, folderWords)] {
             for spelling in Self.spellings(of: path) {
                 said = said.replacingOccurrences(of: spelling, with: words)
             }
@@ -419,10 +426,37 @@ struct ExportStaging {
         return refusal(for: destination, cacheDir: paths.cacheDir, builtDir: paths.builtDir)
     }
 
-    static let noSettings = "Export IPA didn't start: Graft couldn't read its settings, so it "
-        + "can't tell where it keeps its own files. Open Settings, then export again."
+    static let noSettings = noSettings(feature: "Export IPA", verb: "export")
+
+    /// Why `feature` didn't start without the settings' paths: Export
+    /// IPA…'s, and Save IPA…'s (`SaveIPA.noSettings`).
+    static func noSettings(feature: String, verb: String) -> String {
+        "\(feature) didn't start: Graft couldn't read its settings, so it can't tell where it keeps "
+            + "its own files. Open Settings, then \(verb) again."
+    }
 
     static func refusal(for destination: URL, cacheDir: String, builtDir: String) -> String? {
+        ownFolderRefusal("Export IPA won't save in", for: destination, cacheDir: cacheDir, builtDir: builtDir)
+    }
+
+    /// `opening` and why: `destination` is in one of Graft's own folders
+    /// (`ownFolder`), or nil. Export IPA…'s refusal, and Save IPA…'s.
+    static func ownFolderRefusal(
+        _ opening: String, for destination: URL, cacheDir: String, builtDir: String
+    ) -> String? {
+        guard let own = ownFolder(holding: destination, cacheDir: cacheDir, builtDir: builtDir) else {
+            return nil
+        }
+        return "\(opening) \(own.folder): it's Graft's own folder for \(own.holds), which Graft "
+            + "cleans up itself. Choose another folder."
+    }
+
+    /// Which of Graft's own folders `destination` would be saved in, and
+    /// what Graft keeps there, or nil for none: Export IPA…'s refusal, and
+    /// Save IPA…'s (`SaveIPA.refusal`), each in its own words.
+    static func ownFolder(
+        holding destination: URL, cacheDir: String, builtDir: String
+    ) -> (folder: String, holds: String)? {
         let components = destination.deletingLastPathComponent().standardizedFileURL
             .resolvingSymlinksInPath().pathComponents
         let ancestors = (1...max(components.count, 1)).reversed().map {
@@ -431,8 +465,7 @@ struct ExportStaging {
         for (folder, holds) in [(cacheDir, "staged IPAs"), (builtDir, "archived builds")] {
             guard let wanted = identity(of: folder) else { continue }
             if ancestors.contains(where: { identity(of: $0) == wanted }) {
-                return "Export IPA won't save in \(folder): it's Graft's own folder for "
-                    + "\(holds), which Graft cleans up itself. Choose another folder."
+                return (folder, holds)
             }
         }
         return nil
@@ -452,6 +485,18 @@ struct ExportStaging {
 
 /// Why an export's staging or placement failed, said for the pane.
 enum ExportStagingError: LocalizedError {
+    /// What went wrong underneath, for a caller whose own sentences replace
+    /// Export IPA…'s ("The IPA was built, but…"): the Decrypt card's Save
+    /// IPA…, and an app page's.
+    var underlying: Error {
+        switch self {
+        case let .noFolder(_, underlying), let .notPlaced(_, underlying):
+            return underlying
+        case let .appeared(destination), let .notReported(destination):
+            return CocoaError(.fileWriteFileExists, userInfo: [NSFilePathErrorKey: destination.path])
+        }
+    }
+
     /// Neither a replacement directory nor a temp folder could be made.
     case noFolder(destination: URL, underlying: Error)
     /// The CLI's file couldn't be put at the destination.

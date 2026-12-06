@@ -210,6 +210,10 @@ struct CachedIPARecord: Decodable, Hashable {
     /// held at), nil when they use it. The app's page offers the hold then
     /// (`AppStoreStore.Staged.holdOffer`, the 2.6 hands-on's F1).
     var buildsFromInstead: String? = nil
+    /// From `--cached-ipa`: the CLI can `--save-ipa` this file. An older CLI,
+    /// without the verb, says nothing, and the page offers no Save IPA…
+    /// (`SaveIPA.offers`).
+    var savesIPA: Bool = false
 
     enum CodingKeys: String, CodingKey {
         case exists, app, version, filename, path
@@ -572,6 +576,62 @@ struct IPAExportedRecord: Decodable, Hashable {
 
     var signing: String {
         Self.signing(fakesigned: fakesigned == true, withEntitlements: signedWithEntitlements == true)
+    }
+}
+
+/// What `--save-ipa` wrote: the staged IPA a build would use, byte for byte,
+/// at the path it was given (the app page's Save IPA…, `SaveIPA`). Not part
+/// of a build stream.
+///
+/// `dryRun` is a preview's: it names the staged file and where it would go,
+/// `sha256` is nil and nothing was written.
+struct IPASavedRecord: Decodable, Hashable {
+    let app: String
+    /// Absolute: where the CLI wrote it. For the app, a staging folder's
+    /// file until it's placed (`placed(at:)`).
+    let path: String
+    let version: String
+    let bundleId: String
+    let size: Int
+    /// Of the bytes written; nil for a dry run.
+    let sha256: String?
+    /// The staged file it copied. Optional so a record without it decodes.
+    var source: String? = nil
+    var replaced: Bool = false
+    var dryRun: Bool = false
+
+    enum CodingKeys: String, CodingKey {
+        case app, path, version, size, sha256, source, replaced
+        case bundleId = "bundle_id"
+        case dryRun = "dry_run"
+    }
+
+    /// This record, for the file now at `url`: what the page's "Saved …"
+    /// line and Show in Finder name, rather than the staging folder's.
+    func placed(at url: URL, replaced: Bool) -> IPASavedRecord {
+        IPASavedRecord(
+            app: app, path: url.path, version: version, bundleId: bundleId, size: size,
+            sha256: sha256, source: source, replaced: replaced, dryRun: dryRun
+        )
+    }
+
+    /// The file's name, as Finder shows it.
+    var filename: String { URL(fileURLWithPath: path).lastPathComponent }
+}
+
+// In an extension, so the memberwise initializer stays.
+extension IPASavedRecord {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        app = try c.decode(String.self, forKey: .app)
+        path = try c.decode(String.self, forKey: .path)
+        version = try c.decode(String.self, forKey: .version)
+        bundleId = try c.decode(String.self, forKey: .bundleId)
+        size = try c.decode(Int.self, forKey: .size)
+        sha256 = try c.decodeIfPresent(String.self, forKey: .sha256)
+        source = try c.decodeIfPresent(String.self, forKey: .source)
+        replaced = try c.decodeIfPresent(Bool.self, forKey: .replaced) ?? false
+        dryRun = try c.decodeIfPresent(Bool.self, forKey: .dryRun) ?? false
     }
 }
 
@@ -2119,6 +2179,7 @@ enum BuildEvent {
     case playCoverInstalled(PlayCoverInstalledRecord)
     case playCoverInstallUnconfirmed(PlayCoverInstallUnconfirmedRecord)
     case ipaExported(IPAExportedRecord)
+    case ipaSaved(IPASavedRecord)
     case tweakAttached(TweakMutationRecord)
     case tweakDetached(TweakMutationRecord)
     case tweakDeleted(TweakDeletedRecord)
@@ -2520,7 +2581,8 @@ enum BuildEvent {
                 version: exists ? ((json["version"] as? String) ?? "") : "",
                 filename: exists ? ((json["filename"] as? String) ?? "") : "",
                 path: exists ? ((json["path"] as? String) ?? "") : "",
-                sizeBytes: exists ? ((json["size_bytes"] as? Int) ?? 0) : 0
+                sizeBytes: exists ? ((json["size_bytes"] as? Int) ?? 0) : 0,
+                savesIPA: exists && ((json["save_ipa"] as? Bool) ?? false)
             )
             return .cachedIPA(record)
         case "ipa-provided":
@@ -2558,6 +2620,8 @@ enum BuildEvent {
             )
         case "ipa-exported":
             return .ipaExported(try decoder.decode(IPAExportedRecord.self, from: data))
+        case "ipa-saved":
+            return .ipaSaved(try decoder.decode(IPASavedRecord.self, from: data))
         case "tweak-attached":
             return .tweakAttached(try decoder.decode(TweakMutationRecord.self, from: data))
         case "tweak-detached":

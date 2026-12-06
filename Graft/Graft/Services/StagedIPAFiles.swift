@@ -2,7 +2,9 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Show in Finder and Save IPA… for the IPA a dump just staged (2.4).
+/// Show in Finder and Save IPA… for the IPA a dump just staged (2.4), and
+/// for the app page's Save IPA… (2.5.1, `SaveIPA`), whose panel opens in a
+/// folder of the page's choosing (`chooseAppIPASaveURL`).
 ///
 /// A dump stages its decrypted IPA in Graft's cache, and the Decrypt card
 /// offers to add it as an app. Someone dumping from a jailbroken device
@@ -32,9 +34,17 @@ struct StagedIPAFiles {
     var chooseSaveURL: @MainActor (_ suggestedName: String) async -> URL?
     /// Copy `from` to `to`, replacing a file at `to`: the panel asked.
     var copy: @MainActor (_ from: URL, _ to: URL) async throws -> Void
+    /// The app page's Save IPA… (`SaveIPA`): ask where to save the IPA
+    /// builds use, suggesting `suggestedName`, opening in `folder` (the last
+    /// one chosen, or Desktop), or nil for Cancel. The panel asks before
+    /// Replace, as above. The default saves nothing, as `inert` does.
+    var chooseAppIPASaveURL: @MainActor (_ suggestedName: String, _ folder: URL?) async -> URL? = { _, _ in nil }
 
     static var live: StagedIPAFiles {
-        StagedIPAFiles(reveal: showInFinder, chooseSaveURL: askWhereToSave, copy: placeCopy)
+        StagedIPAFiles(
+            reveal: showInFinder, chooseSaveURL: askWhereToSave, copy: placeCopy,
+            chooseAppIPASaveURL: askWhereToSaveAppIPA
+        )
     }
 
     /// Shows nothing, and every Save panel is cancelled, so nothing is
@@ -62,16 +72,31 @@ struct StagedIPAFiles {
     /// is one (`AppDetailView.sheetParent`, Export IPA…'s rule).
     @MainActor
     static func askWhereToSave(_ suggestedName: String) async -> URL? {
+        await askWhere(
+            suggestedName,
+            in: FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first,
+            message: "A copy of the decrypted IPA, for your own devices. Graft keeps its own copy for builds."
+        )
+    }
+
+    /// The app page's Save panel (`SaveIPA`), opening in `folder`.
+    @MainActor
+    static func askWhereToSaveAppIPA(_ suggestedName: String, _ folder: URL?) async -> URL? {
+        await askWhere(suggestedName, in: folder, message: SaveIPA.panelMessage)
+    }
+
+    @MainActor
+    private static func askWhere(_ suggestedName: String, in folder: URL?, message: String) async -> URL? {
         guard !AdminShell.insideTests else { return nil }
         let panel = NSSavePanel()
-        panel.title = "Save IPA"
-        panel.message = "A copy of the decrypted IPA, for your own devices. Graft keeps its own copy for builds."
-        panel.prompt = "Save"
+        panel.title = SaveIPA.panelTitle
+        panel.message = message
+        panel.prompt = SaveIPA.panelPrompt
         panel.nameFieldStringValue = suggestedName
         panel.allowedContentTypes = [UTType(filenameExtension: "ipa") ?? .data]
         panel.canCreateDirectories = true
         panel.isExtensionHidden = false
-        panel.directoryURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+        panel.directoryURL = folder
         let response: NSApplication.ModalResponse
         if let window = AppDetailView.sheetParent(
             main: NSApp.mainWindow, frontToBack: NSApp.orderedWindows,
@@ -122,12 +147,7 @@ struct StagedIPAFiles {
         } catch let error as ExportStagingError {
             // Its sentences are Export IPA…'s ("The IPA was built, but…"):
             // say what went wrong underneath instead.
-            switch error {
-            case let .noFolder(_, underlying), let .notPlaced(_, underlying):
-                throw underlying
-            case .appeared, .notReported:
-                throw CocoaError(.fileWriteFileExists, userInfo: [NSFilePathErrorKey: destination.path])
-            }
+            throw error.underlying
         }
     }
 
@@ -178,7 +198,25 @@ struct StagedIPAFileButtons: View {
             .controlSize(.small)
             .fixedSize()
             .help(file.path)
-        Button(action: onSave) {
+        SaveIPAButton(
+            isSaving: isSaving,
+            help: "Save a copy of the decrypted IPA, for your own devices. Graft keeps its own copy for builds.",
+            action: onSave
+        )
+        .controlSize(.small)
+    }
+}
+
+/// Save IPA…, with "Saving…" and a spinner while it runs: the Decrypt
+/// card's and an app page's. Its size comes from where it's used.
+struct SaveIPAButton: View {
+    let isSaving: Bool
+    var disabled = false
+    let help: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
             if isSaving {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.small)
@@ -188,9 +226,8 @@ struct StagedIPAFileButtons: View {
                 Text(StagedIPAFiles.saveLabel)
             }
         }
-        .controlSize(.small)
         .fixedSize()
-        .disabled(isSaving)
-        .help("Save a copy of the decrypted IPA, for your own devices. Graft keeps its own copy for builds.")
+        .disabled(isSaving || disabled)
+        .help(help)
     }
 }

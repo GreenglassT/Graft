@@ -14,6 +14,24 @@ struct IPADropZone: View {
     /// App Store IPA through UnfairPlay, which takes seconds where a copy takes
     /// none.
     var workingLabel: String? = nil
+    /// Save IPA… on the "IPA:" line, for the file shown there (`SaveIPA`),
+    /// at the line's right-hand end. Nil draws no button: the caller passes
+    /// one only when there is a file builds would use and the CLI can save
+    /// it (`SaveIPA.offers`).
+    var onSave: (() -> Void)? = nil
+    /// A save is under way: the button waits, saying so.
+    var isSaving: Bool = false
+    /// The button can't start one now (a get or a drop is replacing the file).
+    var saveDisabled: Bool = false
+    /// Export IPA… on the "IPA:" line, left of Save IPA…: the file with the
+    /// app's tweaks and Edit App options. Nil draws no button: the caller
+    /// passes one only when an IPA is staged.
+    var onExport: (() -> Void)? = nil
+    /// The button can't start one now (a build or an export is running, or a
+    /// get or a drop is replacing the file).
+    var exportDisabled: Bool = false
+    /// Export IPA…'s tooltip: what it makes, or why it waits.
+    var exportHelp: String = ""
 
     @State private var isHovering: Bool = false
     @State private var isShowingPicker: Bool = false
@@ -121,6 +139,22 @@ struct IPADropZone: View {
                     .foregroundStyle(Palette.textDim)
             }
             Spacer()
+            // Export IPA… then Save IPA…, with Get Again's weight: the same
+            // buttons, at the size Get Again and Choose IPA… are, Save IPA…
+            // ending in the column Get Again ends in (`AppStoreSourceRow`).
+            // They're the first things to press once an IPA is staged, so
+            // they aren't small ones at the size of the line's text.
+            // `onExport` is set for a staged file, `onSave` only for one the
+            // CLI can save (`SaveIPA.offers`).
+            if let onExport {
+                Button(AppDetailView.exportLabel, action: onExport)
+                    .fixedSize()
+                    .disabled(exportDisabled)
+                    .help(exportHelp)
+            }
+            if let onSave {
+                SaveIPAButton(isSaving: isSaving, disabled: saveDisabled, help: SaveIPA.help, action: onSave)
+            }
         }
     }
 

@@ -7,6 +7,7 @@ import dataclasses
 import errno
 import fcntl
 import functools
+import hashlib
 import inspect
 import json
 import os
@@ -129,6 +130,7 @@ from .errors import (
     DeviceNotRegisteredError,
     GraftError,
     InstallError,
+    IPAInspectionError,
     IPAUnusableError,
     IPAValidationError,
     NoDeviceConnectedError,
@@ -3506,6 +3508,9 @@ def _do_cached_ipa(
             filename=cached.path.name,
             path=str(cached.path),
             size_bytes=cached.path.stat().st_size,
+            # `--save-ipa` saves this file. Graft.app offers Save IPA… only
+            # when it's here: an older CLI, without the verb, leaves it out.
+            save_ipa=True,
         )
         return
     if cached is None:
@@ -6817,6 +6822,43 @@ def _verb_export_ipa(
         )
 
 
+def _verb_save_ipa(
+    *,
+    cfg: Config,
+    save_ipa: str | None,
+    export_overwrite: bool | None,
+    apps: list[str] | None,
+    dry_run: bool,
+    json_mode: bool,
+    **_: Any,
+) -> int | None:
+    """`APP --save-ipa PATH`: the IPA builds of APP would use, saved at PATH
+    as it is (`_do_save_ipa`).
+
+    Not a build and not a change to Graft: no config, no staged file, no
+    history row. It writes only where it's told, so the app runs it straight
+    through the runner, as it does `--cached-ipa`, with nothing to reload. It
+    takes the app name a build takes, as `--export-ipa` does, and refuses
+    none or two the same way.
+    """
+    if not apps or apps[1:]:
+        (err_console if json_mode else console).print(
+            "usage: graft APP --save-ipa PATH   (one app: a save writes one IPA)"
+        )
+        return 64
+    # A Stop (SIGTERM) raises `Stopped`, so the write's temp file is removed
+    # on the way out, as an export's is.
+    from . import lc_manage
+
+    with lc_manage.exit_on_termination():
+        _do_save_ipa(
+            cfg, app_name=apps[0], dest=_export_path(save_ipa or ""),
+            overwrite=bool(export_overwrite), dry_run=dry_run,
+            emitter=JsonEmitter() if json_mode else None,
+        )
+    return None
+
+
 def _export_path(given: str) -> Path:
     """`--export-ipa`'s PATH, absolute when it can be made so here.
 
@@ -8414,8 +8456,8 @@ _MODIFIERS: dict[str, str] = {
     "app_path": "--app-path",
     "wait_pid": "--wait-pid",
     "relaunch": "--relaunch",
-    # `--export-ipa`'s: dropped by a build, it would read as a file that was
-    # allowed to be replaced and wasn't.
+    # `--export-ipa`'s and `--save-ipa`'s: dropped by a build, it would read
+    # as a file that was allowed to be replaced and wasn't.
     "export_overwrite": "--overwrite",
 }
 
@@ -8431,6 +8473,11 @@ _MODIFIER_HINTS: dict[tuple[str, str], str] = {
     ("--export-ipa", "skip_install"): "an export installs nothing anyway",
     ("--export-ipa", "for_playcover"): (
         "an export is the build for an iPhone or iPad, unsigned; Build for this Mac is a build of its own"
+    ),
+    ("--save-ipa", "device"): "a save installs nothing, so it uses no device",
+    ("--save-ipa", "skip_install"): "a save installs nothing anyway",
+    ("--save-ipa", "skip_decrypt_check"): (
+        "a save checks only the main binary, and refuses one that's still encrypted"
     ),
 }
 
@@ -8611,6 +8658,12 @@ _VERBS: tuple[_Verb | _TwoVerbsGate | _StrayFlagGate | _DryRunGate | _ModifierGa
     # keep in step; it reads the app names a build takes. Below the gate, so
     # a verb-only flag beside it (`--app`) is refused rather than dropped.
     _Verb("--export-ipa", "export_ipa", _verb_export_ipa),
+    # The staged IPA a build would use, saved where it's told, as it is. Reads
+    # one staged file and changes nothing in Graft, as `--cached-ipa` and
+    # `--inspect-ipa` read, so nothing about it is special to the dispatch.
+    # It reads the app names a build takes, and `--overwrite`, as
+    # `--export-ipa` does; below the gate, so a stray `--app` is refused.
+    _Verb("--save-ipa", "save_ipa", _verb_save_ipa),
     _Verb("--attach-tweak", "attach_tweak", _verb_attach_tweak, accepts=frozenset({"--app"})),
     _Verb("--detach-tweak", "detach_tweak", _verb_detach_tweak, accepts=frozenset({"--app"})),
     _Verb("--delete-tweak", "delete_tweak", _verb_delete_tweak),
@@ -8754,7 +8807,7 @@ _GRAFT_CHECKS_THE_FILE: dict[str, Any] = {
 def main(
     ctx: typer.Context,
     apps: list[str] = typer.Argument(None, help="App name(s) from config to build & install."),
-    dry_run: bool = typer.Option(False, "--dry-run", help="With a build, --export-ipa, --jit, --prune-builds, --init --account or --remove-data --items: show what would happen without doing it. Every other verb refuses it."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="With a build, --export-ipa, --save-ipa, --jit, --prune-builds, --init --account or --remove-data --items: show what would happen without doing it. Every other verb refuses it."),
     skip_install: bool = typer.Option(False, "--skip-install", help="Build only (and sign, for a sideload app): don't install or push it to the device."),
     for_playcover: bool = typer.Option(False, "--for-playcover", help="Also make the build loadable on this Mac under PlayCover."),
     skip_decrypt_check: bool = typer.Option(
@@ -8847,9 +8900,10 @@ def main(
     force: bool | None = typer.Option(None, "--force", help="With --delete-staged: delete even if it is the only staged IPA an app can build from. With --lc-install: replace LiveContainers AltStore or SideStore manages."),
     install_to_mac: str | None = typer.Option(None, "--install-to-mac", help="Hand one staged IPA or archived build to PlayCover to install on this Mac, by filename."),
     export_ipa: str | None = typer.Option(None, "--export-ipa", help="Build the app named beside it as far as injecting its tweaks, then write that IPA, unsigned, to PATH: for an on-device signer or TrollStore, on your own devices. Nothing is signed or sent to a device, whatever the app's delivery mode, and nothing is added to the build history. Refuses a file already at PATH without --overwrite."),
+    save_ipa: str | None = typer.Option(None, "--save-ipa", metavar="PATH", help="Save the IPA builds of the app named beside it would use (the file --cached-ipa names, a hold honored) at PATH, as it was staged: decrypted, unsigned, no tweaks or app options, no account data (taken out of the staged IPA first if it still holds any, as a build does). For your own use. Refuses one that's still encrypted, warns when it can't tell, and refuses a file already at PATH without --overwrite."),
     # `bool | None` defaulting to None, like `--relaunch`: a modifier
-    # `_ModifierGate` refuses beside anything but `--export-ipa`.
-    export_overwrite: bool | None = typer.Option(None, "--overwrite", help="With --export-ipa: replace a file already at PATH."),
+    # `_ModifierGate` refuses beside anything but `--export-ipa` and `--save-ipa`.
+    export_overwrite: bool | None = typer.Option(None, "--overwrite", help="With --export-ipa or --save-ipa: replace a file already at PATH."),
     delivery_state_flag: bool = typer.Option(False, "--delivery-state", help="Report whether each app's last delivery still matches its config. Narrow it with --app."),
     list_settings: bool = typer.Option(False, "--settings", help="Show the global settings --set-settings can write."),
     set_settings_flag: bool = typer.Option(False, "--set-settings", help="Write global settings (see the --default-device / --archive-keep / --signing-* options)."),
@@ -9279,9 +9333,10 @@ def _inside(path: Path, folder: Path) -> bool:
 
 
 def _check_export_destination(
-    cfg: Config, dest: Path, *, overwrite: bool, dry_run: bool = False
+    cfg: Config, dest: Path, *, overwrite: bool, dry_run: bool = False, verb: str = "--export-ipa"
 ) -> Path:
     """Where `--export-ipa` will write, made absolute, or the reason it won't.
+    `--save-ipa` asks the same (`verb` names it in a refusal).
 
     Run first in the envelope, before minutes of downloading and injecting
     that a typo would waste. The refusal of a file already there is checked
@@ -9315,12 +9370,12 @@ def _check_export_destination(
             dest = Path.cwd() / dest
         if dest.is_dir():
             raise _export_failure(ConfigError(
-                f"{dest} is a folder: --export-ipa takes the file to write",
+                f"{dest} is a folder: {verb} takes the file to write",
                 hint=f"name the file too, such as {dest / 'Example.ipa'}",
             ), "bad-destination")
         if not dest.parent.is_dir():
             raise _export_failure(ConfigError(
-                f"there's no folder at {dest.parent} to export into",
+                f"there's no folder at {dest.parent} to {_WRITE_WORDS[verb][0]} into",
                 hint="create it first, or choose another folder",
             ), "bad-destination")
         for folder, holds in ((cfg.cache_dir, "staged IPAs"), (cfg.built_dir, "archived builds")):
@@ -9390,8 +9445,33 @@ def _read_umask() -> int:
 _UMASK = _read_umask()
 
 
-def _write_export(src: Path, dest: Path, *, overwrite: bool) -> tuple[bool, int]:
+class _Hashing:
+    """A file read through, each chunk added to `digest` as it goes:
+    `--save-ipa`'s checksum of the bytes it copied, without a second read."""
+
+    def __init__(self, source: Any, digest: Any) -> None:
+        self._source = source
+        self._digest = digest
+
+    def read(self, size: int = -1) -> bytes:
+        data = self._source.read(size)
+        self._digest.update(data)
+        return data
+
+
+#: What the shared Export/Save helpers call each verb's work: in "to … into"
+#: and in "while the IPA was being …".
+_WRITE_WORDS = {"--export-ipa": ("export", "built"), "--save-ipa": ("save", "saved")}
+
+
+def _write_export(
+    src: Path, dest: Path, *, overwrite: bool, digest: Any = None, verb: str = "--export-ipa"
+) -> tuple[bool, int]:
     """Put `src` at `dest` whole, or not at all. Returns (replaced, size).
+
+    `--save-ipa` writes through here too: `digest` (a `hashlib` object) is
+    given every byte copied, and `verb` (`_WRITE_WORDS`) says what was under way when a file
+    turned up at `dest` ("saved").
 
     Copied to a hidden temp file beside `dest`, then moved into place, so a
     Stop, a full disk or an error mid-copy leaves no half-written `dest`, and
@@ -9413,7 +9493,7 @@ def _write_export(src: Path, dest: Path, *, overwrite: bool) -> tuple[bool, int]
     instant between the two.
     """
     taken = _export_failure(ConfigError(
-        f"{dest} appeared while the IPA was being built, and was left alone",
+        f"{dest} appeared while the IPA was being {_WRITE_WORDS[verb][1]}, and was left alone",
         hint="pass --overwrite to replace it, or choose another name",
     ), "exists")
     tmp: Path | None = None
@@ -9425,7 +9505,7 @@ def _write_export(src: Path, dest: Path, *, overwrite: bool) -> tuple[bool, int]
         with os.fdopen(fd, "wb") as out:
             os.fchmod(out.fileno(), 0o666 & ~_UMASK)
             with src.open("rb") as source:
-                shutil.copyfileobj(source, out, 1 << 20)
+                shutil.copyfileobj(source if digest is None else _Hashing(source, digest), out, 1 << 20)
             size = out.tell()
         if overwrite:
             replaced = os.path.lexists(dest)
@@ -9498,6 +9578,111 @@ def _export_tweaked(
             replaced=replaced, dry_run=dry_run, fakesigned=fakesigned,
             signed_with_entitlements=signed_with_entitlements,
         )
+
+
+#: `--save-ipa`'s refusal of a staged IPA whose main binary is still
+#: encrypted: one provided that this Mac couldn't decrypt. Graft.app shows it
+#: as it is, so it's said for a person, with what to do.
+SAVE_ENCRYPTED = (
+    "This IPA is still encrypted, so it would only run signed by Apple. "
+    "Get it from the App Store on this Mac, or dump it from a jailbroken device."
+)
+
+
+def _main_binary_encrypted(ipa: Path) -> bool | None:
+    """Whether the staged IPA's main executable still has a non-zero cryptid,
+    by `ipa_inspect.describe_ipa`'s bounded read in place. None when that
+    can't tell: no executable at the name Info.plist gives, one that isn't a
+    Mach-O, or an IPA it can't read (`IPAUnusableError`)."""
+    try:
+        return ipa_inspect_module.describe_ipa(ipa).encrypted
+    except IPAUnusableError:
+        return None
+
+
+def _do_save_ipa(
+    cfg: Config,
+    *,
+    app_name: str,
+    dest: Path,
+    overwrite: bool,
+    dry_run: bool,
+    emitter: JsonEmitter | None,
+) -> None:
+    """`--save-ipa PATH`: the staged IPA a build of `app_name` would use, at
+    `dest`, without the Apple ID's account data.
+
+    The file `--cached-ipa` names (`acquire_ipa`, which is `find_in_cache`):
+    a hold honored, and a held build that's gone refused in a build's words.
+    Staging takes the account data out (`provide_ipa.stage`), but an IPA
+    staged before it did (Graft 1.0) still holds it, so a save heals it
+    first, as a build does (`_without_account_data`: in place, else a copy in
+    a temp folder, with a warning either way). Otherwise the staged file is
+    saved byte for byte: nothing is unpacked, decrypted or signed, and no
+    tweak or Edit App option applies. Apart from that heal, it changes
+    nothing in Graft, and it writes only `dest`.
+
+    Refused before anything is written: a staged IPA whose main binary is
+    still encrypted (`SAVE_ENCRYPTED`, exit 5); one the bounded read can't
+    judge is saved, with a warning that Graft couldn't tell, since nothing
+    later checks it as a build's stage 2.5 does. And whatever Export refuses of a destination
+    (`_check_export_destination`: Graft's own folders, a folder, a missing
+    one, a file already there without `overwrite`), in Export's words and
+    with its exit codes. Written as Export writes (`_write_export`): to a
+    temp name beside `dest`, then renamed, so a Stop or a failure leaves
+    nothing there.
+
+    One `ipa-saved` {app, path, version, bundle_id, size, sha256, source,
+    replaced, dry_run}. A dry run says which staged file it would save, and
+    where, and writes nothing; its `sha256` is null, since reading the whole
+    file is the work a dry run skips.
+    """
+    app = cfg.get_app(app_name)
+    staged = acquire_ipa(cfg, app)
+    encrypted = _main_binary_encrypted(staged.path)
+    if encrypted:
+        raise IPAInspectionError(SAVE_ENCRYPTED)
+    dest = _check_export_destination(
+        cfg, dest, overwrite=overwrite, dry_run=dry_run, verb="--save-ipa"
+    )
+    fields = {
+        "app": app_name, "path": str(dest), "version": staged.version,
+        "bundle_id": staged.bundle_id, "source": str(staged.path),
+    }
+    if dry_run:
+        replaced = os.path.lexists(dest)
+        size = staged.path.stat().st_size
+        if emitter:
+            emitter.emit("ipa-saved", **fields, size=size, sha256=None, replaced=replaced,
+                         dry_run=True)
+            return
+        console.print(
+            f"would save {escape(str(staged.path))} to {escape(str(dest))}"
+            + (", replacing the file there" if replaced else ""),
+            highlight=False, soft_wrap=True,
+        )
+        return
+    if encrypted is None:
+        _warn(emitter, (
+            f"Graft couldn't check whether {staged.path.name} is still encrypted, so it's saved "
+            "as it is. If it is, it only runs signed by Apple."
+        ))
+    with tempfile.TemporaryDirectory(prefix="graft-save-") as work:
+        source = _without_account_data(staged.path, emitter=emitter, workdir=Path(work))
+        digest = hashlib.sha256()
+        replaced, size = _write_export(
+            source, dest, overwrite=overwrite, digest=digest, verb="--save-ipa"
+        )
+    if emitter:
+        emitter.emit("ipa-saved", **fields, size=size, sha256=digest.hexdigest(),
+                     replaced=replaced, dry_run=False)
+        return
+    console.print(
+        f"[green]✓[/green] saved {escape(staged.path.name)} to {escape(str(dest))} "
+        f"({_human_bytes(size)}), as it was staged: no tweaks, not signed",
+        highlight=False, soft_wrap=True,
+    )
+    console.print(f"  sha256 {digest.hexdigest()}", highlight=False, soft_wrap=True)
 
 
 def _signs_with_auto_profile(cfg: Config, app_cfg: AppConfig) -> bool:

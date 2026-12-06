@@ -118,7 +118,7 @@ from App Store** lets go of the hold and gets the newest version again. The
 hold is the app's preferred version, which Edit App also shows. A preferred
 version set in Edit App is a hold too; Get latest sets it back to latest.
 
-![The Source IPA section saying Held at 1.2.0 (build 1 of 2) · newest 1.4.0, beside Get an older version and Get latest from App Store.](img/held-line.png "An app held at an older build.")
+![The Source IPA section: the IPA line with Export IPA and Save IPA, then Held at 1.2.0 (build 1 of 2) · newest 1.4.0, beside Get an older version and Get latest from App Store.](img/held-line.png "An app held at an older build.")
 
 - Only apps your Apple ID has. If it doesn't have the app yet, get it first.
 - Apple doesn't serve every old version. One it won't describe or hand over

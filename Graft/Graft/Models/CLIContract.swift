@@ -476,6 +476,14 @@ enum CLIContract {
         /// real export writes into a new staging folder, and the app replaces
         /// the file itself (`ExportStaging`).
         static let overwrite = "--overwrite"
+        /// Save the staged IPA a build of the app named beside it would use,
+        /// byte for byte, at the path that follows: the app page's Save
+        /// IPA… (`SaveIPA`). Not a build, and it changes nothing in Graft,
+        /// so it goes straight to the runner, as `--cached-ipa` does. The
+        /// app gives it a path in a staging folder of its own and puts the
+        /// file where the user chose (`ExportStaging`), so it never sends
+        /// `overwrite` with it.
+        static let saveIPA = "--save-ipa"
 
         /// Every constant declared above.
         ///
@@ -521,7 +529,7 @@ enum CLIContract {
             check, setP12Password, setSSHPassword,
             initSetup, account, p12, profile, replace,
             dryRun, skipInstall, skipDecryptCheck, device,
-            forPlaycover, exportIPA, overwrite,
+            forPlaycover, exportIPA, overwrite, saveIPA,
         ]
     }
 
@@ -1084,6 +1092,7 @@ enum CLIContract {
         "playcover-installed",
         "playcover-install-unconfirmed",
         "ipa-exported",
+        "ipa-saved",
         "tweak-attached",
         "tweak-detached",
         "settings",

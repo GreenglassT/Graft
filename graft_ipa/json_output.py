@@ -280,6 +280,10 @@ EVENT_TYPES: frozenset[str] = frozenset(
         # `--export-ipa` delivers nothing, so its `delivery` is null and it
         # also carries `export_to`, the path it will write.
         "build-start",
+        # `--cached-ipa`: `app` and `exists`; when it exists, the file a build
+        # would use: `bundle_id`, `version`, `filename`, `path`, `size_bytes`,
+        # and `save_ipa` (true: `--save-ipa` saves that file). Graft.app
+        # offers Save IPA… only when `save_ipa` is there.
         "cached-ipa",
         "canister-fetch-end",
         "canister-fetch-start",
@@ -532,6 +536,15 @@ EVENT_TYPES: frozenset[str] = frozenset(
         # last event before `build-end`; under `--dry-run` it says where the
         # file would go, with `size_bytes` null, and nothing is written.
         "ipa-exported",
+        # `--save-ipa` saved the staged IPA a build would use, byte for byte,
+        # where it was told: `app`, `path` (absolute), `version` and
+        # `bundle_id` (the staged IPA's), `size` (bytes), `sha256` (of the
+        # bytes written), `source` (the staged file it copied), `replaced`
+        # (a file was there and `--overwrite` replaced it) and `dry_run`.
+        # Emitted once the file is in place. Under `--dry-run` it says which
+        # staged file would be saved and where, with `size` the staged
+        # file's and `sha256` null, and nothing is written.
+        "ipa-saved",
         # `--inspect-ipa`: one per run, reading the IPA in place and writing
         # nothing. `ok` true: `path`, `filename`, `size_bytes`, `bundle_id`,
         # `version` (null when the plist has none), `display_name`

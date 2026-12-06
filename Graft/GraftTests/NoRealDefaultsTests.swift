@@ -130,10 +130,21 @@ final class NoRealDefaultsTests: XCTestCase {
     ///   measures is there, `DeviceVitalsPollTests` and
     ///   `JailbreakDumpingPageTests` with it off, and `ScreenshotTests`'
     ///   device page through its scratch suite.
+    /// - `AppDetailView.saveIPAFolder` (`SaveIPA.folderKey`): the folder the
+    ///   last Save IPA… panel chose, where the next opens, and whether the
+    ///   page's first-time note shows. Through the same seam; written only
+    ///   once a Save panel has answered, which only `StagedIPAFiles.live`'s
+    ///   does outside a test, and `SaveIPATests`, which answers, passes a
+    ///   suite of its own through `.defaultAppStorage`, removed when it
+    ///   ends. The other tests that render the page read it from the test
+    ///   host's own preferences, under the Debug bundle id, and never write
+    ///   it: their `StagedIPAFiles` is `inert`, whose panel answers Cancel.
+    ///   `ScreenshotTests`' pages read their scratch suite.
     static let allowedWrappers: Set<String> = [
         "Views/Apps/AddAppSheet.swift:lastDelivery",
         "Views/Settings/JailbreakDumpingSection.swift:on",
         "Views/Devices/DeviceDetailView.swift:dumpSwitch",
+        "Views/Apps/AppDetailView.swift:saveIPAFolder",
     ]
 
     /// The composition point: the one file that names the real ones.

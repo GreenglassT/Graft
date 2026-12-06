@@ -1,6 +1,50 @@
 # Getting an IPA
 
-A build needs a decrypted IPA of the app. There are three ways to get one.
+A build needs a decrypted IPA of the app. Graft can get one for you, and save
+it where you choose.
+
+## Save an app's IPA
+
+Graft can save an app's decrypted IPA for you. To get one with your own
+Apple ID and save it:
+
+1. **Add App › Search**, and add the app.
+2. On its page, **Get latest from App Store**. Graft downloads the app and
+   decrypts it on this Mac.
+3. **Save IPA…**, the button at the right end of the IPA line under Source
+   IPA.
+4. Choose where.
+
+![An app's page with its IPA staged: under Source IPA, the line "IPA: com.example.app_21.16.2.ipa (86.2 MB)" ending in Export IPA and Save IPA buttons, above Get Again, and under it the line "Export IPA… adds your tweaks and Edit App options, ready to sign on your device. Save IPA… is the app as Graft holds it: no tweaks, none of your account data. Both are for your own use: don't share them."](img/ipa-save.png "Export IPA… and Save IPA… on the IPA line.")
+
+The file is the decrypted app as Graft holds it: not signed, with no
+tweaks, and with none of your account data in it. An IPA you dropped, or
+dumped from your own jailbroken device, saves the same way. If the app is
+held at an older version, that's the version saved. It's for **personal
+use**: your own Apple ID, apps you own or got for free. Don't share it or
+redistribute it.
+
+- **The file builds use, as it is.** Save IPA… saves the IPA a build would
+  start from. If it still holds your Apple ID's data, Graft takes that out
+  first, as a build does. For one with your tweaks and Edit App options,
+  ready to sign on your device, use Export IPA…, beside Save IPA… on the
+  same line (see [Exporting an IPA](building-and-delivery.md#exporting-an-ipa)).
+- **Where it goes.** The Save panel opens in the folder you last saved in,
+  or Desktop the first time, and asks before replacing a file. A save that's
+  stopped or fails leaves nothing in your folder. Graft won't save into its
+  own folders for staged IPAs and archived builds.
+- **An IPA that's still encrypted** (one you dropped that this Mac couldn't
+  decrypt) isn't saved: Graft says to get it from the App Store on this Mac,
+  or to dump it from a jailbroken device.
+- **Intel Macs too.** Save IPA… decrypts nothing, so it works on an Intel
+  Mac for an IPA you dropped or dumped.
+
+In Terminal, `graft example --save-ipa ~/Desktop/Example.ipa` does the same
+(see [the CLI reference](cli-reference.md#other-ipa-sources)).
+
+## Ways to get one
+
+There are three ways to get a decrypted IPA.
 
 - **From the App Store.** Once you've signed in and set up decryption (see
   [App Store Downloads](app-store.md)), the app's Source IPA section

@@ -105,6 +105,7 @@
 		5985FE01D1573FF7963854CC /* OpenWithJITSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = D434F864CDEBD26F1E1EFC0E /* OpenWithJITSheet.swift */; };
 		59E186780B9845AFC26D770D /* AccessibilityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5418BBFDE7984E3B4715272E /* AccessibilityTests.swift */; };
 		5BCA6D475E886966C965B1CD /* PlistKeyListEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF5586AE33E17C2C16661C61 /* PlistKeyListEditor.swift */; };
+		5E265441F4D62126ADE78547 /* SaveIPA.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33F4B40C5E3FA9E3DCD854E5 /* SaveIPA.swift */; };
 		5E8CA6F83A1794E9769FB61D /* FreeAccountTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50369F58C82B45F6E106BF6D /* FreeAccountTests.swift */; };
 		5EA68D5FBE5A5D9DE8273BCC /* Yams in Frameworks */ = {isa = PBXBuildFile; productRef = 1AD89431959359FEEE245ABE /* Yams */; };
 		6550883F509556011F28BEE3 /* SetupJailbreakDumpingSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D6E738883725DE33175B2D6 /* SetupJailbreakDumpingSheet.swift */; };
@@ -161,6 +162,7 @@
 		A3A44A7E7F1397432A9179D7 /* SettingsStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8E0459554B1AF06048CD8B3 /* SettingsStoreTests.swift */; };
 		A3CD41332427E7B0556B680F /* DeliveryStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2EF0ABB8851201D2670280F0 /* DeliveryStateTests.swift */; };
 		A48D65084BEB76786C82C96B /* DeliveryState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0508AEF38B810C42DDAA9321 /* DeliveryState.swift */; };
+		A78FC7D29054424F98E9F3CA /* SaveIPATests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 916642758BF1032E9FC70E28 /* SaveIPATests.swift */; };
 		A8402352E318A988028FA5D7 /* JITStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31AA9F0EDA4B71FC0D775FD3 /* JITStore.swift */; };
 		AAA66CA08427A2D1B32D8EE8 /* AppStoreSettingsSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7178555B8C3AD5BF9467F166 /* AppStoreSettingsSection.swift */; };
 		AB08043955901D2A98ECB21F /* LegacyDefaultsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9031E0C7007B5758F7BDA47B /* LegacyDefaultsTests.swift */; };
@@ -311,6 +313,7 @@
 		32D695950F40DFC304BC4A6E /* BuildLogView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BuildLogView.swift; sourceTree = "<group>"; };
 		335994F63CBBA78A7C9A9449 /* AppStoreAccountStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppStoreAccountStoreTests.swift; sourceTree = "<group>"; };
 		3374C409C1A649D4E2ADD6E4 /* CLIContract.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CLIContract.swift; sourceTree = "<group>"; };
+		33F4B40C5E3FA9E3DCD854E5 /* SaveIPA.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SaveIPA.swift; sourceTree = "<group>"; };
 		34760AF5379D74859489D030 /* ExportStagingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportStagingTests.swift; sourceTree = "<group>"; };
 		364E79246A6E9F789B3B9394 /* DeviceSwitcherTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceSwitcherTests.swift; sourceTree = "<group>"; };
 		383D36964C2805EF5ABB2B65 /* WhatsNew.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WhatsNew.swift; sourceTree = "<group>"; };
@@ -394,6 +397,7 @@
 		8FD770CECE7FC4EBA01B19E5 /* CanisterStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanisterStoreTests.swift; sourceTree = "<group>"; };
 		9031E0C7007B5758F7BDA47B /* LegacyDefaultsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LegacyDefaultsTests.swift; sourceTree = "<group>"; };
 		904C5134FC061057561B9C0A /* BuildOptionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BuildOptionsTests.swift; sourceTree = "<group>"; };
+		916642758BF1032E9FC70E28 /* SaveIPATests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SaveIPATests.swift; sourceTree = "<group>"; };
 		9174B0AFB5B0969F8EB78A59 /* JITRecordsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JITRecordsTests.swift; sourceTree = "<group>"; };
 		91AB85E6AFA5087849244E26 /* ChildInputTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChildInputTests.swift; sourceTree = "<group>"; };
 		92BBBA2AC2B20E9747DC5124 /* TweakRecordTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TweakRecordTests.swift; sourceTree = "<group>"; };
@@ -741,6 +745,7 @@
 				F945B2DE3B81C394832CB556 /* RemoveDataStoreTests.swift */,
 				476204432B62F3F6FECC4496 /* RepoStoreTests.swift */,
 				BB1DCCCE327D0C9413E02C5A /* ReviewProbeTests.swift */,
+				916642758BF1032E9FC70E28 /* SaveIPATests.swift */,
 				F716BC0D8813ADD59ABA135A /* ScaffoldTests.swift */,
 				61D5A9692E4EB5834AD6D2E5 /* ScreenshotTests.swift */,
 				B228C33764CC9431C59C43BC /* ScriptCLI.swift */,
@@ -801,6 +806,7 @@
 				32920461DB0F42308B6B7270 /* PlayCover.swift */,
 				7B4A362A79FFFA10B2A49F71 /* RemoveDataStore.swift */,
 				9E38CA70692C1BDCC01F1032 /* RepoStore.swift */,
+				33F4B40C5E3FA9E3DCD854E5 /* SaveIPA.swift */,
 				ADBAB62187F5746C4242E6FE /* SettingsStore.swift */,
 				F24879E4811B7B489011C554 /* SourceWatch.swift */,
 				792281069628BF1314E9A2AB /* StagedIPAFiles.swift */,
@@ -1077,6 +1083,7 @@
 				3015840AE0D7D60D32C889D6 /* RepoStore.swift in Sources */,
 				384812F33D749CC4EF1CC61B /* ReposView.swift in Sources */,
 				041A43491AE3569078DFB431 /* SSHPasswordSheet.swift in Sources */,
+				5E265441F4D62126ADE78547 /* SaveIPA.swift in Sources */,
 				736DA54A733D38535EAE3E86 /* SecretField.swift in Sources */,
 				B9F2C6C028CE5AFBC7B6C1EF /* SetUpLiveContainerSheet.swift in Sources */,
 				2B917092B95717E101A47756 /* SettingsDraft.swift in Sources */,
@@ -1188,6 +1195,7 @@
 				BA92205C360BFC1961D40F28 /* RemoveDataStoreTests.swift in Sources */,
 				191FDCE28ED7FAAB91DEA20F /* RepoStoreTests.swift in Sources */,
 				C49E6C52B9DEBEF221187E91 /* ReviewProbeTests.swift in Sources */,
+				A78FC7D29054424F98E9F3CA /* SaveIPATests.swift in Sources */,
 				D928708C2EBE639CF5CA3DA7 /* ScaffoldTests.swift in Sources */,
 				D08804506608A42D5DEE1343 /* ScreenshotTests.swift in Sources */,
 				C3A5DB464B25B62381E17F96 /* ScriptCLI.swift in Sources */,

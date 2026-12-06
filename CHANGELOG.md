@@ -3,6 +3,30 @@
 What changed in each release of Graft, newest first. Each release's download
 is on [GitHub Releases](https://github.com/GreenglassT/Graft/releases).
 
+## 2.5.1 (2026-12-05)
+
+### New
+
+- **Save IPA… on an app's page.** Source IPA's IPA line ends in a Save IPA…
+  button the size of Get Again, which saves the IPA builds use where you
+  choose: the decrypted app as Graft holds it, not signed, with no tweaks and
+  none of your account data, whether it came from the App Store, a drop or a
+  dump. An app held at an older version saves that version. The Save panel
+  suggests the app's name and version, opens in the folder you last saved in
+  (Desktop the first time), and asks before replacing a file. A line under the
+  button then names the file, with Show in Finder. It's for your own use. An
+  IPA that's still encrypted isn't saved, and Graft says how to get one that
+  isn't. Save IPA… decrypts nothing, so it works on Intel Macs too.
+- Export IPA… sits beside Save IPA… on the IPA line, at the same size, and
+  the line under the two says how they differ: Export IPA… adds your tweaks
+  and Edit App options, ready to sign on your device; Save IPA… is the app as
+  Graft holds it, with no tweaks and none of your account data.
+- For agents: `graft APP --save-ipa PATH` saves the same file and emits
+  `ipa-saved` with its size and SHA-256. If the staged IPA still holds Apple
+  ID account data, Graft takes it out first, as a build does; otherwise the
+  file is saved byte for byte. It warns when it can't tell whether the IPA is
+  still encrypted.
+
 ## 2.5 (2026-12-05)
 
 ### New

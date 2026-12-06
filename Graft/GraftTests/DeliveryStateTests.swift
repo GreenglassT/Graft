@@ -865,7 +865,12 @@ final class BuildButtonStateTests: XCTestCase {
         }
         let source = try String(contentsOf: file, encoding: .utf8)
         func squashed(_ s: String) -> String { s.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ") }
-        let flat = squashed(source)
+        // Code only: this file's comments often quote the code they explain,
+        // and a quote must not stand in for the line it quotes.
+        let code = source.components(separatedBy: "\n")
+            .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
+            .joined(separator: "\n")
+        let flat = squashed(code)
         XCTAssertTrue(flat.contains(squashed("""
             buildState = ok ? .ok : .failed(message: error ?? "failed")
             deliveryRefreshPending = ok

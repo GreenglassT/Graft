@@ -192,6 +192,20 @@ final class ScreenshotTests: XCTestCase {
         open: "clips"
     )
 
+    /// Getting an IPA's Save an app's IPA: Example's page (com.example.app),
+    /// its IPA staged at 21.16.2 from the App Store, with Save IPA… on the
+    /// IPA line and the note under it, as a first save shows it. Generic
+    /// names only, around it.
+    private static let saving = Fixture(
+        apps: [
+            wikiApp("audio", "Audio", "record.circle.fill", 0xEB456B, state: "never", version: "2.6.0", staged: false),
+            wikiApp("app", "Example", "diamond.fill", 0x33B873, state: "never", version: "21.16.2"),
+            wikiApp("forum", "Forum", "message.fill", 0x3478F2, state: "never", version: "5.14.1", staged: false),
+            wikiApp("video", "Video", "video.fill", 0x8552E6, state: "never", version: "1.8.3", staged: false),
+        ],
+        open: "app"
+    )
+
     /// The wiki's after a while: the same apps, four of them delivered (to
     /// iPhone 15 Pro and iPad mini, both plugged in, the iPhone the default),
     /// Clips with a tweak of its own, Photos built a moment ago. Nothing to
@@ -428,6 +442,12 @@ final class ScreenshotTests: XCTestCase {
     /// tweaks attached, with no phone plugged in.
     func test_wiki_app_ready() async throws {
         try await wikiShot(Self.newUser.opening("photos"), "app-ready.png")
+    }
+
+    /// Getting an IPA: an app with its IPA staged, so the IPA line under
+    /// Source IPA has Save IPA…, with the first-time note under it.
+    func test_wiki_ipa_save() async throws {
+        try await wikiShot(Self.saving, "ipa-save.png")
     }
 
     /// Tweaks: the Tweaks pane listing the library's three tweaks, two of
@@ -1892,9 +1912,11 @@ final class ScreenshotTests: XCTestCase {
         let open = try XCTUnwrap(fixture.apps.first { $0.name == fixture.open }, "no placeholder app \(fixture.open)")
         let ipa = "\(open.bundleId)_\(open.version).ipa"
         // As the CLI says it: a missing IPA's event has no more fields, and
-        // nothing staged counts as an update available.
+        // nothing staged counts as an update available. A staged one says
+        // `--save-ipa` can save it, as 2.5.1's CLI does, so the page offers
+        // Save IPA… on its IPA line.
         files["cached"] = [open.staged
-            ? #"{"type":"cached-ipa","app":"\#(open.name)","exists":true,"bundle_id":"\#(open.bundleId)","version":"\#(open.version)","filename":"\#(ipa)","path":"/cache/\#(ipa)","size_bytes":86245376}"#
+            ? #"{"type":"cached-ipa","app":"\#(open.name)","exists":true,"bundle_id":"\#(open.bundleId)","version":"\#(open.version)","filename":"\#(ipa)","path":"/cache/\#(ipa)","size_bytes":86245376,"save_ipa":true}"#
             : #"{"type":"cached-ipa","app":"\#(open.name)","exists":false}"#]
         let store = open.storeVersion ?? open.version
         let cachedVersion = open.staged ? "\"\(open.version)\"" : "null"

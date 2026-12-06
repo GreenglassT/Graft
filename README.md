@@ -14,6 +14,8 @@ delivers the result to your iPhone or iPad over USB or Wi-Fi.
   free, then decrypts them on this Mac, including an older version when a new
   one breaks a tweak. It also takes an IPA you already have, or a dump from
   your own jailbroken device.
+- Saves the decrypted IPA Graft holds for an app, for your own use: Save
+  IPA… on the app's page.
 - Exports the tweaked IPA instead, unsigned, fakesigned, or with entitlements
   you add (its main binary signed ad hoc), for an on-device signer or
   TrollStore on your own devices.
@@ -1174,8 +1176,9 @@ page.
 
 If you sign apps on your iPhone or iPad, with an on-device signer and a
 certificate service, or install them with TrollStore, Graft can give you the
-IPA instead of delivering it. **Export IPA…** in Build options builds the app
-as far as injecting its tweaks, then saves that IPA where you choose.
+IPA instead of delivering it. **Export IPA…**, on the IPA line under Source
+IPA beside Save IPA…, builds the app as far as injecting its tweaks, then
+saves that IPA where you choose.
 
 - **What the file is.** The app's decrypted IPA with its tweaks injected and
   the app's options applied, with your Apple ID's purchase data removed. How
@@ -1730,8 +1733,23 @@ graft --inspect-ipa ~/Downloads/Example.ipa  # what an IPA is and what adding it
 graft --provide-ipa ~/Downloads/Example.ipa --app example --hold   # and hold the app at its version, so builds use it
 graft --staged-ipas                         # every staged IPA, and anything stripped from it
 graft --cached-ipa example                  # which IPA a build of "example" would use
+graft example --save-ipa ~/Desktop/Example.ipa   # save that IPA, as it is
 graft --delete-staged com.example.app_1.2.3.ipa
 ```
+
+`--save-ipa` saves the IPA `--cached-ipa` names, a hold honored:
+decrypted, not signed, no tweaks or app options, and no Apple ID account
+data. If the staged IPA still holds that data, Graft takes it out of the
+staged file first, as a build does; otherwise it's saved byte for byte.
+It's for your own use. It changes nothing else in Graft. It takes one app,
+refuses an IPA that's still encrypted (exit 5) or no staged IPA (exit 4),
+warns when it can't tell whether the IPA is encrypted, and checks the path
+as `--export-ipa` does, with its exit codes: it won't save into Graft's own
+folders, and won't replace a file that's already there unless you add
+`--overwrite`. It writes to a hidden temp file beside the path and moves it
+into place, so a stopped or failed save leaves nothing behind. Under
+`--json` it emits `ipa-saved` {app, path, version, bundle_id, size,
+sha256}. `--dry-run` says which staged file it would save, and where.
 
 `--decrypt-mode` accepts only `all`, the default: bagbak's other modes dump
 bare binaries or extensions, which a build can't use. Pass
@@ -1859,8 +1877,8 @@ graft --delivery-state [--app example]   # would building now produce something 
 graft --reconcile [--app example]        # check the device first, then report
 ```
 
-`--dry-run` previews only a build, `--export-ipa`, `--jit`, `--prune-builds`,
-`--init --account` and `--remove-data --items`.
+`--dry-run` previews only a build, `--export-ipa`, `--save-ipa`, `--jit`,
+`--prune-builds`, `--init --account` and `--remove-data --items`.
 Every other command refuses it, before doing anything, rather than running for
 real under a flag that said it wouldn't.
 
