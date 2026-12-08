@@ -213,9 +213,28 @@ def app_label(app: AppConfig) -> str:
     return app.cyan.display_name or app.name
 
 
-def too_old(app: str, minimum: str, device: str, ios: str) -> str:
-    """The one sentence: "Example needs iOS 17.0; iPad mini has iOS 16.7."."""
-    return f"{app} needs iOS {minimum}; {device} has iOS {ios}."
+def too_old(app: str, minimum: str, device: str, ios: str, *, os_name: str = "iOS") -> str:
+    """The one sentence: "Example needs iOS 17.0; iPad mini has iOS 16.7.".
+    `os_name` is "tvOS" for an Apple TV app (2.6)."""
+    return f"{app} needs {os_name} {minimum}; {device} has {os_name} {ios}."
+
+
+def refuse_tv_if_below(
+    cfg: Config, app: AppConfig, ipa: Path, *, tv_os: str | None, device: str,
+) -> None:
+    """`refuse_if_below` for an Apple TV app (2.6): the app's minimum tvOS,
+    from the IPA or Edit App's Minimum OS, against the tvOS the TV said over
+    its tunnel (`tv_os`). Anything unknown passes."""
+    if not applies(app):
+        return
+    minimum, _source = _effective(ipa, app)
+    if minimum is None or below(tv_os, minimum) is not True:
+        return
+    assert tv_os is not None
+    advice = (f"update the Apple TV to tvOS {minimum} or later (Settings › System › Software "
+              "Updates), or use an IPA of an older version of the app that its tvOS runs")
+    raise DeviceIOSTooOldError(too_old(app_label(app), minimum, device, tv_os, os_name="tvOS"),
+                               hint=advice, cli_hint=advice)
 
 
 def hint(minimum: str) -> str:

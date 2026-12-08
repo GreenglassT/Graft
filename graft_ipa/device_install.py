@@ -46,7 +46,7 @@ import socket
 import threading
 import uuid
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import AbstractAsyncContextManager, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -212,10 +212,17 @@ class DeviceInstallError(Exception):
         self.output = output
 
 
+#: An async context manager factory yielding a lockdown-service provider:
+#: an RSD over a userspace tunnel, for an Apple TV (`appletv.locate.session`).
+#: It's given the install's clean-up budget, which its own close shares.
+Provider = Callable[[Teardown], AbstractAsyncContextManager[Any]]
+
+
 def install_ipa(
     ipa: Path, *, udid: str, on_progress: Progress | None = None,
     on_trust_prompt: Callable[[], None] | None = device_session.say_trust_prompt,
     waiting_on_user: threading.Event | None = None,
+    provider: Provider | None = None,
 ) -> None:
     """Install `ipa` on `udid`, blocking until the device says it is done.
 
@@ -228,9 +235,19 @@ def install_ipa(
     by its pymobiledevice3 exception (`PasswordRequiredError: …`).
     `waiting_on_user`, once set, lets installd be silent for
     `PATIENT_SECONDS` rather than `SILENCE_SECONDS` (`_install_until_silent`).
+
+    `provider` (2.6) replaces the usbmux lockdown session with another
+    lockdown-service provider, opened and closed around the install: an RSD
+    over a userspace tunnel to an Apple TV. The upload, the silence
+    watchdog, Stop and teardown are the same; only what they run over
+    differs. The trust prompt is usbmux's and doesn't apply.
     """
     try:
-        device_session.run(_install(ipa, udid, on_progress, on_trust_prompt, waiting_on_user))
+        # `provider` only when there is one: `_install` is the suite's seam
+        # for a silent installd, with the usbmux call's five arguments.
+        over = {"provider": provider} if provider is not None else {}
+        device_session.run(_install(ipa, udid, on_progress, on_trust_prompt, waiting_on_user,
+                                    **over))
     except DeviceInstallError:
         raise
     except Exception as e:  # every failure becomes one error type
@@ -241,7 +258,28 @@ async def _install(
     ipa: Path, udid: str, on_progress: Progress | None,
     on_trust_prompt: Callable[[], None] | None,
     waiting_on_user: threading.Event | None = None,
+    provider: Provider | None = None,
 ) -> None:
+    # Every clean-up wait below, on one budget: a phone that has stopped
+    # answering must not hold a Stop past the app's grace.
+    teardown = Teardown()
+    with _quiet_progress_bars():
+        if provider is not None:
+            # An RSD over a tunnel (an Apple TV): the provider opens and
+            # closes it, its close on its own clean-up budget (`rsd_tunnel`).
+            async with provider(teardown) as lock:
+                await _install_over(lock, ipa, on_progress, waiting_on_user, teardown)
+            return
+        lock = await device_session.open_lockdown(udid, on_trust_prompt=on_trust_prompt)
+        async with closing_best_effort(lock, within=teardown):
+            await _install_over(lock, ipa, on_progress, waiting_on_user, teardown)
+
+
+async def _install_over(
+    lock: Any, ipa: Path, on_progress: Progress | None,
+    waiting_on_user: threading.Event | None, teardown: Teardown,
+) -> None:
+    """The install itself, over `lock`: a usbmux lockdown session or an RSD."""
     from pymobiledevice3.services.afc import AfcService
     from pymobiledevice3.services.installation_proxy import (
         TEMP_REMOTE_BASEDIR,
@@ -252,32 +290,26 @@ async def _install(
         if on_progress is not None:
             on_progress(int(percent))
 
-    # Every clean-up wait below, on one budget: a phone that has stopped
-    # answering must not hold a Stop past the app's grace.
-    teardown = Teardown()
-    with _quiet_progress_bars():
-        lock = await device_session.open_lockdown(udid, on_trust_prompt=on_trust_prompt)
-        async with closing_best_effort(lock, within=teardown):
-            proxy = InstallationProxyService(lockdown=lock)
-            async with closing_best_effort(proxy, within=teardown):
-                afc = AfcService(lockdown=lock)
-                try:
-                    await _answered(afc.makedirs(TEMP_REMOTE_BASEDIR), "when the install began")
-                    await _remove_leftovers(afc, TEMP_REMOTE_BASEDIR)
-                    remote = f"{TEMP_REMOTE_BASEDIR}/{staged_name()}"
-                    try:
-                        await upload(afc, ipa, remote, teardown)
-                        await _install_until_silent(proxy, remote, handler,
-                                                    waiting_on_user=waiting_on_user)
-                    finally:
-                        # Never in place of the install's own outcome: a phone
-                        # gone by now has failed the install, or finished it.
-                        await teardown(afc.rm_single(remote, force=True))
-                finally:
-                    # `aclose`, not `close`: it also stops AFC's reader task.
-                    # Best effort, for `device_session`'s reason: a teardown
-                    # failure must not replace a finished install.
-                    await teardown(afc.aclose())
+    proxy = InstallationProxyService(lockdown=lock)
+    async with closing_best_effort(proxy, within=teardown):
+        afc = AfcService(lockdown=lock)
+        try:
+            await _answered(afc.makedirs(TEMP_REMOTE_BASEDIR), "when the install began")
+            await _remove_leftovers(afc, TEMP_REMOTE_BASEDIR)
+            remote = f"{TEMP_REMOTE_BASEDIR}/{staged_name()}"
+            try:
+                await upload(afc, ipa, remote, teardown)
+                await _install_until_silent(proxy, remote, handler,
+                                            waiting_on_user=waiting_on_user)
+            finally:
+                # Never in place of the install's own outcome: a phone
+                # gone by now has failed the install, or finished it.
+                await teardown(afc.rm_single(remote, force=True))
+        finally:
+            # `aclose`, not `close`: it also stops AFC's reader task.
+            # Best effort, for `device_session`'s reason: a teardown
+            # failure must not replace a finished install.
+            await teardown(afc.aclose())
 
 
 def staged_name() -> str:

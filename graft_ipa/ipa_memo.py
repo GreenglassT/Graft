@@ -156,6 +156,29 @@ class IPAInfoMemo:
             self._dirty = True
         return info
 
+    def platform_for(self, ipa: Path) -> str | None:
+        """`ios` or `tvos`, the IPA's platform (`ipa_platform.detect`), kept
+        beside its `info_for` entry against the same `(size, mtime_ns)`; None
+        when it can't be read. Asked after `info_for`, which makes the entry."""
+        key = os.path.abspath(ipa)
+        before = _stat_key(key)
+        if before is None:
+            return None
+        hit = self._entries.get(key)
+        current = isinstance(hit, dict) and (hit.get("size"), hit.get("mtime_ns")) == before
+        if current and hit.get("platform") in ("ios", "tvos"):
+            return hit["platform"]
+        from .ipa_platform import detect
+
+        try:
+            platform = detect(ipa).platform
+        except Exception:
+            return None
+        if current and _stat_key(key) == before:
+            hit["platform"] = platform
+            self._dirty = True
+        return platform
+
     def save(self) -> None:
         """Write the memo back if a lookup missed. Never raises.
 

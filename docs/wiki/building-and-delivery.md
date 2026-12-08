@@ -9,6 +9,8 @@ Press **Build & Install**.
   when LiveContainer signs it and the tweaks start loading.
 - **Sideload delivery (paid only):** Graft signs the IPA with your
   certificate and installs it as a normal app.
+- **An Apple TV app (paid only)** is always Sideload, installed on a paired
+  Apple TV over Wi-Fi: see [Apple TV](apple-tv.md).
 
 Build & Install waits until the app has a decrypted IPA and an iPhone or iPad
 is connected, and says which it's waiting for; Build for this Mac and Export

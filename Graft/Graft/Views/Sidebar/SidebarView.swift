@@ -100,7 +100,7 @@ struct SidebarView: View {
                         // load repaints the list once. Handed the store, every
                         // row would observe it separately for an icon that
                         // cannot change without the list being rebuilt anyway.
-                        artwork: artwork.image(for: app.bundleId),
+                        artwork: artwork.image(for: app),
                         update: appUpdates?.plans[app.name]
                     )
                     .tag(SidebarItem.app(app.id))
@@ -367,7 +367,7 @@ struct SidebarView: View {
         }
         do {
             _ = try await store.removeApp(appName: app.name)
-            // Cleared rather than moved to a neighbour. The detail pane for a
+            // Cleared rather than moved to a neighbor. The detail pane for a
             // removed app has nothing to show, and silently selecting the next
             // app down would put a different app's Build & Install under a
             // cursor that was just aimed at a destructive confirmation.

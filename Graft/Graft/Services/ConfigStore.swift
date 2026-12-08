@@ -1207,6 +1207,7 @@ final class ConfigStore: ObservableObject, CLIStore {
         displayName: String?,
         delivery: DeliveryMode,
         storeCountry: String? = nil,
+        platform: AppPlatform? = nil,
         addArgsOverride: [String]? = nil
     ) async throws -> String? {
         var args = [
@@ -1220,6 +1221,11 @@ final class ConfigStore: ObservableObject, CLIStore {
         }
         if let storeCountry {
             args += [Flag.storeCountry, storeCountry]
+        }
+        // Only for an Apple TV app: a CLI from before 2.6 refuses the flag,
+        // and an iPhone app is what no flag means.
+        if platform == .tvos {
+            args += [Flag.platform, AppPlatform.tvos.rawValue]
         }
         return try await addAndReload(addArgsOverride ?? args)
     }

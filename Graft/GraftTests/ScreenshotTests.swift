@@ -84,6 +84,8 @@ final class ScreenshotTests: XCTestCase {
         var needsDeveloperMode = false
         /// `preferred_version`: a hold's version, else "latest".
         var preferredVersion = "latest"
+        /// `tvos` for an Apple TV app (2.6); nil says nothing, an iPhone one.
+        var platform: String? = nil
 
         var bundleId: String { "com.example.\(name)" }
     }
@@ -104,6 +106,15 @@ final class ScreenshotTests: XCTestCase {
         var jailbroken: Bool? = nil
         /// Its `--decrypt-check` line, or nil for none.
         var decryptCheck: String? = nil
+        /// A paired Apple TV (2.6): listed as `appletv`, over the network,
+        /// with its tvOS version, model name, whether it answered and when
+        /// Graft last reached it.
+        var appleTV = false
+        var modelName: String? = nil
+        var reachable = true
+        var lastSeen: String? = nil
+        /// Whether the developer account has it (`registered`); nil: unknown.
+        var registered: Bool? = nil
         /// Its `--jit-check` line, for the device and each app on it, or nil
         /// for none.
         var jitCheck: String? = nil
@@ -150,6 +161,9 @@ final class ScreenshotTests: XCTestCase {
         var update: HeldRun? = nil
         /// Settings › Jailbreak's switch (`DumpSetting`).
         var dumpSwitch = false
+        /// Settings › Apple TV's tvOS profile (`signing_tvos_profile`); nil
+        /// is none chosen.
+        var tvosProfile: String? = nil
         /// `--check`'s rows, before its `preflight-end`; nil is none.
         var checkRows: [String]? = nil
         /// `--appstore-status`'s line, when not signed in and set up.
@@ -171,6 +185,11 @@ final class ScreenshotTests: XCTestCase {
         udid: "0000XXXX-XXXXXXXXXXXXXX01", name: "iPhone 15 Pro", model: "iPhone16,1", isDefault: true)
     private static let pad = PlaceholderDevice(
         udid: "0000XXXX-XXXXXXXXXXXXXX02", name: "iPad mini", model: "iPad16,1")
+    /// A paired Apple TV (2.6), named for a room, as a person names theirs.
+    private static let livingRoom = PlaceholderDevice(
+        udid: "0000XXXX-XXXXXXXXXXXXXX0A", name: "Living Room", model: "AppleTV14,1", liveContainer: false,
+        developerMode: true, appleTV: true, modelName: "Apple TV 4K (3rd generation)",
+        lastSeen: "2026-11-30T19:42:00+00:00", registered: true)
 
     /// Add App's: the App Store's icons for the search results, and `clips`
     /// already added, which the results mark.
@@ -309,6 +328,18 @@ final class ScreenshotTests: XCTestCase {
 
     /// `delivered`, for a device's page: Photos sideloaded with a
     /// development profile, which is what puts the Developer Mode row there.
+    /// 2.6's Apple TV: `delivered` with Living Room paired beside the
+    /// iPhone, and an Apple TV app, Player, delivered to it by Sideload.
+    private static let appleTVPage: Fixture = {
+        var fixture = delivered
+        var player = wikiApp("player", "Player", "play.tv.fill", 0x2F6FDE, version: "3.0.2")
+        player.delivery = "sideload"
+        player.platform = "tvos"
+        fixture.apps.append(player)
+        fixture.devices = [phone, livingRoom]
+        return fixture
+    }()
+
     private static let devicePage: Fixture = {
         var fixture = delivered
         fixture.apps = fixture.apps.map { (original: PlaceholderApp) -> PlaceholderApp in
@@ -569,6 +600,138 @@ final class ScreenshotTests: XCTestCase {
     /// for development), its apps, and LiveContainer installed by Graft.
     func test_wiki_device_page() async throws {
         try await wikiShot(Self.devicePage, "device-page.png", selection: .device(Self.phone.udid))
+    }
+
+    // MARK: 2.6's
+
+    /// Living Room's page (2.6): its model, tvOS version, Developer Mode, that
+    /// it answers, when Graft last reached it, that the developer account has
+    /// it, its UDID, the Apple TV apps Graft installed on it, and Copy UDID and
+    /// Forget This Apple TV….
+    func test_wiki_apple_tv_page() async throws {
+        try await wikiShot(Self.appleTVPage, "apple-tv-page.png", selection: .device(Self.livingRoom.udid))
+    }
+
+    /// Add Apple TV…'s sheet (2.6), asking for the PIN Living Room shows.
+    func test_wiki_apple_tv_pairing() async throws {
+        let out = try Self.outputDirectory()
+        let cli = try fakeCLI(Self.appleTVPage)
+        let defaults = try scratchDefaults()
+        let store = AppleTVStore(runner: cli.runner)
+        let settings = SettingsStore(runner: cli.runner)
+        let root = AddAppleTVSheet(store: store, settings: settings)
+            .modifier(AppChrome(defaults: defaults))
+        let window = Self.sheetWindow(root, width: 560)
+        try await waitFor("Living Room's PIN asked for") { store.pairing == .needsPIN(tv: Self.livingRoom.name) }
+        try await settle(window, seconds: 1)
+        Self.fitHeight(window)
+        try await settle(window, seconds: 0.5)
+        try write(Self.picture(ofSheet: window), "apple-tv-pairing.png", to: out)
+        store.cancelPairing()
+    }
+
+    /// A tvOS App Development profile's placeholder path.
+    private static let tvosProfile = "/signing/tvos-development.mobileprovision"
+
+    /// Settings › Apple TV (2.6), the card on its own in a pane's margins: a
+    /// paid account, Living Room paired, so the Default Apple TV row shows
+    /// (Ask each time), and a tvOS profile chosen.
+    func test_wiki_apple_tv_settings() async throws {
+        let out = try Self.outputDirectory()
+        var fixture = Self.appleTVPage
+        fixture.tvosProfile = Self.tvosProfile
+        let cli = try fakeCLI(fixture)
+        let defaults = try scratchDefaults()
+        let settings = SettingsStore(runner: cli.runner)
+        settings.announce = { _ in }
+        _ = try await settings.loadSettings()
+        // What the Settings pane does as it opens: the fields show the draft.
+        settings.reseedDraftIfIdle()
+        let devices = DevicesStore(runner: cli.runner)
+        devices.announce = { _ in }
+        _ = try await devices.load()
+        let card = AppleTVSettingsSection(store: settings, devicesStore: devices, account: .paid,
+                                          onAddAppleTV: {}, save: {})
+            .padding(Metrics.paneGutter)
+            .background(Palette.bg)
+            .modifier(AppChrome(defaults: defaults))
+        let window = Self.sheetWindow(card, width: 640)
+        try await settle(window, seconds: 1)
+        Self.fitHeight(window)
+        try await settle(window, seconds: 0.5)
+        try write(Self.drawing(of: XCTUnwrap(window.contentView)), "apple-tv-settings.png", to: out)
+
+        // What the picture shows: the card's button and both of its rows.
+        try AccessibilityTree.requireServed()
+        let nodes = try AccessibilityTree.nodes(in: window)
+        XCTAssertTrue(nodes.contains {
+            $0.role == kAXButtonRole && $0.name == AppleTVSettingsSection.addLabel && $0.enabled != false
+        }, "no Add Apple TV…")
+        XCTAssertTrue(nodes.contains {
+            $0.role == kAXStaticTextRole
+                && (($0.value as? String) ?? "").caseInsensitiveCompare("Default Apple TV") == .orderedSame
+        }, "no Default Apple TV row: Living Room isn't paired")
+        XCTAssertTrue(nodes.contains { $0.role == kAXTextFieldRole && ($0.value as? String) == Self.tvosProfile },
+                      "no tvOS profile chosen")
+    }
+
+    /// Settings with the Apple TV section in view, on a paid account and on a
+    /// free one (opt-in pictures for review, not for the wiki): Living Room
+    /// paired and a tvOS profile chosen in both. Free: the section is greyed
+    /// out under "Needs a paid Apple Developer account.", the saved values
+    /// still shown.
+    func test_settings_apple_tv_paid_and_free() async throws {
+        let out = try Self.outputDirectory()
+        for (account, name) in [(AccountMode.paid, "settings-apple-tv-paid.png"),
+                                (AccountMode.free, "settings-apple-tv-free.png")] {
+            var fixture = Self.appleTVPage
+            fixture.tvosProfile = Self.tvosProfile
+            let cli = try fakeCLI(fixture)
+            let defaults = try scratchDefaults()
+            let settings = SettingsStore(runner: cli.runner)
+            settings.announce = { _ in }
+            _ = try await settings.loadSettings()
+            let devices = DevicesStore(runner: cli.runner)
+            devices.announce = { _ in }
+            _ = try await devices.load()
+            let appStore = AppStoreStore(runner: cli.runner, shell: NoAdminShell())
+            let view = SettingsView(store: settings, devicesStore: devices, appStore: appStore,
+                                    account: account, onAddAppleTV: {})
+                .modifier(AppChrome(defaults: defaults))
+            let window = Self.sheetWindow(view, width: 940, height: 2400)
+            try await settle(window, seconds: 1.5)
+            let drawn = try Self.drawing(of: XCTUnwrap(window.contentView))
+            let end = Self.contentEnd(of: drawn)
+
+            try AccessibilityTree.requireServed()
+            let nodes = try AccessibilityTree.nodes(in: window)
+            let title = try XCTUnwrap(nodes.first {
+                (($0.value as? String) ?? $0.name).caseInsensitiveCompare(AppleTVSettingsSection.sectionTitle)
+                    == .orderedSame
+            }, "no Apple TV section title")
+            // The section, with the tail of Jailbreak above it.
+            let from = max(0, try Self.axFrame(title, in: window).minY - Metrics.paneGutter - 90)
+            try write(Self.cropped(drawn, to: NSRect(x: 0, y: from, width: drawn.size.width, height: end - from)),
+                      name, to: out)
+
+            // What the picture shows.
+            let button = try XCTUnwrap(nodes.first {
+                $0.role == kAXButtonRole && $0.name == AppleTVSettingsSection.addLabel
+            }, "no Add Apple TV…")
+            let reason = nodes.contains {
+                (($0.value as? String) ?? "") == PaidOnly.appleTV
+            }
+            XCTAssertTrue(nodes.contains { $0.role == kAXTextFieldRole && ($0.value as? String) == Self.tvosProfile },
+                          "no tvOS profile shown (\(account))")
+            switch account {
+            case .paid:
+                XCTAssertTrue(button.enabled != false, "paid: Add Apple TV… is disabled")
+                XCTAssertFalse(reason, "paid: the paid-account line shows")
+            case .free:
+                XCTAssertTrue(button.enabled == false, "free: Add Apple TV… is enabled")
+                XCTAssertTrue(reason, "free: no \"\(PaidOnly.appleTV)\" line")
+            }
+        }
     }
 
     /// Get an older version…'s sheet, with Photos held at 1.2.0, the older of
@@ -932,9 +1095,10 @@ final class ScreenshotTests: XCTestCase {
 
     /// Settings, whole, drawn in a window as tall as it is: Preflight with an
     /// iPad that isn't in the profile and has Developer Mode off (Waiting),
-    /// the App Store row for a sign-in another ipatool made, and Jailbreak.
-    /// Then each of those three sections on its own, cut at the section
-    /// titles the accessibility tree places.
+    /// the App Store row for a sign-in another ipatool made, Jailbreak, and
+    /// Apple TV with no TV paired. Then the first three sections on their
+    /// own, cut at the section titles the accessibility tree places:
+    /// Jailbreak's ends where Apple TV's begins.
     func test_settings() async throws {
         let out = try Self.outputDirectory()
         var fixture = Self.devicePage
@@ -953,7 +1117,8 @@ final class ScreenshotTests: XCTestCase {
         devices.announce = { _ in }
         _ = try await devices.load()
         let appStore = AppStoreStore(runner: cli.runner, shell: NoAdminShell())
-        let view = SettingsView(store: settings, devicesStore: devices, appStore: appStore, account: .paid)
+        let view = SettingsView(store: settings, devicesStore: devices, appStore: appStore, account: .paid,
+                                onAddAppleTV: {})
             .modifier(AppChrome(defaults: defaults))
         // The wiki window's pane, and taller than all of Settings.
         let window = Self.sheetWindow(view, width: 940, height: 2400)
@@ -979,7 +1144,7 @@ final class ScreenshotTests: XCTestCase {
         let sections: [(String, String, String)] = [
             ("Preflight", "Settings", "settings-preflight.png"),
             ("App Store", JailbreakDumpingSection.sectionTitle, "settings-app-store.png"),
-            (JailbreakDumpingSection.sectionTitle, "Paths", "settings-jailbreak.png"),
+            (JailbreakDumpingSection.sectionTitle, AppleTVSettingsSection.sectionTitle, "settings-jailbreak.png"),
         ]
         for (title, next, name) in sections {
             let from = max(0, try top(title) - Metrics.paneGutter)
@@ -1705,6 +1870,10 @@ final class ScreenshotTests: XCTestCase {
             if fixture.apps.contains(where: { $0.name == name && !$0.tweaks.isEmpty }) {
                 loads.append(" --tweaks ")
             }
+        case let .device(udid) where fixture.devices.contains(where: { $0.udid == udid && $0.appleTV }):
+            // An Apple TV's page (2.6): what Graft installed there, and
+            // whether Register is offered.
+            loads += [" --delivery-state ", " --settings "]
         case .device:
             loads += [" --device-info ", " --delivery-state ", " --lc-status ", " --staged-ipas "]
         case .section(.tweaks):
@@ -1831,6 +2000,7 @@ final class ScreenshotTests: XCTestCase {
                 ? #"*" --update "*) : ;;"#
                 : #"*" --update "*) \#(cat("update-first")); \#(held); \#(cat("update-rest")) ;;"#,
             #"*" --brief "*) \#(cat("brief")) ;;"#,
+            #"*" --pair-apple-tv "*) \#(cat("pair")); \#(held) ;;"#,
             fixture.holdsUpdateCheck ? #"*" --check-update "*) \#(held) ;;"# : #"*" --check-update "*) : ;;"#,
         ]
         for device in fixture.devices {
@@ -1884,8 +2054,14 @@ final class ScreenshotTests: XCTestCase {
         var files: [String: [String]] = [:]
         files["devices"] = devices.map(deviceLine) + [devicesEnd]
         files["brief"] = devices.map {
-            #"{"type":"device-brief","udid":"\#($0.udid)","connection_type":"USB"}"#
+            #"{"type":"device-brief","udid":"\#($0.udid)","connection_type":"\#($0.appleTV ? "Network" : "USB")"}"#
         } + [devicesEnd]
+        // Add Apple TV…'s run, for the pairing sheet's picture: the first
+        // TV found, and its PIN asked for.
+        files["pair"] = devices.filter(\.appleTV).prefix(1).flatMap { tv in [
+            #"{"type":"appletv-found","name":"\#(tv.name)","identifier":"EXAMPLE-PAIRING-ID"}"#,
+            #"{"type":"appletv-pin","name":"\#(tv.name)"}"#,
+        ] }
         for device in devices {
             files["lc-\(device.udid)"] = [liveContainerStatus(device)]
             files["info-\(device.udid)"] = [deviceInfo(device)]
@@ -1928,7 +2104,8 @@ final class ScreenshotTests: XCTestCase {
         files["tweaks"] = (fixture.tweaks ?? exampleTweaks).map { tweakLine($0, apps: fixture.apps) }
 
         let defaultDevice = devices.first(where: \.isDefault).map { "\"\($0.udid)\"" } ?? "null"
-        files["settings"] = [#"{"type":"settings","default_device_udid":\#(defaultDevice),"archive_keep":2,"signing_cert":"/signing/development.p12","signing_profile":"/signing/wildcard.mobileprovision","signing_team_id":"ABCDE12345","app_store_connect":{"key_id":"EXAMPLEKEY","issuer_id":"00000000-0000-0000-0000-000000000000","key_file":"/keys/AuthKey_EXAMPLEKEY.p8","key_file_exists":true}}"#]
+        let tvosProfile = fixture.tvosProfile.map { #","signing_tvos_profile":"\#($0)""# } ?? ""
+        files["settings"] = [#"{"type":"settings","default_device_udid":\#(defaultDevice),"archive_keep":2,"signing_cert":"/signing/development.p12","signing_profile":"/signing/wildcard.mobileprovision","signing_team_id":"ABCDE12345"\#(tvosProfile),"app_store_connect":{"key_id":"EXAMPLEKEY","issuer_id":"00000000-0000-0000-0000-000000000000","key_file":"/keys/AuthKey_EXAMPLEKEY.p8","key_file_exists":true}}"#]
         files["status"] = fixture.appStoreStatus.map { [$0] } ?? [#"{"type":"appstore-status","ipatool":{"path":"/ipatool","present":true,"version":"2.8.0","signed_in":true,"warning":null,"email":"someone@example.com","legacy_signin":false,"source":"bundled"},"unfairplay":{"path":"/unfairplay","present":true,"version":"v0.4.0","enrolled":true,"model_dir":"/model"},"setup_commands":[]}"#]
         files["search"] = [
             searchResult(1, "photos", "Example Photos", price: "0", formatted: "Free", icon: "\(icons)/com.example.photos.png"),
@@ -1968,7 +2145,7 @@ final class ScreenshotTests: XCTestCase {
         for app in apps {
             let tweaks = app.tweaks.map { "\"\($0)\"" }.joined(separator: ",")
             let displayName = app.displayName.map { "\"\($0)\"" } ?? "null"
-            lines.append(#"{"type":"app","name":"\#(app.name)","bundle_id":"\#(app.bundleId)","preferred_version":"\#(app.preferredVersion)","tweaks":[\#(tweaks)],"display_name":\#(displayName),"delivery":"\#(app.delivery)","auto_profile":false,"keep_bundle_id":true,"strip_extensions":false,"strip_supported_devices":true,"compression_level":6,"account":"paid","lc_bundle_id":null,"profile_override":null,"store_country":"US","needs_developer_mode":\#(app.needsDeveloperMode)}"#)
+            lines.append(#"{"type":"app","name":"\#(app.name)","bundle_id":"\#(app.bundleId)","preferred_version":"\#(app.preferredVersion)","tweaks":[\#(tweaks)],"display_name":\#(displayName),"delivery":"\#(app.delivery)","auto_profile":false,"keep_bundle_id":true,"strip_extensions":false,"strip_supported_devices":true,"compression_level":6,"account":"paid","lc_bundle_id":null,"profile_override":null,"store_country":"US","needs_developer_mode":\#(app.needsDeveloperMode)\#(app.platform.map { #","platform":"\#($0)""# } ?? "")}"#)
         }
         return lines + apps.map(deliveryState)
     }
@@ -1998,6 +2175,12 @@ final class ScreenshotTests: XCTestCase {
     }
 
     private static func deviceLine(_ device: PlaceholderDevice) -> String {
+        if device.appleTV {
+            let model = device.modelName.map { #""\#($0)""# } ?? "null"
+            let seen = device.lastSeen.map { #""\#($0)""# } ?? "null"
+            let registered = device.registered.map { "\($0)" } ?? "null"
+            return #"{"type":"device","udid":"\#(device.udid)","name":"\#(device.name)","model":"\#(device.model)","model_name":\#(model),"ios_version":null,"os_version":"\#(device.iosVersion)","connection_type":"Network","device_class":"appletv","reachable":\#(device.reachable),"livecontainer_bundle_id":null,"livecontainer_known":false,"is_default":\#(device.isDefault),"developer_mode":\#(device.developerMode ?? true),"last_seen":\#(seen),"registered":\#(registered)}"#
+        }
         let liveContainer = device.liveContainer ? #""com.example.livecontainer""# : "null"
         let developerMode = device.developerMode.map { #","developer_mode":\#($0)"# } ?? ""
         return #"{"type":"device","udid":"\#(device.udid)","name":"\#(device.name)","model":"\#(device.model)","ios_version":"\#(device.iosVersion)","connection_type":"USB","livecontainer_bundle_id":\#(liveContainer),"livecontainer_known":true,"is_default":\#(device.isDefault)\#(developerMode)}"#

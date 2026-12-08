@@ -642,7 +642,8 @@ struct AddAppSheet: View {
             field("Name in Graft", text: $ipaName, placeholder: "example")
             field("Name in the sidebar", text: $ipaDisplayName, placeholder: "Example")
             if record.namedByBundleID { note(FromIPAText.nameFromBundleID) }
-            deliveryPicker(selection: $ipaDelivery)
+            // An Apple TV app is Sideload only (2.6): no LiveContainer choice.
+            if !record.isAppleTV { deliveryPicker(selection: $ipaDelivery) }
         }
         ForEach(FromIPA.encryptedLines(record, mac: mac), id: \.self) { note($0, warn: true) }
         if action == .addWithoutIPA { note(FromIPAText.withoutIPA) }
@@ -967,7 +968,7 @@ struct AddAppSheet: View {
         case .fromIPA:
             guard case let .read(record, _) = fromIPA else { return false }
             switch FromIPA.action(record, mac: mac, holdTicked: holdTicked) {
-            case .unavailable: return false
+            case .unavailable, .refusedTVOS: return false
             case .useFor: return true
             case .add, .addWithoutIPA: return !ipaName.trimmingCharacters(in: .whitespaces).isEmpty
             }
@@ -997,7 +998,7 @@ struct AddAppSheet: View {
         /// staged for the name `app-added` reports, never the field's.
         case fromIPA(
             name: String, bundleId: String, displayName: String?,
-            delivery: DeliveryMode, ipa: URL, hold: Bool
+            delivery: DeliveryMode, ipa: URL, hold: Bool, platform: AppPlatform? = nil
         )
         /// From IPA, for a bundle id already in Graft: the file, staged for that app.
         case useIPA(app: String, ipa: URL, hold: Bool)
@@ -1005,6 +1006,8 @@ struct AddAppSheet: View {
         /// Whether the add used the delivery picker, so `lastDeliveryMode` remembers it.
         var choosesDelivery: Bool {
             if case .useIPA = self { return false }
+            // An Apple TV app's Sideload is forced, not chosen (2.6).
+            if case let .fromIPA(_, _, _, _, _, _, platform) = self, platform == .tvos { return false }
             return true
         }
     }
@@ -1117,9 +1120,10 @@ struct AddAppSheet: View {
                 appStore.startProvide(app: added, fileURL: ipa, config: store)
             }
             return added
-        case let .fromIPA(name, bundleId, displayName, delivery, ipa, hold):
+        case let .fromIPA(name, bundleId, displayName, delivery, ipa, hold, platform):
             let added = try await store.addAppManual(
-                name: name, bundleId: bundleId, displayName: displayName, delivery: delivery
+                name: name, bundleId: bundleId, displayName: displayName, delivery: delivery,
+                platform: platform
             )
             if let added {
                 appStore.startProvide(app: added, fileURL: ipa, config: store, hold: hold)

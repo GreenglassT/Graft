@@ -1,0 +1,363 @@
+"""A locked iPhone on Wi-Fi that usbmux lists by its network service name
+(`<Wi-Fi MAC>@<IPv6>`, the 2.6 hands-on's F3) is the phone Graft remembers
+with that Wi-Fi MAC (`devices_seen.known_udid`): connected, as a locked phone
+on USB is, wherever Build & Install, Re-install or an update asks which
+device (`installer._require_connected`, `resolve_target`, `select_device`).
+Then whatever a locked phone on USB meets, it meets: the update's "connected
+but couldn't be read", a build and a Re-install that go on to the device.
+
+Only that: a UDID, a service name tied to another phone, and a service name
+with no devices-seen to ask, are as they were.
+
+Every test here runs each phone two ways, `usb` (usbmux lists it by its
+UDID) and `wifi` (by its service name), and the two must agree."""
+
+from __future__ import annotations
+
+import json
+from io import StringIO
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from graft_ipa import devices_seen, installer, update_readiness
+from graft_ipa.build_log import BuildLog
+from graft_ipa.config import Config, load_config
+from graft_ipa.errors import DeviceNotConnectedError, InstallError
+from graft_ipa.installer import Target
+from graft_ipa.json_output import JsonEmitter
+from graft_ipa.update_readiness import FullProbe
+
+from .update_fakes import PHONE, FakePhone, plan_of
+
+#: Another phone Graft remembers, with a Wi-Fi MAC of its own.
+OTHER = "00008130-FAKE00000000PHONE2"
+MAC = "02:00:00:00:00:01"
+OTHER_MAC = "02:00:00:00:00:02"
+#: How usbmux lists each phone while it's locked on Wi-Fi.
+SERVICE_NAME = f"{MAC}@fe80::ff:fe00:1"
+OTHER_SERVICE_NAME = f"{OTHER_MAC}@fe80::ff:fe00:2"
+
+#: The phone as usbmux lists it, locked, on each transport.
+LISTED = {"usb": (PHONE, "usb"), "wifi": (SERVICE_NAME, "network")}
+TRANSPORTS = sorted(LISTED)
+
+
+def _cfg(tmp_path: Path, default: str | None = None) -> Config:
+    return Config(
+        path=tmp_path / "config.yaml", signing=None, cache_dir=tmp_path / "cache",
+        built_dir=tmp_path / "built", tweaks_dir=tmp_path / "tweaks",
+        state_dir=tmp_path / "state", apps={}, default_device_udid=default,
+    )
+
+
+def _remember(state_dir: Path) -> None:
+    """What a listing that could read each phone kept: its name and Wi-Fi MAC."""
+    devices_seen.remember(state_dir, PHONE, name="Example iPhone", wifi_mac=MAC)
+    devices_seen.remember(state_dir, OTHER, name="Example iPad", wifi_mac=OTHER_MAC)
+
+
+@pytest.fixture
+def bench(monkeypatch: pytest.MonkeyPatch):
+    """Say what usbmux lists, as (serial, transport) pairs."""
+
+    def connect(*listed: tuple[str, str]) -> None:
+        monkeypatch.setattr(installer, "list_connected_devices_with_transport", lambda: list(listed))
+
+    return connect
+
+
+# --- which device (installer) ----------------------------------------------------
+
+
+@pytest.mark.parametrize("transport", TRANSPORTS)
+def test_a_locked_phone_picked_by_its_udid_is_that_phone(tmp_path: Path, bench, transport: str) -> None:
+    cfg = _cfg(tmp_path)
+    _remember(cfg.state_dir)
+    bench(LISTED[transport])
+
+    target = installer.resolve_target(cfg, None, explicit_udid=PHONE)
+
+    assert target == Target(PHONE, "Example iPhone", LISTED[transport][1])
+
+
+@pytest.mark.parametrize("transport", TRANSPORTS)
+def test_a_locked_default_is_the_default_beside_another_device(tmp_path: Path, bench, transport: str) -> None:
+    """Not "several devices are connected: pick one", nor the default "isn't
+    connected": the build bar says it's the default and couldn't be read."""
+    cfg = _cfg(tmp_path, default=PHONE)
+    _remember(cfg.state_dir)
+    bench((OTHER, "usb"), LISTED[transport])
+
+    target = installer.resolve_target(cfg, None)
+
+    assert target == Target(PHONE, "Example iPhone", LISTED[transport][1])
+    assert target.reason is None
+
+
+@pytest.mark.parametrize("transport", TRANSPORTS)
+def test_select_device_finds_a_locked_phone_by_its_udid(tmp_path: Path, bench, transport: str) -> None:
+    cfg = _cfg(tmp_path)
+    _remember(cfg.state_dir)
+    bench((OTHER, "usb"), LISTED[transport])
+
+    assert installer.select_device(PHONE, state_dir=cfg.state_dir) == (PHONE, LISTED[transport][1])
+
+
+def test_the_phone_listed_by_its_udid_too_is_found_by_its_udid(tmp_path: Path, bench) -> None:
+    """A UDID that matches comes first, wherever usbmux listed it."""
+    cfg = _cfg(tmp_path, default=PHONE)
+    _remember(cfg.state_dir)
+    bench((SERVICE_NAME, "network"), (PHONE, "usb"))
+
+    assert installer.resolve_target(cfg, None, explicit_udid=PHONE).transport == "usb"
+    assert installer.resolve_target(cfg, None).transport == "usb"
+    assert installer.select_device(PHONE, state_dir=cfg.state_dir) == (PHONE, "usb")
+
+
+# --- as it was: a UDID, another phone's name, no devices-seen ----------------------
+
+
+def _not_connected(cfg: Config, *, state_dir: Path | None) -> None:
+    """Each way of naming PHONE says it isn't connected, as before."""
+    with pytest.raises(DeviceNotConnectedError) as picked:
+        installer.resolve_target(cfg, None, explicit_udid=PHONE)
+    assert picked.value.message == f"requested device {PHONE} not connected"
+    with pytest.raises(DeviceNotConnectedError) as selected:
+        installer.select_device(PHONE, state_dir=state_dir)
+    assert selected.value.message == f"requested device {PHONE} not connected"
+
+
+def test_a_plain_udid_is_only_itself(tmp_path: Path, bench) -> None:
+    """Another phone's UDID is never PHONE, even with PHONE the one device
+    Graft remembers without a Wi-Fi MAC."""
+    cfg = _cfg(tmp_path, default=PHONE)
+    devices_seen.remember(cfg.state_dir, PHONE, name="Example iPhone")
+    bench((OTHER, "usb"))
+
+    _not_connected(cfg, state_dir=cfg.state_dir)
+    target = installer.resolve_target(cfg, None)
+    assert target.udid == OTHER
+    assert target.reason == f"Example iPhone, the default, isn't connected: installing to {OTHER}"
+
+
+def test_a_service_name_tied_to_another_phone_is_that_phone(tmp_path: Path, bench) -> None:
+    cfg = _cfg(tmp_path, default=PHONE)
+    _remember(cfg.state_dir)
+    bench((OTHER_SERVICE_NAME, "network"))
+
+    _not_connected(cfg, state_dir=cfg.state_dir)
+    target = installer.resolve_target(cfg, None)
+    assert target.udid != PHONE
+    assert target.reason is not None, "the default isn't connected"
+
+
+def test_a_service_name_with_no_devices_seen_is_no_phone_graft_knows(tmp_path: Path, bench) -> None:
+    cfg = _cfg(tmp_path, default=PHONE)
+    bench((SERVICE_NAME, "network"))
+
+    _not_connected(cfg, state_dir=cfg.state_dir)
+    assert installer.resolve_target(cfg, None).udid != PHONE
+
+
+def test_a_devices_seen_that_cant_be_read_is_as_none(tmp_path: Path, bench) -> None:
+    cfg = _cfg(tmp_path, default=PHONE)
+    _remember(cfg.state_dir)
+    devices_seen.path(cfg.state_dir).write_bytes(b"\xff not json")
+    bench((SERVICE_NAME, "network"))
+
+    _not_connected(cfg, state_dir=cfg.state_dir)
+    assert installer.resolve_target(cfg, None).udid != PHONE
+
+
+def test_select_device_without_a_state_dir_is_as_before(tmp_path: Path, bench) -> None:
+    """`--reconcile`'s call names no state folder: nothing to ask."""
+    cfg = _cfg(tmp_path)
+    _remember(cfg.state_dir)
+    bench((SERVICE_NAME, "network"))
+
+    with pytest.raises(DeviceNotConnectedError, match=f"requested device {PHONE} not connected"):
+        installer.select_device(PHONE)
+
+
+# --- Update: connected, and couldn't be read --------------------------------------
+
+
+def _lock(world, transport: str) -> None:
+    """The world's phone, locked, listed as usbmux lists it on `transport`."""
+    devices_seen.remember(world.cfg.state_dir, PHONE, name="Example iPhone", wifi_mac=MAC)
+    world.phones.clear()
+    world.phones[LISTED[transport][0]] = FakePhone(unreadable="PasswordRequiredError")
+
+
+@pytest.mark.parametrize("transport", TRANSPORTS)
+def test_an_update_target_locked_is_connected_but_couldnt_be_read(world, transport: str) -> None:
+    _lock(world, transport)
+    cfg = world.cfg
+
+    ready = update_readiness.readiness_for(cfg, [(cfg.get_app("example"), PHONE)],
+                                           FullProbe(cfg.state_dir))[("example", PHONE)]
+
+    assert ready.waiting is None
+    assert ready.blocked_reason == f"{PHONE} is connected but couldn't be read: PasswordRequiredError"
+    assert ready.target.device_name == "Example iPhone"
+
+
+@pytest.mark.parametrize("quick", [False, True], ids=["full", "quick"])
+@pytest.mark.parametrize("transport", TRANSPORTS)
+def test_an_update_plan_says_a_locked_target_is_connected(world, transport: str, quick: bool) -> None:
+    """The plan's own `connected`, which the app's Update chip reads, agrees."""
+    _lock(world, transport)
+    world.store["com.example.app"] = "2.0"
+
+    (target,) = plan_of(world, ["example"], quick=quick)["example"]["targets"]
+
+    assert target["connected"] is True
+    assert target["waiting"] is None
+    assert target["blocked_reason"] == (
+        None if quick else f"{PHONE} is connected but couldn't be read: PasswordRequiredError")
+
+
+@pytest.mark.parametrize("transport", TRANSPORTS)
+def test_an_update_install_goes_to_a_locked_phone(temp_config_env: Path, tmp_path: Path, bench,
+                                                  transport: str) -> None:
+    """`--update`'s install on a later device (`_do_update_install`) asks
+    `select_device` too."""
+    from graft_ipa import cli as cli_mod
+    from graft_ipa import update_run
+    from graft_ipa.lc_runner import LCDeliveryResult
+
+    from .test_cli_reinstall import _seed_app_in_config
+
+    _seed_app_in_config(temp_config_env, "echo", delivery="livecontainer")
+    cfg = load_config(temp_config_env)
+    _remember(cfg.state_dir)
+    bench(LISTED[transport])
+    archive = tmp_path / "echo.ipa"
+    archive.write_bytes(b"x" * 1024)
+    built = update_run.Built()
+    built.archived(archive, None, "1.0")
+    pushed = LCDeliveryResult(udid=PHONE, bundle_id="com.kdt.livecontainer",
+                              documents_path="Documents/echo.ipa", size_bytes=1024)
+
+    with patch.object(cli_mod.lc_runner, "push_ipa_to_livecontainer", return_value=pushed) as push:
+        cli_mod._do_update_install(cfg, app_name="echo", device=PHONE, built=built, emitter=None)
+
+    assert push.call_args.kwargs["udid"] == PHONE
+
+
+# --- Re-install: goes to the device, as on USB -------------------------------------
+
+
+@pytest.mark.parametrize("transport", TRANSPORTS)
+def test_a_reinstall_goes_to_a_locked_phone(temp_config_env: Path, tmp_path: Path, bench,
+                                            transport: str) -> None:
+    """Not "requested device … not connected": Builds › Re-install offers
+    Confirm for it, as for a locked phone on USB, and the push asks the
+    phone."""
+    from graft_ipa import cli as cli_mod
+    from graft_ipa.lc_runner import LCDeliveryResult
+
+    from .test_cli_reinstall import _seed_app_in_config
+
+    _seed_app_in_config(temp_config_env, "echo", delivery="livecontainer")
+    cfg = load_config(temp_config_env)
+    _remember(cfg.state_dir)
+    bench((OTHER, "usb"), LISTED[transport])
+    ipa = tmp_path / "echo.ipa"
+    ipa.write_bytes(b"x" * 1024)
+    BuildLog(cfg.state_dir / "log.sqlite").record(
+        app="echo", bundle_id="com.example.echo", version="1.0", tweaks=[], ipa_path=ipa,
+        signing_team=None, udid=PHONE, success=True, target="device", delivery="livecontainer",
+    )
+    (row,) = BuildLog(cfg.state_dir / "log.sqlite").recent(app="echo")
+    pushed = LCDeliveryResult(udid=PHONE, bundle_id="com.kdt.livecontainer",
+                              documents_path="Documents/echo.ipa", size_bytes=1024)
+    out = StringIO()
+
+    with patch.object(cli_mod.lc_runner, "push_ipa_to_livecontainer", return_value=pushed) as push:
+        cli_mod._do_reinstall_build(cfg, row["id"], emitter=JsonEmitter(stream=out))
+
+    events = [json.loads(line) for line in out.getvalue().splitlines() if line.strip()]
+    (end,) = [e for e in events if e["type"] == "build-end"]
+    assert end["ok"] is True, end
+    assert push.call_args.kwargs["udid"] == PHONE
+    assert not any("not connected" in json.dumps(e) for e in events)
+
+
+# --- Build & Install: goes on to the device, as on USB -----------------------------
+
+
+def _build(tmp_path: Path, capsys, *, device: str | None, default: str | None = None):
+    """A LiveContainer build, everything stubbed but which device it goes to
+    (`installer.resolve_target`, for real), as `test_target_choice` builds one."""
+    from graft_ipa import cli as cli_mod
+
+    from .test_cli_build_json import _stub_config
+
+    cfg = _stub_config(tmp_path)
+    cfg.default_device_udid = default
+    _remember(cfg.state_dir)
+    error: InstallError | None = None
+    with patch.object(cli_mod, "run_all_checks", return_value=[]), \
+         patch.object(cli_mod, "acquire_ipa") as acquire, \
+         patch.object(cli_mod, "extract_ipa"), \
+         patch.object(cli_mod, "verify_decrypted", return_value=[]), \
+         patch.object(cli_mod, "run_cyan") as cyan, \
+         patch.object(cli_mod, "lc_runner") as lc:
+        acquire.return_value.path = tmp_path / "in.ipa"
+        acquire.return_value.version = "1.0"
+        cyan.return_value.output_ipa = tmp_path / "tweaked.ipa"
+        cyan.return_value.output_ipa.write_bytes(b"x")
+        cyan.return_value.stdout = cyan.return_value.stderr = ""
+        pushed = lc.push_ipa_to_livecontainer.return_value
+        pushed.size_bytes, pushed.bundle_id = 1024, "com.kdt.livecontainer"
+        pushed.documents_path, pushed.others = "Documents/example.ipa", []
+        try:
+            cli_mod._build_one(
+                cfg=cfg, log=BuildLog(tmp_path / "log.sqlite"), app_name="example",
+                dry_run=False, skip_install=False, skip_decrypt_check=False,
+                verbose=False, device=device, emitter=JsonEmitter(),
+            )
+        except InstallError as e:
+            error = e
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()
+              if line.startswith("{")]
+    return events, lc, error
+
+
+@pytest.mark.parametrize("picked", [True, False], ids=["picked", "default"])
+@pytest.mark.parametrize("transport", TRANSPORTS)
+def test_a_build_goes_on_to_a_locked_phone(tmp_path: Path, capsys, bench, transport: str,
+                                           picked: bool) -> None:
+    """Picked on the bar (`--device`) or the default: resolved as the phone,
+    not refused "requested device … not connected" before it starts, and the
+    early LiveContainer check and the push ask that phone by its UDID."""
+    bench((OTHER, "usb"), LISTED[transport])
+
+    events, lc, error = _build(tmp_path, capsys, device=PHONE if picked else None,
+                               default=None if picked else PHONE)
+
+    assert error is None, error
+    (end,) = [e for e in events if e["type"] == "build-end"]
+    assert end["ok"] is True, end
+    assert lc.check_push_target.call_args.args[0] == PHONE
+    assert lc.push_ipa_to_livecontainer.call_args.kwargs["udid"] == PHONE
+    assert not [e for e in events if e.get("source") == "graft"], "no word of another device"
+    (row,) = BuildLog(tmp_path / "log.sqlite").recent(app="example")
+    assert row["udid"] == PHONE
+
+
+def test_the_build_harness_refuses_a_phone_that_isnt_there(tmp_path: Path, capsys, bench) -> None:
+    """The harness above can fail: a phone Graft can't tie to anything
+    listed is still "not connected"."""
+    bench((OTHER_SERVICE_NAME, "network"))
+
+    events, lc, error = _build(tmp_path, capsys, device=PHONE)
+
+    assert isinstance(error, DeviceNotConnectedError)
+    lc.push_ipa_to_livecontainer.assert_not_called()
+    (end,) = [e for e in events if e["type"] == "build-end"]
+    assert f"requested device {PHONE} not connected" in end["error"]
+

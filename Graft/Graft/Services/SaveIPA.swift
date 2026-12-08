@@ -86,7 +86,7 @@ enum SaveIPA {
     /// version the page no longer has.
     static func shows(_ outcome: Outcome, for app: String, cached: CachedIPARecord?) -> Bool {
         guard outcome.app == app else { return false }
-        guard case let .saved(_, record) = outcome, let source = record.source, let cached else {
+        guard case let .saved(_, saved) = outcome, let source = saved.record.source, let cached else {
             return true
         }
         return source == cached.path
@@ -94,7 +94,7 @@ enum SaveIPA {
 
     /// How the last Save IPA… on a page ended, for the app it was for.
     enum Outcome: Equatable {
-        case saved(app: String, IPASavedRecord)
+        case saved(app: String, SavedIPA)
         case failed(app: String, String)
 
         var app: String {
@@ -103,6 +103,14 @@ enum SaveIPA {
             }
         }
     }
+}
+
+/// A save that happened: the CLI's record of the file, and the warnings it
+/// gave on the way (`log` events sourced `CLIContract.warningLogSource`),
+/// which the page shows under the "Saved …" line.
+struct SavedIPA: Equatable {
+    let record: IPASavedRecord
+    let warnings: [String]
 }
 
 /// Why `ConfigStore.saveIPA` saved nothing, said for the page: the CLI's
@@ -124,8 +132,9 @@ extension ConfigStore {
     /// before Replace (`replacing`), and the placing replaces.
     ///
     /// Not `mutate`: it changes nothing in Graft, so there's nothing to
-    /// reload. Returns the CLI's record, for the file at `destination`.
-    func saveIPA(appName: String, to destination: URL, replacing: Bool) async throws -> IPASavedRecord {
+    /// reload. Returns the CLI's record, for the file at `destination`, with
+    /// the warnings the CLI gave.
+    func saveIPA(appName: String, to destination: URL, replacing: Bool) async throws -> SavedIPA {
         let staging: ExportStaging
         do {
             staging = try ExportStaging.prepare(
@@ -154,7 +163,7 @@ extension ConfigStore {
         }
         do {
             let replaced = try await staging.place()
-            return made.placed(at: destination, replaced: replaced)
+            return SavedIPA(record: made.placed(at: destination, replaced: replaced), warnings: events.warningLines)
         } catch is CancellationError {
             throw CancellationError()
         } catch {

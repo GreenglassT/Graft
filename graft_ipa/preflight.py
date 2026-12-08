@@ -10,6 +10,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 from . import devices_seen, install_hints, mobileprovision
 from . import tools as resolver
@@ -248,6 +249,12 @@ def parse_mobileprovision(profile: Path) -> dict:
 
 PROFILE_PARSE_CHECK_NAME = "profile parse"
 PROFILE_DEVICES_CHECK_NAME = "profile devices"
+PROFILE_PLATFORM_CHECK_NAME = "profile platform"
+IOS_APP_TVOS_PROFILE = (
+    "This profile is for Apple TV. iPhone and iPad apps need an iOS App Development profile."
+)
+_IOS_PROFILE_HINT = ("choose an iOS App Development profile in Settings, as the provisioning "
+                     "profile, or give the app its own in Edit App")
 
 # What a passing row says about a cache stage 4 is about to replace.
 _REFRESH_NOTE = "App Store Connect re-provisions it at sign time"
@@ -310,6 +317,14 @@ def check_profile_contents(cfg: Config, *, app: AppConfig | None = None) -> list
             ]
         results.append(CheckResult(name=PROFILE_PARSE_CHECK_NAME, ok=False, hint=str(e)))
         return results
+
+    # 2.6: an iPhone and iPad app with an Apple TV profile. A row only when
+    # it fails, so every iOS check reads as it did; a tvOS app's own rows are
+    # `check_tv`'s.
+    if (app is None or app.platform == "ios") and mobileprovision.platform_matches(plist, "ios") is False \
+            and mobileprovision.platform_matches(plist, "tvos"):
+        results.append(CheckResult(name=PROFILE_PLATFORM_CHECK_NAME, ok=False,
+                                   detail=IOS_APP_TVOS_PROFILE, hint=_IOS_PROFILE_HINT))
 
     team_ids: list[str] = plist.get("TeamIdentifier") or []
     expected = cfg.team_id
@@ -703,6 +718,115 @@ def deliveries_in_use(cfg: Config) -> list[str]:
     return [d for d in DELIVERIES if d in used]
 
 
+# ---------- Apple TV (2.6) ----------
+
+TV_REACHABLE_CHECK_NAME = "Apple TV reachable"
+TV_DEVELOPER_MODE_CHECK_NAME = "Developer Mode on the Apple TV"
+TV_PROFILE_PLATFORM_CHECK_NAME = "tvOS profile"
+TV_IN_PROFILE_CHECK_NAME = "Apple TV in the profile"
+
+TV_DEVELOPER_MODE_OFF = (
+    "Developer Mode is off on this Apple TV. tvOS has no switch for it: pairing the TV with "
+    "Xcode turns on its developer settings."
+)
+TVOS_APP_IOS_PROFILE = (
+    "This profile is for iPhone and iPad. Apple TV apps need a tvOS App Development profile."
+)
+TV_PORTAL_STEPS = (
+    "at developer.apple.com, register the Apple TV (Devices › +, the platform that includes "
+    "tvOS), then make a tvOS App Development profile (Profiles › +, tvOS App Development, your "
+    "wildcard App ID, your Apple Development certificate, this Apple TV; name it, then "
+    "Generate), and choose it in Settings as the tvOS profile"
+)
+
+
+@dataclass(frozen=True)
+class TVProbe:
+    """What a short tunnel to the Apple TV found before the build
+    (`appletv.locate.probe`): its facts, or why it couldn't be reached."""
+
+    facts: Any = None
+    problem: str | None = None
+    hint: str | None = None
+
+
+def check_tv(cfg: Config, app: AppConfig, target: str, probe: TVProbe) -> list[CheckResult]:
+    """The rows before a tvOS build, in the spec's order (§2.4): the TV is
+    reachable; Developer Mode is on; the profile is a tvOS profile; it covers
+    the TV and every bundle id. (The certificate's kind is `cert_kind`'s, at
+    setup and at signing; the minimum tvOS needs the IPA, and is asked once
+    it's acquired: `min_ios.refuse_tv_if_below`.)"""
+    rows: list[CheckResult] = []
+    name = (probe.facts.name if probe.facts is not None and probe.facts.name else None) \
+        or devices_seen.label(cfg.state_dir, target)
+    if probe.facts is None:
+        rows.append(CheckResult(name=TV_REACHABLE_CHECK_NAME, ok=False,
+                                detail=probe.problem or f"Couldn't reach {name}.",
+                                hint=probe.hint or ""))
+    else:
+        version = probe.facts.os_version or "unknown"
+        rows.append(CheckResult(name=TV_REACHABLE_CHECK_NAME, ok=True,
+                                detail=f"{name}, tvOS {version}"))
+        mode = probe.facts.developer_mode
+        rows.append(CheckResult(
+            name=TV_DEVELOPER_MODE_CHECK_NAME, ok=mode is not False,
+            detail={True: "on", False: "off", None: "couldn't be read; the install will say"}[mode],
+            hint=TV_DEVELOPER_MODE_OFF if mode is False else "",
+            action_key=WAITS_FOR_DEVELOPER_MODE if mode is False else None,
+        ))
+    rows.extend(_tv_profile_rows(cfg, app, target, name))
+    # The certificate's kind (spec §2.4 row 5) is `cert_kind`'s (25-certcheck):
+    # refused at setup (`account_setup.read_identity`) and at every signing
+    # (`p12.write_reencrypted`), for every platform. Not a row here: reading
+    # the certificate needs the .p12's password, which the pre-flight doesn't
+    # open.
+    rows.extend(check_bundle_ids_covered(cfg, app))
+    return rows
+
+
+def _tv_profile_rows(cfg: Config, app: AppConfig, target: str, name: str) -> list[CheckResult]:
+    plan = planned_profile(cfg, app)
+    if plan is None:
+        return []  # `check_signing_files` says what's missing
+    if not plan.path.exists():
+        if plan.created_on_demand:
+            return [CheckResult(name=TV_PROFILE_PLATFORM_CHECK_NAME, ok=True,
+                                detail="App Store Connect makes it at sign time")]
+        return []
+    try:
+        plist = parse_mobileprovision(plan.path)
+    except PreflightError as e:
+        if plan.created_on_demand:
+            return [CheckResult(name=TV_PROFILE_PLATFORM_CHECK_NAME, ok=True,
+                                detail=f"cached copy unreadable — {_REFRESH_NOTE}")]
+        return [CheckResult(name=PROFILE_PARSE_CHECK_NAME, ok=False, hint=str(e))]
+    rows: list[CheckResult] = []
+    matches = mobileprovision.platform_matches(plist, "tvos")
+    if matches is False and plan.created_on_demand:
+        rows.append(CheckResult(name=TV_PROFILE_PLATFORM_CHECK_NAME, ok=True,
+                                detail=f"cached copy is for iOS — {_REFRESH_NOTE}"))
+    else:
+        rows.append(CheckResult(
+            name=TV_PROFILE_PLATFORM_CHECK_NAME, ok=matches is not False,
+            detail=TVOS_APP_IOS_PROFILE if matches is False else
+            ("tvOS" if matches else "the profile doesn't say; zsign and the TV will"),
+            hint=TV_PORTAL_STEPS if matches is False else "",
+        ))
+    listed = {u.lower() for u in mobileprovision.provisioned_devices(plist)}
+    if listed:
+        inside = target.lower() in listed
+        if not inside and plan.created_on_demand:
+            rows.append(CheckResult(name=TV_IN_PROFILE_CHECK_NAME, ok=True,
+                                    detail=f"{name} not in the cached profile — {_REFRESH_NOTE}"))
+        else:
+            rows.append(CheckResult(
+                name=TV_IN_PROFILE_CHECK_NAME, ok=inside,
+                detail=name if inside else f"{name} isn't in the profile",
+                hint="" if inside else TV_PORTAL_STEPS,
+            ))
+    return rows
+
+
 def run_all_checks(
     cfg: Config,
     *,
@@ -713,6 +837,7 @@ def run_all_checks(
     device_required: bool = True,
     target: str | None = None,
     developer_mode: bool = False,
+    tv: TVProbe | None = None,
 ) -> list[CheckResult]:
     """Pre-flight checks scoped to what this build actually needs.
 
@@ -751,6 +876,17 @@ def run_all_checks(
         tools.extend(t for t in required_tools_for(mode) if t not in tools)
     results: list[CheckResult] = []
     results.extend(check_tools(tools))
+    if app is not None and app.platform == "tvos" and deliveries is None:
+        # An Apple TV app (2.6): the signing files, then the TV's own rows in
+        # the spec's order (`check_tv`). No usbmux: an Apple TV is never on it.
+        results.extend(check_signing_files(cfg, app=app))
+        results.extend(r for r in check_profile_contents(cfg, app=app)
+                       if r.name != "device in provisioning profile")
+        if will_install and target is not None:
+            results.extend(check_tv(cfg, app, target, tv or TVProbe()))
+        else:
+            results.extend(check_bundle_ids_covered(cfg, app))
+        return results
     if sideloads or deliveries is not None:
         results.extend(check_signing_files(cfg, app=app))
         results.extend(check_profile_contents(cfg, app=app))

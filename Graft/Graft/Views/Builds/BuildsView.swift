@@ -206,6 +206,13 @@ struct BuildsView: View {
         }
     }
 
+    /// The phones `--devices` couldn't describe, by the UDID each is known by
+    /// (`DeviceErrorRecord.knownUDID`): a locked phone on Wi-Fi is listed by a
+    /// service name, and is still the phone it was seen as.
+    static func unreadableUDIDs(_ errors: [DeviceErrorRecord]) -> [String] {
+        errors.map(\.knownUDID)
+    }
+
     /// `defaultDevice` is `default_device_udid`; `defaultKnown` says whether
     /// it could be read. `unreadable` is the phones connected that
     /// `--devices` couldn't describe (`DevicesStore.deviceErrors`).
@@ -268,12 +275,26 @@ struct BuildsView: View {
         }
     }
 
+    /// The devices and default a build of `platform` re-installs among: an
+    /// iPhone build's never name an Apple TV, and an Apple TV build's are the
+    /// paired TVs and the default TV (2.6).
+    static func reinstallDevices(
+        _ devices: [DeviceRecord], defaultDevice: String?, defaultTV: String?, platform: AppPlatform
+    ) -> (devices: [DeviceRecord], defaultDevice: String?) {
+        (DevicePlatformFilter.devices(devices, for: platform), platform == .tvos ? defaultTV : defaultDevice)
+    }
+
     /// The confirmation for `build`, from what the stores hold now.
     private func reinstallWords(for build: BuildRecord) -> ReinstallWords {
+        let platform = config.apps.first { $0.name == build.app }?.platform ?? .ios
+        let choices = Self.reinstallDevices(
+            devices.devices, defaultDevice: settings.settings?.defaultDeviceUDID,
+            defaultTV: settings.settings?.defaultTVUDID, platform: platform
+        )
         let target = Self.reinstallTarget(
-            for: build, defaultDevice: settings.settings?.defaultDeviceUDID,
+            for: build, defaultDevice: choices.defaultDevice,
             defaultKnown: settings.settings != nil,
-            devices: devices.devices, unreadable: devices.deviceErrors.map(\.udid)
+            devices: choices.devices, unreadable: platform == .tvos ? [] : Self.unreadableUDIDs(devices.deviceErrors)
         )
         return Self.reinstallConfirmation(for: build, appName: Self.appName(for: build, apps: config.apps),
                                           target: target)

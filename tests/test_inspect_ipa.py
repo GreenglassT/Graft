@@ -631,6 +631,7 @@ def test_inspect_ipa_says_what_the_file_is_and_changes_nothing(config: Path, tmp
         "minimum_ios": "16.0", "device_family": ["iphone", "ipad"], "encrypted": False,
         "decrypt_ready": None, "configured_as": None, "bundle_id_case_differs": False,
         "builds_from_instead": None,
+        "platform": "ios",
     }]
     assert config.read_bytes() == before
     assert sorted(p.name for p in drop.parent.iterdir()) == ["Other.ipa"]

@@ -74,6 +74,16 @@ enum CLIContract {
         static let signingCert = "--signing-cert"
         static let signingProfile = "--signing-profile"
         static let signingTeamId = "--signing-team-id"
+        /// Apple TV (2.6): the tvOS profile Apple TV apps sign with by
+        /// default, and the default Apple TV.
+        static let signingTvosProfile = "--signing-tvos-profile"
+        static let defaultTV = "--default-tv"
+        /// Apple TV (2.6): pair one (the PIN goes on stdin, never in argv),
+        /// forget one, register one in the developer account (`--yes` after
+        /// the person said yes), and an app's platform for a manual add.
+        static let pairAppleTV = "--pair-apple-tv"
+        static let forgetDevice = "--forget-device"
+        static let platform = "--platform"
         /// The App Store Connect key, without `--setup-portal`'s prompts:
         /// checked against App Store Connect first, written only if that
         /// worked. Settings' "App Store Connect" section sends it with the
@@ -500,7 +510,8 @@ enum CLIContract {
             detachTweak, removeApp, setAppOptions, reconcile, deliveryState,
             preferredVersion,
             settings, setSettings, defaultDevice, archiveKeep,
-            signingCert, signingProfile, signingTeamId,
+            signingCert, signingProfile, signingTeamId, signingTvosProfile, defaultTV,
+            pairAppleTV, forgetDevice, platform,
             setPortal, clearPortal, ascKeyId, ascIssuerId, ascKeyFile,
             keepBundleId, noKeepBundleId, stripExtensions, noStripExtensions,
             stripSupportedDevices, noStripSupportedDevices, compressionLevel,
@@ -1054,6 +1065,11 @@ enum CLIContract {
         "device-brief",
         "device-error",
         "device-seen",
+        "appletv-found",
+        "appletv-pin",
+        "appletv-paired",
+        "appletv-pair-failed",
+        "device-forgotten",
         "device-info",
         "lc-status",
         "lc-install-progress",
@@ -1226,5 +1242,7 @@ enum CLIContract {
         case signingCert = "signing_cert"
         case signingProfile = "signing_profile"
         case signingTeamId = "signing_team_id"
+        case defaultTVUDID = "default_tv_udid"
+        case signingTvosProfile = "signing_tvos_profile"
     }
 }

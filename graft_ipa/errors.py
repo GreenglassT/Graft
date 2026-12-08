@@ -209,6 +209,17 @@ class DeviceNotConnectedError(InstallError):
         self.label = label or udid
 
 
+class AppleTVError(InstallError):
+    """Pairing with, or reaching, an Apple TV failed (2.6). The device-error
+    exit code, with its own `kind` (`appletv-none-waiting`,
+    `appletv-pin-refused`, …), which `--pair-apple-tv --json` also sends as
+    `appletv-pair-failed`."""
+
+    def __init__(self, message: str, *, kind: str, hint: str | None = None) -> None:
+        super().__init__(message, hint=hint)
+        self.kind = kind
+
+
 class DeviceStoppedAnsweringError(InstallError):
     """A device verb's lockdown session opened, and then the device said
     nothing more within `device_session.READ_SECONDS`: a Wi-Fi-paired phone

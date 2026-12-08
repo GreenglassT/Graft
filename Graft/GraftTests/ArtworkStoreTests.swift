@@ -237,3 +237,129 @@ final class ArtworkStoreImageAtPathTests: XCTestCase {
         XCTAssertGreaterThan(second.size.width, first.size.width)
     }
 }
+
+/// `ArtworkStore.image(for: AppRecord)`: the custom icon, then the artwork.
+final class ArtworkStoreCustomIconTests: XCTestCase {
+    private func makePNGFixture(fill: NSColor = .systemBlue, side: CGFloat = 4) throws -> URL {
+        let size = NSSize(width: side, height: side)
+        let image = NSImage(size: size)
+        image.lockFocus()
+        fill.setFill()
+        NSRect(origin: .zero, size: size).fill()
+        image.unlockFocus()
+
+        guard let tiff = image.tiffRepresentation,
+              let rep = NSBitmapImageRep(data: tiff),
+              let png = rep.representation(using: .png, properties: [:])
+        else {
+            XCTFail("couldn't render a PNG fixture")
+            throw XCTSkip("PNG rendering unavailable")
+        }
+
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("artwork-icon-fixture-\(UUID().uuidString).png")
+        try png.write(to: url)
+        return url
+    }
+
+    private func artworkScript(bundleId: String, path: String) -> String {
+        let json = #"{"type":"artwork","bundle_id":"\#(bundleId)","path":"\#(path)","source":"ipa","cached":false}"#
+        return "printf '\(json)\\n'"
+    }
+
+    // MARK: A custom icon
+
+    private func appRecord(icon: String?) throws -> AppRecord {
+        let iconPart = icon.map { #","icon":"\#($0)""# } ?? ""
+        let line = """
+        {"type":"app","name":"example","bundle_id":"com.example.app","preferred_version":"latest",\
+        "tweaks":[],"display_name":null,"delivery":"sideload","auto_profile":false,\
+        "keep_bundle_id":false,"strip_extensions":false,"strip_supported_devices":true,\
+        "compression_level":6,"lc_bundle_id":null\(iconPart)}
+        """
+        guard case let .app(record) = try BuildEvent.decode(line: line) else {
+            XCTFail("not an app event"); throw CancellationError()
+        }
+        return record
+    }
+
+    /// Loads the App Store artwork for `com.example.app` from a red 8-point PNG.
+    @MainActor
+    private func storeWithArtwork(_ artworkURL: URL) async -> ArtworkStore {
+        let store = ArtworkStore(runner: CLIRunner(executable: URL(fileURLWithPath: "/bin/sh")))
+        await store.load(argsOverride: ["-c", artworkScript(bundleId: "com.example.app", path: artworkURL.path)])
+        return store
+    }
+
+    @MainActor
+    func testCustomIconWinsOverArtwork() async throws {
+        let iconURL = try makePNGFixture(fill: .systemGreen, side: 8)
+        let artURL = try makePNGFixture(fill: .systemRed, side: 4)
+        defer { try? FileManager.default.removeItem(at: iconURL); try? FileManager.default.removeItem(at: artURL) }
+        let store = await storeWithArtwork(artURL)
+        let artwork = try XCTUnwrap(store.image(for: "com.example.app"))
+
+        let shown = try XCTUnwrap(store.image(for: try appRecord(icon: iconURL.path)))
+        XCTAssertFalse(shown === artwork, "the custom icon should beat the App Store artwork")
+        XCTAssertGreaterThan(shown.size.width, artwork.size.width, "it should be the 8-point custom icon")
+    }
+
+    /// Review Focus 4: a pruned or unreadable custom icon never leaves a blank.
+    @MainActor
+    func testUnreadableIconFallsBackToArtwork() async throws {
+        let artURL = try makePNGFixture(fill: .systemRed, side: 4)
+        defer { try? FileManager.default.removeItem(at: artURL) }
+        let store = await storeWithArtwork(artURL)
+        let artwork = try XCTUnwrap(store.image(for: "com.example.app"))
+        let missing = try appRecord(icon: "/nonexistent/graft-pruned-icon.png")
+
+        XCTAssertTrue(store.image(for: missing) === artwork, "a missing icon file falls back to the artwork")
+        XCTAssertTrue(store.image(for: try appRecord(icon: nil)) === artwork, "no icon is the artwork")
+
+        let bare = ArtworkStore(runner: CLIRunner(executable: URL(fileURLWithPath: "/bin/sh")))
+        XCTAssertNil(bare.image(for: missing), "neither: nil, so AppIcon draws its letter tile")
+    }
+
+    private static let views = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("Graft/Views")
+
+    /// `artwork.image(for: app)`, the custom icon first, however it's spaced.
+    private static let forApp = #"artwork\s*\.\s*image\s*\(\s*for\s*:\s*app\s*\)"#
+    /// `artwork.image(for: app.bundleId)`, the App Store's or the IPA's artwork alone.
+    private static let forBundleID = #"artwork\s*\.\s*image\s*\(\s*for\s*:\s*app\s*\.\s*bundleId\s*\)"#
+
+    private func source(_ path: String) throws -> String {
+        try String(contentsOf: Self.views.appendingPathComponent(path), encoding: .utf8)
+    }
+
+    private func count(_ pattern: String, in text: String) throws -> Int {
+        try NSRegularExpression(pattern: pattern)
+            .numberOfMatches(in: text, range: NSRange(text.startIndex..., in: text))
+    }
+
+    /// The sidebar row and the page header must ask for the app, not its bundle
+    /// id, or a custom icon never reaches them.
+    func testSidebarRowAndHeaderAskForTheApp() throws {
+        let sidebar = try source("Sidebar/SidebarView.swift")
+        let detail = try source("Apps/AppDetailView.swift")
+        XCTAssertEqual(try count(#"artwork\s*:\s*"# + Self.forApp, in: sidebar), 1, "the sidebar row")
+        XCTAssertEqual(try count(Self.forBundleID, in: sidebar), 0, "the sidebar row")
+        XCTAssertEqual(try count(#"AppIcon\s*\(\s*name\s*:\s*app\s*\.\s*name\s*,\s*size\s*:\s*44\s*,\s*image\s*:\s*"#
+                                 + Self.forApp, in: detail), 1, "the header")
+        XCTAssertEqual(try count(#"appIcon\s*:\s*"# + Self.forBundleID, in: detail), 1,
+                       "the Edit sheet asks for the bundle id's artwork")
+    }
+
+    /// The Edit sheet's `appIcon` is the app's own icon, which Remove previews
+    /// (`AdvancedOptionsSection`'s `.remove`): the bundle id's artwork, never
+    /// the custom icon Remove takes away.
+    func testTheEditSheetsOwnIconIsTheBundleIDsArtwork() throws {
+        let detail = try source("Apps/AppDetailView.swift")
+        let advanced = try source("Apps/AdvancedOptionsSection.swift")
+        XCTAssertEqual(try count(#"appIcon\s*:"#, in: detail), 1, "one Edit sheet")
+        XCTAssertEqual(try count(#"appIcon\s*:\s*"# + Self.forBundleID, in: detail), 1)
+        XCTAssertEqual(try count(#"case\s+\.remove\s*:\s*return\s+appIcon\b"#, in: advanced), 1,
+                       "what Remove previews")
+    }
+}

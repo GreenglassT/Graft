@@ -88,6 +88,30 @@ DEFAULTS: dict[str, Any] = {
 }
 
 
+#: What an Apple TV app can't use (2.6), whatever its target: the icon (cyan's
+#: `-k` writes iOS icon files; a tvOS icon is a layered image stack in an
+#: asset catalog), the Apple Watch app, Files, LiveContainer, Strip
+#: supported devices (`-u`: UISupportedDevices is an iOS key), and an
+#: export's Fakesign (`-s`, for TrollStore, which installs iPhone and iPad
+#: apps only: the 2.6 hands-on's P2). Edit App locks them, with
+#: `TVOS_REASON` (Fakesign in its own words); `--set-app-options` refuses
+#: them.
+TVOS_LOCKED: frozenset[str] = frozenset({
+    "icon", "remove_watch_app", "enable_documents", "lc_bundle_id", "strip_supported_devices",
+    "export_fakesign",
+})
+TVOS_REASON = "Not for Apple TV apps"
+
+
+def for_platform(opts: Any, platform: str) -> Any:
+    """`opts` with what an Apple TV app can't use put back to its default:
+    what cyan is given for a tvOS build or export. Unchanged for iOS."""
+    if platform != "tvos":
+        return opts
+    return dataclasses.replace(opts, icon=None, remove_watch_app=False, enable_documents=False,
+                               strip_supported_devices=False, export_fakesign=False)
+
+
 def applies(name: str, target: str) -> bool:
     return target in APPLIES[name]
 
@@ -116,16 +140,18 @@ def _fresh(value: Any) -> Any:
     return dict(value) if isinstance(value, dict) else value
 
 
-def report(opts: Any, target: str) -> tuple[list[str], list[dict[str, str]]]:
+def report(opts: Any, target: str, *, platform: str = "ios") -> tuple[list[str], list[dict[str, str]]]:
     """The set fields `target` uses, and the set fields it doesn't, each with
     why: the `stage` event `cyan`/`end`'s `options_applied` and
-    `options_skipped` (spec §9.3)."""
+    `options_skipped` (spec §9.3). An Apple TV app's locked fields are
+    skipped with `TVOS_REASON`."""
     applied: list[str] = []
     skipped: list[dict[str, str]] = []
     for name in FIELDS:
         if not is_set(getattr(opts, name)):
             continue
-        reason = not_used_reason(name, target)
+        reason = (TVOS_REASON if platform == "tvos" and name in TVOS_LOCKED
+                  else not_used_reason(name, target))
         if reason is None:
             applied.append(name)
         else:

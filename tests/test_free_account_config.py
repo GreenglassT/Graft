@@ -271,10 +271,12 @@ def test_an_app_added_to_the_free_starter_without_delivery_is_livecontainer(
 SIGNING_SETTINGS = sorted(k for k, s in SETTINGS.items() if s.path[0] == "signing")
 
 
-def test_the_signing_settings_are_the_three_flags() -> None:
-    """If a fourth `signing.*` setting is registered, it is refused in free
-    mode by the same rule — this keeps the list below honest."""
-    assert SIGNING_SETTINGS == ["signing_cert", "signing_profile", "signing_team_id"]
+def test_the_signing_settings_are_the_four_flags() -> None:
+    """If another `signing.*` setting is registered, it is refused in free
+    mode by the same rule — this keeps the list below honest. The fourth is
+    the tvOS profile (2.6)."""
+    assert SIGNING_SETTINGS == ["signing_cert", "signing_profile", "signing_team_id",
+                                "signing_tvos_profile"]
 
 
 @pytest.mark.parametrize("key", SIGNING_SETTINGS)

@@ -61,6 +61,9 @@ struct AppRecord: Decodable, Identifiable, Hashable {
     let enableDocuments: Bool
     let exportFakesign: Bool
     let thin: Bool
+    /// iPhone and iPad, or Apple TV (2.6). iOS from a CLI before 2.6, which
+    /// had only iOS apps.
+    let platform: AppPlatform
     /// Whether the CLI reported them at all (`reportsLCPin`'s reason): the
     /// Edit sheet shows its Advanced section only then, since an older CLI
     /// has no flags to send for them.
@@ -100,6 +103,7 @@ struct AppRecord: Decodable, Identifiable, Hashable {
         case enableDocuments = "enable_documents"
         case exportFakesign = "export_fakesign"
         case thin
+        case platform
     }
 
     init(from decoder: Decoder) throws {
@@ -155,7 +159,28 @@ struct AppRecord: Decodable, Identifiable, Hashable {
         enableDocuments = try c.decodeIfPresent(Bool.self, forKey: .enableDocuments) ?? false
         exportFakesign = try c.decodeIfPresent(Bool.self, forKey: .exportFakesign) ?? false
         thin = try c.decodeIfPresent(Bool.self, forKey: .thin) ?? false
+        // `try?`: a platform this copy doesn't know costs the platform (read
+        // as iOS), never the app.
+        platform = (try? c.decodeIfPresent(AppPlatform.self, forKey: .platform)) ?? .ios
     }
+}
+
+/// Which devices an app of each platform builds for (2.6).
+enum DevicePlatformFilter {
+    /// `devices` an app of `platform` builds for: Apple TVs for tvOS,
+    /// everything else (iPhones and iPads) for iOS.
+    static func devices(_ devices: [DeviceRecord], for platform: AppPlatform) -> [DeviceRecord] {
+        devices.filter { $0.platform == platform }
+    }
+}
+
+/// What an app runs on (2.6): `AppRecord.platform`, `DeviceRecord.platform`.
+enum AppPlatform: String, Decodable, Hashable {
+    case ios
+    case tvos
+
+    /// How a sentence names the devices it builds for.
+    var devicesLabel: String { self == .tvos ? "Apple TV" : "iPhone or iPad" }
 }
 
 struct AppAddedRecord: Decodable, Hashable {
@@ -205,6 +230,9 @@ struct CachedIPARecord: Decodable, Hashable {
     let filename: String
     let path: String
     let sizeBytes: Int
+    /// The app's platform as the staging left it (`ipa-provided`, 2.6): a
+    /// new app's first IPA can make it an Apple TV app. nil otherwise.
+    var platform: AppPlatform? = nil
     /// From `--provide-ipa`'s `ipa-provided` only: the version builds use
     /// rather than this IPA (a newer copy staged, or the version the app is
     /// held at), nil when they use it. The app's page offers the hold then
@@ -216,7 +244,7 @@ struct CachedIPARecord: Decodable, Hashable {
     var savesIPA: Bool = false
 
     enum CodingKeys: String, CodingKey {
-        case exists, app, version, filename, path
+        case exists, app, version, filename, path, platform
         case bundleId = "bundle_id"
         case sizeBytes = "size_bytes"
     }
@@ -268,6 +296,8 @@ struct IPAInfoRecord: Decodable, Hashable {
     /// app's IPA (`--provide-ipa` compares exactly).
     var bundleIdCaseDiffers: Bool? = nil
     var buildsFromInstead: String? = nil
+    /// iPhone and iPad, or Apple TV (2.6); nil from an older CLI (iOS).
+    var platform: AppPlatform? = nil
     /// `ok` false: the CLI's line, written for Terminal. The app shows it
     /// only for `badLayout` (`FromIPAText.line(for:message:)`).
     var message: String? = nil
@@ -291,8 +321,11 @@ struct IPAInfoRecord: Decodable, Hashable {
         case configuredAs = "configured_as"
         case bundleIdCaseDiffers = "bundle_id_case_differs"
         case buildsFromInstead = "builds_from_instead"
-        case message
+        case platform, message
     }
+
+    /// An Apple TV app's IPA (2.6).
+    var isAppleTV: Bool { platform == .tvos }
 }
 
 extension IPAInfoRecord {
@@ -317,6 +350,7 @@ extension IPAInfoRecord {
             configuredAs: try c.decodeIfPresent(String.self, forKey: .configuredAs),
             bundleIdCaseDiffers: try c.decodeIfPresent(Bool.self, forKey: .bundleIdCaseDiffers),
             buildsFromInstead: try c.decodeIfPresent(String.self, forKey: .buildsFromInstead),
+            platform: (try? c.decodeIfPresent(AppPlatform.self, forKey: .platform)) ?? nil,
             message: try c.decodeIfPresent(String.self, forKey: .message)
         )
     }
@@ -370,9 +404,11 @@ struct StagedIPARecord: Decodable, Hashable {
     /// fall through to the same neutral line for an empty map, not treat it
     /// as cleared.
     let importance: [String: String]
+    /// iPhone and iPad, or Apple TV (2.6); nil from an older CLI (iOS).
+    var platform: AppPlatform? = nil
 
     enum CodingKeys: String, CodingKey {
-        case version, filename, path, preferred, stripped, lost, importance
+        case version, filename, path, preferred, stripped, lost, importance, platform
         case bundleId = "bundle_id"
         case displayName = "display_name"
         case sizeBytes = "size_bytes"
@@ -390,6 +426,7 @@ struct StagedIPARecord: Decodable, Hashable {
         stripped = try c.decodeIfPresent([String].self, forKey: .stripped) ?? []
         lost = try c.decodeIfPresent([String].self, forKey: .lost)
         importance = try c.decodeIfPresent([String: String].self, forKey: .importance) ?? [:]
+        platform = (try? c.decodeIfPresent(AppPlatform.self, forKey: .platform)) ?? nil
     }
 }
 
@@ -1091,6 +1128,10 @@ struct SettingsRecord: Decodable, Hashable, Equatable {
     let signingCert: String?
     let signingProfile: String?
     let signingTeamId: String?
+    /// Apple TV (2.6): the default Apple TV and the tvOS profile; nil when
+    /// unset, and from a CLI before 2.6.
+    var defaultTVUDID: String? = nil
+    var signingTvosProfile: String? = nil
     /// Where this config puts everything, as the CLI resolves it. Only
     /// `--settings` reports it — `--set-settings`' echo does not — so nil means
     /// "not on this event", and `SettingsStore` keeps the last one it saw.
@@ -1141,6 +1182,8 @@ extension SettingsRecord {
         signingCert = try settings.decodeIfPresent(String.self, forKey: .signingCert)
         signingProfile = try settings.decodeIfPresent(String.self, forKey: .signingProfile)
         signingTeamId = try settings.decodeIfPresent(String.self, forKey: .signingTeamId)
+        defaultTVUDID = (try? settings.decodeIfPresent(String.self, forKey: .defaultTVUDID)) ?? nil
+        signingTvosProfile = (try? settings.decodeIfPresent(String.self, forKey: .signingTvosProfile)) ?? nil
         // `try?`: a malformed `paths` costs the Paths section, never the
         // settings editor beside it.
         let extra = try? decoder.container(keyedBy: PathsKey.self)
@@ -1458,17 +1501,47 @@ struct DeviceRecord: Decodable, Identifiable, Hashable {
     /// Nil when Graft has none, before iOS 16, and from a CLI before 2.4.
     /// The build bar says it's off before a build stops on it.
     let developerMode: Bool?
+    /// `iphone`, `ipad`, `ipod` or `appletv` (2.6); nil from an older CLI.
+    let deviceClass: String?
+    /// Its OS version, whichever OS (2.6); nil from an older CLI, which
+    /// says `ios_version`.
+    let osVersion: String?
+    /// Whether it answered: false for a paired Apple TV that didn't answer
+    /// the listing's browse (2.6). nil from an older CLI: reachable.
+    let reachable: Bool?
+    /// An Apple TV's model in words ("Apple TV 4K (3rd generation)"), 2.6.
+    let modelName: String?
+    /// When Graft last reached this Apple TV, as an ISO 8601 time (2.6,
+    /// `last_seen`); nil when it never has, and for an iPhone or iPad.
+    let lastSeen: String?
+    /// Whether the developer account has this Apple TV, by the saved list
+    /// (`registered`, 2.6); nil with no App Store Connect key or no list yet,
+    /// and for an iPhone or iPad.
+    let registered: Bool?
 
     var id: String { udid }
 
+    /// A paired Apple TV, reached over Wi-Fi (2.6).
+    var isAppleTV: Bool { deviceClass == "appletv" }
+    var platform: AppPlatform { isAppleTV ? .tvos : .ios }
+    /// "tvOS 27.0" or "iOS 26.1".
+    var osLabel: String { "\(isAppleTV ? "tvOS" : "iOS") \(osVersion ?? iosVersion)" }
+    /// False only for a device the CLI said didn't answer.
+    var isReachable: Bool { reachable ?? true }
+
     enum CodingKeys: String, CodingKey {
-        case udid, name, model
+        case udid, name, model, reachable
         case iosVersion = "ios_version"
         case connectionType = "connection_type"
         case livecontainerBundleId = "livecontainer_bundle_id"
         case isDefault = "is_default"
         case livecontainerKnown = "livecontainer_known"
         case developerMode = "developer_mode"
+        case deviceClass = "device_class"
+        case osVersion = "os_version"
+        case modelName = "model_name"
+        case lastSeen = "last_seen"
+        case registered
     }
 
     // Written out rather than left to the synthesised conformance:
@@ -1482,7 +1555,21 @@ struct DeviceRecord: Decodable, Identifiable, Hashable {
         udid = try container.decode(String.self, forKey: .udid)
         name = try container.decode(String.self, forKey: .name)
         model = try container.decode(String.self, forKey: .model)
-        iosVersion = try container.decode(String.self, forKey: .iosVersion)
+        // 2.6: an Apple TV's `ios_version` is null, so an app before 2.6
+        // drops it; this one reads `os_version` for it. An iPhone without
+        // either still fails, as before.
+        deviceClass = (try? container.decodeIfPresent(String.self, forKey: .deviceClass)) ?? nil
+        osVersion = (try? container.decodeIfPresent(String.self, forKey: .osVersion)) ?? nil
+        if deviceClass == "appletv" {
+            iosVersion = try container.decodeIfPresent(String.self, forKey: .iosVersion)
+                ?? osVersion ?? "unknown"
+        } else {
+            iosVersion = try container.decode(String.self, forKey: .iosVersion)
+        }
+        reachable = (try? container.decodeIfPresent(Bool.self, forKey: .reachable)) ?? nil
+        modelName = (try? container.decodeIfPresent(String.self, forKey: .modelName)) ?? nil
+        lastSeen = (try? container.decodeIfPresent(String.self, forKey: .lastSeen)) ?? nil
+        registered = (try? container.decodeIfPresent(Bool.self, forKey: .registered)) ?? nil
         connectionType = try container.decode(ConnectionType.self, forKey: .connectionType)
         livecontainerBundleId = try container.decodeIfPresent(
             String.self, forKey: .livecontainerBundleId
@@ -1522,6 +1609,48 @@ struct BriefDeviceRecord: Decodable, Hashable {
         case udid
         case connectionType = "connection_type"
     }
+}
+
+// MARK: - Apple TV pairing (2.6)
+
+/// `--pair-apple-tv`: a TV showing its pairing screen.
+struct AppleTVFoundRecord: Decodable, Hashable {
+    let name: String
+    let identifier: String
+}
+
+/// `--pair-apple-tv`: the TV shows its PIN, and the CLI now reads it as one
+/// line on stdin. The PIN is never in an event.
+struct AppleTVPinRecord: Decodable, Hashable {
+    let name: String
+}
+
+/// `--pair-apple-tv`: paired; the TV's `device` event follows. `replaced`
+/// is true when this replaced an earlier pairing with the same TV (nil from
+/// a CLI that doesn't say).
+struct AppleTVPairedRecord: Decodable, Hashable {
+    let udid: String
+    let replaced: Bool?
+    /// Whether the developer account has the TV, by the saved list read
+    /// again for a TV new to it; nil with no App Store Connect key, or when
+    /// it couldn't be read. Graft never registers a device.
+    var registered: Bool? = nil
+}
+
+/// `--pair-apple-tv` failed: `kind` says which way (`appletv-none-waiting`,
+/// `appletv-several`, `appletv-pin-refused`, `appletv-pairing-timed-out`,
+/// `appletv-pairing-canceled`, `appletv-unreachable`, `appletv-udid-conflict`),
+/// `message` in words.
+struct AppleTVPairFailedRecord: Decodable, Hashable {
+    let kind: String
+    let message: String
+}
+
+/// `--forget-device`: the TV's pairing and remembered facts are gone;
+/// `note` says how to remove this Mac on the TV too.
+struct DeviceForgottenRecord: Decodable, Hashable {
+    let udid: String
+    let note: String?
 }
 
 /// One device's lockdown-derived vitals: capacity and battery.
@@ -2208,6 +2337,12 @@ enum BuildEvent {
     case artwork(ArtworkRecord)
     case deviceError(DeviceErrorRecord)
     case deviceSeen(SeenDeviceRecord)
+    // Apple TV (2.6): `--pair-apple-tv` and `--forget-device`.
+    case appleTVFound(AppleTVFoundRecord)
+    case appleTVPin(AppleTVPinRecord)
+    case appleTVPaired(AppleTVPairedRecord)
+    case appleTVPairFailed(AppleTVPairFailedRecord)
+    case deviceForgotten(DeviceForgottenRecord)
     case devicesEnd(count: Int)
     case preflightCheck(PreflightCheck)
     /// `account` is nil from a CLI that predates free mode.
@@ -2379,13 +2514,25 @@ enum BuildEvent {
         let filename: String
         let path: String
         let sizeBytes: Int
+        let platform: AppPlatform?
         /// `--provide-ipa`'s alone; absent from a get's, and from an older CLI's.
         let buildsFromInstead: String?
         enum CodingKeys: String, CodingKey {
-            case app, version, filename, path
+            case app, version, filename, path, platform
             case bundleId = "bundle_id"
             case sizeBytes = "size_bytes"
             case buildsFromInstead = "builds_from_instead"
+        }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            app = try c.decode(String.self, forKey: .app)
+            bundleId = try c.decode(String.self, forKey: .bundleId)
+            version = try c.decode(String.self, forKey: .version)
+            filename = try c.decode(String.self, forKey: .filename)
+            path = try c.decode(String.self, forKey: .path)
+            sizeBytes = try c.decode(Int.self, forKey: .sizeBytes)
+            platform = (try? c.decodeIfPresent(AppPlatform.self, forKey: .platform)) ?? nil
+            buildsFromInstead = try c.decodeIfPresent(String.self, forKey: .buildsFromInstead)
         }
     }
 
@@ -2514,6 +2661,16 @@ enum BuildEvent {
             return .deviceError(try decoder.decode(DeviceErrorRecord.self, from: data))
         case "device-seen":
             return .deviceSeen(try decoder.decode(SeenDeviceRecord.self, from: data))
+        case "appletv-found":
+            return .appleTVFound(try decoder.decode(AppleTVFoundRecord.self, from: data))
+        case "appletv-pin":
+            return .appleTVPin(try decoder.decode(AppleTVPinRecord.self, from: data))
+        case "appletv-paired":
+            return .appleTVPaired(try decoder.decode(AppleTVPairedRecord.self, from: data))
+        case "appletv-pair-failed":
+            return .appleTVPairFailed(try decoder.decode(AppleTVPairFailedRecord.self, from: data))
+        case "device-forgotten":
+            return .deviceForgotten(try decoder.decode(DeviceForgottenRecord.self, from: data))
         case "devices-end":
             let p = try decoder.decode(DevicesEndPayload.self, from: data)
             return .devicesEnd(count: p.count ?? 0)
@@ -2597,6 +2754,7 @@ enum BuildEvent {
                 filename: r.filename,
                 path: r.path,
                 sizeBytes: r.sizeBytes,
+                platform: r.platform,
                 buildsFromInstead: r.buildsFromInstead
             ))
         case "ipa-info":

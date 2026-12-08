@@ -107,7 +107,7 @@ def test_a_mixed_result_emits_only_for_the_hit(temp_config_env: Path) -> None:
     _add_bravo(temp_config_env)
     cfg = load_config(temp_config_env)
 
-    def _resolve(bundle_id: str, *, ipa, refresh=False, store_country=None):
+    def _resolve(bundle_id: str, *, ipa, refresh=False, store_country=None, platform="ios"):
         if bundle_id == "com.bravo.app":
             return _artwork(bundle_id, source="ipa", cached=True)
         return None
@@ -368,7 +368,7 @@ def test_one_app_failing_to_cache_does_not_abandon_the_rest(temp_config_env: Pat
 
     calls: list[str] = []
 
-    def flaky(bundle_id, *, ipa, udid=None, refresh=False, store_country=None):
+    def flaky(bundle_id, *, ipa, udid=None, refresh=False, store_country=None, platform="ios"):
         calls.append(bundle_id)
         if len(calls) == 1:
             raise OSError(28, "No space left on device")
@@ -382,3 +382,52 @@ def test_one_app_failing_to_cache_does_not_abandon_the_rest(temp_config_env: Pat
     events = [json.loads(line) for line in buf.getvalue().splitlines() if line.strip()]
     artwork_events = [e for e in events if e["type"] == "artwork"]
     assert len(artwork_events) == len(names) - 1, "the survivors still emit"
+
+
+def _add_tv_app(config_path: Path) -> None:
+    add_app(config_path, "tvexample",
+            {"bundle_id": "com.example.tv", "delivery": "sideload", "platform": "tvos"})
+
+
+def test_a_tvos_app_is_resolved_without_the_app_store(temp_config_env: Path) -> None:
+    """`--artwork` hands each app's platform to the cascade, whose App Store
+    rung is never asked about an Apple TV app. `resolve` runs for real here,
+    with its rungs patched: the App Store one has an icon for anything it's
+    asked, so a tvOS app reaching it would also emit an `artwork` event."""
+    from graft_ipa import cli as cli_mod
+
+    _add_tv_app(temp_config_env)
+    cfg = load_config(temp_config_env)
+    buf = StringIO()
+    with patch.object(cli_mod, "find_in_cache", return_value=None), \
+         patch.object(artwork_mod, "icon_from_ipa", return_value=None), \
+         patch.object(artwork_mod, "icon_from_app_store",
+                      return_value=b"\x89PNG\r\n\x1a\n-store") as from_store, \
+         patch.object(artwork_mod, "icon_from_device", return_value=None):
+        cli_mod._do_artwork(cfg, emitter=JsonEmitter(stream=buf))
+
+    asked = [call.args[0] for call in from_store.call_args_list]
+    assert "com.example.tv" not in asked
+    assert asked == [_EXAMPLE], "the iPhone app beside it still asks"
+    events = [e for e in _events(buf.getvalue()) if e["type"] == "artwork"]
+    assert [e["bundle_id"] for e in events] == [_EXAMPLE]
+
+
+def test_a_tvos_app_with_no_ipa_says_where_its_icon_comes_from(
+    temp_config_env: Path, capsys, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its one rung is the IPA, so the miss line has no rungs to list."""
+    from graft_ipa import cli as cli_mod
+
+    monkeypatch.setenv("COLUMNS", "300")
+    _add_tv_app(temp_config_env)
+    cfg = load_config(temp_config_env)
+    with patch.object(cli_mod, "find_in_cache", return_value=None), \
+         patch.object(cli_mod.artwork, "resolve", return_value=None) as resolve:
+        cli_mod._do_artwork(cfg, app_name="tvexample", emitter=None)
+
+    assert resolve.call_args.kwargs["platform"] == "tvos"
+    out = capsys.readouterr().out
+    assert "no artwork found for tvexample (an Apple TV app's icon comes from its IPA, " \
+           "and none is staged)" in out
+    assert "tried:" not in out

@@ -72,7 +72,8 @@ final class AddAppFromIPATests: XCTestCase {
 
     func stub(
         inspect: String? = nil, inspectExit: Int32 = 0, inspectStderr: String = "",
-        added: String = "example", refuseUnverifiedOnce: Bool = false, providedInstead: String? = nil
+        added: String = "example", refuseUnverifiedOnce: Bool = false, providedPlatform: String? = nil,
+        providedInstead: String? = nil
     ) throws -> Stub {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("graft-fromipa-\(UUID().uuidString)")
@@ -83,6 +84,8 @@ final class AddAppFromIPATests: XCTestCase {
         let slowFinished = dir.appendingPathComponent("slow-finished")
         let script = dir.appendingPathComponent("graft")
         let inspectLine = inspect.map { "printf '%s\\n' '\($0)'" } ?? "true"
+        // `ipa-provided`'s platform (2.6), as the shell's printf writes it.
+        let platformField = providedPlatform.map { ",\\\"platform\\\":\\\"\($0)\\\"" } ?? ""
         let instead = providedInstead.map { "'\"\($0)\"'" } ?? "null"
         try """
         #!/bin/sh
@@ -109,7 +112,7 @@ final class AddAppFromIPATests: XCTestCase {
             fi
             instead=\(instead)
             case " $* " in *" --hold "*) instead=null ;; esac
-            printf '%s\\n' "{\\"type\\":\\"ipa-provided\\",\\"app\\":\\"$app\\",\\"bundle_id\\":\\"com.example.app\\",\\"version\\":\\"21.16.2\\",\\"filename\\":\\"com.example.app_21.16.2.ipa\\",\\"path\\":\\"/c/com.example.app_21.16.2.ipa\\",\\"size_bytes\\":1,\\"builds_from_instead\\":$instead}"
+            printf '%s\\n' "{\\"type\\":\\"ipa-provided\\",\\"app\\":\\"$app\\",\\"bundle_id\\":\\"com.example.app\\",\\"version\\":\\"21.16.2\\",\\"filename\\":\\"com.example.app_21.16.2.ipa\\",\\"path\\":\\"/c/com.example.app_21.16.2.ipa\\",\\"size_bytes\\":1,\\"builds_from_instead\\":$instead\(platformField)}"
             case " $* " in
               *" --hold "*) printf '%s\\n' "{\\"type\\":\\"appstore-hold\\",\\"app\\":\\"$app\\",\\"bundle_id\\":\\"com.example.app\\",\\"version\\":\\"21.16.2\\",\\"version_id\\":null,\\"previous\\":null}" ;;
             esac ;;
@@ -810,5 +813,147 @@ final class AddAppFromIPATests: XCTestCase {
         let ventura = MacSupport(appleSiliconMac: true, build: .flavor(.x86_64), macOSMajorVersion: 13)
         XCTAssertEqual(FromIPA.encryptedLines(ipaInfo(encrypted: true), mac: ventura),
                        [FromIPAText.encryptedNeedsAppleSiliconDownloadAndMacOS14])
+    }
+
+    // MARK: - An Apple TV app's IPA (2.6, review S1)
+
+    func tvInfo(encrypted: Bool? = false, configuredAs: String? = nil) -> IPAInfoRecord {
+        var record = ipaInfo(bundleId: "com.example.tv", displayName: "Example TV", suggestedName: "example-tv",
+                             encrypted: encrypted, decryptReady: true, configuredAs: configuredAs)
+        record.minimumIOS = "17.0"
+        record.deviceFamily = nil
+        record.platform = .tvos
+        return record
+    }
+
+    func test_ipa_info_staged_ipa_and_ipa_provided_decode_the_platform() throws {
+        let info = #"{"type":"ipa-info","ok":true,"path":"/x/Example.ipa","filename":"Example.ipa","bundle_id":"com.example.tv","display_name":"Example","suggested_name":"example","platform":"tvos"}"#
+        guard case let .ipaInfo(record) = try BuildEvent.decode(line: info) else { return XCTFail("ipa-info") }
+        XCTAssertEqual(record.platform, .tvos)
+        XCTAssertTrue(record.isAppleTV)
+        let older = #"{"type":"ipa-info","ok":true,"path":"/x/Example.ipa","filename":"Example.ipa"}"#
+        guard case let .ipaInfo(old) = try BuildEvent.decode(line: older) else { return XCTFail("ipa-info") }
+        XCTAssertNil(old.platform, "an older CLI says nothing; the tab treats it as iPhone and iPad")
+        let later = #"{"type":"ipa-info","ok":true,"path":"/x/Example.ipa","filename":"Example.ipa","platform":"visionos"}"#
+        guard case let .ipaInfo(unknown) = try BuildEvent.decode(line: later) else { return XCTFail("ipa-info") }
+        XCTAssertNil(unknown.platform, "a platform this copy doesn't know costs the field, not the line")
+
+        let staged = #"{"type":"staged-ipa","bundle_id":"com.example.tv","version":"1.0","display_name":"Example","filename":"com.example.tv_1.0_tvos.ipa","path":"/c/com.example.tv_1.0_tvos.ipa","size_bytes":1,"preferred":true,"platform":"tvos"}"#
+        guard case let .stagedIPA(file) = try BuildEvent.decode(line: staged) else { return XCTFail("staged-ipa") }
+        XCTAssertEqual(file.platform, .tvos)
+
+        let provided = #"{"type":"ipa-provided","app":"example-tv","bundle_id":"com.example.tv","version":"1.0","filename":"com.example.tv_1.0_tvos.ipa","path":"/c/com.example.tv_1.0_tvos.ipa","size_bytes":1,"platform":"tvos"}"#
+        guard case let .ipaProvided(landed) = try BuildEvent.decode(line: provided) else { return XCTFail("ipa-provided") }
+        XCTAssertEqual(landed.platform, .tvos)
+    }
+
+    func test_an_encrypted_tvos_ipa_is_refused_with_no_decrypt_offer_on_any_mac() {
+        for mac in [MacSupport.appleSilicon, .intel, Self.intelDownloadOnAppleSilicon] {
+            XCTAssertEqual(FromIPA.action(tvInfo(encrypted: true), mac: mac, holdTicked: false), .refusedTVOS)
+            XCTAssertEqual(FromIPA.encryptedLines(tvInfo(encrypted: true), mac: mac), [FromIPAText.encryptedTVOS])
+            XCTAssertFalse(FromIPA.stagesHere(tvInfo(encrypted: true), mac: mac))
+        }
+        XCTAssertEqual(FromIPA.action(tvInfo(encrypted: true, configuredAs: "example-tv"), mac: .appleSilicon,
+                                      holdTicked: false), .refusedTVOS)
+        XCTAssertNil(FromIPA.request(tvInfo(encrypted: true), file: Self.file, action: .refusedTVOS,
+                                     name: "example-tv", displayName: "Example TV", delivery: .sideload),
+                     "nothing is sent: an Apple TV app added without its IPA would be an iPhone one")
+        XCTAssertFalse(FromIPAText.encryptedTVOS.contains("Set up decryption"))
+    }
+
+    func test_a_decrypted_tvos_ipa_adds_by_sideload_and_says_tvos() {
+        XCTAssertEqual(FromIPA.action(tvInfo(), mac: .intel, holdTicked: false), .add(hold: false))
+        XCTAssertEqual(FromIPAText.details(tvInfo()), "com.example.tv · tvOS 17.0 or later · Apple TV")
+        XCTAssertEqual(FromIPA.encryptedLines(tvInfo(), mac: .intel), [])
+        guard case let .fromIPA(_, _, _, delivery, _, _, platform) = FromIPA.request(
+            tvInfo(), file: Self.file, action: .add(hold: false), name: "example-tv",
+            displayName: "Example TV", delivery: .livecontainer
+        ) else { return XCTFail("a From IPA add") }
+        XCTAssertEqual(delivery, .sideload, "an Apple TV app is Sideload only")
+        XCTAssertEqual(platform, .tvos)
+    }
+
+    func test_from_ipa_adds_an_apple_tv_app_with_its_platform() async throws {
+        let cli = try stub(added: "example-tv", providedPlatform: "tvos")
+        let store = ConfigStore(runner: cli.runner, notify: { _ in })
+        let appStore = AppStoreStore(runner: cli.runner, shell: NoAdminShell())
+        let request = try XCTUnwrap(FromIPA.request(
+            tvInfo(), file: Self.file, action: .add(hold: false), name: "example-tv",
+            displayName: "Example TV", delivery: .livecontainer
+        ))
+        XCTAssertFalse(request.choosesDelivery, "Sideload was forced, not chosen: the next sheet's default stays")
+
+        _ = try await AddAppSheet.add(request, store: store, appStore: appStore)
+        await waitUntilIdle(appStore, "example-tv")
+
+        let add = try XCTUnwrap(cli.runs.first { $0.contains(Flag.addAppManual) })
+        XCTAssertEqual(add.firstIndex(of: Flag.platform).map { add[$0 + 1] }, "tvos")
+        XCTAssertEqual(add.firstIndex(of: Flag.delivery).map { add[$0 + 1] }, "sideload")
+    }
+
+    func test_an_iphone_ipa_adds_with_no_platform_flag() async throws {
+        let cli = try stub()
+        let store = ConfigStore(runner: cli.runner, notify: { _ in })
+        let appStore = AppStoreStore(runner: cli.runner, shell: NoAdminShell())
+        let request = try XCTUnwrap(FromIPA.request(
+            ipaInfo(), file: Self.file, action: .add(hold: false), name: "example",
+            displayName: "Example", delivery: .sideload
+        ))
+        _ = try await AddAppSheet.add(request, store: store, appStore: appStore)
+        await waitUntilIdle(appStore, "example")
+        XCTAssertFalse(try XCTUnwrap(cli.runs.first { $0.contains(Flag.addAppManual) }).contains(Flag.platform),
+                       "an older CLI refuses a flag it doesn't know")
+    }
+
+    func test_a_provide_that_changes_the_apps_platform_reloads_the_apps() async throws {
+        // Manual's Source IPA: the app was added as an iPhone app, and its
+        // first IPA, an Apple TV one, made it an Apple TV app.
+        let cli = try stub(providedPlatform: "tvos")
+        let store = ConfigStore(runner: cli.runner, notify: { _ in })
+        let appStore = AppStoreStore(runner: cli.runner, shell: NoAdminShell())
+        XCTAssertTrue(appStore.startProvide(app: "example", fileURL: Self.file, config: store))
+        await waitUntilIdle(appStore, "example")
+        await eventually { cli.runs.contains { $0.contains(Flag.list) } }
+        XCTAssertTrue(cli.runs.contains { $0.contains(Flag.list) },
+                      "the app's page and Edit App read the platform the provide set")
+    }
+
+    func test_a_provide_that_keeps_the_platform_does_not_reload_for_it() async throws {
+        let cli = try stub()
+        let store = ConfigStore(runner: cli.runner, notify: { _ in })
+        let appStore = AppStoreStore(runner: cli.runner, shell: NoAdminShell())
+        XCTAssertTrue(appStore.startProvide(app: "example", fileURL: Self.file, config: store))
+        await waitUntilIdle(appStore, "example")
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertFalse(cli.runs.contains { $0.contains(Flag.list) })
+    }
+
+    // MARK: Replace IPA… stages, then builds (2.6, spec §2.5)
+
+    func test_replace_ipa_builds_once_the_ipa_is_staged() async throws {
+        let cli = try stub(providedPlatform: "tvos")
+        let store = ConfigStore(runner: cli.runner, notify: { _ in })
+        let appStore = AppStoreStore(runner: cli.runner, shell: NoAdminShell())
+        var built = 0
+        XCTAssertTrue(appStore.startProvide(app: "example", fileURL: Self.file, config: store,
+                                            then: { built += 1 }))
+        XCTAssertEqual(built, 0, "not before the staging")
+        await waitUntilIdle(appStore, "example")
+        await eventually { built == 1 }
+        XCTAssertTrue(AppDetailView.rebuildsAfterReplace(.tvos))
+        XCTAssertFalse(AppDetailView.rebuildsAfterReplace(.ios), "an iPhone app's drop stages only, as before")
+    }
+
+    func test_replace_ipa_builds_nothing_when_the_staging_fails() async throws {
+        let cli = try stub(refuseUnverifiedOnce: true)
+        let store = ConfigStore(runner: cli.runner, notify: { _ in })
+        let appStore = AppStoreStore(runner: cli.runner, shell: NoAdminShell())
+        var built = 0
+        XCTAssertTrue(appStore.startProvide(app: "example", fileURL: Self.file, config: store,
+                                            then: { built += 1 }))
+        await waitUntilIdle(appStore, "example")
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(built, 0)
+        XCTAssertNotNil(appStore.errors["example"])
     }
 }

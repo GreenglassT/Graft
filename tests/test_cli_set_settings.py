@@ -425,3 +425,36 @@ def test_a_team_id_apple_would_never_issue_is_refused(temp_config_env: Path, tea
         set_settings(temp_config_env, signing_team_id=team)
     assert temp_config_env.read_bytes() == before
     assert "show-keychain-info" not in err.value.message, "a long value is not repeated back"
+
+
+# --- Apple TV (2.6): the tvOS profile and the default Apple TV ---------------
+
+def test_the_tvos_profile_and_the_default_tv_are_settings(temp_config_env: Path, tmp_path) -> None:
+    from graft_ipa.config import SETTINGS, load_config, read_settings
+
+    assert {"signing_tvos_profile", "default_tv_udid"} <= set(SETTINGS)
+    profile = tmp_path / "tv.mobileprovision"
+    changed = set_settings(temp_config_env, signing_tvos_profile=str(profile),
+                           default_tv_udid="0000XXXX-XXXXXXXXXXXXXX0A")
+    assert changed == ["default_tv_udid", "signing_tvos_profile"]
+    cfg = load_config(temp_config_env)
+    assert cfg.signing.tvos_profile == profile
+    assert cfg.default_tv_udid == "0000XXXX-XXXXXXXXXXXXXX0A"
+    assert read_settings(temp_config_env)["signing_tvos_profile"] == str(profile)
+
+
+def test_an_empty_tvos_profile_or_default_tv_unsets_it(temp_config_env: Path, tmp_path) -> None:
+    from graft_ipa.config import load_config
+
+    set_settings(temp_config_env, signing_tvos_profile=str(tmp_path / "tv.mobileprovision"),
+                 default_tv_udid="0000XXXX-XXXXXXXXXXXXXX0A")
+    set_settings(temp_config_env, signing_tvos_profile="", default_tv_udid="")
+    cfg = load_config(temp_config_env)
+    assert cfg.signing.tvos_profile is None and cfg.default_tv_udid is None
+
+
+def test_the_flags_reach_the_settings() -> None:
+    from graft_ipa import cli as cli_mod
+
+    verb = next(v for v in cli_mod._VERBS if getattr(v, "flag", None) == "--set-settings")
+    assert {"--default-tv", "--signing-tvos-profile"} <= verb.accepts

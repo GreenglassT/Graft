@@ -966,6 +966,34 @@ extension BuildTargetBarTests {
         XCTAssertFalse(target.blocksBuild, "the build still goes there, and may fail at the install")
     }
 
+    /// F3: usbmux lists a locked phone on Wi-Fi by its service name, and the
+    /// CLI says which remembered phone that is (`seen_as`). The bar compares
+    /// by that UDID, so the phone reads "couldn't be read", not "not connected".
+    private static let serviceName = "02:00:00:00:00:01@fe80::ff:fe00:1"
+
+    private func lockedOnWiFi(as udid: String) throws -> DeviceErrorRecord {
+        try deviceError(
+            #"{"type":"device-error","udid":"\#(Self.serviceName)","error":"locked","seen_as":"\#(udid)"}"#
+        )
+    }
+
+    func test_a_locked_default_listed_by_its_service_name_is_still_the_target() throws {
+        let target = BuildTargetBar.target(
+            devices: [try ipad()], delivery: .livecontainer,
+            deviceErrors: [try lockedOnWiFi(as: Self.phoneUDID)],
+            remembered: [try remembered(Self.phoneUDID, name: "iPhone 15 Pro")]
+        )
+        XCTAssertEqual(target, .defaultUnreadable(name: "iPhone 15 Pro"))
+    }
+
+    func test_a_chosen_phone_listed_by_its_service_name_is_unreadable_not_missing() throws {
+        let target = BuildTargetBar.target(
+            devices: [], delivery: .livecontainer, overrideUDID: Self.phoneUDID,
+            deviceErrors: [try lockedOnWiFi(as: Self.phoneUDID)]
+        )
+        XCTAssertEqual(target, .overrideUnreadable(udid: Self.phoneUDID))
+    }
+
     func test_none_connected_is_still_no_device() throws {
         XCTAssertEqual(
             BuildTargetBar.target(devices: [], delivery: .livecontainer,
@@ -1257,6 +1285,58 @@ extension BuildTargetBarTests {
             XCTAssertFalse(words.lowercased().contains("phone"), "\(state): \(text)")
             XCTAssertFalse(text.contains("No iOS device"), "\(state): \(text)")
             XCTAssertFalse(text.contains("usbmux"), "\(state): \(text)")
+        }
+    }
+
+    // MARK: - Only the other platform's devices around (2.6 hands-on)
+
+    /// A paired Apple TV, as `--devices` lists it. Not a hex UDID.
+    private static let tvJSON = #"{"type":"device","udid":"0000XXXX-XXXXXXXXXXXXXX0A","name":"Living Room","model":"AppleTV14,1","ios_version":null,"os_version":"27.0","connection_type":"Network","device_class":"appletv","reachable":true,"livecontainer_bundle_id":null}"#
+
+    private func tvAndPad() throws -> (tv: DeviceRecord, pad: DeviceRecord) {
+        let tv = try device(Self.tvJSON)
+        let pad = try device(Self.deviceJSON(udid: "0000XXXX-XXXXXXXXXXXXXX02", name: "iPad Air", model: "iPad13,16"))
+        XCTAssertEqual([tv.platform, pad.platform], [.tvos, .ios], "premise: one of each")
+        return (tv, pad)
+    }
+
+    /// Change lists only an iPhone app's iPhones and iPads: with none of
+    /// them around and only an Apple TV, the bar says why the TV isn't there.
+    func test_an_iphone_app_with_only_an_apple_tv_around_says_apple_tvs_take_apple_tv_apps() throws {
+        let (tv, pad) = try tvAndPad()
+        XCTAssertEqual(BuildTargetBar.otherPlatformNote(target: .noDevice, platform: .ios, devices: [tv]),
+                       "Apple TVs install Apple TV apps only.")
+        XCTAssertNil(BuildTargetBar.otherPlatformNote(target: .noDevice, platform: .ios, devices: [tv, pad]),
+                     "an iPad to choose")
+        XCTAssertNil(BuildTargetBar.otherPlatformNote(target: .noDevice, platform: .ios, devices: [pad]))
+        XCTAssertNil(BuildTargetBar.otherPlatformNote(target: .noDevice, platform: .ios, devices: []),
+                     "nothing around: the sentence says so")
+    }
+
+    /// The same the other way: an Apple TV app's bar with no Apple TV paired
+    /// and only an iPhone or iPad around.
+    func test_an_apple_tv_app_with_only_an_ipad_around_says_iphones_and_ipads_take_their_own_apps() throws {
+        let (tv, pad) = try tvAndPad()
+        XCTAssertEqual(BuildTargetBar.otherPlatformNote(target: .noDevice, platform: .tvos, devices: [pad]),
+                       "iPhones and iPads install iPhone and iPad apps only.")
+        XCTAssertNil(BuildTargetBar.otherPlatformNote(target: .noDevice, platform: .tvos, devices: [tv, pad]),
+                     "an Apple TV to choose")
+        XCTAssertNil(BuildTargetBar.otherPlatformNote(target: .noDevice, platform: .tvos, devices: [tv]))
+        XCTAssertNil(BuildTargetBar.otherPlatformNote(target: .noDevice, platform: .tvos, devices: []))
+    }
+
+    /// Only while the bar says there's no device of the app's own: not
+    /// while a locked iPhone is there, a pick waits for its device, the scan
+    /// hasn't answered, or Skip install sends the build nowhere. Each of
+    /// those says its own thing, and the TV isn't why.
+    func test_the_other_platform_line_is_only_for_no_device_of_the_app_s_own() throws {
+        let (tv, _) = try tvAndPad()
+        for target in [
+            BuildTarget.unreadable(count: 1), .scanning,
+            .overrideMissing(udid: "0000XXXX-XXXXXXXXXXXXXX01", name: "iPhone 15 Pro"),
+            .notDelivering(option: .skipInstall, device: .noDevice),
+        ] {
+            XCTAssertNil(BuildTargetBar.otherPlatformNote(target: target, platform: .ios, devices: [tv]), "\(target)")
         }
     }
 }

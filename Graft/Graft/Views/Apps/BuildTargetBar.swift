@@ -412,6 +412,16 @@ struct BuildTargetBar: View {
     /// (`developerModeNote`): its name, for a line under the sentence. Nil
     /// for no line.
     var developerModeOff: String? = nil
+    /// An Apple TV app's bar (2.6): its words name Apple TVs and Settings ›
+    /// Apple TV, never a cable (`line(for:platform:)`).
+    var platform: AppPlatform = .ios
+    /// The Apple TV the build goes to isn't answering on the network, by
+    /// the last listing (`unreachableNote`): its name, for a line under the
+    /// sentence. Nil for no line.
+    var unreachable: String? = nil
+    /// Why Change has none of the devices around (`otherPlatformNote`): a
+    /// line under the sentence, or nil for none.
+    var otherPlatformNote: String? = nil
     /// Says the bar's new line to VoiceOver when its answer changes
     /// (`announcement`): a device plugged in or picked moves the destination
     /// with nothing else on screen saying so. A test listens.
@@ -562,7 +572,7 @@ struct BuildTargetBar: View {
             // couldn't be read": an answer about the bench, when the question
             // was about one phone, carrying a count that was not the reason for
             // the state.
-            if deviceErrors.contains(where: { $0.udid == chosen }) {
+            if deviceErrors.contains(where: { $0.knownUDID == chosen }) {
                 return .overrideUnreadable(udid: chosen)
             }
             // Absence is only evidence once something has looked. Without this
@@ -600,7 +610,7 @@ struct BuildTargetBar: View {
                 ?? .device(name: marked.name, mode: delivery.displayName)
         }
         let absentDefault = remembered.first(where: \.isDefault)
-        if let absentDefault, deviceErrors.contains(where: { $0.udid == absentDefault.udid }) {
+        if let absentDefault, deviceErrors.contains(where: { $0.knownUDID == absentDefault.udid }) {
             return .defaultUnreadable(name: absentDefault.displayName)
         }
         if devices.count + deviceErrors.count == 1, let only = devices.first {
@@ -671,6 +681,22 @@ struct BuildTargetBar: View {
             VStack(alignment: .leading, spacing: 2) {
                 sentence
                     .accessibilityElement(children: .combine)
+                if let otherPlatformNote {
+                    // Muted, as `sideloadOffer` is: a reason, not a problem.
+                    Text(otherPlatformNote)
+                        .font(AppFont.body)
+                        .foregroundStyle(Palette.textMuted)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                if let unreachable {
+                    Text(Self.unreachableLine(name: unreachable))
+                        .font(AppFont.body)
+                        .foregroundStyle(Palette.warn)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .help(DeviceSidebarRow.notReachableHelp)
+                }
                 if let developerModeOff {
                     // Before the build, not when it stops on it (2.4): from
                     // the last reading, so the tooltip has the whole of it.
@@ -710,7 +736,7 @@ struct BuildTargetBar: View {
         .background(Palette.surface.opacity(0.5))
         .help(explanation)
         .onChangeWithPrevious(of: target) { old, new in
-            if let line = Self.announcement(from: old, to: new) { announce(line) }
+            if let line = Self.announcement(from: old, to: new, platform: platform) { announce(line) }
         }
     }
 
@@ -837,7 +863,8 @@ struct BuildTargetBar: View {
     /// LiveContainer is there only for a LiveContainer app, and only when the
     /// scan could tell.
     static func menuLabel(_ device: DeviceRecord, delivery: DeliveryMode) -> String {
-        var label = "\(device.name) — iOS \(device.iosVersion)"
+        var label = "\(device.name) — \(device.osLabel)"
+        if !device.isReachable { label += " · \(DeviceSidebarRow.notReachable)" }
         if delivery == .livecontainer, device.livecontainerKnown {
             label += device.livecontainerBundleId == nil ? " · no LiveContainer" : " · LiveContainer"
         }
@@ -917,10 +944,91 @@ struct BuildTargetBar: View {
     /// `new`: its new line, which the eye sees change. Nil for no change, and
     /// for "Looking for devices…", which is only the wait before the answer
     /// that is said.
-    static func announcement(from old: BuildTarget, to new: BuildTarget) -> String? {
+    static func announcement(from old: BuildTarget, to new: BuildTarget, platform: AppPlatform = .ios) -> String? {
         guard old != new, new != .scanning else { return nil }
-        return line(for: new)
+        return line(for: new, platform: platform)
     }
+
+    /// `line(for:)` for an app of `platform`: an Apple TV app's bar names
+    /// Apple TVs, which are paired in Settings › Apple TV and never plugged
+    /// in (2.6). The rest are the same words.
+    static func line(for target: BuildTarget, platform: AppPlatform) -> String {
+        guard platform == .tvos else { return line(for: target) }
+        switch target {
+        case .noDevice:
+            return noTVLine
+        case let .overrideMissing(_, name):
+            return "\(name ?? "The Apple TV picked for Build & Install") isn't paired now: pair it again, or ✕."
+        case let .defaultMissing(name):
+            return "\(name), your default Apple TV, isn't paired now: pick one."
+        case .noDefault:
+            return "Several Apple TVs are paired: pick one for Build & Install."
+        default:
+            return line(for: target)
+        }
+    }
+
+    static let noTVLine = "Pair an Apple TV in Settings › Apple TV, or turn on Skip install in Build options."
+
+    /// `explanation(for:)` for an app of `platform` (2.6).
+    static func explanation(for target: BuildTarget, platform: AppPlatform) -> String {
+        guard platform == .tvos else { return explanation(for: target) }
+        switch target {
+        case .noDevice:
+            return "No Apple TV is paired with this Mac. Pair one in Settings › Apple TV. "
+                + "To build without installing, turn on Skip install in Build options."
+        case let .overrideMissing(udid, name):
+            let named = name.map { "\($0) (\(udid))" } ?? "Apple TV \(udid)"
+            return "Build & Install is set to \(named), which isn't paired with this Mac now, so it "
+                + "waits. Pair it again in Settings › Apple TV, or clear the pick with ✕."
+        case let .defaultMissing(name):
+            return "Settings' default Apple TV, \(name), isn't paired with this Mac now, and more than "
+                + "one other Apple TV is, so Graft won't guess which gets the build. Pick one with "
+                + "Change, or pair \(name) again in Settings › Apple TV."
+        case .noDefault:
+            return "Several Apple TVs are paired and none is the default, so Graft won't guess which "
+                + "gets the build. Pick one for Build & Install with Change, or make one the default."
+        default:
+            return explanation(for: target)
+        }
+    }
+
+    /// The Apple TV the bar names, by name, when the last listing found it
+    /// not answering; nil otherwise, and for an iPhone or iPad.
+    static func unreachableNote(target: BuildTarget, devices: [DeviceRecord], pick: String?) -> String? {
+        switch target {
+        case .device, .thisBuild, .fallback: break
+        default: return nil
+        }
+        guard let udid = currentTarget(devices: devices, pick: pick),
+              let device = devices.first(where: { $0.udid == udid }),
+              device.isAppleTV, !device.isReachable
+        else { return nil }
+        return device.name
+    }
+
+    /// The line under the sentence for an Apple TV that isn't answering.
+    static func unreachableLine(name: String) -> String {
+        "\(name) isn't reachable now: turn it on, on the same network as this Mac"
+    }
+
+    /// The line under the sentence while the bar says there's no device of
+    /// this app's platform (`.noDevice`) and devices of the other are listed
+    /// (the 2.6 hands-on): Change lists only the app's own kind, so the
+    /// Apple TV someone looks for on an iPhone app's bar, or the iPhone on an
+    /// Apple TV app's, is never in it. Nil in every other state: a locked
+    /// iPhone, a pick waiting for its device, a scan not answered yet and
+    /// Skip install each say their own thing, and the other kind isn't why.
+    /// `devices` is every device listed, both platforms'.
+    static func otherPlatformNote(target: BuildTarget, platform: AppPlatform, devices: [DeviceRecord]) -> String? {
+        guard target == .noDevice, !devices.isEmpty, devices.allSatisfy({ $0.platform != platform }) else {
+            return nil
+        }
+        return platform == .tvos ? iPhonesOnlyLine : appleTVsOnlyLine
+    }
+
+    static let appleTVsOnlyLine = "Apple TVs install Apple TV apps only."
+    static let iPhonesOnlyLine = "iPhones and iPads install iPhone and iPad apps only."
 
     /// The sentence, in the three shapes it comes in.
     ///
@@ -1011,15 +1119,15 @@ struct BuildTargetBar: View {
         // since B4; `.scanning` in the sidebar's words
         // (`DevicesStore.scanningLine`).
         case .noDevice, .scanning:
-            pending(Self.line(for: target))
+            pending(Self.line(for: target, platform: platform))
         case .notDelivering:
             // Gated on `needsAttention`, the same property `tint` and `symbol`
             // read, so the amber sentence, the amber color and the warning
             // glyph are one decision taken once (`line(for:)` reads it too).
             if target.needsAttention {
-                missing(Self.line(for: target))
+                missing(Self.line(for: target, platform: platform))
             } else {
-                pending(Self.line(for: target))
+                pending(Self.line(for: target, platform: platform))
             }
         // The udid of `.overrideMissing` and `.overrideUnreadable` stays in
         // the tooltip. It is forty characters of hexadecimal on a single-row
@@ -1027,7 +1135,7 @@ struct BuildTargetBar: View {
         // right-hand edge, and it names the phone to nobody.
         case .defaultMissing, .defaultUnreadable, .noDefault, .overrideMissing,
              .overrideUnreadable, .unreadable, .needsPaidAccount:
-            missing(Self.line(for: target))
+            missing(Self.line(for: target, platform: platform))
         }
     }
 
@@ -1138,7 +1246,7 @@ struct BuildTargetBar: View {
     /// sentences for `.noDefault`, where the CLI behaves differently depending
     /// on which of the two causes applies and only the user can tell them
     /// apart, and the dry-run caveat under `.notDelivering`.
-    private var explanation: String { Self.explanation(for: target) }
+    private var explanation: String { Self.explanation(for: target, platform: platform) }
 
     /// `explanation`, as a value a test can read.
     static func explanation(for target: BuildTarget) -> String {

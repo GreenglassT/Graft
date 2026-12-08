@@ -276,7 +276,7 @@ def _reinstall(cfg, ipa: Path, delivery: str, monkeypatch) -> tuple[bytes, list[
         signing_team=None, udid="UDID1", success=True, delivery=delivery,
     )
     got: dict[str, bytes] = {}
-    monkeypatch.setattr(cli_mod, "select_device", lambda u: ("UDID1", "usb"))
+    monkeypatch.setattr(cli_mod, "select_device", lambda u, **_: ("UDID1", "usb"))
 
     def push(p, **kw):
         got["ipa"] = Path(p).read_bytes()
@@ -316,7 +316,7 @@ def test_a_signed_archive_keeps_only_what_its_signature_seals(tmp_path: Path, mo
     cfg = load_config(cfg.path)
     ipa = _signed_account_ipa(cfg.built_dir / "example_1.0_20260101T000000.ipa")
     got: dict[str, Path] = {}
-    monkeypatch.setattr(cli_mod, "select_device", lambda u: ("UDID1", "usb"))
+    monkeypatch.setattr(cli_mod, "select_device", lambda u, **_: ("UDID1", "usb"))
 
     class Installed:
         stdout = stderr = ""

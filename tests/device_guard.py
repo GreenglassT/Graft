@@ -23,6 +23,12 @@ entry points are replaced, whatever the code under test then does:
   folder, or a TCP address (usbmuxd over TCP, or a relay to it). A socket of
   the test's own, under the temp folder, is let through: conftest's
   no-usbmuxd socket, `tests/fake_usbmuxd.py`'s.
+- pymobiledevice3's network side, always: a Bonjour browse
+  (`bonjour.browse_service`, `bonjour.iter_browse_service`, which every
+  RemotePairing browse goes through) and a RemotePairing connection
+  (`RemotePairingTunnelService.connect`,
+  `RemotePairingManualPairingService.open_stream`). An Apple TV is reached
+  that way, over Wi-Fi, and none of it reads USBMUXD_SOCKET_ADDRESS.
 
 A test opts in with a fake, never a switch: a stand-in `frida` in
 sys.modules (tests/test_frida_probe.py), or one under the temp folder, which
@@ -74,6 +80,8 @@ FRIDA_ENTRY_POINTS = (
 MARK = "__device_guard__"
 
 _FRIDA_HINT = "fake frida (a stand-in module in sys.modules, or one under tmp_path)"
+_NETWORK_HINT = ("fake the browse or the service the code is handed (an Apple TV is reached over "
+                 "Wi-Fi; tests/test_appletv_*.py)")
 _USBMUX_HINT = ("fake the call (tests/usbmux_standins.py), or give the test a usbmuxd of its own "
                 "under tmp_path (tests/fake_usbmuxd.py)")
 
@@ -183,11 +191,57 @@ def _guard_lockdown(module: ModuleType, record: Callable[[str], None], setattr_:
             "pymobiledevice3.lockdown.create_using_usbmux", module.create_using_usbmux, record))
 
 
+def _refusing_async(where: str, real: Callable, record: Callable[[str], None]) -> Callable:
+    """`real`, an async pymobiledevice3 call that reaches the network (a
+    Bonjour browse, a RemotePairing connection), refused before it runs."""
+
+    @functools.wraps(real)
+    async def refuse(*_args, **_kwargs):
+        raise _refusal(record, where, "", _NETWORK_HINT)
+
+    return _marked(refuse)
+
+
+def _refusing_async_gen(where: str, real: Callable, record: Callable[[str], None]) -> Callable:
+    """`real`, an async generator that browses Bonjour, refused at its first
+    step."""
+
+    @functools.wraps(real)
+    async def refuse(*_args, **_kwargs):
+        raise _refusal(record, where, "", _NETWORK_HINT)
+        yield  # an async generator, as `real` is
+
+    return _marked(refuse)
+
+
+def _guard_bonjour(module: ModuleType, record: Callable[[str], None], setattr_: Callable[..., Any]) -> None:
+    # Every browse goes through these two (`browse_remotepairing`,
+    # `browse_remotepairing_manual_pairing`, `iter_browse_remotepairing` call
+    # them by their module-global name).
+    if callable(getattr(module, "browse_service", None)):
+        setattr_(module, "browse_service",
+                 _refusing_async("pymobiledevice3.bonjour.browse_service", module.browse_service, record))
+    if callable(getattr(module, "iter_browse_service", None)):
+        setattr_(module, "iter_browse_service", _refusing_async_gen(
+            "pymobiledevice3.bonjour.iter_browse_service", module.iter_browse_service, record))
+
+
+def _guard_tunnel_service(module: ModuleType, record: Callable[[str], None], setattr_: Callable[..., Any]) -> None:
+    for cls_name, method in (("RemotePairingTunnelService", "connect"),
+                             ("RemotePairingManualPairingService", "open_stream")):
+        cls = getattr(module, cls_name, None)
+        if isinstance(cls, type) and callable(getattr(cls, method, None)):
+            setattr_(cls, method, _refusing_async(
+                f"pymobiledevice3 {cls_name}.{method}", getattr(cls, method), record))
+
+
 def _guards(record: Callable[[str], None], setattr_: Callable[..., Any]) -> dict[str, Callable[[ModuleType], None]]:
     return {
         "frida": lambda m: _guard_frida(m, record, setattr_),
         "pymobiledevice3.usbmux": lambda m: _guard_usbmux(m, record, setattr_),
         "pymobiledevice3.lockdown": lambda m: _guard_lockdown(m, record, setattr_),
+        "pymobiledevice3.bonjour": lambda m: _guard_bonjour(m, record, setattr_),
+        "pymobiledevice3.remote.tunnel_service": lambda m: _guard_tunnel_service(m, record, setattr_),
     }
 
 

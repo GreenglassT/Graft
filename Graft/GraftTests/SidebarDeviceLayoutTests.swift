@@ -834,3 +834,22 @@ final class SidebarSectionRowTests: XCTestCase {
         )
     }
 }
+
+/// Apple TV (2.6) is paired from Settings › Apple TV, not from this column:
+/// most people have no Apple TV, and a link under every device list put it in
+/// front of all of them. A paired TV still appears among the devices; this
+/// column offers nothing about Apple TV before that.
+///
+/// A scan of the source, code only (the file's comments may name what was
+/// here), so a row that comes back under any of its three names fails.
+final class SidebarAppleTVTests: XCTestCase {
+    func testSidebarHasNoAddAppleTV() throws {
+        let file = try SourceScan.appSources().appendingPathComponent("Views/Sidebar/SidebarView.swift")
+        let code = try SourceScan.codeLines(of: file)
+        XCTAssertFalse(code.isEmpty, "premise: SidebarView.swift was read")
+        for name in ["addAppleTVLabel", "onAddAppleTV", "\"Add Apple TV…\""] {
+            let found = code.filter { $0.text.contains(name) }.map(\.number)
+            XCTAssertEqual(found, [], "SidebarView.swift still has \(name), on line(s) \(found)")
+        }
+    }
+}

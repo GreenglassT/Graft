@@ -6,6 +6,7 @@ struct EditAppSheet: View {
         + "gets a new one, its own with .plus added, and its Apple Watch app is left out."
     static let stripExtensionsHelp = "Leave out the app's extensions, such as its widgets and share "
         + "options. Try it when the app won't install or open with them."
+    static let stripSupportedDevicesLabel = "Strip supported devices"
     static let stripSupportedDevicesHelp = "Take out the app's list of the devices it supports, so iOS "
         + "doesn't refuse it on one that isn't listed."
     static let compressionHelp = "How much the IPA is compressed: 0 is the fastest to build and the "
@@ -70,7 +71,13 @@ struct EditAppSheet: View {
         _advancedOpen = State(initialValue: AdvancedOptions.anySet(app))
     }
 
-    private var defaultDevice: DeviceRecord? { devices.devices.first(where: \.isDefault) }
+    private var defaultDevice: DeviceRecord? { Self.defaultDevice(in: devices.devices) }
+
+    /// The default device the LiveContainer note names: an iPhone or iPad,
+    /// never the default Apple TV (2.6), which LiveContainer isn't for.
+    static func defaultDevice(in devices: [DeviceRecord]) -> DeviceRecord? {
+        devices.first { $0.isDefault && !$0.isAppleTV }
+    }
 
     /// Whether the LiveContainer picker is on the sheet: for an app being
     /// delivered into LiveContainer, by a CLI that reports the pin (C-LCPIN).
@@ -78,7 +85,22 @@ struct EditAppSheet: View {
     /// picker there would show "Automatic" over a hand-written pin and send a
     /// flag the CLI refuses.
     static func offersLCPin(app: AppRecord, delivery: DeliveryMode) -> Bool {
-        app.reportsLCPin && delivery == .livecontainer
+        app.platform != .tvos && app.reportsLCPin && delivery == .livecontainer
+    }
+
+    /// Strip supported devices' lock: UISupportedDevices is an iOS key (2.6).
+    static func stripSupportedDevicesLock(_ platform: AppPlatform) -> String? {
+        AdvancedOptionsSection.tvosLock(platform)
+    }
+
+    /// Whether the App Store row is on the sheet: for a CLI that reports the
+    /// store (`reportsStoreCountry`), and never for an Apple TV app, which
+    /// Graft never looks up, downloads or updates from the App Store (2.6
+    /// hands-on F4). Left off the sheet rather than locked, as the
+    /// LiveContainer picker is for one: a picker with nothing to choose. A
+    /// `store_country` already in config.yaml stays there.
+    static func offersStoreCountry(_ app: AppRecord) -> Bool {
+        app.platform != .tvos && app.reportsStoreCountry
     }
 
     /// One entry in the LiveContainer picker.
@@ -209,6 +231,13 @@ struct EditAppSheet: View {
     /// make a profile with.
     static let autoProfileNeedsKey = "Needs an App Store Connect key. Add one in Settings."
 
+    /// Why the Delivery picker is locked, or nil: an Apple TV app is
+    /// Sideload only (2.6); a free account can't sideload.
+    static func deliveryLock(app: AppRecord, account: AccountMode?) -> String? {
+        if app.platform == .tvos { return AdvancedOptionsSection.tvosReason }
+        return deliveryLocked(original: app.delivery, account: account) ? PaidOnly.sideload : nil
+    }
+
     /// The auto-provisioning toggle's reason on a LiveContainer app.
     static let autoProfileNotUsed = "LiveContainer delivery doesn't use a provisioning profile."
 
@@ -250,6 +279,8 @@ struct EditAppSheet: View {
     private var autoProfileLock: String? {
         Self.autoProfileLock(draft: draft, account: store.account, settings: settings.settings)
     }
+
+    private var stripSupportedDevicesLock: String? { Self.stripSupportedDevicesLock(app.platform) }
 
     /// The default device's LiveContainers, or nil until it has answered.
     private var defaultInstances: [LCInstanceRecord]? {
@@ -301,8 +332,8 @@ struct EditAppSheet: View {
                         Text(mode.displayName).tag(mode)
                     }
                 }
-                .paidOnly(Self.deliveryLocked(original: app.delivery, account: store.account)
-                          ? PaidOnly.sideload : nil)
+                // An Apple TV app is Sideload only (2.6).
+                .paidOnly(Self.deliveryLock(app: app, account: store.account))
                 if Self.offersLCPin(app: app, delivery: draft.edited.delivery) {
                     Picker("LiveContainer", selection: $draft.edited.lcPin) {
                         ForEach(Self.lcPinChoices(
@@ -313,7 +344,7 @@ struct EditAppSheet: View {
                         }
                     }
                 }
-                if app.reportsStoreCountry {
+                if Self.offersStoreCountry(app) {
                     Picker(Self.storeLabel, selection: $draft.edited.storeCountry) {
                         ForEach(Self.storeChoices(current: app.storeCountry), id: \.self) { code in
                             Text(code.map(Storefronts.label) ?? Self.storeUnset).tag(code)
@@ -330,8 +361,24 @@ struct EditAppSheet: View {
                     .help(Self.keepBundleIdHelp)
                 Toggle("Strip extensions", isOn: $draft.edited.stripExtensions)
                     .help(Self.stripExtensionsHelp)
-                Toggle("Strip supported devices", isOn: $draft.edited.stripSupportedDevices)
-                    .help(Self.stripSupportedDevicesHelp)
+                // UISupportedDevices is an iOS key (2.6), so an Apple TV
+                // app's is locked off, with the reason under its label, as
+                // the Advanced section's Apple TV rows are. Disabled alone,
+                // it showed config's on (the default) with the reason only
+                // in a tooltip: the hands-on's F4. The value stays in
+                // config.yaml. A second Text in a grouped Form's label is
+                // drawn under the first.
+                Toggle(isOn: stripSupportedDevicesLock == nil
+                       ? $draft.edited.stripSupportedDevices : .constant(false)) {
+                    Text(Self.stripSupportedDevicesLabel)
+                    if let stripSupportedDevicesLock {
+                        Text(stripSupportedDevicesLock)
+                            .font(AppFont.monoSmall)
+                            .foregroundStyle(Palette.textDim)
+                    }
+                }
+                .help(Self.stripSupportedDevicesHelp)
+                .paidOnly(stripSupportedDevicesLock)
                 Stepper("Compression level: \(draft.edited.compressionLevel)",
                         value: $draft.edited.compressionLevel, in: 0...9)
                     .help(Self.compressionHelp)

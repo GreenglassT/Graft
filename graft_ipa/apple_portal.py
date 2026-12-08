@@ -590,20 +590,68 @@ def _refuse_another_team(
     )
 
 
-def _cache_filename(pattern: str) -> str:
+@dataclass(frozen=True)
+class PortalPlatform:
+    """What a profile for one platform is, in App Store Connect's terms."""
+
+    #: The development profile type (`profileType`).
+    profile_type: str
+    #: The `deviceClass` values a profile of this type may list.
+    device_classes: frozenset[str]
+    #: Added to the cache file's name and the profile's name, so the iOS and
+    #: tvOS profiles of one App ID never overwrite each other. Empty for iOS,
+    #: whose names are the ones every Graft before 2.6 made.
+    suffix: str
+    #: Whether a device App Store Connect gave no `deviceClass` may be listed.
+    #: iOS: yes, as before. tvOS: never.
+    takes_unclassed: bool
+
+
+#: The platforms Graft makes profiles for (spec §3). An Apple TV is
+#: registered with platform IOS and device class APPLE_TV; a tvOS profile
+#: lists only those.
+PLATFORMS: dict[str, PortalPlatform] = {
+    "ios": PortalPlatform("IOS_APP_DEVELOPMENT", frozenset({"IPHONE", "IPAD", "IPOD"}), "", True),
+    "tvos": PortalPlatform("TVOS_APP_DEVELOPMENT", frozenset({"APPLE_TV"}), "tvos", False),
+}
+
+
+def portal_platform(platform: str) -> PortalPlatform:
+    try:
+        return PLATFORMS[platform]
+    except KeyError:
+        raise ValueError(f"Graft makes no profiles for platform {platform!r}") from None
+
+
+def _cache_filename(pattern: str, platform: str = "ios") -> str:
     # Make a filesystem-safe filename from a bundle id pattern.
-    return pattern.replace("*", "x").replace(".", "_") + ".mobileprovision"
+    suffix = portal_platform(platform).suffix
+    return pattern.replace("*", "x").replace(".", "_") + (f"_{suffix}" if suffix else "") + ".mobileprovision"
 
 
-def profile_cache_path(cache_dir: Path, pattern: str) -> Path:
+def profile_cache_path(cache_dir: Path, pattern: str, *, platform: str = "ios") -> Path:
     """Where the profile for `pattern` is cached. The naming rule, shared.
 
     Public because `signer.plan_profile_for_app` needs the same answer to say
     which file a build will use, and was reaching into `_cache_filename` to get
     it. A second copy of the rule would let pre-flight validate one file while
-    `ensure_profile_for_bundle` writes another.
+    `ensure_profile_for_bundle` writes another. A tvOS profile's file carries
+    the platform (2.6).
     """
-    return cache_dir / _cache_filename(pattern)
+    return cache_dir / _cache_filename(pattern, platform)
+
+
+def profile_name(pattern: str, *, platform: str = "ios") -> str:
+    """The name Graft gives the profile it makes for `pattern`:
+    `graft com.example.* dev`, or `graft com.example.* tvos dev`."""
+    suffix = portal_platform(platform).suffix
+    return f"graft {pattern} {suffix} dev" if suffix else f"graft {pattern} dev"
+
+
+def _for_platform(device: Device, platform: PortalPlatform) -> bool:
+    if device.device_class:
+        return device.device_class in platform.device_classes
+    return platform.takes_unclassed
 
 
 def _cache_if_usable(
@@ -614,6 +662,7 @@ def _cache_if_usable(
     *,
     cert_serial: str | None = None,
     team_id: str | None = None,
+    platform: str | None = None,
 ) -> str | None:
     """Write `profile` to `cached` if it is usable, or say why it is not.
 
@@ -638,7 +687,7 @@ def _cache_if_usable(
     staged.chmod(0o600)
     problem = mobileprovision.cache_problem(
         staged, device_udids=device_udids, application_identifier=pattern,
-        cert_serial=cert_serial, team_id=team_id,
+        cert_serial=cert_serial, team_id=team_id, platform=platform,
     )
     if problem is not None:
         staged.unlink(missing_ok=True)
@@ -658,6 +707,7 @@ def ensure_profile_for_bundle(
     exact: bool = False,
     register_missing: bool = True,
     team_id: str | None = None,
+    platform: str = "ios",
 ) -> ProvisionResult:
     """Return a path to a .mobileprovision that covers `bundle_id`.
 
@@ -718,12 +768,15 @@ def ensure_profile_for_bundle(
     another team, otherwise left a profile zsign can't use in the cache, and
     deleting the file only fetched the same remote profile back.
     """
+    # 2.6: `platform` (`ios`, `tvos`) is the profile's type, the devices it
+    # may list, and its cache file and name (`PLATFORMS`).
+    kind = portal_platform(platform)
     if exact:
         pattern = bundle_id
     else:
         pattern = derive_wildcard_for(bundle_id)
     cache_dir.mkdir(parents=True, exist_ok=True)
-    cached = profile_cache_path(cache_dir, pattern)
+    cached = profile_cache_path(cache_dir, pattern, platform=platform)
     # Why the cache was bypassed, carried out on the result so the build can say
     # it. A round trip to Apple that happens for no stated reason is the kind of
     # thing a user later has to reverse-engineer from a network log.
@@ -736,7 +789,7 @@ def ensure_profile_for_bundle(
     if cached.exists() and not force_refresh:
         problem = mobileprovision.cache_problem(
             cached, device_udids=device_udids, application_identifier=pattern,
-            cert_serial=cert_serial, team_id=team_id,
+            cert_serial=cert_serial, team_id=team_id, platform=platform,
         )
         if problem is None:
             return ProvisionResult(
@@ -802,14 +855,18 @@ def ensure_profile_for_bundle(
 
     # Step 4: resolve device IDs, and narrow the question to the devices a
     # profile could actually cover.
+    # Apple TVs are listed with platform IOS too; their device class is what
+    # tells them apart, and a profile lists only its platform's (2.6).
     all_devices = client.list_devices(platform="IOS")
-    udid_to_id = {d.udid.lower(): d.id for d in all_devices if d.status == "ENABLED"}
+    udid_to_id = {d.udid.lower(): d.id for d in all_devices
+                  if d.status == "ENABLED" and _for_platform(d, kind)}
     provisionable = [u for u in device_udids if u.lower() in udid_to_id]
     unregistered = tuple(u for u in device_udids if u.lower() not in udid_to_id)
     device_ids = [udid_to_id[u.lower()] for u in provisionable]
     if not device_ids:
+        what = "Apple TVs" if platform == "tvos" else "iOS devices"
         raise PortalError(
-            "no enabled iOS devices in ASC match the configured UDIDs",
+            f"no enabled {what} in ASC match the configured UDIDs",
             hint=f"configured: {device_udids} ; in ASC: {list(udid_to_id)}",
         )
 
@@ -831,7 +888,7 @@ def ensure_profile_for_bundle(
         # the user no longer owns is a bad trade for a warning they can act on.
         problem = mobileprovision.cache_problem(
             cached, device_udids=provisionable, application_identifier=pattern,
-            cert_serial=cert_serial, team_id=team_id,
+            cert_serial=cert_serial, team_id=team_id, platform=platform,
         )
         if problem is None:
             return ProvisionResult(
@@ -853,9 +910,10 @@ def ensure_profile_for_bundle(
     # every existing install create a second profile per app on its first
     # build after upgrading, leaving the old one orphaned in the account. New
     # profiles get the new name; the old one is only ever matched.
-    profile_name_prefix = f"graft {pattern} dev"
-    ours = (profile_name_prefix, f"tweak-build {pattern} dev")
-    existing = client.list_profiles(profile_type="IOS_APP_DEVELOPMENT")
+    profile_name_prefix = profile_name(pattern, platform=platform)
+    # The pre-rename name is iOS's alone: no tvOS profile was ever made then.
+    ours = (profile_name_prefix,) + ((f"tweak-build {pattern} dev",) if platform == "ios" else ())
+    existing = client.list_profiles(profile_type=kind.profile_type)
     # The new name first when both survive (a refresh that could not delete
     # the old one, two machines on one account mid-upgrade): the order ASC
     # lists them in must not decide which one this build maintains. Stable,
@@ -889,7 +947,7 @@ def ensure_profile_for_bundle(
         _refuse_another_team(team_id, _profile_team(downloaded))
         problem = _cache_if_usable(
             downloaded, cached, provisionable, pattern,
-            cert_serial=cert_serial, team_id=team_id,
+            cert_serial=cert_serial, team_id=team_id, platform=platform,
         )
         if problem is None:
             return ProvisionResult(
@@ -914,12 +972,13 @@ def ensure_profile_for_bundle(
         bundle_id=bid,
         certificate_ids=[cert.id],
         device_ids=device_ids,
+        profile_type=kind.profile_type,
     )
     if not profile.profile_content_b64:
         profile = client.get_profile(profile.id, with_content=True)
     problem = _cache_if_usable(
         profile, cached, provisionable, pattern,
-        cert_serial=cert_serial, team_id=team_id,
+        cert_serial=cert_serial, team_id=team_id, platform=platform,
     )
     if problem is not None:
         # Removed again first: it is ours, minutes old, and refused, so all it

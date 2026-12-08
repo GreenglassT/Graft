@@ -3,6 +3,50 @@
 What changed in each release of Graft, newest first. Each release's download
 is on [GitHub Releases](https://github.com/GreenglassT/Graft/releases).
 
+## 2.6 (2026-12-08)
+
+### New
+
+- **Apple TV.** Pair an Apple TV over Wi-Fi, then build and install tvOS
+  apps from an IPA with a paid developer account. Add Apple TV… in
+  Settings › Apple TV finds the TV on your network; type the PIN it shows.
+  The TV gets its own page, with its tvOS version, Developer Mode, and the
+  apps Graft installed on it.
+- Graft reads an IPA's platform from its Info.plist and its main binary, so
+  an Apple TV app is added as one and builds only for Apple TVs. Replace
+  IPA… on the app's page, or a newer IPA dropped there, stages it and builds
+  again.
+- Graft never registers a device. The pairing sheet and the TV's page show
+  its UDID, with Copy, and the steps at developer.apple.com when your
+  developer account doesn't have it. With an App Store Connect key, Graft
+  reads your registered devices again for a TV new to it, and makes a tvOS
+  App Development profile for it. Settings › Apple TV keeps a tvOS profile,
+  and a default Apple TV.
+- The check before an Apple TV build says, in order, whether the TV
+  answers, whether Developer Mode is on, whether the profile is a tvOS
+  profile that includes the TV, and whether the app's minimum tvOS fits.
+- Edit App locks the options an Apple TV app can't use, and says why: its
+  icon, Remove the Apple Watch app, Show its Documents in Files, Strip
+  supported devices, and Fakesign for Export IPA…, since TrollStore installs
+  iPhone and iPad apps only. An Apple TV app's export isn't fakesigned, and
+  its Edit sheet has no App Store row.
+- The build bar says when only the other kind of device is around: an iPhone
+  app's says "Apple TVs install Apple TV apps only.", and an Apple TV app's
+  says "iPhones and iPads install iPhone and iPad apps only."
+- For agents: `--pair-apple-tv` (the PIN is read from stdin), `--forget-device`,
+  `--add-app-manual --platform tvos`, and `--set-settings
+  --signing-tvos-profile` and `--default-tv`. `--devices` lists paired Apple
+  TVs, and each device says its `device_class`, `os_version` and, for a TV,
+  whether your developer account has it (`registered`). `--set-app-options`
+  refuses the options an Apple TV app can't use, Fakesign included.
+
+### Fixed
+
+- The app page shows a save's warnings under its Saved line.
+- An app's custom icon shows in the sidebar and on its page.
+- The build bar and Update say a locked iPhone or iPad on Wi-Fi is connected
+  but couldn't be read, as the sidebar does.
+
 ## 2.5.1 (2026-12-05)
 
 ### New

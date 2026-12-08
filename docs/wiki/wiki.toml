@@ -49,6 +49,11 @@ slug = "livecontainer"
 nav = "LiveContainer"
 source = "livecontainer.md"
 
+[[group.page]]
+slug = "apple-tv"
+nav = "Apple TV"
+source = "apple-tv.md"
+
 [[group]]
 name = "Terminal"
 

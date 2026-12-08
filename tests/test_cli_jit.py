@@ -5,12 +5,15 @@ only where it previews, and a JitError exits 23 with Terminal's hint."""
 from __future__ import annotations
 
 import json
+import plistlib
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
 from graft_ipa import cli as cli_mod
+from graft_ipa import installer
+from graft_ipa.appletv import records
 from graft_ipa.jit import command, diagnose
 
 
@@ -118,6 +121,66 @@ def test_under_json_a_jit_error_keeps_the_app_s_hint(temp_config_env: Path, monk
     result = _invoke(["--json", "--jit", "--app", "example"])
     assert result.exit_code == 23
     assert "Build & Install it first" in result.output and "graft example" not in result.output
+
+
+TV = "0000XXXX-XXXXXXXXXXXXXX0A"
+PHONE = "0000XXXX-XXXXXXXXXXXXXX01"
+
+
+@pytest.mark.parametrize("udid", [TV, TV.lower()])
+@pytest.mark.parametrize("verb", ["--jit-check", "--jit"])
+def test_a_paired_apple_tv_is_refused_in_open_with_jit_s_words(
+    temp_config_env: Path, monkeypatch, verb: str, udid: str
+) -> None:
+    """`--device` naming a paired Apple TV (2.6), whatever its case: a usage
+    error (exit 2), as `--bundle-id com.apple.*` is, before anything reaches
+    a device. Not the build's refusal of a TV ("… is an app for iPhone and
+    iPad", exit 8), nor a TV read as an iPhone that isn't connected. `--jit`
+    still ends with its one `jit-end`."""
+    records.ensure_folder()
+    records.record_path("P-1").write_bytes(plistlib.dumps({"peer_alt_irk": b"I" * 16}))
+    records.remember(TV, "P-1", "Example TV")
+    monkeypatch.setattr(installer, "list_connected_devices_with_transport",
+                        lambda *a, **k: [(PHONE, "usb")])
+
+    result = _invoke(["--json", verb, "--device", udid, "--app", "example"])
+
+    assert result.exit_code == 2, result.output
+    assert "error: Open with JIT is for an iPhone or iPad.\n" in result.output
+    assert "Apple TV" not in result.output
+    events = _events(result.output)
+    if verb == "--jit":
+        assert [(e["type"], e["ok"], e["error"], e["failure"]) for e in events] == [
+            ("jit-end", False, "Open with JIT is for an iPhone or iPad.", None)]
+    else:
+        assert events == []
+
+
+WIFI_NAME = "02:00:00:00:00:01@fe80::ff:fe00:1"
+
+
+@pytest.mark.parametrize("verb", ["--jit", "--jit-prepare"])
+def test_a_remembered_phone_locked_on_wifi_needs_a_usb_cable(
+    temp_config_env: Path, monkeypatch, verb: str
+) -> None:
+    """A remembered phone that usbmux lists by its Wi-Fi service name (locked,
+    so it can't be read) is that phone (2.6), and Open with JIT gives it what
+    it gives any phone on Wi-Fi: exit 23 and the needs-USB line. Not
+    "requested device … not connected" (exit 8)."""
+    from graft_ipa import devices_seen
+    from graft_ipa.config import load_config
+
+    devices_seen.remember(load_config(temp_config_env).state_dir, PHONE,
+                          name="Example iPhone", wifi_mac="02:00:00:00:00:01")
+    monkeypatch.setattr(installer, "list_connected_devices_with_transport",
+                        lambda *a, **k: [(WIFI_NAME, "network")])
+
+    app = ["--app", "example"] if verb == "--jit" else []  # --jit-prepare takes no app
+    result = _invoke([verb, "--device", PHONE, *app])
+
+    assert result.exit_code == 23, result.output
+    assert "Open with JIT needs Example iPhone connected with a USB cable" in result.output
+    assert "not connected" not in result.output
 
 
 def test_describe_lists_the_jit_flags(describe_proc) -> None:

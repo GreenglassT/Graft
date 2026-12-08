@@ -924,9 +924,14 @@ final class AppStoreStore: ObservableObject {
     ///
     /// A refusal is not silent: the drop zone accepted the file, so the user
     /// is told why nothing happened, in the same banner a failure uses.
+    ///
+    /// `then` runs once the IPA is staged, and never after a failure or a
+    /// stop: an Apple TV app's Replace IPA… builds again with it (2.6, spec
+    /// §2.5).
     @discardableResult
     func startProvide(
-        app: String, fileURL: URL, config: ConfigStore, allowUnverified: Bool = false, hold: Bool = false
+        app: String, fileURL: URL, config: ConfigStore, allowUnverified: Bool = false, hold: Bool = false,
+        then: (@MainActor () -> Void)? = nil
     ) -> Bool {
         if let busy = activity[app] {
             errors[app] = Self.busyRefusal(busy)
@@ -937,6 +942,7 @@ final class AppStoreStore: ObservableObject {
         unverifiedRetry[app] = nil
         staged[app] = nil
         tasks[app] = Task { [weak self] in
+            var landed = false
             await self?.run(
                 app: app, source: .drop(filename: fileURL.lastPathComponent),
                 retry: .drop(fileURL, hold: hold)
@@ -947,10 +953,25 @@ final class AppStoreStore: ObservableObject {
                     store?.noteStage(stage, for: app)
                 }
                 if provided?.holdChanged == true { store.noteHoldChange(for: app) }
+                // A new app's first IPA can make it an Apple TV app (2.6):
+                // its page and Edit App read the platform from the list.
+                if Self.platformChanged(by: provided?.record, apps: config.apps) {
+                    try? await config.reload()
+                }
+                landed = provided != nil
                 return provided.map(Landed.provided)
             }
+            if landed, !Task.isCancelled { then?() }
         }
         return true
+    }
+
+    /// Whether a staging set `record`'s app to another platform than the
+    /// list shows (`ipa-provided`'s `platform`, 2.6). An older CLI's record
+    /// says none: nothing changed.
+    nonisolated static func platformChanged(by record: CachedIPARecord?, apps: [AppRecord]) -> Bool {
+        guard let record, let platform = record.platform else { return false }
+        return (apps.first { $0.name == record.app }?.platform ?? .ios) != platform
     }
 
     /// Hold `app` at the version its last drop staged, so builds use it: the

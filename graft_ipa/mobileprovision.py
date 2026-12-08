@@ -334,6 +334,20 @@ def developer_certificate_serials(plist: dict) -> set[int] | None:
     return serials
 
 
+#: What a profile's `Platform` list says for each platform Graft builds for.
+PLATFORM_NAMES = {"ios": "iOS", "tvos": "tvOS"}
+
+
+def platform_matches(plist: dict, platform: str) -> bool | None:
+    """Whether the profile is for `platform` (`ios`, `tvos`): its `Platform`
+    list names it. None when the profile lists no platforms, or not as a
+    list of text: not a profile to judge on it."""
+    declared = plist.get("Platform")
+    if not isinstance(declared, list) or not declared or not all(isinstance(d, str) for d in declared):
+        return None
+    return PLATFORM_NAMES.get(platform, platform) in declared
+
+
 def cache_problem(
     profile: Path,
     *,
@@ -341,6 +355,7 @@ def cache_problem(
     application_identifier: str | None = None,
     cert_serial: str | None = None,
     team_id: str | None = None,
+    platform: str | None = None,
 ) -> str | None:
     """Why this cached profile can't be reused as-is, or None if it can.
 
@@ -380,6 +395,12 @@ def cache_problem(
         plist = decode(profile)
     except PreflightError as exc:
         return f"the cached profile could not be read ({exc.message})"
+
+    # `platform` (2.6): a tvOS app's profile must be a tvOS one, an iOS
+    # app's an iOS one. A profile that lists no platforms isn't judged on it.
+    if platform is not None and platform_matches(plist, platform) is False:
+        return (f"the cached profile is for {', '.join(plist['Platform'])}, not "
+                f"{PLATFORM_NAMES.get(platform, platform)}")
 
     if application_identifier is not None:
         declared = str((plist.get("Entitlements") or {}).get("application-identifier", ""))

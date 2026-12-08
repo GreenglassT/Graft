@@ -236,6 +236,7 @@ def provide(
     expected_bundle_id: str,
     source_path: Path,
     external_version_id: str | None = None,
+    platform: str = "ios",
 ) -> tuple[Path, ValidatedIPA]:
     """Validate `source_path` against `expected_bundle_id`, then copy it into
     `cache_dir` under the canonical `<bundle_id>_<version>.ipa` name the build
@@ -248,7 +249,8 @@ def provide(
     """
     info = validate_ipa(source_path, expected_bundle_id)
     cache_dir.mkdir(parents=True, exist_ok=True)
-    final = cache_dir / staged_name(info.bundle_id, info.version, external_version_id)
+    final = cache_dir / staged_name(info.bundle_id, info.version, external_version_id,
+                                    platform=platform)
     stage(source_path, final)
     # `stage` swaps the IPA at `final` but, as it does for
     # `dump.result.dump_and_stage`, leaves any `.stripped.json` sitting beside the old one

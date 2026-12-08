@@ -185,6 +185,42 @@ def _enabled_udids(devices: list[apple_portal.Device]) -> list[str]:
     )
 
 
+def _enabled_tv_udids(devices: list[apple_portal.Device]) -> list[str]:
+    """Every enabled Apple TV, sorted by UDID: `tv_udids` (2.6). Apart from
+    `device_udids`, the iPhone and iPad list automatic iOS profiles are made
+    for."""
+    return sorted(
+        {d.udid for d in devices if d.status == "ENABLED" and d.udid and d.device_class == "APPLE_TV"},
+        key=str.lower,
+    )
+
+
+def refresh_registered_tvs(cfg_path: Path) -> list[str]:
+    """Re-read the registered devices from App Store Connect and save the
+    Apple TVs among them as `app_store_connect.tv_udids` (2.6); returns them.
+    For an Apple TV new to the saved list, at pairing and at a build, as
+    `refresh_registered_devices` is for a phone. The one listing refreshes
+    `device_udids` too, unless it's pinned (`set_app_store_connect`), which
+    leaves the TVs to be saved all the same. Registers nothing: Graft never
+    registers a device."""
+    raw = _load_raw(cfg_path)
+    asc = AppStoreConnectConfig.from_dict(
+        raw.get("app_store_connect"), default_cache_dir=cfg_path.parent / "profiles"
+    )
+    if asc is None:
+        raise ConfigError(
+            "no App Store Connect key is set, so the registered devices can't be read",
+            hint="add one in Settings › App Store Connect, or run `graft --setup-portal`",
+        )
+    client = apple_portal.ASCClient(apple_portal.PortalCredentials(
+        key_id=asc.key_id, issuer_id=asc.issuer_id, key_path=asc.key_file,
+    ))
+    devices = client.list_devices()
+    tvs = _enabled_tv_udids(devices)
+    set_app_store_connect(cfg_path, {"device_udids": _enabled_udids(devices), "tv_udids": tvs})
+    return tvs
+
+
 def refresh_registered_devices(cfg_path: Path) -> list[str]:
     """Re-read the registered devices from App Store Connect and save them as
     `app_store_connect.device_udids`: the listing Save and test takes
@@ -297,6 +333,7 @@ def set_portal(
         "issuer_id": issuer_id,
         "key_file": str(dest),
         "device_udids": _enabled_udids(devices),
+        "tv_udids": _enabled_tv_udids(devices),
     })
     return {"key_id": key_id, "issuer_id": issuer_id, "key_file": str(dest), "devices": len(devices)}
 
@@ -423,6 +460,7 @@ def run_setup_portal(console: Console | None = None, cfg_path: Path | None = Non
         "issuer_id": issuer_id,
         "key_file": str(p8_dest),
         "device_udids": _enabled_udids(devices),
+        "tv_udids": _enabled_tv_udids(devices),
     }
     if install:
         _install_then_record(cfg_path, key_bytes, p8_dest, section)

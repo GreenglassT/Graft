@@ -239,6 +239,16 @@ async def _describe_device(mux_dev, udid: str) -> DeviceInfo:
         )
 
 
+def device_class(model: str | None) -> str | None:
+    """An iOS device's kind from its product type (`iPad13,16` → `ipad`):
+    `iphone`, `ipad` or `ipod`, or None when it doesn't say. An Apple TV's
+    is `appletv` (`appletv.listing`)."""
+    for prefix, kind in (("iPhone", "iphone"), ("iPad", "ipad"), ("iPod", "ipod")):
+        if (model or "").startswith(prefix):
+            return kind
+    return None
+
+
 #: A device's family by its product type's prefix (`iPad19,1`), for a device
 #: with no name of its own. Only the kinds Graft delivers to.
 _FAMILIES = (("iPhone", "iPhone"), ("iPad", "iPad"), ("iPod", "iPod touch"))

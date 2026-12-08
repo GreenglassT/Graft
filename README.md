@@ -74,7 +74,9 @@ too (see [Decrypt on a jailbroken device](#decrypt-on-a-jailbroken-device)).
   `Graft-Intel.zip`; `Graft-Intel.zip` on an Apple silicon Mac runs, with a
   banner saying to download `Graft.zip` for everything.
 - **An iPhone or iPad** paired with this Mac, connected by USB, or on the
-  same network with Wi-Fi sync turned on.
+  same network with Wi-Fi sync turned on. With a paid membership, an **Apple
+  TV** paired over Wi-Fi takes tvOS apps built from a decrypted IPA (see
+  [Apple TV](docs/wiki/apple-tv.md)).
 - **An Apple account,** of one of two kinds. The first run asks which you
   have, and Settings switches later.
   - A **free Apple ID**, with LiveContainer on the device. Graft builds
@@ -1343,7 +1345,7 @@ keep the config in a dotfiles repository and symlink it, add
 ├── repos/               # cached APT repository indexes
 └── tweak-rollback/      # previous versions kept when a tweak is updated
 
-~/.local/share/graft/    # tools a pipx install of Graft uses (frida-ios-dump, UnfairPlay)
+~/.local/share/graft/    # tools a pipx install of Graft uses (frida-ios-dump, UnfairPlay), and this Mac's pairing with each Apple TV
 ├── icons/               # the icons you chose in Edit App
 └── ddi/                 # Apple's developer disk image, kept for Open with JIT
 ```
@@ -1428,7 +1430,7 @@ This is the whole list, by the name `--items` takes:
 | `config` | Your setup: `config.yaml`, the `.p12` and profile Graft copied in when you set it up, your App Store Connect key and the profiles made with it, and your tweaks. The files you picked during setup stay where they were. | `~/.config/graft` |
 | `cache` | Staged IPAs, archived builds and app icons, often several GB | `~/.cache/graft` |
 | `state` | Build history and logs, repository indexes, earlier versions of tweaks you updated, Graft's record of its App Store sign-in, the names of the iPhones and iPads Graft has seen, the PlayCover settings it keeps for your apps, which devices you stopped updating an app on, and which App Store versions your Apple ID was refused | `~/.local/state/graft` |
-| `data` | Tools a pipx install of Graft uses (frida-ios-dump and UnfairPlay), the icons you chose in Edit App, and Apple's developer disk image, kept for Open with JIT (about 18 MB) | `~/.local/share/graft` |
+| `data` | Tools a pipx install of Graft uses (frida-ios-dump and UnfairPlay), the icons you chose in Edit App, Apple's developer disk image, kept for Open with JIT (about 18 MB), and this Mac's pairing with each Apple TV | `~/.local/share/graft` |
 | `legacy` | `tweak-build` folders from before the rename that Graft left beside its own, because both held files. Only when you name it. | `~/.config/tweak-build` and the like |
 | `appstore-signin` | Your App Store sign-in: three items in your login keychain (service `ipatool-auth.service`, accounts `account`, `anisette-v4` and `kbsync-v1`) and ipatool's session cookies. Off when another ipatool made the sign-in. | the keychain, and `~/.ipatool` (or `$XDG_STATE_HOME/ipatool`) |
 | `ipatool-cache` | ipatool's App Store components and its Unicorn emulator, about 320 MB | `~/Library/Caches/ipatool`, and `ipatool-*` folders in your temp folder |

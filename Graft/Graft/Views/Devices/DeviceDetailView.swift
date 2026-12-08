@@ -942,5 +942,5 @@ extension DeviceRecord {
     /// guesses: a page that said "phone" to an iPad is what it replaces. One
     /// of four kinds, never the device's name, so a sentence that carries it
     /// stays the length it was.
-    var kindName: String { BuildTarget.deviceKind(model: model) }
+    var kindName: String { isAppleTV ? "Apple TV" : BuildTarget.deviceKind(model: model) }
 }

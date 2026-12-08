@@ -31,7 +31,8 @@ class CachedIPA:
     external_version_id: str | None = None
 
 
-def staged_name(bundle_id: str, version: str, external_version_id: str | None = None) -> str:
+def staged_name(bundle_id: str, version: str, external_version_id: str | None = None, *,
+                platform: str = "ios") -> str:
     """The name a staged IPA is given: `<bundle id>_<version>.ipa`, or, for a
     get of a chosen version, `<bundle id>_<version>_<version id>.ipa`.
 
@@ -44,7 +45,16 @@ def staged_name(bundle_id: str, version: str, external_version_id: str | None = 
 
     The id must be ASCII digits, as `--version-id` is checked to be: it lands
     in a file name.
+
+    An Apple TV app's IPA (2.6) is `<bundle id>_<version>_tvos.ipa`: an app
+    sold for iPhone and Apple TV usually has one bundle id, and its two IPAs
+    of one version must not replace each other. iOS names are unchanged.
+    No App Store get stages a tvOS IPA, so a version id never goes with it.
     """
+    if platform == "tvos":
+        if external_version_id is not None:
+            raise ValueError("an Apple TV app's IPA isn't staged by App Store version id")
+        return f"{bundle_id}_{version}_tvos.ipa"
     if external_version_id is None:
         return f"{bundle_id}_{version}.ipa"
     if not (external_version_id.isascii() and external_version_id.isdigit()):
@@ -165,8 +175,11 @@ def find_in_cache(cfg: Config, app: AppConfig) -> CachedIPA | None:
 
     candidates: list[Path] = []
     pinned = app.preferred_version
-    exact = cfg.cache_dir / f"{app.bundle_id}_{pinned}.ipa"
-    if pinned != "latest" and exact.exists():
+    # An app from before 2.6, or a stand-in, is an iPhone and iPad one.
+    platform = getattr(app, "platform", "ios")
+    exact = cfg.cache_dir / staged_name(app.bundle_id, pinned, platform=platform) \
+        if pinned != "latest" else None
+    if exact is not None and exact.exists():
         candidates.append(exact)
 
     # Strategies 2 and 3 above, shared with `_do_staged_ipas` rather than
@@ -186,6 +199,11 @@ def find_in_cache(cfg: Config, app: AppConfig) -> CachedIPA | None:
             if info is None:
                 continue
             if info.bundle_id != app.bundle_id:
+                continue
+            # The file's own platform (2.6): an iPhone app's IPA and an Apple
+            # TV app's can share a bundle id and a version. One whose platform
+            # can't be read is an iPhone one, as every IPA before 2.6 was.
+            if (memo.platform_for(p) or "ios") != platform:
                 continue
             if pinned != "latest":
                 if info.version != pinned:
@@ -212,13 +230,23 @@ def find_in_cache(cfg: Config, app: AppConfig) -> CachedIPA | None:
     return max(matches, key=lambda c: version_key(c.version))
 
 
+def stand_in(bundle_id: str, *, platform: str = "ios") -> AppConfig:
+    """An app of `bundle_id` and `platform` not added yet, as a build of it
+    would read the cache: from `latest`, with no hold."""
+    return AppConfig(
+        name="", bundle_id=bundle_id, preferred_version="latest", tweaks=[], cyan=CyanOptions(),
+        platform=platform,
+    )
+
+
 def version_used_instead(
     cfg: Config, app: AppConfig | None, bundle_id: str, version: str,
 ) -> str | None:
     """The version a build would use rather than an IPA of `version` staged
     for `bundle_id` under its plain name (`--provide-ipa`), or None when it
     would use that IPA. `app` is the app it would be given to; None for one
-    not added yet, which builds from `latest`.
+    not added yet, which builds from `latest` (`stand_in`). It's read for
+    `app`'s platform: a caller passes the one the IPA stages under.
 
     `find_in_cache`'s rule, never a second copy. A hold keeps its version (a
     hold by build at this version becomes one by version as the IPA is
@@ -227,10 +255,7 @@ def version_used_instead(
     """
     if app is not None and app.preferred_version != "latest":
         return None if app.preferred_version == version else app.preferred_version
-    stand_in = app if app is not None else AppConfig(
-        name="", bundle_id=bundle_id, preferred_version="latest", tweaks=[], cyan=CyanOptions(),
-    )
-    used = find_in_cache(cfg, stand_in)
+    used = find_in_cache(cfg, app if app is not None else stand_in(bundle_id))
     if used is None or version_key(used.version) <= version_key(version):
         return None
     return used.version

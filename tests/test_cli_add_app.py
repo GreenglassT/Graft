@@ -118,7 +118,8 @@ def test_add_app_manual_minimal_fields(temp_config_env: Path) -> None:
     assert added["bundle_id"] == "com.example.customapp"
     assert added["display_name"] == "customapp"  # falls back to slug
     assert added["delivery"] == "sideload"
-    assert set(added) == {"type", "name", "bundle_id", "display_name", "delivery"}
+    assert set(added) == {"type", "name", "bundle_id", "display_name", "delivery", "platform"}
+    assert added["platform"] == "ios"
 
     reloaded = load_config(temp_config_env)
     app = reloaded.get_app("customapp")

@@ -94,6 +94,9 @@ enum PaidOnly {
     /// Settings: the App Store Connect key.
     static let appStoreConnect = "An App Store Connect key is only used with a paid "
         + "Apple Developer account, to make provisioning profiles."
+
+    /// Settings › Apple TV (2.6): pairing a TV, and its profile and default.
+    static let appleTV = "Needs a paid Apple Developer account."
 }
 
 extension Optional where Wrapped == AccountMode {

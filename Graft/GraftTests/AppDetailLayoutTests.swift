@@ -1604,4 +1604,59 @@ extension AppDetailLayoutTests {
         print("AppDetailLayoutTests: at 1000 pt, Open with JIT is \(narrow[JITStore.buttonLabel] ?? 0)pt "
               + "of \(whole[JITStore.buttonLabel] ?? 0)pt")
     }
+
+    /// Open with JIT is for an iPhone or iPad on the cable, never an Apple
+    /// TV (2.5's JIT with 2.6's TVs, which the device list carries beside
+    /// the phones). Not layout: the pane asks `--jit-check` about the device
+    /// Open with JIT is for, so what it spawned says which device that is.
+    /// An iPhone app asks about the phone, and with only a TV listed asks
+    /// nothing; an Apple TV app asks nothing.
+    func test_open_with_jit_never_asks_about_an_apple_tv() async throws {
+        let phone = JITStoreTests.udid
+        let tv = "0000XXXX-XXXXXXXXXXXXXXTV"
+        let tvLine = #"{"type":"device","udid":"\#(tv)","name":"Example TV","model":"AppleTV14,1","#
+            + #""ios_version":null,"os_version":"27.0","connection_type":"Network","#
+            + #""device_class":"appletv","reachable":true,"is_default":true}\n"#
+        let end = #"{"type":"devices-end","count":2,"failed":0}\n"#
+        let tvApp = #"{"type":"app","name":"example-tv","bundle_id":"com.example.tv","#
+            + #""preferred_version":"latest","tweaks":[],"display_name":"Example TV","delivery":"sideload","#
+            + #""platform":"tvos","auto_profile":false,"keep_bundle_id":true,"strip_extensions":false,"#
+            + #""strip_supported_devices":true,"compression_level":6}\n"#
+        let cli = try ScriptCLI("echo '\(JITStoreTests.checkLine(txm: "false"))'", test: self)
+        let jit = JITStore(runner: cli.runner, hold: TerminationHold(control: InertControl()))
+        let library = await tweaksStore(loaded: false)
+        // Each window owns its hosting view (see `hosted`), so each is kept.
+        func host(app events: String, devices lines: String) async throws -> NSWindow {
+            let s = await store(events: events)
+            let app = try XCTUnwrap(s.apps.first, "premise: the fixture's app")
+            let devices = await devicesStore(printing: lines)
+            return hosted(
+                Harness(app: app, store: s, artwork: ArtworkStore(runner: s.runner), devices: devices,
+                        tweaks: library, staged: StagedIPAStore(runner: s.runner),
+                        appStore: AppStoreStore(runner: s.runner, shell: NoAdminShell()), jit: jit),
+                width: 1200, height: 700).window
+        }
+        func checks() -> [String] { cli.argv().filter { $0.contains(CLIContract.Flag.jitCheck) } }
+
+        // The premise, which also warms the script up: an iPhone app, its
+        // phone the default and a default TV listed too, asks about the phone.
+        var windows: [NSWindow] = []
+        windows.append(try await host(app: Self.appLine("example"),
+                                      devices: Self.deviceLine(udid: phone, connection: "USB", isDefault: true)
+                                        + tvLine + end))
+        let asked = try await waitUntil(!checks().isEmpty)
+        XCTAssertTrue(asked, "premise: the pane asks --jit-check about the device Open with JIT is for")
+        XCTAssertEqual(checks(), ["\(CLIContract.Flag.json) \(CLIContract.Flag.jitCheck) "
+                                  + "\(CLIContract.Flag.app) example \(CLIContract.Flag.device) \(phone)"])
+
+        windows.append(try await host(app: Self.appLine("example"), devices: tvLine + end))
+        try await Task.sleep(nanoseconds: Self.quietWindow)
+        XCTAssertEqual(checks().count, 1, "an iPhone app with only an Apple TV listed asked about the TV")
+
+        windows.append(try await host(app: tvApp, devices: tvLine + end))
+        try await Task.sleep(nanoseconds: Self.quietWindow)
+        XCTAssertEqual(checks().count, 1, "an Apple TV app asked --jit-check about its TV")
+        XCTAssertFalse(checks().contains { $0.contains(tv) }, "Open with JIT was asked about an Apple TV")
+        _ = windows
+    }
 }

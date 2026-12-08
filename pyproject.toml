@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "graft-ipa"
-version = "2.5.1"
+version = "2.6"
 description = "Inject tweaks and install IPAs on iPhone and iPad: into LiveContainer with a free Apple ID, or signed with a paid Apple Developer account."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -66,7 +66,19 @@ dependencies = [
     #
     # 11.57 is the floor for Open with JIT (2.5): the no-root userspace
     # tunnel by default, and debugserver over it.
-    "pymobiledevice3>=11.57,<12",
+    #
+    # 11.61 is the floor for Apple TV (2.6): `UserspaceRsdTunnel(provider_factory=)`
+    # and RemotePairing to a known address (`RemotePairingTunnelService`,
+    # `RemotePairingManualPairingService.open_stream`, the `authTag` match),
+    # as the bundle ships them (bundle/requirements.lock pins 11.61.0).
+    # tests/test_dependency_caps.py checks each call exists.
+    #
+    # And 11.61.* only, for now: the Apple TV PIN step replaces one of
+    # 11.61's private pairing steps with a copy of its body
+    # (`appletv.pairing._PinPairing._request_pair_consent`), which a later
+    # release could change under it. Raise the cap after the Apple TV device
+    # tests pass on the new release (spec T7) and the suite does.
+    "pymobiledevice3>=11.61,<11.62",
     # No frida here: a pipx install asks frida through frida-ios-dump's own
     # virtualenv (graft_ipa/frida_probe.py). Graft.app carries it, with the
     # `dump` extra below.

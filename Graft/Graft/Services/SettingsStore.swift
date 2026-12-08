@@ -216,6 +216,8 @@ final class SettingsStore: ObservableObject {
         signingCert: String? = nil,
         signingProfile: String? = nil,
         signingTeamId: String? = nil,
+        defaultTVUDID: String? = nil,
+        signingTvosProfile: String? = nil,
         argsOverride: [String]? = nil
     ) async throws -> (changed: [String], fresh: SettingsRecord?) {
         // One row per setting: the contract name, the flag that writes it, and
@@ -228,6 +230,8 @@ final class SettingsStore: ObservableObject {
             (.signingCert, Flag.signingCert, signingCert),
             (.signingProfile, Flag.signingProfile, signingProfile),
             (.signingTeamId, Flag.signingTeamId, signingTeamId),
+            (.defaultTVUDID, Flag.defaultTV, defaultTVUDID),
+            (.signingTvosProfile, Flag.signingTvosProfile, signingTvosProfile),
         ]
         var args = [Flag.json, Flag.setSettings]
         var requested: Set<String> = []
@@ -296,7 +300,9 @@ final class SettingsStore: ObservableObject {
                 archiveKeep: draft.changed(\.archiveKeep),
                 signingCert: draft.changed(\.signingCert),
                 signingProfile: draft.changed(\.signingProfile),
-                signingTeamId: draft.changed(\.signingTeamId)
+                signingTeamId: draft.changed(\.signingTeamId),
+                defaultTVUDID: draft.changed(\.defaultTVUDID),
+                signingTvosProfile: draft.changed(\.signingTvosProfile)
             ).fresh
         } catch {
             lastError = error.localizedDescription
@@ -351,6 +357,22 @@ final class SettingsStore: ObservableObject {
             // An installed graft too old to report the post-write state.
             _ = try await loadSettings()
         }
+        reseedDraftIfIdle()
+    }
+
+    /// Make the Apple TV `udid` the one a tvOS app's build goes to when none
+    /// is picked (`default_tv_udid`, 2.6). The iPhone and iPad default stays.
+    func makeDefaultTV(_ udid: String, argsOverride: [String]? = nil) async throws {
+        let (_, fresh) = try await updateSettings(defaultTVUDID: udid, argsOverride: argsOverride)
+        if let fresh { settings = fresh } else { _ = try await loadSettings() }
+        reseedDraftIfIdle()
+    }
+
+    /// Set the tvOS App Development profile Apple TV apps sign with when they
+    /// have none of their own (`signing.tvos_profile`, 2.6).
+    func setTvosProfile(_ path: String, argsOverride: [String]? = nil) async throws {
+        let (_, fresh) = try await updateSettings(signingTvosProfile: path, argsOverride: argsOverride)
+        if let fresh { settings = fresh } else { _ = try await loadSettings() }
         reseedDraftIfIdle()
     }
 

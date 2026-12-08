@@ -413,10 +413,13 @@ extension DeviceSwitcherTests {
     }
 
     /// example's pane, on screen. Its CLI is a script that writes each argv
-    /// to `capture` and prints the app for `--list`; `devices` is what
-    /// `--devices` listed; `pick` is the app's pick for Build & Install.
+    /// to `capture` and prints the app for `--list` (`app`, an iPhone app
+    /// unless a test says otherwise); `devices` is what `--devices` listed;
+    /// `pick` is the app's pick for Build & Install.
     @MainActor
-    private func pane(devices lines: [String], pick: String?) async throws -> (Hosted, ConfigStore, URL) {
+    private func pane(
+        devices lines: [String], pick: String?, app appLine: String = DeviceSwitcherTests.appLine
+    ) async throws -> (Hosted, ConfigStore, URL) {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("graft-switcher-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -427,7 +430,7 @@ extension DeviceSwitcherTests {
         #!/bin/sh
         printf '%s\\n' "$*" >> "\(capture.path)"
         case " $* " in
-          *" --list "*) printf '%s\\n' '\(Self.appLine)' ;;
+          *" --list "*) printf '%s\\n' '\(appLine)' ;;
         esac
         exit 0
         """.write(to: cli, atomically: true, encoding: .utf8)
@@ -514,5 +517,50 @@ extension DeviceSwitcherTests {
             return reconcile != nil
         }, "Check device never ran --reconcile")
         XCTAssertFalse(reconcile?.contains("--device") ?? true, reconcile ?? "")
+    }
+
+    /// A paired Apple TV, as `--devices` lists it (2.6). Not a hex UDID.
+    private static let tvLine = #"{"type":"device","udid":"0000XXXX-XXXXXXXXXXXXXX0A","name":"Living Room","model":"AppleTV14,1","ios_version":null,"os_version":"27.0","connection_type":"Network","device_class":"appletv","reachable":true,"livecontainer_bundle_id":null,"livecontainer_known":false,"is_default":false}"#
+
+    /// An iPad, by a placeholder UDID that isn't hex.
+    private static let padLine = deviceLine("0000XXXX-XXXXXXXXXXXXXX02", "iPad Air")
+
+    /// The 2.6 hands-on: Change lists only an iPhone app's own devices, so
+    /// with only an Apple TV paired the bar says why it isn't there; with an
+    /// iPad to choose, it says nothing more.
+    @MainActor
+    func test_an_iphone_app_s_bar_with_only_an_apple_tv_says_apple_tvs_take_apple_tv_apps() async throws {
+        try AccessibilityTree.requireServed()
+        let hint = "Apple TVs install Apple TV apps only."
+        let (onlyTV, _, _) = try await pane(devices: [Self.tvLine], pick: nil)
+        let texts = try AccessibilityTree.texts(in: onlyTV.window)
+        XCTAssertTrue(texts.contains(BuildTarget.noDeviceLine), "premise: no iPhone or iPad to choose: \(texts)")
+        XCTAssertTrue(texts.contains(hint), "\(texts)")
+
+        let (withPad, _, _) = try await pane(devices: [Self.tvLine, Self.padLine], pick: nil)
+        let padTexts = try AccessibilityTree.texts(in: withPad.window)
+        XCTAssertTrue(padTexts.contains { $0.contains("iPad Air") }, "premise: the bar names the iPad: \(padTexts)")
+        XCTAssertFalse(padTexts.contains(hint), "\(padTexts)")
+    }
+
+    /// The other way: an Apple TV app's bar, with no Apple TV paired and
+    /// only an iPad around.
+    @MainActor
+    func test_an_apple_tv_app_s_bar_with_only_an_ipad_says_iphones_and_ipads_take_their_own_apps() async throws {
+        try AccessibilityTree.requireServed()
+        let tvApp = Self.appLine
+            .replacingOccurrences(of: #""delivery":"livecontainer""#, with: #""delivery":"sideload""#)
+            .replacingOccurrences(of: #""compression_level":6}"#, with: #""compression_level":6,"platform":"tvos"}"#)
+        let hint = "iPhones and iPads install iPhone and iPad apps only."
+        let (onlyPad, config, _) = try await pane(devices: [Self.padLine], pick: nil, app: tvApp)
+        XCTAssertEqual(config.apps.first?.platform, .tvos, "premise: an Apple TV app")
+        let texts = try AccessibilityTree.texts(in: onlyPad.window)
+        XCTAssertTrue(texts.contains(BuildTargetBar.noTVLine), "premise: no Apple TV to choose: \(texts)")
+        XCTAssertTrue(texts.contains(hint), "\(texts)")
+
+        let (withTV, _, _) = try await pane(devices: [Self.tvLine, Self.padLine], pick: nil, app: tvApp)
+        let tvTexts = try AccessibilityTree.texts(in: withTV.window)
+        XCTAssertTrue(tvTexts.contains { $0.contains("Living Room") }, "premise: the bar names the TV: \(tvTexts)")
+        XCTAssertFalse(tvTexts.contains(hint), "\(tvTexts)")
     }
 }

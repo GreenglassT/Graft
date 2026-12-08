@@ -147,7 +147,7 @@ class FullProbe:
             if d.udid == udid:
                 return Phone(udid, d.name, d.livecontainer_bundle_id)
         for f in self._listing.failures:
-            if f.udid == udid:
+            if devices_seen.known_udid(self.state_dir, f.udid) == udid:
                 return f"{udid} is connected but couldn't be read: {f.error}"
         return f"{udid} is connected but couldn't be read: it didn't answer"
 
@@ -212,6 +212,17 @@ def readiness_for(
         target = replace(target, device_name=name)
         if waiting is not None:
             out[(app.name, udid)] = Readiness(target, waiting=waiting)
+            continue
+        if app.platform == "tvos":
+            # A paired Apple TV (2.6): no usbmux session to describe it. Its
+            # build asks the TV itself first (`cli._probe_tv`) and stops in
+            # its pre-flight's words; here, a remembered Developer Mode off is
+            # only a note.
+            label = name or devices_seen.label(cfg.state_dir, udid)
+            note = (DEVELOPER_MODE_WAS_OFF.format(device=label)
+                    if devices_seen.seen(cfg.state_dir, udid).get("developer_mode") is False
+                    else None)
+            out[(app.name, udid)] = Readiness(target, note=note)
             continue
         if udid not in seen:
             seen[udid] = probe.describe(udid)

@@ -149,6 +149,11 @@ def _refuse_extra_args_overlap(app: AppConfig) -> None:
             )
 
 
+#: Why an Apple TV app takes no tweaks (2.6, Decision 6). A tweak built for
+#: tvOS (its dylib's LC_BUILD_VERSION saying so) could be allowed later.
+TWEAKS_NOT_ON_TVOS = "Tweaks are built for iPhone and iPad; they don't load in an Apple TV app."
+
+
 def installed_bundle_id(app: AppConfig) -> str:
     """The bundle id a build of `app` installs under: its own, or with Keep
     bundle id off, `new_bundle_id` else `<bundle id>.plus` (cyan's `-b`).
@@ -172,6 +177,10 @@ def build_command(
     `app_options.for_target`'s copy. `workdir` is where the `-l` and `-x`
     plists are written; None, a dry run, renders a placeholder for each and
     writes nothing."""
+    if app.platform == "tvos" and app.tweaks:
+        # Decision 6: no tweaks on tvOS in this version.
+        raise CyanError(TWEAKS_NOT_ON_TVOS,
+                        hint="detach them from the app in its Tweaks list, then build again")
     tweak_paths: list[str] = []
     missing: list[str] = []
     odd: list[str] = []

@@ -64,6 +64,9 @@ enum FromIPAText {
         }
     }
     static let addWithoutIPA = "Add Without IPA"
+    /// An encrypted Apple TV app (2.6, spec §2.3): refused, with no decrypt offer.
+    static let encryptedTVOS = "This tvOS app is still encrypted. Graft can decrypt iPhone and iPad "
+        + "apps on this Mac, but not Apple TV apps. Use a decrypted IPA."
     static let withoutIPA = "Graft adds the app without this file. To build it, give it a decrypted IPA on its pane."
     static let nameFromBundleID = "This IPA doesn't name the app, so Graft used its bundle ID. This name also shows under the app's icon."
     static func alreadyInGraft(_ app: String) -> String { "\(app) is already in Graft." }
@@ -86,9 +89,12 @@ enum FromIPAText {
         [record.displayName, record.version].compactMap { $0 }.joined(separator: " ")
     }
 
-    /// "com.example.app · iOS 16.0 or later · iPhone and iPad"
+    /// "com.example.app · iOS 16.0 or later · iPhone and iPad", or for an
+    /// Apple TV app "com.example.tv · tvOS 17.0 or later · Apple TV" (2.6).
     static func details(_ record: IPAInfoRecord) -> String {
-        [record.bundleId, record.minimumIOS.map { "iOS \($0) or later" }, record.deviceFamily.flatMap(family)]
+        let os = record.isAppleTV ? "tvOS" : "iOS"
+        let devices = record.isAppleTV ? "Apple TV" : record.deviceFamily.flatMap(family)
+        return [record.bundleId, record.minimumIOS.map { "\(os) \($0) or later" }, devices]
             .compactMap { $0 }.joined(separator: " · ")
     }
 
@@ -141,16 +147,22 @@ enum FromIPA {
         /// (`--provide-ipa` compares exactly). A disabled button, with the
         /// line under it that says why (`encryptedLines`, `caseLine`).
         case unavailable(app: String)
+        /// An encrypted Apple TV app (2.6): Graft can't decrypt it, and an
+        /// Apple TV app added without its IPA would be added as an iPhone
+        /// one. A disabled Add, with `FromIPAText.encryptedTVOS` under it.
+        case refusedTVOS
     }
 
     /// Whether this Mac can stage the file: it isn't known to be encrypted, or
     /// it can be decrypted here. An unjudged file (`encrypted` nil) is staged,
     /// and staging judges it.
     static func stagesHere(_ record: IPAInfoRecord, mac: MacSupport) -> Bool {
-        record.encrypted != true || (mac.unavailableLine == nil && record.decryptReady == true)
+        if record.isAppleTV { return record.encrypted != true }  // never decrypted here
+        return record.encrypted != true || (mac.unavailableLine == nil && record.decryptReady == true)
     }
 
     static func action(_ record: IPAInfoRecord, mac: MacSupport, holdTicked: Bool) -> Action {
+        if record.isAppleTV && record.encrypted == true { return .refusedTVOS }
         let hold = holdTicked && record.buildsFromInstead != nil
         let stages = stagesHere(record, mac: mac)
         if let app = record.configuredAs {
@@ -174,6 +186,7 @@ enum FromIPA {
 
     static func encryptedLines(_ record: IPAInfoRecord, mac: MacSupport) -> [String] {
         guard record.encrypted == true else { return [] }
+        if record.isAppleTV { return [FromIPAText.encryptedTVOS] }
         if mac.unavailableLine != nil {
             if !mac.appleSiliconMac { return [FromIPAText.encryptedNeedsAppleSilicon] }
             return [mac.opensAppleSiliconDownload ? FromIPAText.encryptedNeedsAppleSiliconDownload
@@ -189,6 +202,7 @@ enum FromIPA {
         case .add: return "Add"
         case .addWithoutIPA: return FromIPAText.addWithoutIPA
         case let .useFor(app, _), let .unavailable(app): return FromIPAText.useFor(label(app))
+        case .refusedTVOS: return "Add"
         }
     }
 
@@ -199,11 +213,14 @@ enum FromIPA {
     ) -> AddAppSheet.Request? {
         guard let bundleId = record.bundleId else { return nil }
         switch action {
-        case .unavailable:
+        case .unavailable, .refusedTVOS:
             return nil
         case let .add(hold):
-            return .fromIPA(name: name, bundleId: bundleId, displayName: displayName, delivery: delivery,
-                            ipa: file, hold: hold)
+            // An Apple TV app is Sideload only; the CLI reads the platform
+            // from the IPA itself.
+            return .fromIPA(name: name, bundleId: bundleId, displayName: displayName,
+                            delivery: record.isAppleTV ? .sideload : delivery, ipa: file, hold: hold,
+                            platform: record.platform)
         case .addWithoutIPA:
             return .manual(name: name, bundleId: bundleId, displayName: displayName, delivery: delivery, ipa: nil)
         case let .useFor(app, hold):

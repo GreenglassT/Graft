@@ -185,7 +185,22 @@ final class SaveIPATests: XCTestCase {
 
     /// The `--save-ipa` half of the stand-in CLI: copy `staged` to the path
     /// after the flag and say so, or refuse in the CLI's words.
-    private static func saveBody(staged: URL, size: Int, refuse: Bool) -> String {
+    ///
+    /// `logs` are `log` events (source, line) the CLI prints first; with
+    /// `failAfterLogs` it then exits 1 without saying where it wrote.
+    private static func saveBody(staged: URL, size: Int, refuse: Bool,
+                                 logs: [(source: String, line: String)] = [],
+                                 failAfterLogs: Bool = false) -> String {
+        let logLines = logs.map { log in
+            "printf '%s\\n' '{\"type\":\"log\",\"source\":\"\(log.source)\",\"line\":\"\(log.line.replacingOccurrences(of: "'", with: #"'\''"#))\"}'"
+        }.joined(separator: "\n")
+        if failAfterLogs {
+            return """
+            \(logLines)
+            echo "error: the save failed" >&2
+            exit 1
+            """
+        }
         if refuse {
             return """
             echo "error: \(encrypted)" >&2
@@ -195,6 +210,7 @@ final class SaveIPATests: XCTestCase {
         return """
         dest=""; prev=""
         for a in "$@"; do [ "$prev" = "--save-ipa" ] && dest="$a"; prev="$a"; done
+        \(logLines)
         cp '\(staged.path)' "$dest" || exit 1
         printf '{"type":"ipa-saved","app":"example","path":"%s","version":"1.0","bundle_id":"com.example.app","size":\(size),"sha256":"00ff","source":"\(staged.path)","replaced":false,"dry_run":false}\\n' "$dest"
         """
@@ -209,7 +225,7 @@ final class SaveIPATests: XCTestCase {
         let config = ConfigStore(runner: cli.runner, notify: { _ in })
         let destination = out.appendingPathComponent("Example 1.0.ipa")
 
-        let saved = try await config.saveIPA(appName: "example", to: destination, replacing: false)
+        let saved = try await config.saveIPA(appName: "example", to: destination, replacing: false).record
 
         XCTAssertEqual(try Data(contentsOf: destination), bytes)
         XCTAssertEqual(saved.path, destination.path, "the record names the file where the user chose")
@@ -235,7 +251,7 @@ final class SaveIPATests: XCTestCase {
         let cli = try ScriptCLI(Self.saveBody(staged: staged, size: bytes.count, refuse: false), test: self)
         let config = ConfigStore(runner: cli.runner, notify: { _ in })
 
-        let saved = try await config.saveIPA(appName: "example", to: destination, replacing: true)
+        let saved = try await config.saveIPA(appName: "example", to: destination, replacing: true).record
 
         XCTAssertEqual(try Data(contentsOf: destination), bytes)
         XCTAssertTrue(saved.replaced)
@@ -307,7 +323,11 @@ final class SaveIPATests: XCTestCase {
     /// 1.0 unless `staged` is false, from a CLI that can save it unless
     /// `older`; `--save-ipa` saves or, with `refuse`, says the IPA is still
     /// encrypted. The Save panel answers `Out/<the name it suggested>`.
-    private func page(staged isStaged: Bool = true, older: Bool = false, refuse: Bool = false) async throws -> Page {
+    /// `advanced`, when set, is the app's advanced options and platform
+    /// (`AdvancedOptionsTests.appLine`), as a 2.6 CLI lists them.
+    private func page(staged isStaged: Bool = true, older: Bool = false, refuse: Bool = false,
+                      logs: [(source: String, line: String)] = [], failAfterLogs: Bool = false,
+                      advanced: [String: Any]? = nil) async throws -> Page {
         try AccessibilityTree.requireServed()
         let dir = try scratch("page")
         let (staged, bytes) = try stagedFile(in: dir)
@@ -318,7 +338,8 @@ final class SaveIPATests: XCTestCase {
         for folder in [cache, built] {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         }
-        let appLine = #"{"type":"app","name":"example","bundle_id":"com.example.app","preferred_version":"latest","tweaks":[],"display_name":"Example","delivery":"livecontainer","auto_profile":false,"keep_bundle_id":true,"strip_extensions":false,"strip_supported_devices":true,"compression_level":6}"#
+        let appLine = advanced.map { AdvancedOptionsTests.appLine(advanced: $0) }
+            ?? #"{"type":"app","name":"example","bundle_id":"com.example.app","preferred_version":"latest","tweaks":[],"display_name":"Example","delivery":"livecontainer","auto_profile":false,"keep_bundle_id":true,"strip_extensions":false,"strip_supported_devices":true,"compression_level":6}"#
         let cachedLine = isStaged
             ? #"{"type":"cached-ipa","app":"example","exists":true,"bundle_id":"com.example.app","version":"1.0","filename":"com.example.app_1.0.ipa","path":"\#(staged.path)","size_bytes":\#(bytes.count)\#(older ? "" : #","save_ipa":true"#)}"#
             : #"{"type":"cached-ipa","app":"example","exists":false}"#
@@ -334,7 +355,7 @@ final class SaveIPATests: XCTestCase {
               *" --settings "*) printf '%s\\n' '\(settingsLine)'; exit 0 ;;
               *" --appstore-check "*) printf '%s\\n' '\(checkLine)'; exit 0 ;;
               *" --save-ipa "*)
-            \(Self.saveBody(staged: staged, size: bytes.count, refuse: refuse))
+            \(Self.saveBody(staged: staged, size: bytes.count, refuse: refuse, logs: logs, failAfterLogs: failAfterLogs))
                 exit 0 ;;
             esac
             exit 0
@@ -550,6 +571,73 @@ final class SaveIPATests: XCTestCase {
         XCTAssertNil(page.defaults.string(forKey: SaveIPA.folderKey))
     }
 
+    // MARK: - The save's warnings (2.6)
+
+    private static let notChecked = "Graft couldn't check whether x.ipa is still encrypted, so it's saved as it is. "
+        + "If it is, it only runs signed by Apple."
+
+    func test_the_store_returns_the_clis_warnings() async throws {
+        let dir = try scratch("warnings")
+        let (staged, bytes) = try stagedFile(in: dir)
+        let out = dir.appendingPathComponent("Out", isDirectory: true)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        let cli = try ScriptCLI(Self.saveBody(
+            staged: staged, size: bytes.count, refuse: false,
+            logs: [(CLIContract.warningLogSource, Self.notChecked), ("graft", "Saving to the default place.")]
+        ), test: self)
+        let config = ConfigStore(runner: cli.runner, notify: { _ in })
+
+        let saved = try await config.saveIPA(
+            appName: "example", to: out.appendingPathComponent("Example 1.0.ipa"), replacing: false
+        )
+
+        XCTAssertEqual(saved.warnings, [Self.notChecked], "only a warning, not another source's log")
+        XCTAssertEqual(saved.record.filename, "Example 1.0.ipa")
+    }
+
+    private func savedText(_ page: Page) throws -> [String] {
+        try AccessibilityTree.texts(in: page.hosted.window)
+    }
+
+    func test_the_saved_line_shows_each_warning_under_it() async throws {
+        let second = "A second thing Graft noticed."
+        let page = try await page(logs: [
+            (CLIContract.warningLogSource, Self.notChecked), (CLIContract.warningLogSource, second),
+        ])
+
+        try clickButton(named: SaveIPA.label, in: page.hosted.window)
+        try await waitToShow(SaveIPA.savedLine("Example 1.0.ipa"), on: page)
+        try await waitToShow(second, on: page)
+
+        let texts = try savedText(page)
+        let saved = try XCTUnwrap(texts.firstIndex(of: SaveIPA.savedLine("Example 1.0.ipa")))
+        // A selectable Text reads twice in the accessibility tree.
+        var seen = Set<String>()
+        let after = texts[(saved + 1)...].filter { [Self.notChecked, second].contains($0) && seen.insert($0).inserted }
+        XCTAssertEqual(after, [Self.notChecked, second], "each warning its own line, in order, after Saved")
+
+        let file = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Graft/Views/Apps/AppDetailView.swift")
+        let source = try String(contentsOf: file, encoding: .utf8)
+        let start = try XCTUnwrap(source.range(of: "private var saveIPALines: some View {"))
+        let body = String(source[start.lowerBound...].prefix(2500))
+        let warn = try XCTUnwrap(body.range(of: "ForEach(saved.warnings"))
+        let styled = String(body[warn.lowerBound...].prefix(400))
+        XCTAssertTrue(styled.contains(".font(AppFont.monoSmall)"), styled)
+        XCTAssertTrue(styled.contains(".foregroundStyle(Palette.warn)"), "the build bar's warning color: \(styled)")
+    }
+
+    func test_a_warning_then_a_failure_shows_only_the_failure() async throws {
+        let page = try await page(logs: [(CLIContract.warningLogSource, Self.notChecked)], failAfterLogs: true)
+
+        try clickButton(named: SaveIPA.label, in: page.hosted.window)
+        try await waitToShow("the save failed", on: page)
+
+        XCTAssertFalse(try savedText(page).contains(Self.notChecked))
+        XCTAssertFalse(try savedText(page).contains { $0.hasPrefix("Saved ") })
+    }
+
     // MARK: - Export IPA… on the IPA line, not in Build options
 
     /// Export IPA… is beside Save IPA… on the IPA line, and nowhere in the
@@ -580,6 +668,52 @@ final class SaveIPATests: XCTestCase {
                       "Export IPA… isn't on the IPA line for a staged file")
     }
 
+    // MARK: - An Apple TV app's page (2.6)
+
+    /// Fakesign on in config.yaml, for an app of `platform`, as Sideload.
+    private static func fakesignOn(_ platform: String) -> [String: Any] {
+        ["platform": platform, "delivery": "sideload", "export_fakesign": true]
+    }
+
+    /// The help on the page's button named `name`.
+    private func help(of name: String, on page: Page) throws -> String? {
+        let nodes = try AccessibilityTree.nodes(in: page.hosted.window)
+        let button = try XCTUnwrap(nodes.first { $0.role == kAXButtonRole && $0.name == name },
+                                   "no \(name): \(nodes.filter { $0.role == kAXButtonRole }.map(\.name))")
+        return button.help
+    }
+
+    /// The CLI never fakesigns an Apple TV app's export
+    /// (`app_options.for_platform`), so Export IPA…'s help says "unsigned"
+    /// for one, whatever config.yaml's Fakesign says.
+    func test_an_apple_tv_app_s_export_ipa_says_unsigned_with_fakesign_on() async throws {
+        let page = try await page(advanced: Self.fakesignOn("tvos"))
+        XCTAssertEqual(try help(of: AppDetailView.exportLabel, on: page), AppDetailView.exportHelp)
+    }
+
+    /// The premise of the one above: an iPhone app's Fakesign reaches
+    /// Export IPA…'s help.
+    func test_an_iphone_app_s_export_ipa_says_fakesigned_with_fakesign_on() async throws {
+        let page = try await page(advanced: Self.fakesignOn("ios"))
+        XCTAssertEqual(try help(of: AppDetailView.exportLabel, on: page),
+                       AppDetailView.exportHelp(fakesigned: true, withEntitlements: false))
+    }
+
+    /// An Apple TV app's page has no Get latest from App Store, so its wait
+    /// for an IPA doesn't name it.
+    func test_an_apple_tv_app_s_missing_ipa_wait_never_names_the_app_store() async throws {
+        let page = try await page(staged: false, advanced: ["platform": "tvos", "delivery": "sideload"])
+        XCTAssertEqual(try help(of: "Build & Install", on: page),
+                       "Add a decrypted IPA first: drop one on Source IPA below.")
+    }
+
+    /// The premise of the one above: an iPhone app's wait names it.
+    func test_an_iphone_app_s_missing_ipa_wait_names_the_app_store() async throws {
+        let page = try await page(staged: false, advanced: ["platform": "ios", "delivery": "sideload"])
+        XCTAssertEqual(try help(of: "Build & Install", on: page),
+                       "Add a decrypted IPA first: drop one on Source IPA below, or use Get latest from App Store.")
+    }
+
     // MARK: - One save at a time, and a line that stays true (review of 2.5.1)
 
     /// A save under way, on this app's page or another's, from the press
@@ -599,7 +733,7 @@ final class SaveIPATests: XCTestCase {
         guard case let .ipaSaved(record) = try BuildEvent.decode(line: savedLine) else {
             return XCTFail("the fixture decodes")
         }
-        let saved = SaveIPA.Outcome.saved(app: "example", record)
+        let saved = SaveIPA.Outcome.saved(app: "example", SavedIPA(record: record, warnings: []))
         let same = CachedIPARecord(
             exists: true, app: "example", bundleId: "com.example.app", version: "1.0",
             filename: "com.example.app_1.0.ipa", path: "/c/com.example.app_1.0.ipa", sizeBytes: 1,

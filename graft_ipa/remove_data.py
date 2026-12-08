@@ -449,8 +449,9 @@ _FOLDERS: tuple[tuple[str, Callable[[], Path], str, str], ...] = (
     (
         "data", data_dirs.xdg_data_home, "Tools installed for Graft",
         "Tools a pipx install of Graft uses, frida-ios-dump among them, for decrypting on a "
-        "jailbroken device, the icons you chose in Edit App, and Apple's developer disk image, "
-        "kept for Open with JIT (about 18 MB). Graft.app carries its own tools.",
+        "jailbroken device, the icons you chose in Edit App, Apple's developer disk image, "
+        "kept for Open with JIT (about 18 MB), and this Mac's pairing with each Apple TV. "
+        "Graft.app carries its own tools.",
     ),
 )
 

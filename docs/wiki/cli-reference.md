@@ -16,6 +16,7 @@ graft --appstore-search "example" --country GB --limit 10
 graft --add-app https://apps.apple.com/app/id123456789 [--delivery livecontainer]
 graft --add-app-manual --name example --bundle-id com.example.app --display-name Example --store-country GB
 graft --add-app-manual --provide-ipa ~/Downloads/Example.ipa      # the app, from the IPA's own name and bundle id, then the IPA staged for it
+graft --add-app-manual --name example --bundle-id com.example.tv --platform tvos   # an Apple TV app (Sideload)
 graft --remove-app example                         # cached IPAs and build history are kept
 ```
 
@@ -298,10 +299,25 @@ LiveContainer a push would use.
 ## Devices
 
 ```bash
-graft --devices                     # connected devices over USB and Wi-Fi
+graft --devices                     # connected devices over USB and Wi-Fi, and paired Apple TVs
 graft --device-info [--device <UDID>]   # storage, battery, Developer Mode
 graft --device-apps [--with-icons]  # user apps on the device
+graft --pair-apple-tv [--name <name or identifier>]   # pair an Apple TV over Wi-Fi; type the PIN it shows
+graft --forget-device <UDID>        # forget a paired Apple TV
 ```
+
+- `--pair-apple-tv` needs the Apple TV showing Settings › Remotes and Devices ›
+  Remote App and Devices. It reads the PIN as one line from the keyboard (or
+  stdin), never as an argument. With several TVs waiting, it lists them and
+  asks for `--name`.
+- `--forget-device` removes this Mac's pairing with an Apple TV and what Graft
+  remembers of it. To remove this Mac on the TV too, open Settings › Remotes
+  and Devices › Remote App and Devices there. An iPhone's or iPad's pairing is
+  macOS's, not Graft's.
+- Graft never registers a device. With an App Store Connect key,
+  `--pair-apple-tv` reads your registered devices and says when your account
+  doesn't have the TV, with its UDID and where to add it at
+  developer.apple.com.
 
 ## Open with JIT
 
@@ -350,7 +366,8 @@ devices need apps to ask, and what Graft.app shows.
 
 A failed `--jit`, `--jit-prepare` or `--jit-remove-ddi` exits 23. Developer
 Mode off exits 3, a LiveContainer problem 21, several devices connected with
-none named 22, and a refused option, such as `--bundle-id com.apple.…`, 2.
+none named 22, and a refused option, such as `--bundle-id com.apple.…` or a
+paired Apple TV as `--device`, 2.
 
 ## Settings and account
 
@@ -359,6 +376,8 @@ graft --settings                    # the global settings
 graft --set-settings --default-device <UDID>      # '' to unset
 graft --set-settings --archive-keep 3
 graft --set-settings --signing-cert <file> --signing-profile <file> --signing-team-id ABCDE12345
+graft --set-settings --signing-tvos-profile <file>   # the tvOS profile Apple TV apps sign with ('' to unset)
+graft --set-settings --default-tv <UDID>             # the Apple TV a tvOS app's build goes to ('' to unset)
 graft --set-p12-password
 graft --set-portal --asc-key-id ABCDE12345 \
   --asc-issuer-id 00000000-0000-0000-0000-000000000000 \

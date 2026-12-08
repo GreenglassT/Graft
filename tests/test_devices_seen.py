@@ -161,3 +161,12 @@ def test_a_second_writer_waits_for_the_first_and_neither_change_is_lost(
 
     assert devices_seen.load(tmp_path) == expected
 
+
+def test_known_udid_maps_a_service_name_to_the_device_remembered_by_its_mac(tmp_path: Path) -> None:
+    devices_seen.remember(tmp_path, "0000XXXX-XXXXXXXXXXXXXX01", wifi_mac="02:00:00:00:00:01")
+    name = "02:00:00:00:00:01@fe80::ff:fe00:1"
+
+    assert devices_seen.known_udid(tmp_path, name) == "0000XXXX-XXXXXXXXXXXXXX01"
+    # No one remembered, a UDID, and a name nothing matches stay as listed.
+    assert devices_seen.known_udid(tmp_path, "02:00:00:00:00:09@fe80::1") == "02:00:00:00:00:09@fe80::1"
+    assert devices_seen.known_udid(tmp_path, "0000XXXX-XXXXXXXXXXXXXX02") == "0000XXXX-XXXXXXXXXXXXXX02"

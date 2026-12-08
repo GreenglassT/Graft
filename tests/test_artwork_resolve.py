@@ -173,6 +173,48 @@ def test_a_total_miss_returns_none_and_writes_nothing(temp_config_env: Path) -> 
     assert not artwork.sidecar_path("com.example.App").exists()
 
 
+def test_a_tvos_app_never_asks_the_app_store(temp_config_env: Path, tmp_path: Path) -> None:
+    """Graft never asks the App Store about an Apple TV app (no get, no
+    versions, no store on the Edit sheet), its artwork included. The App
+    Store rung here has an icon to give, so asking it would also show as a
+    hit: neither an IPA with no icon nor no IPA at all reaches it."""
+    for ipa in (_an_ipa(tmp_path), None):
+        with _rungs(ipa=None, app_store=_PNG, device=None) as (_, from_store, _):
+            result = artwork.resolve("com.example.tv", ipa=ipa, store_country="DE", platform="tvos")
+        assert result is None, ipa
+        from_store.assert_not_called()
+    assert not artwork.artwork_path("com.example.tv").exists()
+
+
+def test_a_tvos_app_takes_its_icon_from_its_ipa(temp_config_env: Path, tmp_path: Path) -> None:
+    ipa = _an_ipa(tmp_path)
+    with _rungs(ipa=_PNG, app_store=_png(b"-store")) as (from_ipa, from_store, _):
+        result = artwork.resolve("com.example.tv", ipa=ipa, platform="tvos")
+    assert result is not None
+    assert result.source == artwork.SOURCE_IPA
+    assert result.path.read_bytes() == _PNG
+    from_ipa.assert_called_once_with(ipa)
+    from_store.assert_not_called()
+
+
+def test_an_ios_app_named_as_one_still_asks_the_app_store(temp_config_env: Path) -> None:
+    """The CLI names every app's platform; `ios` is the cascade as it was."""
+    with _rungs(app_store=_PNG) as (_, from_store, _):
+        result = artwork.resolve("com.example.app", ipa=None, store_country="DE", platform="ios")
+    assert result is not None
+    assert result.source == artwork.SOURCE_APP_STORE
+    from_store.assert_called_once_with("com.example.app", store_country="DE")
+
+
+def test_the_rungs_tried_leave_out_the_app_store_for_tvos(tmp_path: Path) -> None:
+    ipa = tmp_path / "app.ipa"
+    assert artwork.attempted_sources(ipa, None, platform="tvos") == [artwork.SOURCE_IPA]
+    assert artwork.attempted_sources(None, None, platform="tvos") == []
+    assert artwork.attempted_sources(ipa, None, platform="ios") == [
+        artwork.SOURCE_IPA, artwork.SOURCE_APP_STORE]
+    assert artwork.attempted_sources(ipa, None) == [artwork.SOURCE_IPA, artwork.SOURCE_APP_STORE]
+
+
 def test_a_cached_icon_is_served_without_re_resolving(
     temp_config_env: Path, tmp_path: Path
 ) -> None:

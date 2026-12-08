@@ -110,6 +110,20 @@ final class DevicesStore: ObservableObject {
         poll <= unreadableEveryPoll || poll % unreadableBackoff == 0
     }
 
+    /// Polls in a row with an Apple TV shown Not reachable (2.6, review S7).
+    /// Unpublished: bookkeeping, which nothing draws.
+    private var unreachablePolls = 0
+
+    /// An Apple TV shown Not reachable is listed again on every this-many'th
+    /// poll (about half a minute at the window's 5 s tick). The brief poll
+    /// lists a paired TV as Network whether it answers or not, so it can't
+    /// see one come back; a full listing asks it, for up to two seconds.
+    nonisolated static let unreachableEveryPoll = 6
+
+    nonisolated static func rechecksUnreachable(poll: Int) -> Bool {
+        poll > 0 && poll % unreachableEveryPoll == 0
+    }
+
     let runner: CLIRunner
 
     /// Says a device connecting or going to VoiceOver (2.4): the sidebar's
@@ -133,6 +147,16 @@ final class DevicesStore: ObservableObject {
 
     init(runner: CLIRunner) {
         self.runner = runner
+    }
+
+    /// The bus a listing found. A locked phone is on it by `knownUDID`, the
+    /// phone it was seen as when usbmux listed it by a Wi-Fi service name, so
+    /// it is the remembered phone that connects and disconnects.
+    static func bus(devices: [DeviceRecord], errors: [DeviceErrorRecord]) -> Bus {
+        Bus(
+            named: Dictionary(devices.map { ($0.udid, $0.name) }, uniquingKeysWith: { first, _ in first }),
+            unreadable: Set(errors.map(\.knownUDID)).subtracting(devices.map(\.udid))
+        )
     }
 
     /// What VoiceOver is told when the bus changes between two listings. A
@@ -286,14 +310,16 @@ final class DevicesStore: ObservableObject {
         knownTransports = Dictionary(
             devices.map { ($0.udid, $0.connectionType) }, uniquingKeysWith: { _, latest in latest }
         )
+        // As listed, not `knownUDID`: the poll compares this with what
+        // `--devices --brief` lists (`hasMoved`), and that's the service name
+        // a locked phone on Wi-Fi is on the bus as. Its UDID there made every
+        // poll a move, and the backoff (`rereads`) never started. The bus
+        // below names it by `knownUDID`.
         let unreadable = Set(deviceErrors.map(\.udid))
+        var bus = Self.bus(devices: devices, errors: deviceErrors)
         // Other phones, or none: the next one is read again at once.
         if unreadable != knownUnreadable { unreadablePolls = 0 }
         knownUnreadable = unreadable
-        var bus = Bus(
-            named: Dictionary(devices.map { ($0.udid, $0.name) }, uniquingKeysWith: { first, _ in first }),
-            unreadable: unreadable.subtracting(devices.map(\.udid))
-        )
         // A device that turned locked is the one it was: it keeps its name,
         // for when it goes.
         for udid in bus.unreadable { bus.named[udid] = bus.named[udid] ?? lastBus?.named[udid] }
@@ -421,6 +447,12 @@ final class DevicesStore: ObservableObject {
     /// (`setIfChanged`).
     private func hasMoved(_ seen: [String: DeviceRecord.ConnectionType]) -> Bool {
         if Set(seen.keys) != Set(knownTransports.keys).union(knownUnreadable) { return true }
+        if devices.contains(where: { $0.isAppleTV && !$0.isReachable }) {
+            unreachablePolls += 1
+            if Self.rechecksUnreachable(poll: unreachablePolls) { return true }
+        } else {
+            unreachablePolls = 0
+        }
         if !knownUnreadable.isDisjoint(with: seen.keys) {
             unreadablePolls += 1
             if Self.rereads(poll: unreadablePolls) { return true }

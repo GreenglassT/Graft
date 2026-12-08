@@ -971,7 +971,7 @@ def _cached_artwork(
     )
 
 
-def attempted_sources(ipa: Path | None, udid: str | None) -> list[str]:
+def attempted_sources(ipa: Path | None, udid: str | None, *, platform: str = "ios") -> list[str]:
     """Which rungs `resolve` will try, in order, for these inputs.
 
     The one home for the cascade's skipping rules. `resolve` iterates this to
@@ -986,11 +986,16 @@ def attempted_sources(ipa: Path | None, udid: str | None) -> list[str]:
     `icon_from_ipa` takes a `Path` and cannot be handed None; `icon_from_device`
     with no udid would cost a USB round trip per app and answer for whichever
     phone happened to be attached rather than the one the caller meant.
+
+    A tvOS app (`platform` "tvos") skips the App Store rung. Graft never asks
+    the App Store about an Apple TV app: it has no get, no versions and no
+    App Store row on its Edit sheet, and its icon comes from its IPA.
     """
     sources: list[str] = []
     if ipa is not None:
         sources.append(SOURCE_IPA)
-    sources.append(SOURCE_APP_STORE)
+    if platform != "tvos":
+        sources.append(SOURCE_APP_STORE)
     if udid:
         sources.append(SOURCE_DEVICE)
     return sources
@@ -1003,6 +1008,7 @@ def resolve(
     udid: str | None = None,
     refresh: bool = False,
     store_country: str | None = None,
+    platform: str = "ios",
 ) -> Artwork | None:
     """Artwork for `bundle_id`, from the cache or from the first rung that has it.
 
@@ -1017,7 +1023,9 @@ def resolve(
 
     `store_country` is the app's own store, which the App Store rung asks
     through the chain every lookup shares (`host.look_up`): that store, else
-    this Mac's region's, then the US.
+    this Mac's region's, then the US. `platform` is the app's (`ios` or
+    `tvos`): a tvOS app's artwork is never looked up in the App Store
+    (`attempted_sources`).
 
     The cache is authoritative unless `refresh` is set, the IPA it was resolved
     against has changed, or — for an entry with no IPA behind it at all — it
@@ -1047,7 +1055,7 @@ def resolve(
         SOURCE_APP_STORE: lambda: icon_from_app_store(bundle_id, store_country=store_country),
         SOURCE_DEVICE: lambda: icon_from_device(bundle_id, udid=udid),
     }
-    for source in attempted_sources(ipa, udid):
+    for source in attempted_sources(ipa, udid, platform=platform):
         data = rungs[source]()
         # "The rung found nothing." `not data` rather than `data is None`
         # because `b""` is also nothing found — caching zero bytes would leave

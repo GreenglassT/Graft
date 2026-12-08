@@ -452,6 +452,8 @@ struct AppDetailView: View {
                 app: app, store: store, liveContainer: liveContainer, devices: devices,
                 settings: settings,
                 stagedVersion: cachedIPA.flatMap { $0.exists ? $0.version : nil },
+                // The bundle id's artwork, not `image(for: app)`: it's the
+                // app's own icon, which Remove previews, never the custom one.
                 appIcon: artwork.image(for: app.bundleId)
             ) { showingEditSheet = false }
         }
@@ -468,7 +470,7 @@ struct AppDetailView: View {
 
     private var head: some View {
         HStack(spacing: 12) {
-            AppIcon(name: app.name, size: 44, image: artwork.image(for: app.bundleId))
+            AppIcon(name: app.name, size: 44, image: artwork.image(for: app))
 
             VStack(alignment: .leading, spacing: 2) {
                 // One line, like the bundle id below it. The control cluster to
@@ -714,16 +716,27 @@ struct AppDetailView: View {
     private var buildTargetBar: some View {
         BuildTargetBar(
             target: barTarget,
-            devices: devices.devices,
+            devices: appDevices,
             delivery: app.delivery,
             pick: store.devicePick(for: app.name),
             onPick: { udid in store.pickDevice(udid, for: app.name, name: deviceName(udid)) },
-            onMakeDefault: { udid in Task { await makeDefault(udid) } },
+            onMakeDefault: { udid in
+                Task { app.platform == .tvos ? await makeDefaultTV(udid) : await makeDefault(udid) }
+            },
             onSetUpLiveContainer: setUpLiveContainer,
             onChange: showSettings,
             developerModeOff: BuildTargetBar.developerModeNote(
-                target: barTarget, devices: devices.devices, pick: store.devicePick(for: app.name),
+                target: barTarget, devices: appDevices, pick: store.devicePick(for: app.name),
                 needsDeveloperMode: app.needsDeveloperMode
+            ),
+            platform: app.platform,
+            unreachable: BuildTargetBar.unreachableNote(
+                target: barTarget, devices: appDevices, pick: store.devicePick(for: app.name)
+            ),
+            // Every device listed, not `appDevices`: the note is about the
+            // ones Change leaves out.
+            otherPlatformNote: BuildTargetBar.otherPlatformNote(
+                target: barTarget, platform: app.platform, devices: devices.devices
             )
         )
     }
@@ -806,14 +819,14 @@ struct AppDetailView: View {
     /// part 2, 3B): a pick never falls back.
     private func offeredInstallBlock(_ udid: String, name: String?) -> String? {
         let target = BuildTargetBar.target(
-            devices: devices.devices,
+            devices: appDevices,
             delivery: app.delivery,
             overrideUDID: udid,
-            deviceErrors: devices.deviceErrors,
+            deviceErrors: appDeviceErrors,
             hasLoaded: devices.hasLoaded,
             notDelivering: runOptions.deliverySuppressor,
             account: store.account,
-            remembered: devices.remembered,
+            remembered: appRemembered,
             overrideName: name
         )
         return Self.offeredBlock(target, device: name)
@@ -873,8 +886,11 @@ struct AppDetailView: View {
             : "Add a decrypted IPA first: drop one on Source IPA below."
     }
 
-    /// `missingIPA` for this pane's app, on this Mac.
-    private var ipaWait: String? { Self.missingIPA(cachedIPA, appStore: mac.unavailableLine == nil) }
+    /// `missingIPA` for this pane's app, on this Mac. An Apple TV app's page
+    /// has no Get latest from App Store, so its wait doesn't name it.
+    private var ipaWait: String? {
+        Self.missingIPA(cachedIPA, appStore: mac.unavailableLine == nil && app.platform != .tvos)
+    }
 
     /// The two actions that build without installing (`popoverWait`): Build
     /// for this Mac, in Build options, and Export IPA…, on the IPA line.
@@ -886,25 +902,56 @@ struct AppDetailView: View {
     /// Mac build, never an export, which signs nothing; a missing IPA stops
     /// both.
     static func popoverWait(_ action: PopoverAction, refusal: String?, cached: CachedIPARecord?,
-                            appStore: Bool) -> String? {
-        (action == .macBuild ? refusal : nil) ?? missingIPA(cached, appStore: appStore)
+                            appStore: Bool, platform: AppPlatform = .ios) -> String? {
+        if action == .macBuild, platform == .tvos { return tvosNotOnMac }
+        return (action == .macBuild ? refusal : nil) ?? missingIPA(cached, appStore: appStore)
     }
+
+    /// Why an Apple TV app has no Mac build (2.6): the CLI's own refusal
+    /// (`TVOS_NOT_ON_MAC`), as a sentence.
+    static let tvosNotOnMac = "An Apple TV app doesn't run on a Mac: PlayCover runs iPhone and iPad apps only."
+
+    /// Why Attach… is off, or nil: tweaks don't load in an Apple TV app
+    /// (2.6, the CLI's `TWEAKS_NOT_ON_TVOS`).
+    static func attachRefusal(_ platform: AppPlatform) -> String? {
+        platform == .tvos ? tweaksNotOnTVOS : nil
+    }
+
+    static let tweaksNotOnTVOS = "Tweaks are built for iPhone and iPad; they don't load in an Apple TV app."
 
     /// Where the next Build & Install goes, from the facts the CLI's table
     /// reads. Read by the bar and by Build & Install, which waits while it
     /// `blocksBuild`.
     private var barTarget: BuildTarget {
         BuildTargetBar.target(
-            devices: devices.devices,
+            devices: appDevices,
             delivery: app.delivery,
             overrideUDID: store.devicePick(for: app.name),
-            deviceErrors: devices.deviceErrors,
+            deviceErrors: appDeviceErrors,
             hasLoaded: devices.hasLoaded,
             notDelivering: runOptions.deliverySuppressor,
             account: store.account,
-            remembered: devices.remembered,
+            remembered: appRemembered,
             overrideName: store.devicePickName(for: app.name)
         )
+    }
+
+    /// The devices this app builds for (2.6): Apple TVs for an Apple TV app,
+    /// iPhones and iPads for every other. The bar, Build options' picker and
+    /// an offered install see only these.
+    private var appDevices: [DeviceRecord] {
+        DevicePlatformFilter.devices(devices.devices, for: app.platform)
+    }
+
+    /// usbmux's undescribable devices are iPhones and iPads, never a TV.
+    private var appDeviceErrors: [DeviceErrorRecord] {
+        app.platform == .tvos ? [] : devices.deviceErrors
+    }
+
+    /// Remembered (unplugged) devices are iPhones and iPads: a paired Apple
+    /// TV is always listed, reachable or not.
+    private var appRemembered: [SeenDeviceRecord] {
+        app.platform == .tvos ? [] : devices.remembered
     }
 
     /// "Make … the default": write it, drop a pick of that device (it is now
@@ -921,9 +968,25 @@ struct AppDetailView: View {
         _ = try? await devices.load()
     }
 
-    /// `popoverWait` for this pane's app, on this Mac.
+    /// `makeDefault` for an Apple TV (2.6): `default_tv_udid`.
+    @MainActor
+    private func makeDefaultTV(_ udid: String) async {
+        do {
+            try await settings.makeDefaultTV(udid)
+        } catch {
+            store.lastError = error.localizedDescription
+            return
+        }
+        if store.devicePick(for: app.name) == udid { store.pickDevice(nil, for: app.name) }
+        _ = try? await devices.load()
+    }
+
+    /// `popoverWait` for this pane's app, on this Mac: for an Apple TV app,
+    /// without Get latest from App Store, as `ipaWait`.
     private func popoverWait(_ action: PopoverAction) -> String? {
-        Self.popoverWait(action, refusal: buildRefusal, cached: cachedIPA, appStore: mac.unavailableLine == nil)
+        Self.popoverWait(action, refusal: buildRefusal, cached: cachedIPA,
+                         appStore: mac.unavailableLine == nil && app.platform != .tvos,
+                         platform: app.platform)
     }
 
     /// Why a build or an install of this app waits while it's open with
@@ -939,9 +1002,11 @@ struct AppDetailView: View {
     }
 
     /// The device Open with JIT is for: the one a build of this app goes to,
-    /// as the build bar picks it (`JITStore.device`).
+    /// as the build bar picks it (`JITStore.device`), from the devices the
+    /// bar sees. Never an Apple TV: Open with JIT is for an iPhone or iPad on
+    /// the cable, so an Apple TV app has none.
     private var jitDevice: DeviceRecord? {
-        JITStore.device(pick: store.devicePick(for: app.name), devices: devices.devices)
+        JITStore.device(pick: store.devicePick(for: app.name), devices: appDevices.filter { !$0.isAppleTV })
     }
 
     /// The CLI's readiness for this app on `jitDevice`, once asked.
@@ -1038,7 +1103,7 @@ struct AppDetailView: View {
                 // Nothing picked: the default device, as the bar's
                 // "· then back to the default device" says.
                 Text(BuildTargetBar.noPickLabel).tag(String?.none)
-                ForEach(devices.devices) { device in
+                ForEach(appDevices) { device in
                     Text(device.name).tag(String?.some(device.udid))
                 }
             }
@@ -1298,7 +1363,9 @@ struct AppDetailView: View {
             let panel = NSSavePanel()
             panel.title = "Export IPA"
             panel.message = Self.exportBlurb(
-                fakesigned: app.exportFakesign, withEntitlements: !app.exportEntitlements.isEmpty
+                // The CLI never fakesigns an Apple TV app's export.
+                fakesigned: app.exportFakesign && app.platform != .tvos,
+                withEntitlements: !app.exportEntitlements.isEmpty
             )
             panel.prompt = "Export"
             panel.nameFieldStringValue = filename
@@ -2178,6 +2245,33 @@ struct AppDetailView: View {
         )
     }
 
+    /// Replace IPA… (2.6): an Apple TV app's way to a newer version.
+    static let replaceIPALabel = "Replace IPA…"
+    static let tvosSourceNote = "Apple TV apps come from a decrypted IPA, not the App Store. "
+        + "Drop a newer one above, or choose it, and Graft builds it again."
+
+    /// Whether staging an IPA on this pane builds the app again: an Apple TV
+    /// app's Replace IPA… and drop do (spec §2.5), since its newer version
+    /// comes no other way. An iPhone app's drop stages only.
+    static func rebuildsAfterReplace(_ platform: AppPlatform) -> Bool { platform == .tvos }
+
+    private func chooseReplacementIPA() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [UTType(filenameExtension: "ipa") ?? .data]
+        panel.message = "Choose a newer decrypted IPA of \(app.shownName)"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        stageIPA(url)
+    }
+
+    /// Stage `url` for this app; for an Apple TV app, then Build & Install.
+    private func stageIPA(_ url: URL) {
+        var then: (@MainActor () -> Void)?
+        if Self.rebuildsAfterReplace(app.platform) { then = { startBuild() } }
+        appStore.startProvide(app: app.name, fileURL: url, config: store, then: then)
+    }
+
     @ViewBuilder
     private var ipaSection: some View {
         VStack(alignment: .leading, spacing: Metrics.titleGap) {
@@ -2192,9 +2286,7 @@ struct AppDetailView: View {
                 title: "",
                 cached: cachedIPA,
                 isWorking: appStore.isBusy(app.name),
-                onPick: { url in
-                    appStore.startProvide(app: app.name, fileURL: url, config: store)
-                },
+                onPick: { url in stageIPA(url) },
                 workingLabel: appStore.stages[app.name]?.label,
                 // On the "IPA:" line, for the file builds would use, and only
                 // from a CLI that can save it (`SaveIPA.offers`).
@@ -2217,10 +2309,25 @@ struct AppDetailView: View {
                 exportDisabled: store.buildingApp != nil || appStore.isBusy(app.name)
                     || popoverWait(.export) != nil,
                 exportHelp: popoverWait(.export) ?? Self.exportHelp(
-                    fakesigned: app.exportFakesign, withEntitlements: !app.exportEntitlements.isEmpty
+                    // The CLI never fakesigns an Apple TV app's export.
+                    fakesigned: app.exportFakesign && app.platform != .tvos,
+                    withEntitlements: !app.exportEntitlements.isEmpty
                 )
             )
             saveIPALines
+            if app.platform == .tvos {
+                // An Apple TV app (2.6): no App Store row. Its newer version
+                // comes as a decrypted IPA, dropped above or chosen here; the
+                // CLI checks it's the same bundle id and platform.
+                HStack(spacing: Metrics.controlGap) {
+                    Button(Self.replaceIPALabel, action: chooseReplacementIPA)
+                        .disabled(appStore.isBusy(app.name) || store.buildingApp == app.name)
+                    Text(Self.tvosSourceNote)
+                        .font(AppFont.monoSmall)
+                        .foregroundStyle(Palette.textDim)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
             AppStoreSourceRow(
                 version: appStore.versions[app.name],
                 isGetting: appStore.isGetting(app.name),
@@ -2258,6 +2365,7 @@ struct AppDetailView: View {
                 setUpReason: appStore.setUpReason,
                 onOpenSettings: showSettings
             )
+            }
             // What the last get or drop staged, until the next action — a
             // drop that worked used to look exactly like one that did nothing.
             if let staged = Self.stagedConfirmation(
@@ -2356,7 +2464,8 @@ struct AppDetailView: View {
         }
         if let outcome = saveOutcome, SaveIPA.shows(outcome, for: app.name, cached: cachedIPA) {
             switch outcome {
-            case let .saved(_, record):
+            case let .saved(_, saved):
+                let record = saved.record
                 HStack(spacing: 8) {
                     Text(SaveIPA.savedLine(record.filename))
                         .font(AppFont.monoSmall)
@@ -2371,6 +2480,15 @@ struct AppDetailView: View {
                     .fixedSize()
                     .help(record.path)
                     Spacer(minLength: 0)
+                }
+                // By offset: two warnings with the same words are two lines,
+                // and an `id: \.self` would give them one identity.
+                ForEach(saved.warnings.indices, id: \.self) { index in
+                    Text(saved.warnings[index])
+                        .font(AppFont.monoSmall)
+                        .foregroundStyle(Palette.warn)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             case let .failed(_, message):
                 ErrorBanner(message: message, onDismiss: { saveOutcome = nil })
@@ -2569,8 +2687,14 @@ struct AppDetailView: View {
                     Symbols.add.label("Attach…")
                 }
                 .controlSize(.small)
+                .disabled(Self.attachRefusal(app.platform) != nil)
+                .help(Self.attachRefusal(app.platform) ?? "Attach tweaks from your tweak library")
             }
-            if app.tweaks.isEmpty {
+            if let refusal = Self.attachRefusal(app.platform), app.tweaks.isEmpty {
+                Text(refusal)
+                    .font(AppFont.monoSmall)
+                    .foregroundStyle(Palette.textDim)
+            } else if app.tweaks.isEmpty {
                 Text("No tweaks attached. Click Attach… to pick from your tweak library.")
                     .font(AppFont.monoSmall)
                     .foregroundStyle(Palette.textDim)
@@ -3330,7 +3454,9 @@ struct AppDetailView: View {
         }
         logLines += exporting
             ? BuildLogView.lines(for: event, startVerb: "export", startDetail: IPAExportedRecord.signing(
-                fakesigned: app.exportFakesign, withEntitlements: !app.exportEntitlements.isEmpty
+                // The CLI never fakesigns an Apple TV app's export.
+                fakesigned: app.exportFakesign && app.platform != .tvos,
+                withEntitlements: !app.exportEntitlements.isEmpty
             ))
             : BuildLogView.lines(for: event)
     }

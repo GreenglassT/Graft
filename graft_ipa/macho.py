@@ -51,11 +51,12 @@ slice (`MAX_SIZEOFCMDS`, `MAX_LOAD_COMMANDS`): sixteen fat entries naming one
 
 from __future__ import annotations
 
+import io
 import os
 import plistlib
 import struct
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO
 
 FAT_MAGIC = 0xCAFEBABE
@@ -160,30 +161,44 @@ def load_commands(path: Path) -> list[list[LoadCommand]]:
     """Every slice's load commands: one list per slice; a thin file has one."""
     try:
         with path.open("rb") as f:
-            head = f.read(8)
-            if len(head) < 4:
-                raise NotMachO(f"{path.name} is too short to be a Mach-O")
-            magic = struct.unpack(">I", head[:4])[0]
-            if magic in (FAT_CIGAM, FAT_CIGAM_64):
-                raise NotMachO(f"{path.name} has a byte-swapped fat magic, which no fat binary has")
-            budget = _Budget(path)
-            if magic in (FAT_MAGIC, FAT_MAGIC_64):
-                size = os.fstat(f.fileno()).st_size
-                slices = [
-                    cmds for off in _fat_offsets(f, head, path, size)
-                    if (cmds := _thin(f, off, path, budget, in_fat=True)) is not None
-                ]
-                if not slices:
-                    raise NotMachO(
-                        f"{path.name} is a universal file with no Mach-O slice in it "
-                        "(a static library?)"
-                    )
-                return slices
-            thin = _thin(f, 0, path, budget, in_fat=False)
-            assert thin is not None
-            return [thin]
+            return _load_commands(f, path, lambda: os.fstat(f.fileno()).st_size)
     except OSError as e:
         raise MachOError(f"couldn't read {path.name}: {e}") from e
+
+
+def load_commands_in(data: bytes, name: str) -> list[list[LoadCommand]]:
+    """`load_commands` of a Mach-O held in memory, called `name` in errors:
+    a bounded read of an archive member (`ipa_platform`), never a copy of it
+    on disk. A slice past the end of `data` is a `MachOError`, as one past
+    the end of a file is."""
+    return _load_commands(io.BytesIO(data), PurePosixPath(name or "binary"), lambda: len(data))
+
+
+def _load_commands(f: BinaryIO, path: Any, size_of: Any) -> list[list[LoadCommand]]:
+    """`load_commands` over an open file `f`; `path` names it in errors, and
+    `size_of()` is its size."""
+    head = f.read(8)
+    if len(head) < 4:
+        raise NotMachO(f"{path.name} is too short to be a Mach-O")
+    magic = struct.unpack(">I", head[:4])[0]
+    if magic in (FAT_CIGAM, FAT_CIGAM_64):
+        raise NotMachO(f"{path.name} has a byte-swapped fat magic, which no fat binary has")
+    budget = _Budget(path)
+    if magic in (FAT_MAGIC, FAT_MAGIC_64):
+        size = size_of()
+        slices = [
+            cmds for off in _fat_offsets(f, head, path, size)
+            if (cmds := _thin(f, off, path, budget, in_fat=True)) is not None
+        ]
+        if not slices:
+            raise NotMachO(
+                f"{path.name} is a universal file with no Mach-O slice in it "
+                "(a static library?)"
+            )
+        return slices
+    thin = _thin(f, 0, path, budget, in_fat=False)
+    assert thin is not None
+    return [thin]
 
 
 def architectures(path: Path) -> list[str]:
@@ -348,8 +363,23 @@ def _unpack_version(v: int) -> tuple[int, int, int]:
 def build_versions(path: Path) -> list[tuple[int | None, tuple[int, int, int] | None]]:
     """(platform, minimum OS as (major, minor, patch)) of each slice, from its
     LC_BUILD_VERSION or LC_VERSION_MIN_*; (None, None) for a slice with neither."""
+    return _versions(load_commands(path))
+
+
+def build_versions_in(data: bytes, name: str) -> list[tuple[int | None, tuple[int, int, int] | None]]:
+    """`build_versions` of a Mach-O held in memory (`load_commands_in`)."""
+    return _versions(load_commands_in(data, name))
+
+
+def cryptids_in(data: bytes, name: str) -> list[int]:
+    """`cryptids` of a Mach-O held in memory (`load_commands_in`)."""
+    return [lc.u32(16) for cmds in load_commands_in(data, name) for lc in cmds
+            if lc.cmd in ENCRYPTION_COMMANDS]
+
+
+def _versions(slices: list[list[LoadCommand]]) -> list[tuple[int | None, tuple[int, int, int] | None]]:
     out = []
-    for cmds in load_commands(path):
+    for cmds in slices:
         found: tuple[int | None, tuple[int, int, int] | None] = (None, None)
         for lc in cmds:
             if lc.cmd == LC_BUILD_VERSION:

@@ -197,6 +197,7 @@ def _plan_profile(cfg: Config, app: AppConfig | None) -> ProfilePlan:
             description=f"profile override for {app.name}",
         )
 
+    tvos = app is not None and app.platform == "tvos"
     if app and app.auto_profile:
         asc_cfg = cfg.app_store_connect
         if asc_cfg is None:
@@ -204,6 +205,17 @@ def _plan_profile(cfg: Config, app: AppConfig | None) -> ProfilePlan:
                 f"app '{app.name}' has auto_profile but no app_store_connect "
                 "section is configured",
                 hint="run `graft --setup-portal` to register an ASC API key",
+            )
+        if tvos:
+            # Made for the Apple TV the build installs on (2.6), not the
+            # iPhone and iPad list.
+            pattern = (app.bundle_id if app.exact_app_id
+                       else apple_portal.derive_wildcard_for(app.bundle_id))
+            return ProfilePlan(
+                path=apple_portal.profile_cache_path(asc_cfg.profile_cache_dir, pattern,
+                                                     platform="tvos"),
+                source=PROFILE_SOURCE_AUTO,
+                description=f"App Store Connect tvOS profile for {pattern}",
             )
         if not _auto_profile_device_udids(cfg, asc_cfg):
             raise SigningError(
@@ -224,6 +236,18 @@ def _plan_profile(cfg: Config, app: AppConfig | None) -> ProfilePlan:
             description=f"App Store Connect profile for {pattern}",
         )
 
+    if tvos:
+        if cfg.signing.tvos_profile is None:
+            raise SigningError(
+                f"{app.name} is an Apple TV app, and no tvOS App Development profile is set",
+                hint="choose one in Settings as the tvOS profile (signing.tvos_profile), give "
+                "the app its own profile in Edit App, or turn on automatic profiles for it",
+            )
+        return ProfilePlan(
+            path=cfg.signing.tvos_profile,
+            source=PROFILE_SOURCE_GLOBAL,
+            description="signing.tvos_profile",
+        )
     return ProfilePlan(
         path=cfg.signing.profile,
         source=PROFILE_SOURCE_GLOBAL,
@@ -292,9 +316,20 @@ def refreshed_note(label: str, cfg_path: Path) -> str:
     )
 
 
+def tv_not_registered(cfg: Config, udid: str) -> DeviceNotRegisteredError:
+    """An Apple TV the developer account doesn't have: the person adds it at
+    developer.apple.com. Graft never registers a device."""
+    return DeviceNotRegisteredError(
+        f"{devices_seen.label(cfg.state_dir, udid)} isn't registered in your developer "
+        "account: add it at developer.apple.com, then try again",
+        hint=f"its UDID is {udid}. Add it under Certificates, Identifiers & Profiles › Devices › +, "
+        "with the platform that includes tvOS; Graft doesn't register devices itself",
+    )
+
+
 def target_profile_udids(
     cfg: Config, target: str | None, *, note: Callable[[str], None] | None = None,
-    also: Sequence[str] = (),
+    also: Sequence[str] = (), platform: str = "ios", profile: Path | None = None,
 ) -> list[str]:
     """The UDIDs an auto-provisioned profile is made for when it installs on
     `target` (a build's device, or `--lc-install`'s): `device_udids`, the
@@ -327,6 +362,28 @@ def target_profile_udids(
     others = [u for u in also if u]
     if asc is None:
         return [u for u in (target, *others) if u]
+    if platform == "tvos":
+        devices = [u for u in (target, *others) if u]
+        # A cached tvOS profile that already lists these TVs (`profile`, the
+        # app's own cache file) is proof enough they're registered: no App
+        # Store Connect call, so an offline build signs as an iOS one does
+        # with a good cache (review P11).
+        if profile is not None and profile.exists() and mobileprovision.cache_problem(
+            profile, device_udids=devices, team_id=cfg.team_id, platform="tvos",
+        ) is None:
+            return devices
+        # The saved list of TVs (`tv_udids`), read again when the target
+        # isn't in it, as `device_udids` is for a phone.
+        saved = {u.lower() for u in (asc.tv_udids or [])}
+        if target and (asc.tv_udids is None or target.lower() not in saved):
+            from . import setup_portal
+
+            asc.tv_udids = setup_portal.refresh_registered_tvs(cfg.path)
+            if note is not None:
+                note(refreshed_note(devices_seen.label(cfg.state_dir, target), cfg.path))
+            if target.lower() not in {u.lower() for u in asc.tv_udids}:
+                raise tv_not_registered(cfg, target)
+        return devices
     stale = [u for u in (target, *others) if _needs_device_refresh(cfg, u)]
     if stale:
         from . import setup_portal
@@ -342,6 +399,7 @@ def target_profile_udids(
                 "› Devices; Graft doesn't register devices itself",
             )
     return _auto_profile_device_udids(cfg, asc, target, others)
+
 
 
 def resolve_profile_for_app(
@@ -400,7 +458,9 @@ def _provision_via_portal(
     )
     client = apple_portal.ASCClient(creds)
     # Asked before `target_profile_udids` re-reads the list, which changes the answer.
-    refreshing_for = next((u for u in (target, *also) if u and _needs_device_refresh(cfg, u)), None)
+    # A tvOS profile has no saved list to re-read (2.6).
+    refreshing_for = None if app.platform == "tvos" else next(
+        (u for u in (target, *also) if u and _needs_device_refresh(cfg, u)), None)
     try:
         result = apple_portal.ensure_profile_for_bundle(
             client,
@@ -409,10 +469,14 @@ def _provision_via_portal(
             # The install target too, after re-reading the registered devices
             # when the saved list predates it (spec §5b). Inside the `try`, so
             # App Store Connect refusing that read is this step failing.
-            device_udids=target_profile_udids(cfg, target, also=also),
+            device_udids=target_profile_udids(
+                cfg, target, also=also, platform=app.platform,
+                profile=_plan_profile(cfg, app).path if app.platform == "tvos" else None,
+            ),
             cache_dir=asc_cfg.profile_cache_dir,
             exact=app.exact_app_id,
             team_id=cfg.team_id,
+            platform=app.platform,
         )
     except apple_portal.PortalError as e:
         raise SigningError(

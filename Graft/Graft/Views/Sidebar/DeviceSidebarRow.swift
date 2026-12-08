@@ -32,7 +32,15 @@ struct DeviceSidebarRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            DeviceSilhouette(productType: device.model, size: Self.silhouetteSize)
+            if device.isAppleTV {
+                // No silhouette for an Apple TV (2.6): its symbol.
+                Symbols.appleTV.image(size: 13)
+                    .foregroundStyle(isSelected ? Palette.onAccentMuted : Palette.textMuted)
+                    .frame(width: Self.silhouetteSize.width + 4, height: Self.silhouetteSize.height)
+                    .accessibilityHidden(true)
+            } else {
+                DeviceSilhouette(productType: device.model, size: Self.silhouetteSize)
+            }
             VStack(alignment: .leading, spacing: 2) {
                 Text(device.name)
                     .font(AppFont.bodyMedium)
@@ -46,10 +54,7 @@ struct DeviceSidebarRow: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                     // What "LC" means, since the row has no space to say it.
-                    .help(device.livecontainerBundleId.map {
-                        "LiveContainer is installed on this \(device.kindName): \($0)"
-                    } ?? "LiveContainer is not installed on this \(device.kindName), so a "
-                        + "LiveContainer delivery cannot land here.")
+                    .help(Self.subtitleHelp(for: device))
             }
             Spacer(minLength: 4)
             liveDot
@@ -79,8 +84,27 @@ struct DeviceSidebarRow: View {
     /// Sideload — so the abbreviation is being reused rather than invented, and
     /// the tooltip on this line spells it out with the bundle id.
     static func subtitle(for device: DeviceRecord) -> String {
+        if device.isAppleTV {
+            // No LiveContainer on tvOS; whether it answered instead (2.6).
+            return device.isReachable ? device.osLabel : "\(device.osLabel) · \(notReachable)"
+        }
         let liveContainer = device.livecontainerBundleId == nil ? "no LC" : "LC"
         return "iOS \(device.iosVersion) · \(liveContainer)"
+    }
+
+    /// An Apple TV that didn't answer the listing's browse (2.6).
+    static let notReachable = "Not reachable"
+    static let notReachableHelp = "Is it on the same network? An Apple TV that's asleep may take "
+        + "a few seconds to answer."
+
+    static func subtitleHelp(for device: DeviceRecord) -> String {
+        if device.isAppleTV {
+            return device.isReachable ? "Paired over Wi-Fi" : notReachableHelp
+        }
+        return device.livecontainerBundleId.map {
+            "LiveContainer is installed on this \(device.kindName): \($0)"
+        } ?? "LiveContainer is not installed on this \(device.kindName), so a "
+            + "LiveContainer delivery cannot land here."
     }
 
     /// The row is live: this phone answered the last poll, seconds ago.
@@ -92,7 +116,7 @@ struct DeviceSidebarRow: View {
     /// look like it is describing hardware rather than remembering it.
     private var liveDot: some View {
         Circle()
-            .fill(Palette.success)
+            .fill(device.isReachable ? Palette.success : Palette.warn)
             .frame(width: 6, height: 6)
             // A shape with no words: what it means, for VoiceOver too.
             .accessibilityElement()
@@ -102,7 +126,8 @@ struct DeviceSidebarRow: View {
 
     /// What the green dot means: the device is connected, and how.
     static func connectedLabel(for device: DeviceRecord) -> String {
-        device.connectionType == .usb ? "Connected over USB" : "Connected over the network"
+        if !device.isReachable { return notReachable }
+        return device.connectionType == .usb ? "Connected over USB" : "Connected over the network"
     }
 }
 

@@ -297,6 +297,114 @@ final class EditAppAdvancedTests: XCTestCase {
         XCTAssertFalse(nodes.contains { $0.role == kAXButtonRole && $0.name == AdvancedOptions.removeIcon })
     }
 
+    // MARK: - An Apple TV app (2.6 hands-on F4)
+
+    /// example as a Sideload app of `platform`, from a CLI that reports
+    /// `store_country` (so an iPhone app's sheet draws the App Store row) and
+    /// the advanced options with none set (so the Advanced section is closed
+    /// and draws neither its own switches nor its "Not for Apple TV apps"
+    /// notes). Config has Strip supported devices on.
+    private func platformApp(_ platform: String) throws -> AppRecord {
+        let record = try app(delivery: .sideload, advanced: ["platform": platform, "store_country": NSNull()])
+        XCTAssertEqual(record.platform.rawValue, platform, "the fixture's platform")
+        XCTAssertTrue(record.stripSupportedDevices, "the fixture's Strip supported devices")
+        return record
+    }
+
+    /// The form's switches carry no name (see above), so Strip supported
+    /// devices is found by position: the fourth, after Create the
+    /// provisioning profile automatically, Keep bundle id and Strip
+    /// extensions. With the Advanced section closed there are no others.
+    private func stripSupportedDevices(in box: Hosted) throws -> AccessibilityTree.Node {
+        let texts = try AccessibilityTree.texts(in: box.window)
+        XCTAssertTrue(texts.contains("Strip supported devices"), "premise: the row is drawn: \(texts)")
+        let switches = try AccessibilityTree.nodes(in: box.window).filter { $0.role == kAXCheckBoxRole }
+        XCTAssertEqual(switches.count, 4, "premise: the form's four switches: \(switches.map(\.name))")
+        return try XCTUnwrap(switches.last)
+    }
+
+    /// Hands-on F4: the CLI never gives cyan `-u` for an Apple TV app, so
+    /// Strip supported devices does nothing there. It's locked off with the
+    /// reason on the sheet, as the Advanced section's Apple TV rows are,
+    /// though config.yaml has it on; it showed on and in effect editable.
+    func test_an_apple_tv_app_s_strip_supported_devices_is_locked_off_with_its_reason() throws {
+        try AccessibilityTree.requireServed()
+        let box = sheet(try platformApp("tvos"))
+        let strip = try stripSupportedDevices(in: box)
+        XCTAssertEqual(strip.enabled, false, "locked")
+        XCTAssertEqual((strip.value as? NSNumber)?.intValue, 0, "shown off, whatever config.yaml says")
+        let texts = try AccessibilityTree.texts(in: box.window)
+        XCTAssertTrue(texts.contains(AdvancedOptionsSection.tvosReason), "the reason, on the sheet: \(texts)")
+    }
+
+    func test_an_iphone_app_s_strip_supported_devices_is_its_own() throws {
+        try AccessibilityTree.requireServed()
+        let box = sheet(try platformApp("ios"))
+        let strip = try stripSupportedDevices(in: box)
+        XCTAssertNotEqual(strip.enabled, false)
+        XCTAssertEqual((strip.value as? NSNumber)?.intValue, 1, "config.yaml's")
+        let texts = try AccessibilityTree.texts(in: box.window)
+        XCTAssertFalse(texts.contains(AdvancedOptionsSection.tvosReason), "\(texts)")
+    }
+
+    /// The App Store picker shows its value, "Not set (…)" for an app with
+    /// no store yet.
+    private func storePicker(in box: Hosted) throws -> AccessibilityTree.Node? {
+        try AccessibilityTree.nodes(in: box.window).first {
+            $0.role == kAXPopUpButtonRole && ($0.value as? String) == EditAppSheet.storeUnset
+        }
+    }
+
+    /// Hands-on F4: Graft never asks the App Store about an Apple TV app (no
+    /// update check, no search), so its sheet has no App Store row, as it
+    /// has no LiveContainer picker.
+    func test_an_apple_tv_app_s_sheet_has_no_app_store_row() throws {
+        try AccessibilityTree.requireServed()
+        let phone = sheet(try platformApp("ios"))
+        let phonePicker = try storePicker(in: phone)
+        XCTAssertNotNil(phonePicker, "premise: an iPhone app's sheet has it")
+
+        let tv = sheet(try platformApp("tvos"))
+        let tvPicker = try storePicker(in: tv)
+        XCTAssertNil(tvPicker, "an App Store row on an Apple TV app's sheet")
+        let texts = try AccessibilityTree.texts(in: tv.window)
+        XCTAssertFalse(texts.contains(EditAppSheet.storeLabel), "\(texts)")
+    }
+
+    /// Show its Documents in Files for an Apple TV app is locked off, as
+    /// Remove the Apple Watch app is, whatever config.yaml says: an app
+    /// adopted as tvOS from its IPA keeps the iPhone app's options. A
+    /// LiveContainer app's lock still shows the saved value, which applies
+    /// again if it goes back to Sideload.
+    func test_an_apple_tv_app_s_documents_switch_is_off_whatever_config_says() throws {
+        try AccessibilityTree.requireServed()
+        func documents(_ record: AppRecord) throws -> (AccessibilityTree.Node, [String]) {
+            let box = sheet(record)
+            let nodes = try AccessibilityTree.nodes(in: box.window)
+            let toggle = try XCTUnwrap(nodes.first { $0.role == kAXCheckBoxRole && $0.name == AdvancedOptions.documentsLabel },
+                                       "\(nodes.filter { $0.role == kAXCheckBoxRole }.map(\.name))")
+            return (toggle, try AccessibilityTree.texts(in: box.window))
+        }
+        let (tv, tvTexts) = try documents(try app(delivery: .sideload,
+                                                  advanced: ["platform": "tvos", "enable_documents": true]))
+        XCTAssertEqual(tv.enabled, false, "locked")
+        XCTAssertEqual((tv.value as? NSNumber)?.intValue, 0, "shown off, whatever config.yaml says")
+        XCTAssertTrue(tvTexts.contains(AdvancedOptionsSection.tvosReason), "\(tvTexts)")
+
+        let (lc, lcTexts) = try documents(try app(delivery: .livecontainer, advanced: ["enable_documents": true]))
+        XCTAssertEqual(lc.enabled, false, "premise: locked for LiveContainer")
+        XCTAssertEqual((lc.value as? NSNumber)?.intValue, 1, "the saved value, for when it's Sideload again")
+        XCTAssertTrue(lcTexts.contains(AdvancedOptions.documentsLock), "\(lcTexts)")
+    }
+
+    func test_the_app_store_row_is_for_an_iphone_app_from_a_cli_that_reports_its_store() throws {
+        XCTAssertTrue(EditAppSheet.offersStoreCountry(try platformApp("ios")))
+        XCTAssertFalse(EditAppSheet.offersStoreCountry(try platformApp("tvos")))
+        let older = try app()
+        XCTAssertFalse(older.reportsStoreCountry, "premise: no store_country in the event")
+        XCTAssertFalse(EditAppSheet.offersStoreCountry(older))
+    }
+
     // MARK: - Save, and the sheet's height
 
     private func saveButton(in box: Hosted) throws -> AccessibilityTree.Node {

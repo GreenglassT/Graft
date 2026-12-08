@@ -75,4 +75,4 @@ def test_every_place_that_states_the_version_agrees() -> None:
 
 def test_this_is_graft_2_5_1() -> None:
     """The release this branch ships."""
-    assert __version__ == "2.5.1"
+    assert __version__ == "2.6"

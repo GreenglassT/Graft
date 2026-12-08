@@ -379,6 +379,22 @@ EVENT_TYPES: frozenset[str] = frozenset(
         # address>`), `error`, and `seen_as`: the UDID of the device Graft
         # remembers with that name's Wi-Fi MAC, null for a UDID or no match.
         "device-error",
+        # --- Apple TV (2.6, `appletv.flow`) ---
+        #
+        # `--pair-apple-tv`: one `appletv-found` {name, identifier} per TV
+        # showing its pairing screen; `appletv-pin` {name} when the TV shows
+        # its PIN, which the CLI then reads as one line on stdin (never an
+        # argument, never in an event); `appletv-paired` {udid, replaced},
+        # then the TV's `device` event. `replaced` is true when it replaced
+        # an earlier pairing with the same TV, which a `log` line also says. A failure is `appletv-pair-failed` {kind,
+        # message} before the device-error exit (`errors.AppleTVError`).
+        "appletv-found",
+        "appletv-pin",
+        "appletv-paired",
+        "appletv-pair-failed",
+        # `--forget-device`: {udid, note}, the note saying how to remove this
+        # Mac on the TV too.
+        "device-forgotten",
         # A device Graft has seen before that this `--devices` didn't
         # describe (unplugged, or connected and locked), from
         # `devices-seen.json`: `udid`, `name`, `model`, `ios_version` (each

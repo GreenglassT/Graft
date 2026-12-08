@@ -34,7 +34,8 @@ Follow these even when a command's hint suggests something else.
    ask for the Mac's password.
 5. **Account and signing setup is the person's too.** Leave `--init`,
    `--set-p12-password`, `--set-ssh-password`, `--setup-portal`,
-   `--set-portal`, `--clear-portal` and `--set-settings --signing-*` to them.
+   `--set-portal`, `--clear-portal`, `--set-settings --signing-*` and
+   `--pair-apple-tv` (the person types the PIN their Apple TV shows) to them.
    The first-run setup belongs in Graft.app.
 6. **Keychain commands need the person at the Mac.** `--appstore-status`,
    `--appstore-get`, `--appstore-versions`, `--appstore-claim` and `--update`
@@ -75,7 +76,7 @@ Follow these even when a command's hint suggests something else.
    "start"}; a tap before that is missed. Ask them to, and tell them when.
    Don't wait for `jit-waiting`: it comes only after Graft has attached to
    the app the tap started.
-8. **Ask before removing anything:** `--remove-app`, `--detach-tweak`,
+8. **Ask before removing anything:** `--remove-app`, `--forget-device`, `--detach-tweak`,
    `--delete-tweak`, `--delete-staged`, `--remove-repo` and `--prune-builds`.
    `--drop-update-target` too: it changes no device and reads no keychain,
    but `--update` then stops installing that app on that device, so it's
@@ -147,7 +148,7 @@ as a tweak's package id, and `<UDID>` for a device.
 ```bash
 graft --check --json      # preflight-check rows, then preflight-end {ok_count, fail_count, account}
 graft --list --json       # account {account: "free" or "paid"}, then app and delivery-state per app
-graft --devices --json    # device {udid, name, model, is_default, livecontainer_bundle_id, livecontainer_known, developer_mode}, device-seen for ones not connected, then devices-end
+graft --devices --json    # device {udid, name, model, is_default, livecontainer_bundle_id, livecontainer_known, developer_mode, device_class, os_version, reachable}, device-seen for ones not connected, then devices-end
 ```
 
 A failing `preflight-check` row carries a `hint`. A row with `info: true`
@@ -618,6 +619,9 @@ graft --jit --app example --device <UDID> --json         # after a yes (rule 7)
   `--jit`'s `jit-end` has `failure` `busy`), before any Trust prompt or Developer
   Mode's switch. `--bundle-id com.apple.*` is refused (exit 2) before
   anything reaches the device: those are parts of iOS.
+- `--jit`, `--jit-check`, `--jit-prepare` and `--jit-remove-ddi` refuse a
+  paired Apple TV as `--device` with exit 2 and "Open with JIT is for an
+  iPhone or iPad."
 - `--jit --dry-run` checks and emits `jit-plan` {udid, device_name, app,
   bundle_id, route, ddi, mode, txm}. It reads the device as `--jit-check`
   does: it doesn't pair, so it never shows the Trust prompt, it takes no
@@ -657,6 +661,48 @@ graft --jit --app example --device <UDID> --json         # after a yes (rule 7)
   (`jit-prepared` {udid, ddi, developer_mode, steps}).
 - A `--jit` that waits stops itself, as a Stop, if whatever started it goes
   away.
+
+## Apple TV
+
+With a paid account, Graft builds tvOS apps from a decrypted IPA and
+installs them on a paired Apple TV over Wi-Fi ([Apple TV](docs/wiki/apple-tv.md)).
+
+- **Pairing needs the person at the TV.** The TV shows a PIN that only the
+  person can read. Ask them to choose Add Apple TV… in Graft's
+  Settings › Apple TV, or to run `graft --pair-apple-tv` in their own
+  Terminal window. Never run it yourself and never send a PIN: it goes on
+  stdin, typed by them.
+- `--devices` lists each paired Apple TV with `device_class: "appletv"`,
+  `os_version` (its tvOS), `ios_version: null` and `reachable` (false when it
+  didn't answer a 2-second browse; it's still paired). Every device says its
+  `device_class` (`iphone`, `ipad`, `ipod`, `appletv`).
+- An app's `platform` (`--list`) is `ios` or `tvos`. A tvOS app builds only
+  for Apple TVs, is Sideload only, takes no tweaks, and has no App Store
+  steps: `--appstore-get`, `--appstore-versions` and `--appstore-claim`
+  refuse it, and `--update` never looks it up. Its newer version comes from
+  `--provide-ipa`, which refuses an IPA of the other platform.
+- Builds and installs work as for an iPhone, with the same yes first (rule
+  7), naming the Apple TV. `--device <UDID>` names a paired one; else the
+  default Apple TV (`default_tv_udid`), else the only one paired.
+- Graft never registers a device, an Apple TV included: a registration takes
+  one of the account's yearly device slots, which removing the device
+  doesn't give back. `appletv-paired`'s `registered`, and a TV's `device`
+  event's, say whether the developer account has it (null: no App Store
+  Connect key, or it couldn't be read). When it's not true, tell the person
+  to add the TV at developer.apple.com under Devices › +, with the platform
+  that includes tvOS and its UDID. Never offer to do it for them.
+- `--forget-device <UDID>` removes this Mac's pairing with an Apple TV (ask
+  first, rule 8). Its `device-forgotten` event's `note` says how to remove
+  the Mac on the TV too; pass it on.
+- Pairing failures exit with the device-error code and an
+  `appletv-pair-failed` {kind, message}: `appletv-none-waiting` (the TV
+  isn't showing its pairing screen), `appletv-several` (ask which, then
+  `--name` with its name or `identifier`), `appletv-pin-refused`,
+  `appletv-pairing-timed-out`, `appletv-pairing-canceled` (no PIN was
+  typed), `appletv-unreachable`, `appletv-no-longer-trusted` (pair it
+  again), `appletv-not-paired`, `appletv-unusable`, `appletv-udid-conflict`.
+- Pairing a TV that was paired before keeps the earlier pairing record
+  until `--forget-device`; `appletv-paired`'s `replaced` says so.
 
 ## Reading results
 

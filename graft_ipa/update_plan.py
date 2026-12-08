@@ -47,6 +47,7 @@ from . import (
     appstore,
     devices_seen,
     host,
+    installer,
     itunes,
     min_ios,
     preflight,
@@ -121,6 +122,10 @@ class StoreAnswer:
 
 Ask = Callable[[list[str], str], dict[str, itunes.ITunesApp]]
 
+#: Why an Apple TV app has no App Store step (2.6).
+TVOS_NO_STORE = ("Apple TV apps aren't checked in the App Store: use Replace IPA… on the app's "
+                 "page for a newer one")
+
 
 def _ask(bundle_ids: list[str], country: str) -> dict[str, itunes.ITunesApp]:
     return itunes.lookup_by_bundle_ids(bundle_ids, country=country)
@@ -139,6 +144,13 @@ def store_versions(apps: list[AppConfig], *, ask: Ask | None = None) -> dict[str
     failed is "couldn't check" for the apps that reached it.
     """
     resolve = ask if ask is not None else _ask
+    # An Apple TV app (2.6) isn't looked up: the App Store answers for the
+    # iPhone and iPad build, which Graft can't use on a TV. Its plan comes
+    # from what's staged (Replace IPA…), the profile and its options.
+    out: dict[str, StoreAnswer] = {
+        app.name: StoreAnswer(None, TVOS_NO_STORE) for app in apps if app.platform == "tvos"
+    }
+    apps = [app for app in apps if app.platform != "tvos"]
     # One chain per store setting, so this Mac's region is read once however
     # many apps have no store of their own.
     by_store: dict[str | None, tuple[str, ...]] = {}
@@ -158,7 +170,6 @@ def store_versions(apps: list[AppConfig], *, ask: Ask | None = None) -> dict[str
             answers[country] = resolve(ids, country)
         except ITunesError as e:
             answers[country] = e
-    out: dict[str, StoreAnswer] = {}
     for app in apps:
         result = StoreAnswer(None, f"no app found for bundle id {app.bundle_id} in the App Store")
         for country in chains[app.name]:
@@ -761,12 +772,14 @@ def plan(
             elif too_old is not None:
                 t.readiness_note = "; ".join(n for n in (t.readiness_note, too_old) if n)
     # One usbmux listing, and only when there's a target to say it of: no
-    # lockdown session, nothing asked of any device.
+    # lockdown session, nothing asked of any device. Each target is found
+    # in it as a build finds its device (`installer.on_bus`): a locked phone
+    # on Wi-Fi, listed by its service name, is connected, as on USB.
     if any(p.targets for p in plans):
-        on_bus = {udid.lower() for udid, _ in preflight.list_connected_devices_with_transport()}
+        listed = preflight.list_connected_devices_with_transport()
         for p in plans:
             for t in p.targets:
-                t.connected = t.udid.lower() in on_bus
+                t.connected = installer.on_bus(t.udid, listed, state_dir=cfg.state_dir)
     for p in plans:
         p.targets = _order(cfg, p.targets)
 

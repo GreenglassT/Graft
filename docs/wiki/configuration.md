@@ -18,11 +18,13 @@ signing:                                # paid only; leave it out for a free App
   cert_password_env: GRAFT_P12_PASS     # when set, used instead of the Keychain's
   profile: ~/.config/graft/wildcard.mobileprovision
   team_id: ABCDE12345
+  # tvos_profile: ~/.config/graft/tvos.mobileprovision   # Apple TV apps' tvOS profile
 
 cache_dir: ~/.cache/graft/ipas
 tweaks_dir: ~/.config/graft/tweaks
 archive_keep: 2                         # archived builds kept per app version
 # default_device_udid: <UDID>
+# default_tv_udid: <UDID>               # the Apple TV a tvOS app's build goes to
 
 apps:
   example:
@@ -30,6 +32,7 @@ apps:
     preferred_version: latest
     delivery: livecontainer             # or sideload
     store_country: "GB"                 # the App Store it's looked up in
+    # platform: tvos                    # an Apple TV app (Sideload only); absent: iPhone and iPad
     # lc_bundle_id: com.kdt.LiveContainer2.ABCDE12345   # pin a LiveContainer
     tweaks:
       - some-tweak.deb                  # files in tweaks_dir

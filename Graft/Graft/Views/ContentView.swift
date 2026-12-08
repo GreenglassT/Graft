@@ -107,6 +107,8 @@ struct ContentView: View {
     @StateObject private var repoStore: RepoStore
     @StateObject private var buildsStore: BuildsStore
     @StateObject private var devicesStore: DevicesStore
+    /// Apple TV (2.6): pairing, Forget, Register.
+    @StateObject private var appleTVStore: AppleTVStore
     @StateObject private var settingsStore: SettingsStore
     /// Owned here rather than per-view, because four surfaces draw the same
     /// icons — the sidebar rows, the detail header, and the two builds sheets
@@ -178,6 +180,8 @@ struct ContentView: View {
     /// isn't on …". `.sheet(item:)`, for `addingApp`'s reason: the record is
     /// the presentation.
     @State private var liveContainerSetupFor: DeviceRecord?
+    /// Add Apple TV… (2.6), from Settings › Apple TV.
+    @State private var addingAppleTV = false
     /// Whether this window is in the foreground.
     ///
     /// **The three-state description that stood here is stale on this
@@ -284,6 +288,9 @@ struct ContentView: View {
     /// shows nothing and saves nothing.
     /// `jit` is `GraftApp`'s Open with JIT store; nil, the default, offers
     /// no Open with JIT.
+    /// `appleTV` is the window's Apple TV store, for a test that checks what
+    /// Forget leaves in it (`AppleTVStore.forgottenUDID`). A test seam, like
+    /// `selection`: `GraftApp` passes nothing, and the window makes its own.
     init(
         store: ConfigStore, selection: SidebarItem? = nil, adminShell: PrivilegedShell,
         updates: UpdateStore? = nil,
@@ -291,7 +298,8 @@ struct ContentView: View {
         jit: JITStore? = nil,
         openApp: @escaping @MainActor (URL) -> Void = { _ in },
         playCover: PlayCover = .inert,
-        stagedIPAFiles: StagedIPAFiles = .inert
+        stagedIPAFiles: StagedIPAFiles = .inert,
+        appleTV: AppleTVStore? = nil
     ) {
         self._store = ObservedObject(wrappedValue: store)
         self._selection = State(initialValue: selection)
@@ -305,6 +313,7 @@ struct ContentView: View {
         self._repoStore = StateObject(wrappedValue: RepoStore(runner: store.runner))
         self._buildsStore = StateObject(wrappedValue: BuildsStore(runner: store.runner))
         self._devicesStore = StateObject(wrappedValue: DevicesStore(runner: store.runner))
+        self._appleTVStore = StateObject(wrappedValue: appleTV ?? AppleTVStore(runner: store.runner))
         self._settingsStore = StateObject(wrappedValue: SettingsStore(runner: store.runner))
         self._artworkStore = KeptState(wrappedValue: ArtworkStore(runner: store.runner))
         self._deviceInfoStore = KeptState(wrappedValue: DeviceInfoStore(runner: store.runner))
@@ -730,12 +739,27 @@ struct ContentView: View {
             // (`DeviceAppsStore.connectCooldown`); the device page asks again
             // whenever it opens.
             if let current {
-                for udid in current.subtracting(previous ?? []) {
+                for udid in Self.jailbreakProbeTargets(new: current.subtracting(previous ?? []),
+                                                       devices: devicesStore.devices) {
                     Task { await deviceAppsStore.detectJailbreakOnConnect(udid: udid) }
                 }
             }
             guard previous != nil, current != nil else { return }
             Task { await appUpdates?.deviceSetChanged() }
+        }
+        // Forget This Apple TV, once a listing leaves the TV out (hands-on
+        // C9): the reload after Forget, or a later one when that fails.
+        // `AppleTVStore.forgottenUDID` marks the TV until then, whether or
+        // not the note is still up. The TV is gone, so its page has nothing
+        // left to show: the selection is cleared, as removing an app clears
+        // it (`SidebarView.remove`).
+        //
+        // Only for a deliberate Forget: a Wi-Fi device that drops off one
+        // poll keeps its selection (see `sectionContent`).
+        .onChange(of: Self.forgottenAndGone(appleTVStore.forgottenUDID, listed: devicesStore.devices)) { udid in
+            guard let udid else { return }
+            if selection == .device(udid) { selection = nil }
+            appleTVStore.forgottenUDID = nil
         }
         // After an update (its slot let go): the list, its delivery states,
         // the Builds list, artwork, the tweak library and each app's version
@@ -805,12 +829,22 @@ struct ContentView: View {
                         )
                     }
                 }
+                // Forget This Apple TV's note (review S2): here, since the
+                // reload after Forget takes the TV's page away.
+                .forgottenAppleTVNotice(appleTVStore)
                 // Set Up LiveContainer (spec §5c), from a device's page or
                 // from the app pane's "LiveContainer isn't on …". Here, so
                 // the bar's button opens it over the app pane and Build is
                 // one press away when it's done. When a run in it ends, the
                 // device list is read again, so the bar sees what Set Up
                 // installed; the sheet can't close while one runs.
+                .sheet(isPresented: $addingAppleTV) {
+                    AddAppleTVSheet(store: appleTVStore, settings: settingsStore)
+                        .task {
+                            appleTVStore.onDevicesChanged = { _ = try? await devicesStore.load() }
+                            _ = try? await settingsStore.loadSettings()
+                        }
+                }
                 .sheet(item: $liveContainerSetupFor) { device in
                     SetUpLiveContainerSheet(
                         device: device, store: liveContainerStore, settings: settingsStore,
@@ -973,6 +1007,14 @@ struct ContentView: View {
         await liveContainer.reload(connected: Set(connected))
     }
 
+    /// The devices just connected that the connect-time jailbreak probe asks
+    /// about: iPhones and iPads. It's an SSH banner over usbmux, which an
+    /// Apple TV paired over Wi-Fi isn't on (2.6).
+    static func jailbreakProbeTargets(new: Set<String>, devices: [DeviceRecord]) -> [String] {
+        let tvs = Set(devices.filter(\.isAppleTV).map(\.udid))
+        return new.subtracting(tvs).sorted()
+    }
+
     /// Each app's name as the sidebar shows it, by config name, for the
     /// update sheet.
     static func displayNames(_ apps: [AppRecord]) -> [String: String] {
@@ -1104,7 +1146,24 @@ struct ContentView: View {
             // LiveContainer state the store has since replaced. What a lookup
             // does *not* do is make those fields track the phone between
             // listings; see `SidebarItem.device` for which changes trigger one.
-            if let device = devicesStore.devices.first(where: { $0.udid == udid }) {
+            if let device = devicesStore.devices.first(where: { $0.udid == udid }), device.isAppleTV {
+                // An Apple TV's own page (2.6).
+                AppleTVDetailView(
+                    device: device, appleTV: appleTVStore, config: store, settings: settingsStore,
+                    delivery: deviceDeliveryStore, artwork: artworkStore
+                )
+                // One TV's note and working state never carry to the next (review S8).
+                .id(device.udid)
+                .task {
+                    appleTVStore.onDevicesChanged = { _ = try? await devicesStore.load() }
+                    _ = try? await settingsStore.loadSettings()
+                    // Opening a TV's page shown Not reachable asks it again
+                    // (review S7), quietly, as the poll does.
+                    if !device.isReachable {
+                        _ = try? await devicesStore.load(clearingDeviceErrorsOnFailure: false, showingProgress: false)
+                    }
+                }
+            } else if let device = devicesStore.devices.first(where: { $0.udid == udid }) {
                 DeviceDetailView(
                     device: device,
                     store: devicesStore,
@@ -1132,6 +1191,9 @@ struct ContentView: View {
                 // else would be a navigation they did not make. The sidebar row
                 // is already gone, which is the honest signal; this pane says
                 // the same thing in words, and both come back on their own.
+                // Forget This Apple TV is the one removal that clears it,
+                // because a forgotten TV is gone rather than away for a poll:
+                // see the `onChange` of `forgottenAndGone` in `body`.
                 placeholder(text: "That device isn't connected right now.")
             }
         case .section(.tweaks):
@@ -1194,7 +1256,8 @@ struct ContentView: View {
                 onAccountChanged: { await Self.afterAccountChange(config: store, settings: settingsStore) },
                 isBuilding: store.buildingApp != nil,
                 updates: updates,
-                appUpdates: appUpdates
+                appUpdates: appUpdates,
+                onAddAppleTV: { addingAppleTV = true }
             )
         case .none:
             // Three ways to be here, and they are not interchangeable: before
@@ -1230,6 +1293,13 @@ struct ContentView: View {
     /// pane's bar names the device a build would go to, not its record.
     private func setUpLiveContainer(udid: String) {
         liveContainerSetupFor = devicesStore.devices.first { $0.udid == udid }
+    }
+
+    /// The TV Forget removed (`AppleTVStore.forgottenUDID`) once `devices`
+    /// leaves it out; nil while it's listed, and when no Forget is waiting.
+    static func forgottenAndGone(_ udid: String?, listed devices: [DeviceRecord]) -> String? {
+        guard let udid, !devices.contains(where: { $0.udid == udid }) else { return nil }
+        return udid
     }
 
     /// The tools the window's notice is about, or nil when it should not
@@ -1446,10 +1516,17 @@ struct UpdateNotice: View {
                     .font(AppFont.body)
                     .foregroundStyle(Palette.text)
                 if case let .failed(why, _) = notice.state {
+                    // A line limit, as on Forget's note and the update
+                    // line: unbounded, a long reason raised the window
+                    // content's minimum height past the window and shifted
+                    // both columns under the title bar. The tooltip keeps
+                    // the whole reason.
                     Text(why)
                         .font(AppFont.body)
                         .foregroundStyle(Palette.textMuted)
+                        .lineLimit(4)
                         .fixedSize(horizontal: false, vertical: true)
+                        .help(why)
                         .textSelection(.enabled)
                 }
             }

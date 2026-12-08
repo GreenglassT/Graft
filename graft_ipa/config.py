@@ -512,6 +512,10 @@ class SigningConfig:
     cert_password_env: str
     profile: Path
     team_id: str
+    #: The profile a tvOS app signs with when it has none of its own and
+    #: automatic profiles are off (2.6): a tvOS App Development profile.
+    #: Optional; `profile` stays the iPhone and iPad one.
+    tvos_profile: Path | None = None
 
     def __post_init__(self) -> None:
         # The variable holds the .p12 password, so no tool Graft runs inherits
@@ -532,6 +536,7 @@ class SigningConfig:
             # team id that passed every check and named no team. Empty is
             # what it means, and `Config.team_id` reads empty as unset.
             team_id="" if data["team_id"] is None else str(data["team_id"]),
+            tvos_profile=_expand(data["tvos_profile"]) if data.get("tvos_profile") else None,
         )
 
 
@@ -547,6 +552,10 @@ class AppStoreConnectConfig:
     #: `device_udids_pinned: true`: the list is curated by hand, and
     #: `--set-portal` / `--setup-portal` leave it alone (`set_app_store_connect`).
     device_udids_pinned: bool = False
+    #: The Apple TVs registered and enabled in the account (2.6), saved from
+    #: the same listing as `device_udids` and read again when a TV isn't in
+    #: it. None for a key saved before 2.6, which never listed them.
+    tv_udids: list[str] | None = None
 
     @classmethod
     def from_dict(
@@ -566,6 +575,8 @@ class AppStoreConnectConfig:
             device_udids=[str(u) for u in (data.get("device_udids") or [])],
             profile_cache_dir=_expand(data.get("profile_cache_dir") or default_cache_dir),
             device_udids_pinned=_udids_pinned(data),
+            tv_udids=([str(u) for u in data["tv_udids"]]
+                      if isinstance(data.get("tv_udids"), list) else None),
         )
 
 
@@ -798,6 +809,10 @@ def _advanced_options(
     return out
 
 
+#: The platforms an app can be for (`AppConfig.platform`).
+PLATFORMS = ("ios", "tvos")
+
+
 @dataclass
 class AppConfig:
     name: str
@@ -810,6 +825,10 @@ class AppConfig:
     profile_override: Path | None = None  # explicit per-app profile path
     delivery: str = "sideload"  # "sideload" or "livecontainer"
     lc_bundle_id: str | None = None  # pin which LiveContainer to push into (livecontainer delivery)
+    #: What the app runs on (2.6): `ios` (iPhone and iPad, every app before
+    #: 2.6, and an entry with no `platform:`) or `tvos` (Apple TV). A tvOS
+    #: app is Sideload only and builds for Apple TVs (`ipa_platform`).
+    platform: str = "ios"
     #: The App Store this app was found in, as a two-letter code (`DE`): the
     #: store Add App's Search asked, or the one its App Store URL named.
     #: `--appstore-check` and `--artwork` look it up there. None asks this
@@ -848,6 +867,18 @@ class AppConfig:
                 f"app '{name}': invalid delivery '{delivery}' (must be 'sideload' or 'livecontainer')"
             )
         preferred_version = str(data.get("preferred_version", "latest"))
+        platform = str(data.get("platform", "ios")).lower()
+        if platform not in PLATFORMS:
+            raise ConfigError(
+                f"app '{name}': invalid platform '{platform}' (must be 'ios' or 'tvos')"
+            )
+        if platform == "tvos" and delivery != "sideload":
+            # A hand edit (Graft never writes it): read as Sideload, said once,
+            # rather than failing every command, the fix included.
+            if notices is not None:
+                notices.append(f"{name} is an Apple TV app, which Graft installs by Sideload only; "
+                               f"reading its delivery as sideload")
+            delivery = "sideload"
         return cls(
             name=name,
             bundle_id=str(data["bundle_id"]),
@@ -859,6 +890,7 @@ class AppConfig:
             profile_override=_expand(profile_override) if profile_override else None,
             delivery=delivery,
             lc_bundle_id=(str(data["lc_bundle_id"]) if data.get("lc_bundle_id") else None),
+            platform=platform,
             store_country=store_country,
             preferred_version_id=_held_build_id(data.get("preferred_build"), preferred_version),
         )
@@ -966,6 +998,10 @@ class Config:
     apps: dict[str, AppConfig]
     repos: list[ConfiguredRepo] = field(default_factory=list)
     default_device_udid: str | None = None
+    #: The Apple TV a tvOS app's build goes to when none is named (2.6):
+    #: the default per platform, `default_device_udid` staying the iPhone
+    #: or iPad one.
+    default_tv_udid: str | None = None
     app_store_connect: AppStoreConnectConfig | None = None
     archive_keep: int = DEFAULT_ARCHIVE_KEEP
     appstore: AppStoreToolsConfig = field(default_factory=AppStoreToolsConfig)
@@ -1016,6 +1052,13 @@ class Config:
         comparison with the default asks this, as `installer.resolve_target`
         matches it."""
         default = self.default_device_udid
+        if not default or not udid:
+            return False
+        return udid.casefold() == default.casefold()
+
+    def is_default_tv(self, udid: str | None) -> bool:
+        """`is_default_device` for the Apple TV default (`default_tv_udid`)."""
+        default = self.default_tv_udid
         if not default or not udid:
             return False
         return udid.casefold() == default.casefold()
@@ -1147,6 +1190,7 @@ def load_config(path: Path | None = None) -> Config:
         apps=apps,
         repos=repos,
         default_device_udid=_text(raw.get("default_device_udid")),
+        default_tv_udid=_text(raw.get("default_tv_udid")),
         app_store_connect=asc,
         archive_keep=_archive_keep(raw.get("archive_keep")),
         appstore=AppStoreToolsConfig.from_dict(raw.get("appstore"), notices=notices),
@@ -1823,6 +1867,7 @@ def set_app_options(
     lc_bundle_id: str | None = None,
     auto_profile: bool | None = None,
     store_country: str | None = None,
+    platform: str | None = None,
 ) -> None:
     """Patch an existing app entry's options.
 
@@ -1849,8 +1894,11 @@ def set_app_options(
     preserved (same documented limitation as add_app / add_repo).
     """
     if (preferred_version is None and delivery is None and not cyan
-            and lc_bundle_id is None and auto_profile is None and store_country is None):
+            and lc_bundle_id is None and auto_profile is None and store_country is None
+            and platform is None):
         return
+    if platform is not None and platform not in PLATFORMS:
+        raise ConfigError(f"invalid platform {platform!r} (must be 'ios' or 'tvos')")
     if preferred_version is not None:
         preferred_version = preferred_version.strip()
         if not preferred_version:
@@ -1870,7 +1918,20 @@ def set_app_options(
         # A version set by hand (Edit App) holds by display version: the build
         # a get by id recorded goes with the version it was the build of.
         entry.pop("preferred_build", None)
+    if platform is not None:
+        # `ios` is the default, so it is the key's absence. A tvOS app is
+        # Sideload only (2.6).
+        if platform == "tvos":
+            entry["platform"] = "tvos"
+            entry["delivery"] = "sideload"
+        else:
+            entry.pop("platform", None)
     if delivery is not None:
+        if delivery != "sideload" and entry.get("platform") == "tvos":
+            raise ConfigError(
+                f"{name} is an Apple TV app, which Graft installs by Sideload only",
+                hint="LiveContainer runs on iPhone and iPad, not Apple TV",
+            )
         entry["delivery"] = delivery
     if store_country is not None:
         # Already checked and mapped by the caller (`storefronts.given`);
@@ -1980,6 +2041,10 @@ SETTINGS: dict[str, _Setting] = {
     "signing_cert": _Setting(("signing", "cert"), "path", "reject"),
     "signing_profile": _Setting(("signing", "profile"), "path", "reject"),
     "signing_team_id": _Setting(("signing", "team_id"), "text", "reject"),
+    # Apple TV (2.6): the default Apple TV, and the tvOS profile tvOS apps
+    # sign with by default. Both optional, so empty unsets them.
+    "default_tv_udid": _Setting(("default_tv_udid",), "text", "unset"),
+    "signing_tvos_profile": _Setting(("signing", "tvos_profile"), "path", "unset"),
 }
 
 

@@ -54,6 +54,17 @@ FACTS: dict[str, type] = {
     # `--update` plan): what `--update --plan --quick` shows without asking
     # the phone (`update_readiness.QuickProbe`).
     "livecontainer_bundle_id": str,
+    # The device's kind (`iphone`, `ipad`, `ipod`, `appletv`) and its OS
+    # version, whichever OS it runs: what names an Apple TV (2.6), which
+    # has no `ios_version`.
+    "device_class": str,
+    "os_version": str,
+    # An Apple TV's (2.6): where it last answered over Wi-Fi, which Graft
+    # tries before browsing for it (`appletv.locate`), and when (UTC, ISO
+    # 8601). A cache: a TV whose row is gone is found by browsing.
+    "address": str,
+    "port": int,
+    "last_seen": str,
     #: Its Wi-Fi MAC address (`DeviceInfo.wifi_mac`): which device a Wi-Fi
     #: device usbmux lists by its network service name is (`by_wifi_mac`).
     "wifi_mac": str,
@@ -112,6 +123,30 @@ def forget_others(state_dir: Path, keep: set[str]) -> None:
         pass
 
 
+def seen_any_case(state_dir: Path, udid: str) -> list[dict[str, Any]]:
+    """The facts of every remembered device whose UDID is `udid` whatever its
+    case. UDIDs are kept as the device reports them (an older iPhone's is
+    40 lowercase hex digits, a newer one's `00008xxx-…` in capitals), so a
+    comparison that must not miss one asks this rather than `seen`."""
+    wanted = udid.casefold()
+    return [facts for found, facts in load(state_dir).items() if found.casefold() == wanted]
+
+
+def forget(state_dir: Path, udid: str) -> None:
+    """Forget everything remembered of `udid`, whatever its case (Forget
+    This Apple TV). A write that fails is suppressed."""
+    try:
+        with data_dirs.locked(path(state_dir)):
+            devices = load(state_dir)
+            kept = {u: f for u, f in devices.items() if u.casefold() != udid.casefold()}
+            if len(kept) == len(devices):
+                return
+            body = json.dumps({"format": _FORMAT, "devices": kept}, indent=2, sort_keys=True)
+            private_write(body.encode(), path(state_dir))
+    except OSError:
+        pass
+
+
 def name_of(state_dir: Path, udid: str) -> str | None:
     """What `udid` last called itself, or None when Graft was never told."""
     name = seen(state_dir, udid).get("name")
@@ -147,6 +182,22 @@ def by_wifi_mac(state_dir: Path, mac: str) -> str | None:
     None: none has it, or more than one does, which leaves no one answer."""
     found = [udid for udid, facts in load(state_dir).items() if facts.get("wifi_mac") == mac]
     return found[0] if len(found) == 1 else None
+
+
+def known_udid(state_dir: Path, listed: str) -> str:
+    """The UDID a usbmux serial stands for: the remembered device whose Wi-Fi
+    MAC a network service name (`devices.service_name_mac`) carries, else
+    `listed` as it is (a UDID, or a name no one device matches). Best effort,
+    as names are: a state folder that can't be read leaves `listed`."""
+    from .devices import service_name_mac
+
+    mac = service_name_mac(listed)
+    if mac is None:
+        return listed
+    try:
+        return by_wifi_mac(state_dir, mac) or listed
+    except Exception:
+        return listed
 
 
 def remember(state_dir: Path, udid: str, **facts: Any) -> None:

@@ -140,6 +140,30 @@ def test_a_locked_phone_that_lists_nothing_blocks_a_full_plan(world) -> None:
     assert blocked == "Example iPhone listed no apps: unlock it and keep it on the home screen"
 
 
+SERVICE_NAME = "02:00:00:00:00:01@fe80::ff:fe00:1"
+
+
+def test_a_locked_wifi_phone_listed_by_its_service_name_couldnt_be_read(world, monkeypatch) -> None:
+    """F3: usbmux lists a locked phone reached over Wi-Fi as `<Wi-Fi MAC>@<IPv6>`.
+    The phone chosen by its UDID is that failure, not a phone that isn't there."""
+    devices_seen.remember(world.cfg.state_dir, PHONE, name="Example iPhone", wifi_mac="02:00:00:00:00:01")
+    monkeypatch.setattr(devices, "list_devices", lambda: devices.DeviceListing(
+        devices=[], failures=[devices.DeviceLookupFailure(udid=SERVICE_NAME, error="PasswordRequiredError")]))
+
+    described = FullProbe(world.cfg.state_dir).describe(PHONE)
+
+    assert described == f"{PHONE} is connected but couldn't be read: PasswordRequiredError"
+
+
+def test_a_service_name_no_remembered_phone_matches_changes_nothing(world, monkeypatch) -> None:
+    monkeypatch.setattr(devices, "list_devices", lambda: devices.DeviceListing(
+        devices=[], failures=[devices.DeviceLookupFailure(udid=SERVICE_NAME, error="PasswordRequiredError")]))
+
+    described = FullProbe(world.cfg.state_dir).describe(PHONE)
+
+    assert described == f"{PHONE} is connected but couldn't be read: it didn't answer"
+
+
 def test_a_phone_lockdown_cannot_describe_blocks_saying_so(world) -> None:
     world.phones[PHONE].unreadable = "PasswordRequiredError"
 

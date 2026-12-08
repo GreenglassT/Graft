@@ -117,13 +117,23 @@ class Out:
         self._warn(text)
 
 
+#: The refusal of a paired Apple TV's UDID as `--device` (2.6), a usage
+#: error, as `--bundle-id com.apple.*` is: Open with JIT opens an app on an
+#: iPhone or iPad on the cable.
+NOT_FOR_APPLE_TV = "Open with JIT is for an iPhone or iPad."
+
+
 def _resolve(cfg: Config, device: str | None, *, strict: bool) -> tuple[str | None, str | None, str | None]:
     """(udid, name, transport). `strict` (a verb that changes the device)
     lets "not connected" and "several connected" raise; a check reports an
-    unreachable device instead, but still refuses to guess among several."""
+    unreachable device instead, but still refuses to guess among several.
+    A paired Apple TV is refused first, in Open with JIT's words:
+    `resolve_target`'s own refusal of one is about building an app."""
     from .. import installer
     from ..errors import DeviceNotConnectedError, NoDeviceConnectedError
 
+    if device and installer._paired_tv(device) is not None:
+        raise ConfigError(NOT_FOR_APPLE_TV)
     try:
         target = installer.resolve_target(cfg, None, device)
     except (DeviceNotConnectedError, NoDeviceConnectedError):

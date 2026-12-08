@@ -504,3 +504,55 @@ def test_the_stand_ins_the_suite_runs_are_let_through(tmp_path) -> None:
 ])
 def test_other_python_children_still_run(argv) -> None:
     assert offender(argv) is None
+
+
+# --- pymobiledevice3's network side: Bonjour and RemotePairing ---------------
+#
+# An Apple TV is reached over Wi-Fi, not usbmux: a Bonjour browse finds it and
+# RemotePairing connects to it. Neither reads USBMUXD_SOCKET_ADDRESS, so the
+# guard refuses both outright; a test opts in by faking the browse or the
+# service it hands the code (tests/test_appletv_*.py).
+
+def _network_calls():
+    from pymobiledevice3 import bonjour
+    from pymobiledevice3.remote import tunnel_service
+
+    async def drain(gen):
+        async for _ in gen:
+            pass
+
+    return {
+        "pymobiledevice3.bonjour.browse_service":
+            lambda: bonjour.browse_service(bonjour.REMOTEPAIRING_SERVICE_NAME, timeout=0.01),
+        "pymobiledevice3.bonjour.iter_browse_service":
+            lambda: drain(bonjour.iter_browse_service(bonjour.REMOTEPAIRING_SERVICE_NAME, timeout=0.01)),
+        "pymobiledevice3.bonjour.browse_remotepairing_manual_pairing":
+            lambda: bonjour.browse_remotepairing_manual_pairing(timeout=0.01),
+        "RemotePairingTunnelService.connect":
+            lambda: tunnel_service.RemotePairingTunnelService("ident", "127.0.0.1", 9).connect(),
+        "RemotePairingManualPairingService.open_stream":
+            lambda: tunnel_service.RemotePairingManualPairingService("ident", "127.0.0.1", 9).open_stream(),
+    }
+
+
+NETWORK_NAMES = list(_network_calls())
+
+
+@pytest.mark.parametrize("name", NETWORK_NAMES)
+def test_a_bonjour_browse_or_a_remotepairing_connection_is_refused(no_real_devices, name) -> None:
+    with pytest.raises(PermissionError, match="never reaches a device"):
+        asyncio.run(_network_calls()[name]())
+    assert no_real_devices.attempts, "recorded, so the teardown fails a test that swallowed it"
+    no_real_devices.clear()
+
+
+def test_the_network_entry_points_carry_the_guard_s_mark() -> None:
+    from pymobiledevice3 import bonjour
+    from pymobiledevice3.remote import tunnel_service
+
+    from . import device_guard
+
+    for call in (bonjour.browse_service, bonjour.iter_browse_service,
+                 tunnel_service.RemotePairingTunnelService.connect,
+                 tunnel_service.RemotePairingManualPairingService.open_stream):
+        assert getattr(call, device_guard.MARK, False), call

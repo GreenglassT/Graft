@@ -72,7 +72,7 @@ def _row(cfg, ipa: Path, *, delivery: str | None, signing_team: str | None) -> i
 def shipped(monkeypatch):
     """What reached each door: the sideload install and the LiveContainer push."""
     got: dict[str, bytes] = {}
-    monkeypatch.setattr(cli_mod, "select_device", lambda u: (u or "UDID1", "usb"))
+    monkeypatch.setattr(cli_mod, "select_device", lambda u, **_: (u or "UDID1", "usb"))
 
     class Installed:
         stdout = stderr = ""

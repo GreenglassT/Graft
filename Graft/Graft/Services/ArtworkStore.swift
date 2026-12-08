@@ -64,6 +64,17 @@ final class ArtworkStore: ObservableObject {
         cache.object(forKey: bundleId as NSString)
     }
 
+    /// What an app's own row and page header show: the icon the person chose
+    /// in Edit App, else the App Store artwork, else nil (the letter tile).
+    /// An icon path whose file was pruned or can't be decoded falls through to
+    /// the artwork rather than leaving the spot blank. The build log, reinstall
+    /// sheet and device apps stay on `image(for: bundleId)`: a build record
+    /// carries no icon path, and they show what was built or installed.
+    func image(for app: AppRecord) -> NSImage? {
+        if let path = app.icon, let custom = Self.image(atPath: path) { return custom }
+        return image(for: app.bundleId)
+    }
+
     /// One image per cache file, keyed by path and stamped with what the file
     /// looked like when it was read. See `image(atPath:)`.
     private final class PathEntry {

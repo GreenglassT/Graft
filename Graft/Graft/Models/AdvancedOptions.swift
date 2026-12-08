@@ -323,6 +323,15 @@ enum AdvancedOptions {
     static let minimumIOSHelp = "Lets iOS install the app on an older version. The app may crash there "
         + "if it uses something newer."
     static let minimumIOSLock = "LiveContainer doesn't check an app's minimum iOS, so this has no effect there."
+    /// The field's label by platform: an Apple TV app's minimum is tvOS's (2.6).
+    static func minimumOSLabel(_ platform: AppPlatform) -> String {
+        platform == .tvos ? "Minimum tvOS" : minimumIOSLabel
+    }
+    static func minimumOSHelp(_ platform: AppPlatform) -> String {
+        platform == .tvos
+            ? "Lets tvOS install the app on an older version. The app may crash there if it uses something newer."
+            : minimumIOSHelp
+    }
     static let iconLabel = "Icon"
     static let iconHelp = "A square PNG or JPEG, at least 180 by 180 pixels. Graft keeps its own copy, "
         + "so the file can move."

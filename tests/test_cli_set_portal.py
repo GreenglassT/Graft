@@ -25,6 +25,7 @@ from typer.testing import CliRunner
 
 from graft_ipa import apple_portal, setup_portal
 from graft_ipa import cli as cli_mod
+from graft_ipa.config import load_config
 from graft_ipa.config import remove_signing_section
 
 KEY_ID = "KEY1234567"
@@ -116,6 +117,7 @@ def test_set_portal_does_what_the_wizard_does(temp_config_env: Path, asc: _Recor
         "issuer_id": ISSUER,
         "key_file": str(dest),
         "device_udids": ["00008030-000000000000000A"],
+        "tv_udids": [],
     }
     (event,) = [e for e in _events(result) if e["type"] == "portal-set"]
     assert event == {
@@ -385,6 +387,7 @@ def test_a_new_key_keeps_a_hand_set_profile_cache_dir(
         "key_file": str(temp_config_env.parent / f"AuthKey_{KEY_ID}.p8"),
         "device_udids": ["00008030-000000000000000A"],
         "profile_cache_dir": "~/profiles",
+        "tv_udids": [],
     }
 
 
@@ -977,3 +980,41 @@ def test_a_single_key_set_and_removed_warns_about_nothing_extra(
 ) -> None:
     assert not _warnings(_run(_set(p8)))
     assert not _warnings(_run(["--json", "--clear-portal"]))
+
+
+# --- the registered Apple TVs, saved from the same listing (2.6) ---------------
+
+TV = "0000XXXX-XXXXXXXXXXXXXX0A"
+
+
+def test_save_and_test_saves_the_registered_apple_tvs_apart_from_the_phones(
+    temp_config_env: Path, monkeypatch: pytest.MonkeyPatch, p8: Path
+) -> None:
+    monkeypatch.setattr(setup_portal.apple_portal, "ASCClient", _Recorder(devices=[
+        _of_class(MY_PHONE, "IPHONE"), _of_class(TV, "APPLE_TV"),
+        _of_class("0000XXXX-XXXXXXXXXXXXXX0B", "APPLE_TV", status="DISABLED"),
+    ]))
+    assert _run(_set(p8)).exit_code == 0
+    section = _section(temp_config_env)
+    assert section["device_udids"] == [MY_PHONE], "automatic iOS profiles stay iPhone and iPad"
+    assert section["tv_udids"] == [TV]
+    assert load_config(temp_config_env).app_store_connect.tv_udids == [TV]
+
+
+def test_a_key_saved_before_2_6_has_no_tv_list_yet(temp_config_env: Path) -> None:
+    _hand_set(temp_config_env, key_id=KEY_ID, issuer_id=ISSUER, key_file="~/k.p8",
+              device_udids=[MY_PHONE])
+    assert load_config(temp_config_env).app_store_connect.tv_udids is None
+
+
+def test_a_pinned_phone_list_still_learns_the_apple_tvs(
+    temp_config_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _hand_set(temp_config_env, key_id=KEY_ID, issuer_id=ISSUER, key_file="~/k.p8",
+              device_udids=["00008030-00000000000000CC"], device_udids_pinned=True)
+    monkeypatch.setattr(setup_portal.apple_portal, "ASCClient", _Recorder(devices=[
+        _of_class(MY_PHONE, "IPHONE"), _of_class(TV, "APPLE_TV")]))
+    assert setup_portal.refresh_registered_tvs(temp_config_env) == [TV]
+    section = _section(temp_config_env)
+    assert section["device_udids"] == ["00008030-00000000000000CC"], "the pin is the person's"
+    assert section["tv_udids"] == [TV]

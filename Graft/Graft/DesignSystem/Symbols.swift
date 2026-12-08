@@ -505,6 +505,8 @@ enum Symbols {
     /// A phone, named and reachable: the resolved target, and the Check-device
     /// button in the app pane.
     static let device = Symbol(name: "iphone", weight: .medium)
+    /// An Apple TV (2.6): its row and page, in place of a silhouette.
+    static let appleTV = Symbol(name: "appletv", weight: .medium)
 
     /// Phones are connected; none is marked default.
     static let noDefaultDevice = Symbol(name: "questionmark.circle", weight: .medium)
@@ -538,6 +540,7 @@ enum Symbols {
     /// nothing ever resolves, which is exactly the empty box the resolution
     /// test exists to catch.
     static let all: [Symbol] = [
+        appleTV,
         tweak, canisterSection, reposSection, cacheSection, buildsSection,
         settingsSection,
         add, refresh, delete, installToMac, detach, dropExtensions, checkUpdates,

@@ -31,6 +31,10 @@ struct SettingsView: View {
     /// The apps' update check's switch, and Check for updates now. Nil hides
     /// them, which only tests of other sections do.
     @ObservedOptionalObject var appUpdates: AppUpdatesStore? = nil
+    /// Settings › Apple TV's Add Apple TV…: opens the pairing sheet
+    /// (`ContentView.addingAppleTV`). Nil hides the button, which only tests
+    /// of other sections do.
+    var onAddAppleTV: (() -> Void)? = nil
     @State private var showAccountSheet = false
     @State private var confirmingSwitchToFree = false
 
@@ -49,6 +53,11 @@ struct SettingsView: View {
                 AppStoreConnectSection(store: store, account: account)
                 AppStoreSettingsSection(store: appStore)
                 JailbreakDumpingSection()
+                AppleTVSettingsSection(
+                    store: store, devicesStore: devicesStore, account: account,
+                    onAddAppleTV: onAddAppleTV,
+                    save: { await saveAndRescanIfDefaultDeviceMoved() }
+                )
                 if CommandLineToolSection.isOffered {
                     CommandLineToolSection(context: .thisApp)
                 }
@@ -101,7 +110,7 @@ struct SettingsView: View {
     }
 
     /// Save the draft, and re-read the device list when that moved the default
-    /// device.
+    /// device. Settings › Apple TV's Save is this too (`AppleTVSettingsSection`).
     ///
     /// **Why the save is not enough on its own.** `default_device_udid` used to
     /// be read from `SettingsStore.settings` — which `saveDraft` replaces from
@@ -153,8 +162,9 @@ struct SettingsView: View {
     /// not start over a save that succeeded.
     func saveAndRescanIfDefaultDeviceMoved() async {
         let before = store.settings?.defaultDeviceUDID
+        let tvBefore = store.settings?.defaultTVUDID  // the Apple TV's default marks its row too (2.6)
         await store.saveDraft()
-        guard store.settings?.defaultDeviceUDID != before else { return }
+        guard store.settings?.defaultDeviceUDID != before || store.settings?.defaultTVUDID != tvBefore else { return }
         _ = try? await devicesStore.load()
     }
 
@@ -328,23 +338,11 @@ struct SettingsView: View {
             HStack(alignment: .firstTextBaseline) {
                 SectionTitle(text: "Settings")
                 Spacer()
-                if store.draft.hasChanges {
-                    // `resetDraft`, not `reseedDraftIfIdle`: the latter is the
-                    // background path and does nothing while there are edits,
-                    // which is the only state this button is ever visible in.
-                    Button("Revert") { store.resetDraft() }
-                        .controlSize(.small)
-                        .disabled(store.isSaving)
-                }
                 // The whole action is one call to one named method, so what
                 // Save does is somewhere a test can run it — a button's closure
                 // is reachable only by clicking, and the device rescan that
                 // method adds is the half that had no coverage at all.
-                Button(store.isSaving ? "Saving…" : "Save") {
-                    Task { await saveAndRescanIfDefaultDeviceMoved() }
-                }
-                    .controlSize(.small)
-                    .disabled(!store.draft.hasChanges || store.isSaving || store.parseError != nil)
+                SettingsDraftButtons(store: store, save: { await saveAndRescanIfDefaultDeviceMoved() })
             }
 
             if let account {
@@ -389,23 +387,6 @@ struct SettingsView: View {
                 .padding(Metrics.cardPadding)
                 .cardStyle()
             }
-        }
-    }
-
-    /// One settings row: the label column, then whatever edits the value.
-    ///
-    /// The label stack was written out three times with the same font, color
-    /// and 150pt column — so the column width lived in three places and the
-    /// next row would have made it four.
-    private func settingRow<Content: View>(
-        _ label: String, @ViewBuilder content: () -> Content
-    ) -> some View {
-        HStack(spacing: Metrics.cardPadding) {
-            Text(label)
-                .font(AppFont.label).labelCaps()
-                .foregroundStyle(Palette.textDim)
-                .frame(width: 150, alignment: .leading)
-            content()
         }
     }
 
@@ -506,13 +487,30 @@ struct SettingsView: View {
         accountSetup?.finish()
     }
 
+    /// The default device's choices: iPhones and iPads. An Apple TV has its
+    /// own default (Settings › Apple TV, 2.6), which a tvOS app's build uses.
+    static func defaultDeviceChoices(_ devices: [DeviceRecord]) -> [DeviceRecord] {
+        devices.filter { !$0.isAppleTV }
+    }
+
+    /// The default Apple TV's choices (2.6): the paired TVs.
+    static func defaultTVChoices(_ devices: [DeviceRecord]) -> [DeviceRecord] {
+        devices.filter(\.isAppleTV)
+    }
+
+    /// The Default Apple TV row is shown once a TV is paired, or one is
+    /// still set: with neither, it would be a menu of nothing.
+    static func showsDefaultTV(devices: [DeviceRecord], saved: String?) -> Bool {
+        !defaultTVChoices(devices).isEmpty || !(saved ?? "").isEmpty
+    }
+
     /// The persistent counterpart to the per-build device picker. "Ask each
     /// time" is a real choice, so it is a row rather than an absence.
     private var devicePicker: some View {
         settingRow("Default device") {
             Picker("", selection: $store.draft.edited.defaultDeviceUDID) {
                 Text("Ask each time").tag("")
-                ForEach(devicesStore.devices) { device in
+                ForEach(Self.defaultDeviceChoices(devicesStore.devices)) { device in
                     Text(device.name).tag(device.udid)
                 }
                 // A configured device that is not plugged in right now must
@@ -520,7 +518,7 @@ struct SettingsView: View {
                 // the setting to whatever happens to be attached.
                 if let saved = store.settings?.defaultDeviceUDID,
                    !saved.isEmpty,
-                   !devicesStore.devices.contains(where: { $0.udid == saved }) {
+                   !Self.defaultDeviceChoices(devicesStore.devices).contains(where: { $0.udid == saved }) {
                     Text(Self.notConnectedLabel(saved, remembered: devicesStore.remembered))
                         .tag(saved)
                 }
@@ -564,16 +562,6 @@ struct SettingsView: View {
             Text(note.text)
                 .font(AppFont.monoSmall)
                 .foregroundStyle(note.warns ? Palette.warn : Palette.textDim)
-        }
-    }
-
-    private func signingField(
-        _ label: String, _ value: Binding<String>, mono: Bool = true
-    ) -> some View {
-        settingRow(label) {
-            TextField("", text: value)
-                .textFieldStyle(.roundedBorder)
-                .font(mono ? AppFont.monoSmall : AppFont.body)
         }
     }
 
@@ -712,6 +700,66 @@ struct SettingsView: View {
     struct PathEntry: Equatable {
         let label: String
         let path: String
+    }
+}
+
+/// One settings row: the label column, then whatever edits the value.
+///
+/// The label stack was written out three times with the same font, color
+/// and 150pt column — so the column width lived in three places and the
+/// next row would have made it four. At file level, not in `SettingsView`,
+/// because Settings › Apple TV (`AppleTVSettingsSection`) draws its rows
+/// with it too.
+func settingRow<Content: View>(
+    _ label: String, @ViewBuilder content: () -> Content
+) -> some View {
+    HStack(spacing: Metrics.cardPadding) {
+        Text(label)
+            .font(AppFont.label).labelCaps()
+            .foregroundStyle(Palette.textDim)
+            .frame(width: 150, alignment: .leading)
+        content()
+    }
+}
+
+/// A path or an id typed into a settings row: the signing fields, and
+/// Settings › Apple TV's tvOS profile.
+func signingField(
+    _ label: String, _ value: Binding<String>, mono: Bool = true
+) -> some View {
+    settingRow(label) {
+        TextField("", text: value)
+            .textFieldStyle(.roundedBorder)
+            .font(mono ? AppFont.monoSmall : AppFont.body)
+    }
+}
+
+/// The settings draft's Revert and Save, beside a section's title: the
+/// Settings card's, and Settings › Apple TV's, which edits the same draft. One
+/// view, so whatever enables or disables a Save does so in both cards.
+///
+/// Revert shows only with an edit pending. Save always shows, disabled until
+/// there is one; Settings › Apple TV shows the pair only with an edit pending.
+struct SettingsDraftButtons: View {
+    @ObservedObject var store: SettingsStore
+    /// What Save runs: `SettingsView.saveAndRescanIfDefaultDeviceMoved`, in
+    /// both cards.
+    let save: () async -> Void
+
+    var body: some View {
+        if store.draft.hasChanges {
+            // `resetDraft`, not `reseedDraftIfIdle`: the latter is the
+            // background path and does nothing while there are edits,
+            // which is the only state this button is ever visible in.
+            Button("Revert") { store.resetDraft() }
+                .controlSize(.small)
+                .disabled(store.isSaving)
+        }
+        Button(store.isSaving ? "Saving…" : "Save") {
+            Task { await save() }
+        }
+            .controlSize(.small)
+            .disabled(!store.draft.hasChanges || store.isSaving || store.parseError != nil)
     }
 }
 

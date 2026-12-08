@@ -429,6 +429,37 @@ final class DevicesStoreTests: XCTestCase {
         XCTAssertEqual(store.deviceErrors.map(\.udid), ["LOCKED"])
     }
 
+    /// The same, for a locked phone on Wi-Fi that usbmux lists by its service
+    /// name and Graft knows by its UDID (`seen_as`): `--devices --brief` lists
+    /// the service name, so the poll compares it as listed, or every poll
+    /// takes the set for moved and the backoff never starts.
+    @MainActor
+    func test_a_phone_listed_by_its_service_name_that_stays_unreadable_is_read_again_less_often() async throws {
+        let log = FileManager.default.temporaryDirectory.appending(path: "devices-\(UUID().uuidString).log")
+        addTeardownBlock { try? FileManager.default.removeItem(at: log) }
+        let runner = CLIRunner(executable: URL(fileURLWithPath: "/bin/sh"))
+        let store = DevicesStore(runner: runner)
+        let name = Self.serviceName
+        let locked = #"{"type":"device-brief","udid":"\#(name)","connection_type":"Network"}\n{"type":"device-error","udid":"\#(name)","error":"locked","seen_as":"\#(Self.phone)"}\n{"type":"devices-end","count":0,"failed":1}\n"#
+        let script = "echo run >> '\(log.path)'; printf '\(locked)'"
+        _ = try await store.load(argsOverride: ["-c", script])
+        func runs() -> Int {
+            ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(separator: "\n").count
+        }
+        var escalated: [Int] = []
+        for poll in 1...(2 * DevicesStore.unreadableBackoff) {
+            let before = runs()
+            await store.pollAndEscalateIfChanged(argsOverride: ["-c", script])
+            // A poll that escalates runs the script twice: brief, then full.
+            if runs() - before == 2 { escalated.append(poll) }
+        }
+
+        let first = Array(1...DevicesStore.unreadableEveryPoll)
+        XCTAssertEqual(escalated, first + [DevicesStore.unreadableBackoff, 2 * DevicesStore.unreadableBackoff]
+            .filter { $0 > DevicesStore.unreadableEveryPoll })
+        XCTAssertEqual(store.deviceErrors.map(\.knownUDID), [Self.phone])
+    }
+
     /// Once every phone reads, the poll is back to comparing presence: no
     /// listing every five seconds for a bench with nothing to re-read.
     @MainActor
@@ -723,5 +754,24 @@ final class DeviceConnectionAnnouncementTests: XCTestCase {
         XCTAssertEqual(DevicesStore.connectionAnnouncements(from: gone, to: locked),
                        ["A device connected. Unlock it and tap Trust.", "Example iPhone disconnected."])
         XCTAssertEqual(DevicesStore.connectionAnnouncements(from: locked, to: locked), [])
+    }
+
+    /// F3: a locked phone on Wi-Fi is listed by its service name, and the
+    /// announcement names the remembered phone it was seen as.
+    func test_a_locked_wifi_phone_is_announced_by_the_name_it_was_seen_as() throws {
+        let line = #"{"type":"device-error","udid":"02:00:00:00:00:01@fe80::ff:fe00:1","error":"locked","seen_as":"0000XXXX-XXXXXXXXXXXXXX01"}"#
+        guard case let .deviceError(record)? = line.buildEvents().first else {
+            return XCTFail("fixture did not decode")
+        }
+        let seen = #"{"type":"device-seen","udid":"0000XXXX-XXXXXXXXXXXXXX01","name":"Example iPhone","model":null,"ios_version":null,"is_default":true}"#
+        guard case let .deviceSeen(remembered)? = seen.buildEvents().first else {
+            return XCTFail("fixture did not decode")
+        }
+        let bus = DevicesStore.bus(devices: [], errors: [record])
+
+        XCTAssertEqual(
+            DevicesStore.connectionAnnouncements(from: DevicesStore.Bus(), to: bus, remembered: [remembered]),
+            ["Example iPhone connected. Unlock it and tap Trust."]
+        )
     }
 }

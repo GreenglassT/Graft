@@ -546,7 +546,7 @@ final class FreeAccountViewTests: XCTestCase {
         XCTAssertTrue(shown.contains(AccountMode.free.summary), "\(shown)")
         XCTAssertTrue(shown.contains(PaidOnly.signingSettings))
         let fields = nodes.filter { $0.role == kAXTextFieldRole }
-        XCTAssertEqual(fields.count, 3, "the three signing fields are still shown")
+        XCTAssertEqual(fields.count, 4, "the three signing fields and Settings › Apple TV's tvOS profile are still shown")
         XCTAssertTrue(fields.allSatisfy { $0.enabled == false }, "\(fields.map(\.enabled))")
     }
 
@@ -559,7 +559,7 @@ final class FreeAccountViewTests: XCTestCase {
         XCTAssertTrue(texts(nodes).contains(AppStoreConnectSection.notSetLineFree), "\(texts(nodes))")
         XCTAssertFalse(texts(nodes).contains(AppStoreConnectSection.notSetLine), "\(texts(nodes))")
         let fields = nodes.filter { $0.role == kAXTextFieldRole }
-        XCTAssertEqual(fields.count, 5, "three signing fields, Key ID and Issuer ID")
+        XCTAssertEqual(fields.count, 6, "three signing fields, the tvOS profile, Key ID and Issuer ID")
         XCTAssertTrue(fields.allSatisfy { $0.enabled == false }, "\(fields.map(\.enabled))")
         XCTAssertEqual(button("Choose…", in: nodes)?.enabled, false)
     }
@@ -588,7 +588,7 @@ final class FreeAccountViewTests: XCTestCase {
         XCTAssertFalse(texts(nodes).contains(PaidOnly.appStoreConnect))
         XCTAssertTrue(texts(nodes).contains(AppStoreConnectSection.notSetLine), "\(texts(nodes))")
         let fields = nodes.filter { $0.role == kAXTextFieldRole }
-        XCTAssertEqual(fields.count, 5)
+        XCTAssertEqual(fields.count, 6)
         XCTAssertTrue(fields.allSatisfy { $0.enabled != false })
         XCTAssertNotEqual(button("Choose…", in: nodes)?.enabled, false)
         XCTAssertEqual(button("Save and test", in: nodes)?.enabled, false, "nothing to send yet")
@@ -606,7 +606,7 @@ final class FreeAccountViewTests: XCTestCase {
         XCTAssertTrue(shown.contains(AccountMode.paid.summary), "\(shown)")
         XCTAssertFalse(shown.contains(PaidOnly.signingSettings))
         let fields = nodes.filter { $0.role == kAXTextFieldRole }
-        XCTAssertEqual(fields.count, 3)
+        XCTAssertEqual(fields.count, 4, "certificate, profile, Team ID, and Settings › Apple TV's tvOS profile")
         XCTAssertTrue(fields.allSatisfy { $0.enabled != false })
     }
 }

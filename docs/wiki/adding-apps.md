@@ -3,6 +3,9 @@
 Add an app to Graft by searching the App Store, from an IPA you have, or from
 its App Store URL or a name and bundle id.
 
+An Apple TV app is added from its decrypted IPA, with a name and bundle id:
+see [Apple TV](apple-tv.md).
+
 1. Press **+** at the top of the sidebar. Add App opens on **Search**.
 2. Type an app's name, and pick it from the results.
 3. Choose its delivery, and press **Add**.

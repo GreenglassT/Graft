@@ -116,7 +116,7 @@ from .delivery import (
     compute_inputs_digest,
     diff_delivery,
 )
-from .devices import BriefDevice, DeviceInfo, list_devices, list_devices_brief, service_name_mac
+from .devices import BriefDevice, DeviceInfo, list_devices, list_devices_brief
 from .dump import backends as dump_backends
 from .dump import base as dump_base
 from .dump import flow as dump_flow
@@ -159,6 +159,7 @@ from .ipa_cache import (
     admits,
     find_in_cache,
     staged_name,
+    stand_in,
     version_used_instead,
 )
 from .ipa_inspect import (
@@ -187,6 +188,7 @@ from .json_output import (
 # it has to be patchable as `cli.list_livecontainer_documents`.
 from .lc_runner import list_livecontainer_documents
 from .legacy_env import legacy_env_notices
+from . import preflight as preflight_module
 from .preflight import (
     deliveries_in_use,
     run_all_checks,
@@ -194,7 +196,7 @@ from .preflight import (
     run_free_account_checks,
 )
 from .retention import Archive, plan_prune
-from .signer import run_zsign, target_profile_udids
+from .signer import plan_profile_for_app, run_zsign, target_profile_udids
 from .terminal_text import terminal_safe
 from .trash import move_to_trash
 
@@ -1142,6 +1144,33 @@ def _planned_target(
     return target
 
 
+def _probe_tv(cfg: Config, target: Target, emitter: JsonEmitter | None) -> preflight_module.TVProbe:
+    """The Apple TV `target` names, asked over a short tunnel before the
+    pre-flight (`appletv.locate.probe`): its facts, or in words why it
+    couldn't be reached, which the pre-flight's first row says."""
+    from .appletv import locate
+    from .rsd_tunnel import TunnelBusy, TunnelTimedOut
+
+    line = f"checking {target.label}"
+    console.print(f"→ {escape(line)}")
+    if emitter:
+        emitter.emit("log", source="graft", line=line)
+    import asyncio
+
+    from pymobiledevice3.exceptions import PyMobileDevice3Exception
+
+    try:
+        found = device_session.run(locate.probe(target.udid, state_dir=cfg.state_dir))
+    except locate.PairingProblem as e:
+        return preflight_module.TVProbe(problem=str(e))
+    except (TunnelTimedOut, TunnelBusy, OSError, asyncio.IncompleteReadError,
+            PyMobileDevice3Exception):
+        # A dropped or garbled connection (ConnectionTerminatedError, a
+        # closed dial plane's ConnectionError) is the TV not answering (P7).
+        return preflight_module.TVProbe(problem=str(locate.TVUnreachable(target.label)))
+    return preflight_module.TVProbe(facts=found)
+
+
 def _say_decided(emitter: JsonEmitter | None, why: str) -> None:
     """Narrate a choice made on the person's behalf (here, which device).
 
@@ -1330,8 +1359,16 @@ def _do_reinstall_build(cfg: Config, build_id: int, emitter: JsonEmitter | None 
         # zsign with the paid profile, which LiveContainer then runs as such.
         _refuse_other_mode_archive(row, build_id, app_cfg, Path(ipa_path))
 
-        udid = row["udid"] or cfg.default_device_udid
-        udid, transport = select_device(udid)
+        if app_cfg is not None and app_cfg.platform == "tvos":
+            # An Apple TV's build goes back to its own TV, over its tunnel
+            # (2.6): a paired one, never usbmux.
+            tv = resolve_target(cfg, app_cfg, explicit_udid=row["udid"] or None)
+            udid, transport = tv.udid, tv.transport
+        else:
+            udid = row["udid"] or cfg.default_device_udid
+            # With the state folder: a locked phone on Wi-Fi is the phone
+            # it was seen as, connected, as on USB (`select_device`).
+            udid, transport = select_device(udid, state_dir=cfg.state_dir)
 
         # A 1.0 archive was built from an IPA staged before staging took the
         # buyer's data out (K8): it comes out here too. A sideload archive
@@ -1404,7 +1441,10 @@ def _reship(
     else:
         # The stop a build makes before cyan, in its plain words rather than
         # installd's (DeviceOSVersionTooLow, naming a staging path).
-        if udid:
+        tvos = app_cfg.platform == "tvos"
+        # (An Apple TV's tvOS is the install's to judge: it says so in tvOS
+        # words, `installer._install_on_tv`.)
+        if udid and not tvos:
             with _terminal_hint(emitter):
                 min_ios.refuse_if_archive_below(cfg, app_cfg, ipa, udid, device=where)
         console.print(f"→ re-installing [cyan]{escape(app_name)}[/cyan] {escape(str(row['version']))} "
@@ -1412,7 +1452,8 @@ def _reship(
         if emitter:
             emitter.emit("stage", name="install", status="start")
         ir = install(ipa, udid=udid, transport=transport, dry_run=False,
-                     app=min_ios.app_label(app_cfg), device=where)
+                     app=min_ios.app_label(app_cfg), device=where,
+                     platform=app_cfg.platform, state_dir=cfg.state_dir)
         if emitter:
             emitter.emit("stage", name="install", status="end")
         _emit_log_lines(emitter, "install", ir.stdout)
@@ -1499,7 +1540,7 @@ def _do_update_install(
                 hint=f"its UDID is {device}. Add it under Certificates, Identifiers & Profiles "
                 "› Devices; Graft doesn't register devices itself",
             )
-        udid, transport = select_device(device)
+        udid, transport = select_device(device, state_dir=cfg.state_dir)
         stop_deferral.finish_before_stopping(
             app_name, "lc-push" if app_cfg.delivery == "livecontainer" else "install")
         _reship(cfg, row={"version": built.version or "?", "bundle_id": app_cfg.bundle_id},
@@ -2038,21 +2079,53 @@ def _do_prune_builds(
         )
 
 
-def _print_devices(devices: list[DeviceInfo]) -> None:
-    if not devices:
+def _print_devices(devices: list[DeviceInfo], tvs: list[Any] = ()) -> None:
+    if not devices and not tvs:
         console.print("[dim]no devices connected[/dim]")
         return
-    table = Table(title="connected devices")
+    table = Table(title="devices")
     table.add_column("name", style="bold")
     table.add_column("model")
-    table.add_column("iOS")
+    table.add_column("OS")
     table.add_column("conn", style="dim")
     table.add_column("UDID", style="dim")
     table.add_column("LiveContainer")
     for d in devices:
         lc = d.livecontainer_bundle_id or "[dim]not installed[/dim]"
-        table.add_row(d.name, d.model, d.ios_version, d.connection_type, d.udid, lc)
+        table.add_row(escape(d.name), d.model, f"iOS {d.ios_version}", d.connection_type, d.udid, lc)
+    for t in tvs:
+        # Paired Apple TVs (2.6), listed whether or not they answered.
+        conn = "Network" if t.reachable else "[yellow]not reachable[/yellow]"
+        table.add_row(escape(t.name), t.model_name, f"tvOS {t.os_version or 'unknown'}", conn,
+                      t.udid, "[dim]none on tvOS[/dim]")
     console.print(table)
+    if any(t.reachable is False for t in tvs):
+        console.print(f"[dim]{escape(TV_NOT_REACHABLE)}[/dim]")
+
+
+#: What a paired Apple TV that didn't answer the listing's browse means.
+TV_NOT_REACHABLE = (
+    "An Apple TV marked not reachable didn't answer: is it on the same network as this Mac? "
+    "An Apple TV that's asleep may take a few seconds to answer."
+)
+
+
+def _device_class(model: str | None) -> str | None:
+    """`devices.device_class`: an iOS device's kind from its product type."""
+    from .devices import device_class
+
+    return device_class(model)
+
+
+def _apple_tvs(cfg: Config, *, probe: bool = True) -> list[Any]:
+    """The paired Apple TVs (`appletv.listing`), or none when that can't be
+    read: a listing never fails for them."""
+    try:
+        from .appletv import listing
+
+        return listing.paired_tvs(cfg.state_dir, probe=probe)
+    except Exception:
+        return []
 
 
 def _do_devices_brief(emitter: JsonEmitter | None = None) -> None:
@@ -2074,6 +2147,16 @@ def _do_devices_brief(emitter: JsonEmitter | None = None) -> None:
     # failure this verb's two-channel contract exists for cannot occur.
     # `failed: 0` is structural here, not observed.
     devices: list[BriefDevice] = list_devices_brief()
+    # Paired Apple TVs from the pairing index alone: no browse, so the app's
+    # poll stays as cheap as it was (spec §2.2).
+    try:
+        from .appletv import records as tv_records
+
+        tv_udids = sorted(tv_records.paired())
+    except Exception:
+        tv_udids = []
+    devices = devices + [BriefDevice(udid=u, connection_type="Network") for u in tv_udids
+                         if u not in {d.udid for d in devices}]
     if emitter:
         for d in devices:
             # `device-brief`, not `device`. A full listing's `device` event
@@ -2118,6 +2201,9 @@ def _do_devices_brief(emitter: JsonEmitter | None = None) -> None:
 
 def _do_devices(cfg: Config, *, emitter: JsonEmitter | None = None) -> None:
     listing = list_devices()
+    # Paired Apple TVs (2.6): from a 2 s browse and what Graft remembers,
+    # listed whether or not they answered.
+    tvs = _apple_tvs(cfg)
     # A device usbmux listed by its network service name, not its UDID, is
     # the remembered device with that name's Wi-Fi MAC (the 2.6 hands-on's
     # F3): what the app names it by, never a run of the address.
@@ -2126,7 +2212,7 @@ def _do_devices(cfg: Config, *, emitter: JsonEmitter | None = None) -> None:
     # an unplugged default from the `device-seen` events below (spec §5b).
     # One connected under its service name is connected, and kept too.
     connected = [f.udid for f in listing.failures] + [u for u in seen_as.values() if u]
-    elsewhere = _remember_devices(cfg, listing.devices, connected)
+    elsewhere = _remember_devices(cfg, listing.devices, connected, listed=[t.udid for t in tvs])
     # A device usbmux saw and we then failed to describe is not "no device
     # connected", which is what an empty list reads as everywhere downstream.
     #
@@ -2179,14 +2265,26 @@ def _do_devices(cfg: Config, *, emitter: JsonEmitter | None = None) -> None:
                 # bar says Developer Mode is off before a build stops on it.
                 # Null when Graft has none, or before iOS 16.
                 developer_mode=_last_developer_mode(cfg, d.udid),
+                # 2.6: the device's kind and OS version, whichever OS, and
+                # whether it answered (always, for a device usbmux described).
+                device_class=_device_class(d.model),
+                os_version=d.ios_version,
+                reachable=True,
             )
+        if tvs:
+            from .appletv.listing import event_fields, registered_in
+
+            for t in tvs:
+                emitter.emit("device", **event_fields(t, is_default=cfg.is_default_tv(t.udid),
+                                                      registered=registered_in(cfg, t.udid)))
         for seen in elsewhere:
             emitter.emit("device-seen", **seen)
         for f in listing.failures:
             emitter.emit("device-error", udid=f.udid, error=f.error, seen_as=seen_as[f.udid])
-        emitter.emit("devices-end", count=len(listing.devices), failed=len(listing.failures))
+        emitter.emit("devices-end", count=len(listing.devices) + len(tvs),
+                     failed=len(listing.failures))
         return
-    _print_devices(listing.devices)
+    _print_devices(listing.devices, tvs)
 
 
 def _seen_as(cfg: Config, listed: str) -> str | None:
@@ -2195,13 +2293,8 @@ def _seen_as(cfg: Config, listed: str) -> str | None:
     or None: a UDID, or a name no one remembered device matches. Best
     effort, as names are: a state folder that can't be read costs the name,
     never the listing."""
-    mac = service_name_mac(listed)
-    if mac is None:
-        return None
-    try:
-        return devices_seen.by_wifi_mac(cfg.state_dir, mac)
-    except Exception:
-        return None
+    known = devices_seen.known_udid(cfg.state_dir, listed)
+    return known if known != listed else None
 
 
 def _last_developer_mode(cfg: Config, udid: str) -> bool | None:
@@ -2215,7 +2308,8 @@ def _last_developer_mode(cfg: Config, udid: str) -> bool | None:
 
 
 def _remember_devices(
-    cfg: Config, described: list[DeviceInfo], connected: Iterable[str] = ()
+    cfg: Config, described: list[DeviceInfo], connected: Iterable[str] = (),
+    *, listed: Iterable[str] = (),
 ) -> list[dict[str, Any]]:
     """Remember what each described device said (`devices_seen`), and return
     one `device-seen` payload per remembered device this listing didn't
@@ -2231,10 +2325,11 @@ def _remember_devices(
     that can't be read or written costs them, never the listing.
     """
     try:
+        listed = set(listed)
         for d in described:
             devices_seen.remember(cfg.state_dir, d.udid, **devices_seen.listing_facts(d))
-        _forget_strangers(cfg, {d.udid for d in described} | set(connected))
-        return _seen_elsewhere(cfg, {d.udid for d in described})
+        _forget_strangers(cfg, {d.udid for d in described} | set(connected) | listed)
+        return _seen_elsewhere(cfg, {d.udid for d in described} | listed)
     except Exception:
         return []
 
@@ -2253,6 +2348,14 @@ def _forget_strangers(cfg: Config, connected: set[str]) -> None:
     keep = connected | delivered
     if cfg.default_device_udid:
         keep.add(cfg.default_device_udid)
+    # A paired Apple TV, reachable or not: its last address is how Graft
+    # reaches it first (2.6).
+    try:
+        from .appletv import records as tv_records
+
+        keep |= set(tv_records.paired())
+    except Exception:
+        return
     devices_seen.forget_others(cfg.state_dir, keep)
 
 
@@ -2346,6 +2449,8 @@ def _do_artwork(
             found = artwork.resolve(
                 app_cfg.bundle_id, ipa=ipa, refresh=refresh,
                 store_country=app_cfg.store_country,
+                # A tvOS app's icon is never looked up in the App Store.
+                platform=app_cfg.platform,
             )
         except Exception as e:
             _warn(emitter, f"{name}: couldn't cache artwork ({e})")
@@ -2383,7 +2488,12 @@ def _do_artwork(
         # Named with `resolve`'s own vocabulary — the same tokens the hit line
         # above and the `artwork` event's `source` field use — so "tried: ipa,
         # app-store" and "— app-store artwork at …" read as one glossary.
-        tried = ", ".join(artwork.attempted_sources(ipa, udid=None))
+        tried = ", ".join(artwork.attempted_sources(ipa, udid=None, platform=app_cfg.platform))
+        if not tried:
+            # A tvOS app with no IPA staged: its one rung is the IPA.
+            console.print(f"[yellow]no artwork found for[/yellow] {name} (an Apple TV app's "
+                          f"icon comes from its IPA, and none is staged)")
+            continue
         console.print(f"[yellow]no artwork found for[/yellow] {name} (tried: {tried})")
 
 
@@ -3228,7 +3338,14 @@ def _do_add_app_manual(
     delivery: str,
     store_country: str | None = None,
     emitter: JsonEmitter | None = None,
+    platform: str = "ios",
 ) -> str:
+    if platform not in ("ios", "tvos"):
+        raise ConfigError(f"invalid platform {platform!r} (must be 'ios' or 'tvos')")
+    if platform == "tvos":
+        # An Apple TV app is Sideload only (2.6): LiveContainer is iPhone and
+        # iPad's, and a free Apple ID can't sign for a TV in this version.
+        delivery = "sideload"
     cfg.require_delivery(delivery)
     desired = app_key(name, bundle_id)
     # Resolve the post-dedup label preview now; if a collision pushes us to
@@ -3244,6 +3361,8 @@ def _do_add_app_manual(
     }
     if store_country:
         app_cfg["store_country"] = store_country
+    if platform == "tvos":
+        app_cfg["platform"] = "tvos"
     final_name = add_app(cfg.path, desired, app_cfg, dedup=True)
     if emitter:
         emitter.emit(
@@ -3252,6 +3371,7 @@ def _do_add_app_manual(
             bundle_id=bundle_id,
             display_name=label,
             delivery=delivery,
+            platform=platform,
         )
         return final_name
     console.print(
@@ -3299,9 +3419,18 @@ def _do_add_app_with_ipa(
     # `--provide-ipa`'s own check, before anything is written, so its exact
     # rule and 2.4.1's link guard refuse here rather than after the add.
     checked = provide_ipa_module.validate_ipa(source_path, found.bundle_id)
+    # The app's platform is the IPA's (2.6): an Apple TV app is added as one,
+    # and an encrypted one refused, since Graft can't decrypt it on a Mac.
+    from . import ipa_platform
+
+    detected = ipa_platform.detect(source_path)
+    ipa_platform.refuse_unusable(detected)
     # And staging's rule for another app's file under another spelling
-    # (`refuse_name_clash`), before the add rather than after it.
-    provide_ipa_module.refuse_name_clash(cfg.cache_dir / staged_name(checked.bundle_id, checked.version))
+    # (`refuse_name_clash`), before the add rather than after it: under the
+    # name this IPA stages as, `_tvos.ipa` for an Apple TV app's.
+    provide_ipa_module.refuse_name_clash(
+        cfg.cache_dir / staged_name(checked.bundle_id, checked.version, platform=detected.platform)
+    )
     if found.encrypted:
         appstore.require_decryption(cfg.appstore)
     quoted = shlex.quote(str(source_path))
@@ -3329,6 +3458,7 @@ def _do_add_app_with_ipa(
         delivery=delivery,
         store_country=store_country,
         emitter=emitter,
+        platform=detected.platform,
     )
     fresh = load_config(cfg.path)
     try:
@@ -3420,7 +3550,31 @@ def _do_provide_ipa(
     # Validated before anything is decrypted: a drop on the wrong app should
     # fail in a moment on its plist, not after UnfairPlay has read a gigabyte.
     checked = provide_ipa_module.validate_ipa(source_path, app.bundle_id)
-    instead = None if hold else version_used_instead(cfg, app, checked.bundle_id, checked.version)
+    # The platform, from the IPA's plist and main binary (2.6): an encrypted
+    # tvOS app can't be decrypted here, and an IPA of the other platform is
+    # another app, unless this app is new (`_takes_platform_from_ipa`).
+    from . import ipa_platform
+
+    detected = ipa_platform.detect(source_path)
+    ipa_platform.refuse_unusable(detected)
+    if detected.platform != app.platform:
+        if not _takes_platform_from_ipa(cfg, app):
+            raise ipa_platform.mismatch(
+                app.cyan.display_name or app_name, ipa_platform=detected.platform,
+                app_platform=app.platform,
+            )
+        set_app_options(cfg.path, app_name, platform=detected.platform)
+        said = (f"{app.cyan.display_name or app_name} is "
+                f"{ipa_platform.LABELS[detected.platform]}, as its IPA is"
+                + ("; Graft installs it by Sideload" if detected.platform == "tvos" else ""))
+        if emitter:
+            emitter.emit("log", source="graft", line=said)
+        else:
+            console.print(f"[yellow]→[/yellow] {escape(said)}")
+    # What builds use rather than this IPA, as the platform it stages under.
+    instead = None if hold else version_used_instead(
+        cfg, dataclass_replace(app, platform=detected.platform), checked.bundle_id, checked.version,
+    )
     with appstore.decrypted_if_encrypted(
         cfg, app_name, source_path, emitter=emitter,
         allow_unverified=allow_unverified,
@@ -3428,7 +3582,7 @@ def _do_provide_ipa(
     ) as usable:
         version = _stage_ipa(
             cfg, app_name=app_name, source_path=usable, emitter=emitter,
-            extra={"builds_from_instead": instead},
+            platform=detected.platform, extra={"builds_from_instead": instead},
         )
     # Staged under the plain name, which a hold by build never uses: the
     # person gave this IPA for that version, so it holds by version now.
@@ -3438,6 +3592,22 @@ def _do_provide_ipa(
     return version
 
 
+def _takes_platform_from_ipa(cfg: Config, app: AppConfig) -> bool:
+    """Whether `app` takes the platform of the IPA given to it: only while
+    nothing about it depends on its platform yet. No tweaks attached, and
+    never built (no history row): a manual add with an IPA, made as an
+    iPhone app and given an Apple TV one."""
+    if app.tweaks:
+        return False
+    log_path = cfg.state_dir / "log.sqlite"
+    if not log_path.exists():
+        return True
+    try:
+        return not BuildLog(log_path).recent(app.name, limit=1)
+    except Exception:
+        return False
+
+
 def _stage_ipa(
     cfg: Config,
     *,
@@ -3445,6 +3615,7 @@ def _stage_ipa(
     source_path: Path,
     emitter: JsonEmitter | None,
     external_version_id: str | None = None,
+    platform: str | None = None,
     extra: Mapping[str, Any] | None = None,
 ) -> str:
     """Copy a decrypted IPA into the cache under its canonical name, and say so.
@@ -3456,12 +3627,16 @@ def _stage_ipa(
     one of them reports: `--provide-ipa`'s `builds_from_instead`.
     """
     app = cfg.get_app(app_name)
+    # The IPA's platform, as `--provide-ipa` read it (and the app now has),
+    # else the app's: an Apple TV app's IPA has its own staged name (2.6).
+    platform = platform or app.platform
     dest, info = provide_ipa_module.provide(
         cache_dir=cfg.cache_dir,
         expected_bundle_id=app.bundle_id,
         source_path=source_path,
         # A get by id: that build's own name (`ipa_cache.staged_name`).
         external_version_id=external_version_id,
+        platform=platform,
     )
     size = dest.stat().st_size
     if emitter:
@@ -3473,6 +3648,9 @@ def _stage_ipa(
             filename=dest.name,
             path=str(dest),
             size_bytes=size,
+            # `ios` or `tvos` (2.6): the app's platform now, which a first
+            # IPA may have set; the app reloads its apps when it changed.
+            platform=platform,
             **(extra or {}),
         )
         return info.version
@@ -3544,13 +3722,30 @@ def _do_inspect_ipa(cfg: Config, *, path: Path, emitter: JsonEmitter | None) -> 
     # Found case-folded, as Search finds it; but `--provide-ipa` compares and
     # stages by the exact bundle id, so this file can't be that app's IPA.
     case_differs = app is not None and app.bundle_id != found.bundle_id
+    # Its platform (2.6), read bounded as intake reads it: an Apple TV app
+    # gets no decrypt offer, since Graft can't decrypt one on a Mac.
+    from . import ipa_platform
+
+    try:
+        platform = ipa_platform.detect(path).platform
+    except IPAValidationError:
+        platform = "ios"
+    # What builds use rather than this IPA, read for the platform it stages
+    # under, as `--provide-ipa` reads it: an iPhone IPA of the same bundle id
+    # isn't what an Apple TV one's builds use, nor the other way round.
     instead = (
-        version_used_instead(cfg, app, found.bundle_id, found.version)
+        version_used_instead(
+            cfg,
+            dataclass_replace(app, platform=platform) if app is not None
+            else stand_in(found.bundle_id, platform=platform),
+            found.bundle_id, found.version,
+        )
         if found.version and not case_differs else None
     )
     # The bundle id is no name to slug: `app_key` takes its last part instead.
     named = found.display_name if found.name_source != "bundle_id" else ""
-    ready = appstore.decrypt_ready(cfg.appstore) if found.encrypted else None
+    ready = (appstore.decrypt_ready(cfg.appstore)
+             if found.encrypted and platform != "tvos" else None)
     fields = {
         "ok": True, "path": str(path), "filename": path.name, "size_bytes": found.size_bytes,
         "bundle_id": found.bundle_id, "version": found.version,
@@ -3560,6 +3755,8 @@ def _do_inspect_ipa(cfg: Config, *, path: Path, emitter: JsonEmitter | None) -> 
         "encrypted": found.encrypted, "decrypt_ready": ready,
         "configured_as": configured, "bundle_id_case_differs": case_differs,
         "builds_from_instead": instead,
+        # `ios` or `tvos` (2.6): what Add makes of it.
+        "platform": platform,
     }
     if emitter:
         emitter.emit("ipa-info", **fields)
@@ -3571,9 +3768,10 @@ def _do_inspect_ipa(cfg: Config, *, path: Path, emitter: JsonEmitter | None) -> 
         _say_plain(appstore_search.printable(line))
 
     quoted = shlex.quote(str(path))
+    os_name = "tvOS" if platform == "tvos" else "iOS"
     details = [
-        f"iOS {found.minimum_ios} or later" if found.minimum_ios else None,
-        " and ".join(found.device_family),
+        f"{os_name} {found.minimum_ios} or later" if found.minimum_ios else None,
+        "Apple TV" if platform == "tvos" else " and ".join(found.device_family),
         f"{found.size_bytes / 1e6:,.1f} MB",
         {True: "encrypted", False: "decrypted", None: "encryption not checked"}[found.encrypted],
     ]
@@ -3585,7 +3783,9 @@ def _do_inspect_ipa(cfg: Config, *, path: Path, emitter: JsonEmitter | None) -> 
         say(f"  add it: graft --add-app-manual --provide-ipa {quoted}")
     if instead:
         say(f"  builds would use {instead} instead; add --hold to build from this one")
-    if found.encrypted and not ready:
+    if found.encrypted and platform == "tvos":
+        say("  " + ipa_platform.ENCRYPTED_TVOS)
+    elif found.encrypted and not ready:
         say("  this Mac can't decrypt it now: use a decrypted copy")
 
 
@@ -3620,6 +3820,7 @@ def _do_staged_ipas(cfg: Config, *, emitter: JsonEmitter | None = None) -> None:
     """
     found: list[tuple[Path, IPAInfo, int]] = []
     by_bundle: dict[str, list[tuple[Path, IPAInfo]]] = {}
+    platforms: dict[Path, str] = {}
     if cfg.cache_dir.is_dir():
         # `IPAInfoMemo.load`/`.save` degrade to no-ops on a missing directory
         # already — the guard below isn't rescuing anything from a crash. It
@@ -3693,6 +3894,8 @@ def _do_staged_ipas(cfg: Config, *, emitter: JsonEmitter | None = None) -> None:
                     continue
                 found.append((path, info, size))
                 by_bundle.setdefault(info.bundle_id, []).append((path, info))
+                # Its platform (2.6), memoized beside the rest.
+                platforms[path] = memo.platform_for(path) or "ios"
         finally:
             memo.save()
 
@@ -3731,6 +3934,8 @@ def _do_staged_ipas(cfg: Config, *, emitter: JsonEmitter | None = None) -> None:
                 "size_bytes": size,
                 "preferred": preferred_path.get(info.bundle_id) == path,
                 "stripped": note.removed if note else [],
+                # `ios` or `tvos` (2.6).
+                "platform": platforms.get(path, "ios"),
             }
             # Absent, not empty — see the event's own note in `EVENT_TYPES`.
             if note and note.lost is not None:
@@ -4179,6 +4384,21 @@ def _tweak_origins_of(cfg: Config, archive: Path) -> dict[str, str] | None:
     return playcover.tweak_origins(cfg.tweak_path(t) for t in tweaks)
 
 
+#: Why Build for this Mac and Install to Mac refuse an Apple TV app (2.6).
+TVOS_NOT_ON_MAC = ("an Apple TV app doesn't run on a Mac: PlayCover runs iPhone and iPad apps "
+                   "only")
+
+
+def _refuse_tvos_on_mac(ipa: Path) -> None:
+    from . import ipa_platform
+
+    try:
+        if ipa_platform.detect(ipa).platform == "tvos":
+            raise ConfigError(TVOS_NOT_ON_MAC)
+    except IPAValidationError:
+        return
+
+
 def _do_install_to_mac(
     cfg: Config, *, filename: str, emitter: JsonEmitter | None = None
 ) -> None:
@@ -4227,6 +4447,7 @@ def _do_install_to_mac(
             f"no IPA named {filename!r} in {cfg.cache_dir} or {cfg.built_dir}",
             hint="run --staged-ipas to see what's in the cache",
         )
+    _refuse_tvos_on_mac(target)
     origins = _tweak_origins_of(cfg, target)
     from . import lc_manage
 
@@ -4465,6 +4686,10 @@ def _do_attach_tweak(
     emitter: JsonEmitter | None = None,
 ) -> None:
     app = cfg.get_app(app_name)  # raises ConfigError if unknown
+    if app.platform == "tvos":
+        from .cyan_runner import TWEAKS_NOT_ON_TVOS
+
+        raise ConfigError(TWEAKS_NOT_ON_TVOS)
     src = cfg.tweaks_dir / filename
     if not src.is_file():
         raise TweakNotFoundError(
@@ -4759,6 +4984,20 @@ def _do_set_app_options(
 
     if compression_level is not None and not 0 <= compression_level <= 9:
         raise ConfigError("--compression-level must be between 0 and 9")
+    if current.platform == "tvos":
+        # What an Apple TV app can't use (2.6, `app_options.TVOS_LOCKED`):
+        # refused when it would turn something on; turning it off is fine.
+        asked = [f for f in app_options.TVOS_LOCKED
+                 if supplied.get(f) not in (None, False, "") and f != "lc_bundle_id"]
+        if lc_bundle_id is not None:
+            asked.append("lc_bundle_id")
+        if delivery not in (None, "sideload"):
+            asked.append("delivery")
+        if asked:
+            raise ConfigError(
+                f"{app_options.TVOS_REASON}: {', '.join(sorted(asked))}",
+                hint=f"{current.cyan.display_name or app_name} is an Apple TV app",
+            )
     if delivery is not None:
         cfg.require_delivery(delivery)
 
@@ -5409,6 +5648,9 @@ def _do_describe(ctx: typer.Context) -> None:
         # Edit App knows and refuses. The app's copy is pinned to these
         # (`CLIContractTests`).
         **app_options.describe(),
+        # 2.6: what an Apple TV app's Edit App locks, and why.
+        tvos_locked_fields=sorted(app_options.TVOS_LOCKED),
+        tvos_locked_reason=app_options.TVOS_REASON,
     )
 
 
@@ -5910,6 +6152,8 @@ def _verb_list_apps(*, cfg: Config, json_mode: bool, **_: Any) -> None:
                 # lookups ask; null when unset (the US store). The Edit sheet's
                 # store picker starts here.
                 store_country=a.store_country,
+                # `ios` or `tvos` (2.6): which devices it builds for.
+                platform=a.platform,
                 # The advanced options (`app_options.FIELDS`), each always
                 # present, null, {} or false while unset: their presence is
                 # how the app tells a 2.5 CLI (`reportsAdvancedOptions`).
@@ -6379,6 +6623,7 @@ def _verb_add_app_manual(
     allow_unverified: bool | None,
     provide_hold: bool | None,
     json_mode: bool,
+    add_app_platform: str | None = None,
     **_: Any,
 ) -> None:
     # Trim before the truthiness check — `--name "   "` would otherwise
@@ -6418,6 +6663,7 @@ def _verb_add_app_manual(
         delivery=delivery,
         store_country=store_country,
         emitter=emitter,
+        platform=(add_app_platform or "ios").strip().lower(),
     )
 
 
@@ -6457,12 +6703,30 @@ def _verb_appstore_status(*, cfg: Config, json_mode: bool, **_: Any) -> None:
 def _verb_appstore_check(
     *, cfg: Config, provide_ipa_app: str | None, json_mode: bool, **_: Any
 ) -> None:
+    names = [provide_ipa_app] if provide_ipa_app else list(cfg.apps)
+    # An Apple TV app isn't checked (2.6): the App Store answers for the
+    # iPhone and iPad build (`update_plan.TVOS_NO_STORE`).
+    names = [n for n in names if getattr(cfg.apps.get(n), "platform", "ios") != "tvos"]
     appstore.check(
         cfg,
-        [provide_ipa_app] if provide_ipa_app else list(cfg.apps),
+        names,
         emitter=JsonEmitter() if json_mode else None,
         say=_say_plain,
     )
+
+
+#: Why an App Store verb refuses an Apple TV app (2.6): the App Store gives
+#: the iPhone and iPad build, and Graft can't decrypt a tvOS app on a Mac.
+TVOS_NOT_FROM_STORE = (
+    "App Store downloads are iPhone and iPad apps; an Apple TV app comes from a decrypted IPA"
+)
+
+
+def _refuse_tvos_store(cfg: Config, app_name: str) -> None:
+    app = cfg.apps.get(app_name)
+    if app is not None and app.platform == "tvos":
+        raise ConfigError(TVOS_NOT_FROM_STORE,
+                          hint="use Replace IPA… on the app's page, or --provide-ipa")
 
 
 def _verb_appstore_get(
@@ -6483,6 +6747,7 @@ def _verb_appstore_get(
     it is, with a warning."""
     if not provide_ipa_app:
         raise ConfigError("--appstore-get requires --app <name>")
+    _refuse_tvos_store(cfg, provide_ipa_app)
     if version_id is not None and not ipatool.is_external_version_id(version_id.strip()):
         raise ConfigError(
             f"--version-id takes an App Store version id, a number, not {version_id!r}",
@@ -6549,6 +6814,7 @@ def _verb_appstore_versions(
 ) -> None:
     if not provide_ipa_app:
         raise ConfigError("--appstore-versions requires --app <name>")
+    _refuse_tvos_store(cfg, provide_ipa_app)
     limit = appstore.VERSIONS_LIMIT if search_limit is None else search_limit
     if not 0 <= limit <= appstore.VERSIONS_LIMIT_MAX:
         raise ConfigError(
@@ -6569,6 +6835,7 @@ def _verb_appstore_claim(
 ) -> None:
     if not provide_ipa_app:
         raise ConfigError("--appstore-claim requires --app <name>")
+    _refuse_tvos_store(cfg, provide_ipa_app)
     if expect_email is not None and not expect_email.strip():
         raise ConfigError("--expect-email needs the Apple ID's email")
     appstore.claim(
@@ -7226,6 +7493,8 @@ def _verb_set_settings(
     signing_profile: str | None,
     signing_team_id: str | None,
     json_mode: bool,
+    default_tv: str | None = None,
+    signing_tvos_profile: str | None = None,
     **_: Any,
 ) -> None:
     # Keyed by the config keys, and checked against `SETTINGS`, for the reason
@@ -7240,6 +7509,8 @@ def _verb_set_settings(
         "signing_cert": signing_cert,
         "signing_profile": signing_profile,
         "signing_team_id": signing_team_id,
+        "default_tv_udid": default_tv,
+        "signing_tvos_profile": signing_tvos_profile,
     }
     if set(supplied) != set(SETTINGS):
         raise ValueError(
@@ -7817,6 +8088,25 @@ def _do_device_info(cfg: Config, *, udid: str | None, emitter: JsonEmitter | Non
         console.print(f"{info.udid}: {free} free of {total}{said}")
 
 
+def _verb_pair_apple_tv(*, cfg: Config, add_app_name: str | None, json_mode: bool, **_: Any) -> None:
+    """`--pair-apple-tv [--name N]`: `appletv.flow.pair_apple_tv`. The PIN
+    arrives on stdin."""
+    from .appletv import flow
+
+    flow.pair_apple_tv(cfg, name=(add_app_name or "").strip() or None,
+                       emitter=JsonEmitter() if json_mode else None)
+
+
+def _verb_forget_device(*, cfg: Config, forget_device: str | None, json_mode: bool, **_: Any) -> None:
+    """`--forget-device UDID`: `appletv.flow.forget_device`."""
+    from .appletv import flow
+
+    udid = (forget_device or "").strip()
+    if not udid:
+        raise _fatal(ConfigError("--forget-device needs a UDID", hint="graft --devices lists them"))
+    flow.forget_device(cfg, udid, emitter=JsonEmitter() if json_mode else None)
+
+
 def _verb_device_info(*, cfg: Config, device: str | None, json_mode: bool, **_: Any) -> None:
     _do_device_info(cfg, udid=device, emitter=JsonEmitter() if json_mode else None)
 
@@ -8077,6 +8367,7 @@ _VERB_ONLY_FLAGS: dict[str, str] = {
     "--display-name": "add_app_display_name",
     "--delivery": "add_app_delivery",
     "--store-country": "add_app_store_country",
+    "--platform": "add_app_platform",
     "--app": "provide_ipa_app",
     "--preferred-version": "opt_preferred_version",
     "--compression-level": "opt_compression_level",
@@ -8103,6 +8394,8 @@ _VERB_ONLY_FLAGS: dict[str, str] = {
     "--strip-encrypted-extensions": "strip_encrypted_extensions",
     "--signing-cert": "signing_cert",
     "--signing-profile": "signing_profile",
+    "--signing-tvos-profile": "signing_tvos_profile",
+    "--default-tv": "default_tv",
     "--signing-team-id": "signing_team_id",
     "--brief": "brief",
     "--with-icons": "with_icons",
@@ -8310,7 +8603,8 @@ class _StrayFlagGate:
                 "requires --add-app, --add-app-manual, --provide-ipa, "
                 "--appstore-check, --appstore-get, --appstore-versions, --appstore-claim, --appstore-login, --appstore-enroll-command, --appstore-search, --update, --attach-tweak, --detach-tweak, --set-app-options, "
                 "--delivery-state, --reconcile, --set-settings, --set-portal, --artwork, "
-                "--prune-builds, --devices, --device-apps, --decrypt, "
+                "--prune-builds, --devices, --pair-apple-tv, --device-apps, "
+                "--decrypt, "
                 "--decrypt-frontmost, --delete-staged, --lc-status, --lc-install, --lc-clean, "
                 "--jit-check, --jit, or --remove-data"
             )
@@ -8591,6 +8885,7 @@ _VERBS: tuple[_Verb | _TwoVerbsGate | _StrayFlagGate | _DryRunGate | _ModifierGa
         "--add-app-manual", "add_app_manual", _verb_add_app_manual,
         accepts=frozenset({
             "--name", "--bundle-id", "--display-name", "--delivery", "--store-country",
+            "--platform",
             # With --provide-ipa only, the verb it runs together with
             # (`_VERB_PAIRS`); `_verb_add_app_manual` refuses them alone.
             "--allow-unverified", "--hold",
@@ -8707,6 +9002,7 @@ _VERBS: tuple[_Verb | _TwoVerbsGate | _StrayFlagGate | _DryRunGate | _ModifierGa
         accepts=frozenset({
             "--default-device", "--archive-keep",
             "--signing-cert", "--signing-profile", "--signing-team-id",
+            "--default-tv", "--signing-tvos-profile",
         }),
     ),
     # The App Store Connect key, set and removed without the wizard's prompts
@@ -8739,6 +9035,10 @@ _VERBS: tuple[_Verb | _TwoVerbsGate | _StrayFlagGate | _DryRunGate | _ModifierGa
     _Verb("--build-log", "build_log", _verb_build_log),
     _Verb("--prune-builds", "prune_builds", _verb_prune_builds, accepts=frozenset({"--keep"})),
     _Verb("--devices", "list_devices_flag", _verb_devices, accepts=frozenset({"--brief"})),
+    # Apple TV (2.6). Pairing needs the person at the TV, typing the PIN it
+    # shows; an agent never sends one (AGENTS.md).
+    _Verb("--pair-apple-tv", "pair_apple_tv", _verb_pair_apple_tv, accepts=frozenset({"--name"})),
+    _Verb("--forget-device", "forget_device", _verb_forget_device),
     _Verb("--artwork", "artwork_flag", _verb_artwork, accepts=frozenset({"--app"})),
     _Verb(
         "--device-apps", "device_apps_flag", _verb_device_apps,
@@ -8855,6 +9155,7 @@ def main(
     add_app_bundle_id: str | None = typer.Option(None, "--bundle-id", help="With --add-app-manual: the iOS bundle identifier (e.g. com.example.app)."),
     add_app_display_name: str | None = typer.Option(None, "--display-name", help="With --add-app-manual: display name shown in the launcher."),
     add_app_delivery: str | None = typer.Option(None, "--delivery", help="With --add-app or --add-app-manual: 'sideload' or 'livecontainer' (defaults to sideload with a paid account, livecontainer with a free Apple ID; sideload needs a paid account). With --set-app-options: change the app's delivery mode."),
+    add_app_platform: str | None = typer.Option(None, "--platform", help="With --add-app-manual: 'ios' (iPhone and iPad, the default) or 'tvos' (Apple TV, installed by Sideload with a paid account)."),
     add_app_store_country: str | None = typer.Option(None, "--store-country", help="With --add-app-manual or --set-app-options: the App Store the app was found in, as a two-letter code such as GB. --appstore-check and --artwork then look it up there (default: the store of this Mac's region, else the US)."),
     provide_ipa_path: Path | None = typer.Option(None, "--provide-ipa", **_GRAFT_CHECKS_THE_FILE, help="Validate a .ipa and stage it in cache_dir under the canonical filename. Requires --app, or --add-app-manual to add the app from it."),
     provide_ipa_app: str | None = typer.Option(None, "--app", help="With --provide-ipa / --attach-tweak / --detach-tweak / --appstore-get / --appstore-versions / --appstore-claim: the configured app name (YAML key). With --appstore-enroll-command: the installed app's path."),
@@ -8911,6 +9212,8 @@ def main(
     archive_keep: int | None = typer.Option(None, "--archive-keep", help="How many archived builds to keep per app after each build."),
     signing_cert: str | None = typer.Option(None, "--signing-cert", help="Path to the .p12 signing certificate."),
     signing_profile: str | None = typer.Option(None, "--signing-profile", help="Path to the .mobileprovision profile."),
+    signing_tvos_profile: str | None = typer.Option(None, "--signing-tvos-profile", help="With --set-settings: path to the tvOS App Development profile Apple TV apps sign with when they have none of their own. Empty unsets it."),
+    default_tv: str | None = typer.Option(None, "--default-tv", help="With --set-settings: the UDID of the Apple TV a tvOS app's build goes to when none is named. Empty unsets it."),
     signing_team_id: str | None = typer.Option(None, "--signing-team-id", help="Apple Developer team id used when signing."),
     reconcile_flag: bool = typer.Option(False, "--reconcile", help="Check the connected device for what was last delivered, then report the delivery state. Narrow it with --app."),
     attach_tweak: str | None = typer.Option(None, "--attach-tweak", help="Attach a tweak (.deb filename in tweaks_dir) to an app. Requires --app."),
@@ -8949,7 +9252,9 @@ def main(
     build_log: int | None = typer.Option(None, "--build-log", help="Print the saved JSON-Lines log for the given build id."),
     prune_builds: bool = typer.Option(False, "--prune-builds", help="Move all but the newest --keep archived IPAs per app version to the Trash."),
     keep: int | None = typer.Option(None, "--keep", help=f"With --prune-builds: archives to keep per app version (default: config archive_keep, else {DEFAULT_ARCHIVE_KEEP})."),
-    list_devices_flag: bool = typer.Option(False, "--devices", help="List connected iOS devices."),
+    list_devices_flag: bool = typer.Option(False, "--devices", help="List connected iOS devices, and paired Apple TVs."),
+    pair_apple_tv: bool = typer.Option(False, "--pair-apple-tv", help="Pair an Apple TV over Wi-Fi. On the TV, open Settings › Remotes and Devices › Remote App and Devices first. Type the PIN the TV shows when asked (it's read from stdin, never an argument). --name picks one of several TVs."),
+    forget_device: str | None = typer.Option(None, "--forget-device", help="Forget a paired Apple TV: remove this Mac's pairing with it and what Graft remembers of it. An iPhone's or iPad's pairing is macOS's, not Graft's."),
     # `bool | None` / default `None`, not the plain `bool` default-False that
     # `list_devices_flag` next door uses: this one goes in `_VERB_ONLY_FLAGS`
     # (a verb-only flag, not a verb selector), and that table's stray-flag
@@ -9843,6 +10148,8 @@ def _build_one(
         app_cfg = cfg.get_app(app_name)
         report.tweaks = list(app_cfg.tweaks)
         exporting = export_to is not None
+        if for_playcover and app_cfg.platform == "tvos":
+            raise ConfigError(TVOS_NOT_ON_MAC)
         if export_to is not None:
             # An export installs nothing. Every device step below is gated on
             # this — the pre-flight's device checks, the LiveContainer check
@@ -9903,13 +10210,18 @@ def _build_one(
             # Nothing is looked for when nothing installs: an export or Skip
             # install.
             planned = None if skip_install else _planned_target(cfg, app_cfg, device, emitter)
+            # An Apple TV (2.6) is asked once, now, over a short tunnel: whether
+            # it answers, its Developer Mode and its tvOS, which the pre-flight
+            # and the minimum-tvOS check below read.
+            tv_probe = (_probe_tv(cfg, planned, emitter)
+                        if planned is not None and planned.platform == "tvos" else None)
 
             # Pre-flight — only the checks this app's delivery mode actually needs.
             # (The full, mode-agnostic check set is available via `--check`.)
             # An export needs cyan and nothing else, whatever the mode.
             checks = run_export_checks() if exporting else run_all_checks(
                 cfg, delivery=app_cfg.delivery, will_install=not skip_install, app=app_cfg,
-                target=planned.udid if planned else None,
+                target=planned.udid if planned else None, tv=tv_probe,
             )
             failures = [c for c in checks if not c.ok]
             if failures:
@@ -9933,7 +10245,9 @@ def _build_one(
             # build refused for it first has the phone show the switch, which
             # iOS hides; a dry run changes nothing on the phone, so it doesn't.
             # The phone it reads is `planned`, the one stage 5 installs on.
-            if planned is not None and developer_mode.needed(cfg, app_cfg) is True:
+            # An Apple TV's Developer Mode is the pre-flight's row (`tv_probe`).
+            if (planned is not None and planned.platform != "tvos"
+                    and developer_mode.needed(cfg, app_cfg) is True):
                 with _refusing_for_the_device(outcome):
                     _require_developer_mode(cfg, planned, emitter, reveal=not dry_run)
 
@@ -9951,6 +10265,11 @@ def _build_one(
                 with _refusing_for_the_device(outcome):
                     target_profile_udids(
                         cfg, planned.udid, note=lambda line: _say_decided(emitter, line),
+                        platform=app_cfg.platform,
+                        # An Apple TV's cached profile, which spares App
+                        # Store Connect when it already lists the TV (P11).
+                        profile=plan_profile_for_app(cfg, app_cfg).path
+                        if app_cfg.platform == "tvos" else None,
                     )
 
             # Stage 2: acquire IPA
@@ -9958,6 +10277,11 @@ def _build_one(
             if emitter:
                 emitter.emit("stage", name="acquire", status="start")
             cached = acquire_ipa(cfg, app_cfg)
+            # The file's own platform, whatever its name (2.6): an iPhone
+            # IPA never reaches an Apple TV app's build, nor the reverse.
+            from . import ipa_platform
+
+            ipa_platform.refuse_for_build(cached.path, app_cfg)
             # Handed to the envelope as soon as it is known, so a failure from
             # here on is recorded against the version it was actually building
             # rather than "unknown".
@@ -10001,9 +10325,17 @@ def _build_one(
             # stage 5 installs on, a dry run included, as Developer Mode is.
             if planned is not None and min_ios.applies(app_cfg):
                 with _refusing_for_the_device(outcome), _terminal_hint(emitter):
-                    min_ios.refuse_if_below(
-                        cfg, app_cfg, cached.path, planned.udid, device=planned.label,
-                    )
+                    if planned.platform == "tvos":
+                        # The tvOS the TV said over its tunnel (`tv_probe`).
+                        min_ios.refuse_tv_if_below(
+                            cfg, app_cfg, cached.path, device=planned.label,
+                            tv_os=tv_probe.facts.os_version
+                            if tv_probe is not None and tv_probe.facts is not None else None,
+                        )
+                    else:
+                        min_ios.refuse_if_below(
+                            cfg, app_cfg, cached.path, planned.udid, device=planned.label,
+                        )
 
             # Stage 2.5: decryption verification
             if not skip_decrypt_check:
@@ -10072,7 +10404,8 @@ def _build_one(
             # for when the app's delivery uses it again (spec §4.2).
             target = "export" if exporting else "mac" if for_playcover else app_cfg.delivery
             cyan_app = dataclasses.replace(
-                app_cfg, cyan=app_options.for_target(app_cfg.cyan, target)
+                app_cfg, cyan=app_options.for_platform(
+                    app_options.for_target(app_cfg.cyan, target), app_cfg.platform)
             )
 
             # Fingerprint the build inputs HERE, immediately before cyan consumes
@@ -10120,7 +10453,7 @@ def _build_one(
                 console.print(f"   [dim]{escape(cy.stdout)}[/dim]")
             else:
                 console.print(f"   [green]✓[/green] {tweaked.name}")
-            applied, skipped = app_options.report(app_cfg.cyan, target)
+            applied, skipped = app_options.report(app_cfg.cyan, target, platform=app_cfg.platform)
             if emitter:
                 emitter.emit("stage", name="cyan", status="end",
                              options_applied=applied, options_skipped=skipped)
@@ -10352,14 +10685,19 @@ def _build_one(
                             dry_run=dry_run,
                             app=min_ios.app_label(app_cfg),
                             device=planned.label,
+                            # An Apple TV installs over its tunnel (2.6).
+                            platform=planned.platform,
+                            state_dir=cfg.state_dir,
                         )
                     except InstallError as e:
                         # installd's MismatchedApplicationIdentifierEntitlement:
                         # say which copy is in the way, when that can be told.
-                        _name_the_installed_copy(
-                            e, app_name, app_cfg, planned.udid, terminal=emitter is None,
-                            log=log, now_team=report.signing_team,
-                        )
+                        # (Asked over usbmux, so not of an Apple TV.)
+                        if planned.platform != "tvos":
+                            _name_the_installed_copy(
+                                e, app_name, app_cfg, planned.udid, terminal=emitter is None,
+                                log=log, now_team=report.signing_team,
+                            )
                         raise
                     if dry_run:
                         console.print(f"   [dim]{ir.stdout}[/dim]")

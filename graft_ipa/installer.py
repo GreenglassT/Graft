@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import device_install, devices_seen, min_ios
+from .devices import service_name_mac
 from .errors import (
     DeviceNotConnectedError,
     InstallError,
@@ -56,6 +57,9 @@ class Target:
     #: installing to iPad Air". None for the default, a pick, or the only
     #: device with no default set.
     reason: str | None = None
+    #: `ios` (an iPhone or iPad on usbmux) or `tvos` (a paired Apple TV,
+    #: reached over Wi-Fi through `appletv.locate`), 2.6.
+    platform: str = "ios"
 
     @property
     def label(self) -> str:
@@ -78,16 +82,53 @@ def _same_udid(a: str, b: str) -> bool:
     return a.casefold() == b.casefold()
 
 
-def _require_connected(
-    udid: str, devices: list[tuple[str, str]], *, state_dir: Path | None = None
-) -> tuple[str, str]:
-    """`udid`'s pair from `devices`, or `DeviceNotConnectedError` ("requested
-    device … not connected"), naming it as `state_dir`'s `devices_seen` last
-    saw it when there is one. Matched whatever its case (`_same_udid`); the
-    pair is usbmux's spelling."""
+def _by_service_name(listed: str, udid: str, state_dir: Path | None) -> str | None:
+    """The UDID `udid` is when usbmux lists it as `listed`, a network service
+    name (`devices.service_name_mac`): a locked phone on Wi-Fi comes through
+    as `<Wi-Fi MAC>@<IPv6>` (the 2.6 hands-on's F3), and is the phone
+    `state_dir`'s `devices_seen` remembers with that MAC
+    (`devices_seen.known_udid`). None for a UDID, a name tied to another
+    device or to none, and with no `state_dir` to ask."""
+    if state_dir is None or service_name_mac(listed) is None:
+        return None
+    known = devices_seen.known_udid(state_dir, listed)
+    return known if _same_udid(known, udid) else None
+
+
+def _find(
+    udid: str, devices: list[tuple[str, str]], state_dir: Path | None
+) -> tuple[str, str] | None:
+    """`udid`'s pair from `devices`, or None: listed by its UDID, whatever
+    its case (`_same_udid`), usbmux's spelling; else listed by a service
+    name that is it (`_by_service_name`), as `devices_seen` spells it, with the
+    transport usbmux gave the name. A UDID comes first."""
     for found, transport in devices:
         if _same_udid(found, udid):
             return found, transport
+    for found, transport in devices:
+        known = _by_service_name(found, udid, state_dir)
+        if known is not None:
+            return known, transport
+    return None
+
+
+def on_bus(udid: str, devices: list[tuple[str, str]], *, state_dir: Path | None) -> bool:
+    """Whether usbmux's `devices` list `udid`, as a build finds it (`_find`):
+    a locked phone on Wi-Fi listed by its service name included."""
+    return _find(udid, devices, state_dir) is not None
+
+
+def _require_connected(
+    udid: str, devices: list[tuple[str, str]], *, state_dir: Path | None = None
+) -> tuple[str, str]:
+    """`udid`'s pair from `devices` (`_find`), or `DeviceNotConnectedError`
+    ("requested device … not connected"), naming it as `state_dir`'s
+    `devices_seen` last saw it when there is one. With `state_dir`, a locked
+    phone on Wi-Fi usbmux lists by its service name is found by its UDID,
+    as a locked phone on USB is: connected."""
+    found = _find(udid, devices, state_dir)
+    if found is not None:
+        return found
     connected = ", ".join(u for u, _ in devices)
     raise DeviceNotConnectedError(
         udid,
@@ -111,21 +152,36 @@ def resolve_target(
 
     Asked of usbmux alone (`list_connected_devices_with_transport`): no
     lockdown session, so a locked phone counts as connected, and `--update
-    --plan --quick` can ask it every day. Names come from `devices_seen`.
+    --plan --quick` can ask it every day. Names come from `devices_seen`,
+    and so does a locked phone on Wi-Fi that usbmux lists by its service
+    name, for `explicit_udid` and the default (`_find`).
 
     `app` is the app being built. Graft has no per-app device, so the table
     doesn't read it; callers pass it so one can be added without changing
     them.
     """
+    if app is not None and app.platform == "tvos":
+        return _resolve_tv(cfg, explicit_udid)
+    if explicit_udid:
+        tv = _paired_tv(explicit_udid)
+        if tv is not None:
+            raise InstallError(
+                f"{tv.name or tv.udid} is an Apple TV, and "
+                f"{(app.cyan.display_name or app.name) if app else 'this app'} is an app for iPhone and "
+                "iPad",
+                hint="pick an iPhone or iPad for it, or add the app's Apple TV IPA as an app of "
+                "its own",
+            )
     devices = _connected()
     state_dir = cfg.state_dir
     if explicit_udid:
         udid, transport = _require_connected(explicit_udid, devices, state_dir=state_dir)
         return Target(udid, devices_seen.name_of(state_dir, udid), transport)
     default = cfg.default_device_udid
-    for udid, transport in devices:
-        if default and _same_udid(udid, default):
-            return Target(udid, devices_seen.name_of(state_dir, udid), transport)
+    found = _find(default, devices, state_dir) if default else None
+    if found is not None:
+        udid, transport = found
+        return Target(udid, devices_seen.name_of(state_dir, udid), transport)
     if len(devices) == 1:
         udid, transport = devices[0]
         name = devices_seen.name_of(state_dir, udid)
@@ -142,10 +198,67 @@ def resolve_target(
     raise SeveralDevicesError(SEVERAL_CONNECTED, hint=f"{why}. {_PICK}")
 
 
-def select_device(preferred_udid: str | None) -> tuple[str | None, str]:
+def _paired_tv(udid: str):
+    """The paired Apple TV `udid` names, whatever its case, or None."""
+    from .appletv import records
+
+    try:
+        return records.by_udid(udid)
+    except Exception:
+        return None
+
+
+NO_TV_PAIRED = "no Apple TV is paired with this Mac"
+_PAIR_ONE = ("pair one with Add Apple TV… in Graft's Settings › Apple TV "
+             "(or `graft --pair-apple-tv`), "
+             "with Settings › Remotes and Devices › Remote App and Devices open on the TV")
+
+
+def _resolve_tv(cfg: Config, explicit_udid: str | None) -> Target:
+    """`resolve_target` for a tvOS app (2.6): a paired Apple TV, from the
+    pairing index alone (no browse, so `--update --plan --quick` can ask it
+    too). `--device` names one; else the default Apple TV
+    (`default_tv_udid`); else the only one paired."""
+    from .appletv import records
+
+    state_dir = cfg.state_dir
+    paired = sorted(records.paired().values(), key=lambda t: (t.name.casefold(), t.udid))
+    if not paired:
+        raise NoDeviceConnectedError(NO_TV_PAIRED, hint=_PAIR_ONE)
+
+    def target(tv, reason: str | None = None) -> Target:
+        return Target(tv.udid, tv.name or devices_seen.name_of(state_dir, tv.udid), "network",
+                      reason, platform="tvos")
+
+    if explicit_udid:
+        for tv in paired:
+            if _same_udid(tv.udid, explicit_udid):
+                return target(tv)
+        raise DeviceNotConnectedError(
+            explicit_udid, label=devices_seen.label(state_dir, explicit_udid),
+            hint="paired Apple TVs: " + ", ".join(f"{t.name} ({t.udid})" for t in paired),
+        )
+    default = cfg.default_tv_udid
+    for tv in paired:
+        if default and _same_udid(tv.udid, default):
+            return target(tv)
+    if len(paired) == 1:
+        reason = (f"{devices_seen.label(state_dir, default)}, the default Apple TV, isn't paired: "
+                  f"installing to {paired[0].name or paired[0].udid}" if default else None)
+        return target(paired[0], reason)
+    why = "no default Apple TV is set" if not default else (
+        f"{devices_seen.label(state_dir, default)}, the default Apple TV, isn't paired")
+    raise SeveralDevicesError(SEVERAL_CONNECTED, hint=f"{why}. {_PICK}")
+
+
+def select_device(
+    preferred_udid: str | None, *, state_dir: Path | None = None
+) -> tuple[str | None, str]:
     """Pick a device to target. Returns (udid, transport) where transport ∈ {"usb","network"}.
 
-    When `preferred_udid` is set, that exact UDID must be connected.
+    When `preferred_udid` is set, that exact UDID must be connected; with
+    `state_dir`, a locked phone on Wi-Fi usbmux lists by its service name is
+    that UDID (`_require_connected`), as it is to a build.
     Otherwise the first connected device is chosen: the rule from before 2.3,
     for the callers that keep it (re-install, which goes to the build's own
     device; `--reconcile`; a dump's lock name; `install(udid=None)`). A build
@@ -153,7 +266,7 @@ def select_device(preferred_udid: str | None) -> tuple[str | None, str]:
     """
     devices = _connected()
     if preferred_udid:
-        return _require_connected(preferred_udid, devices)
+        return _require_connected(preferred_udid, devices, state_dir=state_dir)
     udid, transport = devices[0]
     return udid, transport
 
@@ -166,6 +279,8 @@ def install(
     dry_run: bool = False,
     app: str | None = None,
     device: str | None = None,
+    platform: str = "ios",
+    state_dir: Path | None = None,
 ) -> InstallResult:
     """Install `ipa` on `udid` (USB or Wi-Fi; usbmux reaches both).
 
@@ -180,6 +295,9 @@ def install(
         return InstallResult(
             udid=udid, stdout=f"would install {ipa.name} on {udid or 'the default device'}", stderr="",
         )
+    if platform == "tvos":
+        # An Apple TV (2.6): over its userspace tunnel (`appletv.locate`).
+        return _install_on_tv(ipa, udid, app=app, device=device, state_dir=state_dir)
     if udid is None:
         udid, _ = select_device(None)
     try:
@@ -193,6 +311,47 @@ def install(
                 hint=min_ios.hint(need),
             ) from e
         raise refusal(e.output) from e
+    return InstallResult(udid=udid, stdout="Install: Complete", stderr="")
+
+
+def _install_on_tv(ipa: Path, udid: str | None, *, app: str | None, device: str | None,
+                   state_dir: Path | None) -> InstallResult:
+    """`install` for an Apple TV: `device_install` over the TV's RSD tunnel,
+    its failures in words about the TV (spec §6)."""
+    from .appletv import flow, locate
+    from .errors import AppleTVError
+    from .rsd_tunnel import TunnelBusy, TunnelTimedOut
+
+    assert udid is not None and state_dir is not None, "a TV install names its TV"
+    name = device or devices_seen.label(state_dir, udid)
+    try:
+        device_install.install_ipa(
+            ipa, udid=udid, on_trust_prompt=None,
+            provider=lambda teardown: locate.session(udid, state_dir=state_dir,
+                                                     teardown=teardown),
+        )
+    except device_install.DeviceInstallError as e:
+        cause = e.__cause__
+        if isinstance(cause, locate.PairingProblem):
+            raise AppleTVError(str(cause), kind=flow.kind_of(cause)) from e
+        if isinstance(cause, (TunnelTimedOut, TunnelBusy)):
+            raise AppleTVError(str(locate.TVUnreachable(name)), kind="appletv-unreachable") from e
+        too_low = min_ios.from_installd(e.output)
+        if too_low is not None:
+            have, need = too_low
+            raise InstallError(
+                min_ios.too_old(app or "This app", need, name, have, os_name="tvOS"),
+                hint=f"update the Apple TV to tvOS {need} or later",
+            ) from e
+        err = refusal(e.output)
+        if any(w in e.output for w in ("PhoneWentSilentError", "ConnectionTerminatedError",
+                                       "ConnectionResetError", "ConnectionAbortedError",
+                                       "BrokenPipeError", "IncompleteReadError",
+                                       "ConnectionError", "dial plane is closed")):
+            err.hint = (f"{name} stopped answering during the install. Make sure it's on and on "
+                        "the same network as this Mac, then try again; anything left staged on "
+                        "it is removed by the next install.")
+        raise err from e
     return InstallResult(udid=udid, stdout="Install: Complete", stderr="")
 
 

@@ -1,10 +1,11 @@
 """The pymobiledevice3 range is enforced, not only declared (re-check #41).
 
-`>=11.57,<12` is the range (`>=10.4.0` until Open with JIT, 2.5, needed
-the userspace tunnel); 12 is a major version nobody has. Nothing read the
-specifier: dropping the cap, or a re-lock that pinned 12.x into the bundle,
-stayed green, and the bundle installs its lock with --no-deps, so pip never
-compares the two.
+`>=11.61,<11.62` is the range the suite has run against (11.61.*: the Apple
+TV's PIN step copies a private 11.61 method, 2.6; Open with JIT, 2.5, needs
+11.57 or later, and 10.4.0 was the floor before either);
+12 is a major version nobody has. Nothing read the specifier: dropping the
+cap, or a re-lock that pinned 12.x into the bundle, stayed green, and the
+bundle installs its lock with --no-deps, so pip never compares the two.
 pytest needs `packaging`, so it is always here.
 """
 
@@ -28,10 +29,43 @@ def _declared() -> Requirement:
 
 def test_the_declared_range_has_its_floor_and_its_cap() -> None:
     spec = _declared().specifier
-    # 11.57: the userspace tunnel by default, debugserver over it (Open with JIT, 2.5).
-    assert Version("11.57.0") in spec and Version("11.99.99") in spec
-    assert Version("11.56.9") not in spec
+    # 11.61: the Apple TV's RemotePairing and userspace-tunnel calls as shipped,
+    # and only 11.61.*: the PIN step copies one of its private methods (2.6).
+    # It's above 11.57, the userspace tunnel by default and debugserver over
+    # it (Open with JIT, 2.5).
+    assert Version("11.61.0") in spec and Version("11.61.9") in spec
+    assert Version("11.60.9") not in spec
+    assert Version("11.62.0") not in spec, "the 11.61.* cap is gone (the PIN step's copy)"
     assert Version("12.0.0") not in spec, "the <12 cap is gone"
+
+
+def test_the_apple_tv_calls_exist_in_the_installed_release() -> None:
+    """What `graft_ipa.appletv` and `graft_ipa.rsd_tunnel` call, in the
+    release this suite runs against: the reason for the 11.61 floor. The
+    PIN exchange overrides one private step of pymobiledevice3's pairing
+    (`_request_pair_consent`) and calls the private helpers around it, so a
+    release that renames them fails here rather than at the TV."""
+    import inspect
+
+    from pymobiledevice3 import bonjour
+    from pymobiledevice3.remote import tunnel_service
+    from pymobiledevice3.remote.userspace_tunnel import TunnelProvider, UserspaceRsdTunnel
+
+    assert "provider_factory" in inspect.signature(UserspaceRsdTunnel).parameters
+    assert {"aopen", "aclose"} <= set(dir(UserspaceRsdTunnel))
+    assert TunnelProvider._fields[:2] == ("service", "lockdown")
+    assert callable(bonjour.browse_remotepairing_manual_pairing)
+    assert callable(bonjour.iter_browse_remotepairing)
+    assert callable(tunnel_service.validate_auth_tag)
+    assert tunnel_service.PEER_ALT_IRK_KEY == "peer_alt_irk"
+    service = tunnel_service.RemotePairingManualPairingService
+    assert issubclass(service, tunnel_service.RemotePairingTunnelService)
+    for name in ("open_stream", "connect", "close", "pair_record_path", "remote_identifier",
+                 "_request_pair_consent", "_send_pairing_data", "_receive_plain_response",
+                 "_receive_pairing_data", "_decode_bytes_if_needed", "decode_tlv",
+                 "remote_device_model", "_validate_pairing"):
+        assert hasattr(service, name), name
+    assert "connect_timeout" in inspect.signature(tunnel_service.RemotePairingTunnelService).parameters
 
 
 def test_the_jit_engine_s_pymobiledevice3_calls_exist() -> None:
@@ -126,9 +160,9 @@ def _afc_uses() -> tuple[set[str], set[str]]:
 
 def test_every_afc_call_graft_makes_exists_at_the_declared_floor() -> None:
     """The AFC calls installs make exist at 10.4.0 (`FLOOR_AFC_API` is read
-    off its sources), and so at the declared floor, now 11.57: a call to a
+    off its sources), and so at the declared floor, now 11.61: a call to a
     method 10.4.0 lacks still sits behind a getattr fallback."""
-    assert Version("11.57.0") in _declared().specifier and Version("11.56.9") not in _declared().specifier
+    assert Version("11.61.0") in _declared().specifier and Version("11.60.9") not in _declared().specifier
     called, looked_up = _afc_uses()
     assert "fopen" in called and "fread" in called, "premise: the scan sees the tail read"
     assert called - FLOOR_AFC_API == set(), "not in pymobiledevice3 10.4.0: raise the floor, or fall back"

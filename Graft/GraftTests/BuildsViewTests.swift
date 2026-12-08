@@ -348,6 +348,36 @@ final class ReinstallConfirmationTests: XCTestCase {
         )
     }
 
+    /// F3: a locked phone on Wi-Fi is listed by its service name; `seen_as`
+    /// says which phone that is, and it is the one that counts as unreadable.
+    func test_a_locked_wifi_phone_listed_by_its_service_name_is_connected_but_locked() throws {
+        let line = #"{"type":"device-error","udid":"02:00:00:00:00:01@fe80::ff:fe00:1","error":"locked","seen_as":"0000XXXX-XXXXXXXXXXXXXX01"}"#
+        guard case let .deviceError(record)? = line.buildEvents().first else {
+            return XCTFail("fixture did not decode")
+        }
+        let unreadable = BuildsView.unreadableUDIDs([record])
+
+        XCTAssertEqual(try target(udid: "0000XXXX-XXXXXXXXXXXXXX01", devices: [], unreadable: unreadable),
+                       .unnamed("the device this build went to"))
+    }
+
+    /// The confirmation asks for the phones it couldn't read through
+    /// `unreadableUDIDs`, so a service name counts as the phone it was seen
+    /// as: never `deviceErrors`' listed udids, which the helper's own test
+    /// can't see.
+    func test_the_confirmation_reads_the_unreadable_phones_through_the_helper() throws {
+        let file = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Graft/Views/Builds/BuildsView.swift")
+        let source = try String(contentsOf: file, encoding: .utf8)
+        func count(_ pattern: String) throws -> Int {
+            try NSRegularExpression(pattern: pattern)
+                .numberOfMatches(in: source, range: NSRange(source.startIndex..., in: source))
+        }
+        XCTAssertEqual(try count(#"unreadable\s*:[^\n]*Self\s*\.\s*unreadableUDIDs\s*\(\s*devices\s*\.\s*deviceErrors\s*\)"#), 1)
+        XCTAssertEqual(try count(#"deviceErrors\s*\.\s*map\s*\(\s*\\\s*\.\s*udid\s*\)"#), 0)
+    }
+
     /// The CLI's rule (`_do_reinstall_build`): `row["udid"] or
     /// cfg.default_device_udid`, and then that phone must be connected
     /// (`select_device`); only with neither does it take the first connected.

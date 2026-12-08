@@ -30,6 +30,10 @@ struct SettingsDraft: Equatable {
         var signingCert: String = ""
         var signingProfile: String = ""
         var signingTeamId: String = ""
+        /// The Apple TV a tvOS app's build goes to (2.6); "" is none.
+        var defaultTVUDID: String = ""
+        /// The tvOS App Development profile Apple TV apps sign with (2.6).
+        var signingTvosProfile: String = ""
     }
 
     /// Mirrors `config.DEFAULT_ARCHIVE_KEEP`. Only reached when the value on
@@ -78,6 +82,8 @@ struct SettingsDraft: Equatable {
             fields.signingCert = record.signingCert ?? ""
             fields.signingProfile = record.signingProfile ?? ""
             fields.signingTeamId = record.signingTeamId ?? ""
+            fields.defaultTVUDID = record.defaultTVUDID ?? ""
+            fields.signingTvosProfile = record.signingTvosProfile ?? ""
         }
         original = fields
         // Seeded from the same value, never re-derived, so no field looks
