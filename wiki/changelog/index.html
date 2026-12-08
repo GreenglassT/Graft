@@ -55,6 +55,7 @@
 <a href="/wiki/building-and-delivery/">Building &amp; Delivery</a>
 <a href="/wiki/jit/">Open Apps with JIT</a>
 <a href="/wiki/livecontainer/">LiveContainer</a>
+<a href="/wiki/apple-tv/">Apple TV</a>
 <p class="sidebar-label">Terminal</p>
 <a href="/wiki/cli-install/">Installing the CLI</a>
 <a href="/wiki/cli-quick-start/">Quick Start</a>
@@ -76,8 +77,50 @@
 <h1>Changelog</h1>
 <p>What changed in each release of Graft, newest first. Each release's download
 is on <a href="https://github.com/GreenglassT/Graft/releases">GitHub Releases</a>.</p>
-<h2 id="251-2026-12-05">2.5.1 (2026-12-05)</h2>
+<h2 id="26-2026-12-08">2.6 (2026-12-08)</h2>
 <h3 id="new">New</h3>
+<ul>
+<li><strong>Apple TV.</strong> Pair an Apple TV over Wi-Fi, then build and install tvOS
+apps from an IPA with a paid developer account. Add Apple TV… in
+Settings › Apple TV finds the TV on your network; type the PIN it shows.
+The TV gets its own page, with its tvOS version, Developer Mode, and the
+apps Graft installed on it.</li>
+<li>Graft reads an IPA's platform from its Info.plist and its main binary, so
+an Apple TV app is added as one and builds only for Apple TVs. Replace
+IPA… on the app's page, or a newer IPA dropped there, stages it and builds
+again.</li>
+<li>Graft never registers a device. The pairing sheet and the TV's page show
+its UDID, with Copy, and the steps at developer.apple.com when your
+developer account doesn't have it. With an App Store Connect key, Graft
+reads your registered devices again for a TV new to it, and makes a tvOS
+App Development profile for it. Settings › Apple TV keeps a tvOS profile,
+and a default Apple TV.</li>
+<li>The check before an Apple TV build says, in order, whether the TV
+answers, whether Developer Mode is on, whether the profile is a tvOS
+profile that includes the TV, and whether the app's minimum tvOS fits.</li>
+<li>Edit App locks the options an Apple TV app can't use, and says why: its
+icon, Remove the Apple Watch app, Show its Documents in Files, Strip
+supported devices, and Fakesign for Export IPA…, since TrollStore installs
+iPhone and iPad apps only. An Apple TV app's export isn't fakesigned, and
+its Edit sheet has no App Store row.</li>
+<li>The build bar says when only the other kind of device is around: an iPhone
+app's says &quot;Apple TVs install Apple TV apps only.&quot;, and an Apple TV app's
+says &quot;iPhones and iPads install iPhone and iPad apps only.&quot;</li>
+<li>For agents: <code>--pair-apple-tv</code> (the PIN is read from stdin), <code>--forget-device</code>,
+<code>--add-app-manual --platform tvos</code>, and <code>--set-settings --signing-tvos-profile</code> and <code>--default-tv</code>. <code>--devices</code> lists paired Apple
+TVs, and each device says its <code>device_class</code>, <code>os_version</code> and, for a TV,
+whether your developer account has it (<code>registered</code>). <code>--set-app-options</code>
+refuses the options an Apple TV app can't use, Fakesign included.</li>
+</ul>
+<h3 id="fixed">Fixed</h3>
+<ul>
+<li>The app page shows a save's warnings under its Saved line.</li>
+<li>An app's custom icon shows in the sidebar and on its page.</li>
+<li>The build bar and Update say a locked iPhone or iPad on Wi-Fi is connected
+but couldn't be read, as the sidebar does.</li>
+</ul>
+<h2 id="251-2026-12-05">2.5.1 (2026-12-05)</h2>
+<h3 id="new-1">New</h3>
 <ul>
 <li><strong>Save IPA… on an app's page.</strong> Source IPA's IPA line ends in a Save IPA…
 button the size of Get Again, which saves the IPA builds use where you
@@ -100,7 +143,7 @@ file is saved byte for byte. It warns when it can't tell whether the IPA is
 still encrypted.</li>
 </ul>
 <h2 id="25-2026-12-05">2.5 (2026-12-05)</h2>
-<h3 id="new-1">New</h3>
+<h3 id="new-2">New</h3>
 <ul>
 <li><strong>Advanced options in Edit App.</strong> An app's Edit sheet has an Advanced
 section for changes Graft makes to the app on every build, App Store
@@ -231,7 +274,7 @@ Screen Time › Content &amp; Privacy Restrictions › App Store, Media, Web &am
 proven it there. It points to installing frida-server 16.6.6 with Set up…
 first, and calls bagbak 5 unproven.</li>
 </ul>
-<h3 id="fixed">Fixed</h3>
+<h3 id="fixed-1">Fixed</h3>
 <ul>
 <li>When a Sideload install is refused with
 MismatchedApplicationIdentifierEntitlement and Graft can tell why, it says
@@ -276,7 +319,7 @@ send, it reads Build &amp; Install.</li>
 certificate Graft can't read, and say so.</li>
 </ul>
 <h2 id="242-2026-11-30">2.4.2 (2026-11-30)</h2>
-<h3 id="fixed-1">Fixed</h3>
+<h3 id="fixed-2">Fixed</h3>
 <ul>
 <li>A Sideload build for a device whose iOS is older than the app needs now
 stops before building, and says which iOS the app needs and which the
@@ -340,7 +383,7 @@ the install has finished.</li>
 cuts the build off. Graft stays open, and the update installs at a later
 quit.</li>
 </ul>
-<h3 id="fixed-2">Fixed</h3>
+<h3 id="fixed-3">Fixed</h3>
 <ul>
 <li>A dump logs in with only the root password you entered, or the SSH key
 you named. It never tries a default password, or other keys on the Mac.</li>
@@ -487,7 +530,7 @@ longer keeps the app's Update chip from the last check.
 <code>graft --repo-packages</code> fetches the index again, and the update sheet says
 the index is out of date when the app has other updates.</li>
 </ul>
-<h3 id="fixed-3">Fixed</h3>
+<h3 id="fixed-4">Fixed</h3>
 <ul>
 <li>When Graft reaches only one of the App Store and canister.me, an app keeps
 the Update chip the other one gave it at the last check, while a device it
@@ -519,7 +562,7 @@ Mode card after you stop a build, or for a moment as a build or an update
 ends.</li>
 </ul>
 <h2 id="233-2026-11-28">2.3.3 (2026-11-28)</h2>
-<h3 id="fixed-4">Fixed</h3>
+<h3 id="fixed-5">Fixed</h3>
 <ul>
 <li>Updates install again. From 2.0.2 through 2.3.2, Restart to Update,
 Update and installing on quit each closed Graft without installing the
@@ -721,7 +764,7 @@ pins <code>--fetch</code> to one Canister repository. The update plan adds
 <code>needs_confirmation</code>; <code>tweak-update</code> adds <code>confirm_key</code>.</li>
 </ul>
 <h2 id="23-2026-11-26">2.3 (2026-11-26)</h2>
-<h3 id="new-2">New</h3>
+<h3 id="new-3">New</h3>
 <ul>
 <li><strong>Updates for your apps.</strong> Graft now says when an app has something to update:
 a newer version on the App Store, a newer build of a tweak it uses, or a
@@ -866,7 +909,7 @@ plus the tweak's name. The Tweaks filter's placeholder fits its field.</li>
 <code>GraftBundleArch</code> now reads Swift the way a Release build compiles it.</li>
 </ul>
 <h2 id="221-2026-11-25">2.2.1 (2026-11-25)</h2>
-<h3 id="new-3">New</h3>
+<h3 id="new-4">New</h3>
 <ul>
 <li><strong>macOS 13 on Intel Macs.</strong> <code>Graft-Intel.zip</code> now runs on macOS 13
 Ventura, as well as macOS 14 and later. It's still a test build.
@@ -896,7 +939,7 @@ run on, and a test build of the app keeps its settings apart from the
 Graft you use.</li>
 </ul>
 <h2 id="22-2026-11-25">2.2 (2026-11-25)</h2>
-<h3 id="new-4">New</h3>
+<h3 id="new-5">New</h3>
 <ul>
 <li><strong>Intel Macs, as a test build.</strong> <code>Graft-Intel.zip</code>, beside <code>Graft.zip</code> on
 the release page, runs on an Intel Mac with macOS 14 or later. It stays a
@@ -937,7 +980,7 @@ says so.</li>
 temporary folder Graft built it in.</li>
 </ul>
 <h2 id="21-2026-11-24">2.1 (2026-11-24)</h2>
-<h3 id="new-5">New</h3>
+<h3 id="new-6">New</h3>
 <ul>
 <li>
 <p><strong>Get an older version.</strong> When a new version of an app breaks a tweak, Get

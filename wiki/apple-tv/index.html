@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Apple TV | Graft Docs</title>
+<meta name="description" content="Graft builds tvOS apps from an IPA and installs them on an Apple TV over Wi-Fi, with a paid Apple Developer Program membership. No Xcode, no admin rights and…">
+<link rel="canonical" href="https://graftipa.com/wiki/apple-tv/">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Apple TV | Graft Docs">
+<meta property="og:description" content="Graft builds tvOS apps from an IPA and installs them on an Apple TV over Wi-Fi, with a paid Apple Developer Program membership. No Xcode, no admin rights and…">
+<meta property="og:url" content="https://graftipa.com/wiki/apple-tv/">
+<meta property="og:site_name" content="Graft">
+<meta property="og:image" content="https://graftipa.com/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Graft&#x27;s icon and name beside “Pick an app. Pick your tweaks. Graft does the rest.”, above the Graft window with example apps and its Build &amp; Install button.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://graftipa.com/og.png">
+<link rel="icon" href="/favicon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:ital,wght@0,400..900;1,400..900&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/wiki/wiki.css">
+<script src="/wiki/wiki.js" defer></script>
+<script>document.documentElement.classList.add("js")</script>
+</head>
+<body>
+<div class="wrap">
+<header class="bar">
+      <a class="brand" href="/"><img src="/icon.png" alt="" width="28" height="28">Graft</a>
+      <nav aria-label="Site">
+        <a href="/#build">How it works</a>
+        <a href="/#install">Install</a>
+        <a href="/wiki/" aria-current="page">Docs</a>
+        <a href="https://github.com/GreenglassT/Graft">GitHub</a>
+        <a href="https://discord.gg/dnJTnu3X7X">Community</a>
+        <a href="https://ko-fi.com/greenglasst">Ko-fi</a>
+      </nav>
+    </header>
+<div class="wiki-layout">
+<button class="wiki-nav-toggle" aria-expanded="false" aria-controls="wiki-sidebar">Contents</button>
+<aside id="wiki-sidebar" class="wiki-sidebar">
+<input type="search" class="search-input" placeholder="Search docs" aria-label="Search docs" autocomplete="off">
+<div class="search-results" role="listbox" aria-label="Search results"></div>
+<a href="/wiki/">Graft Docs</a>
+<p class="sidebar-label">User Guide</p>
+<a href="/wiki/getting-started/">Getting Started</a>
+<a href="/wiki/apple-account/">Your Apple Account</a>
+<a href="/wiki/adding-apps/">Adding Apps</a>
+<a href="/wiki/getting-an-ipa/">Getting an IPA</a>
+<a href="/wiki/app-store/">App Store Downloads</a>
+<a href="/wiki/tweaks/">Tweaks</a>
+<a href="/wiki/building-and-delivery/">Building &amp; Delivery</a>
+<a href="/wiki/jit/">Open Apps with JIT</a>
+<a href="/wiki/livecontainer/">LiveContainer</a>
+<a href="/wiki/apple-tv/" aria-current="page">Apple TV</a>
+<p class="sidebar-label">Terminal</p>
+<a href="/wiki/cli-install/">Installing the CLI</a>
+<a href="/wiki/cli-quick-start/">Quick Start</a>
+<a href="/wiki/cli-reference/">CLI Reference</a>
+<a href="/wiki/cli-scripting/">Scripting &amp; Environment</a>
+<a href="/wiki/ai-agents/">AI Agents</a>
+<p class="sidebar-label">Reference</p>
+<a href="/wiki/configuration/">Configuration &amp; Files</a>
+<a href="/wiki/downloads/">What Graft Downloads</a>
+<a href="/wiki/network/">What Graft Connects To</a>
+<a href="/wiki/updating/">Updating Graft</a>
+<a href="/wiki/changelog/">Changelog</a>
+<a href="/wiki/troubleshooting/">Troubleshooting</a>
+<a href="/wiki/removing/">Removing Graft</a>
+<a href="/wiki/building-from-source/">Building from Source</a>
+</aside>
+<main class="wiki-content">
+<nav class="breadcrumb" aria-label="Breadcrumb"><a href="/wiki/">Docs</a> › User Guide</nav>
+<h1>Apple TV</h1>
+<p>Graft builds tvOS apps from an IPA and installs them on an Apple TV over
+Wi-Fi, with a paid Apple Developer Program membership. No Xcode, no admin
+rights and no cable: an Apple TV 4K has no port.</p>
+<h2 id="what-you-need">What you need</h2>
+<ul>
+<li><strong>A paid Apple Developer Program membership</strong>, with an Apple Development
+certificate exported as a <code>.p12</code> (the same one that signs your iPhone
+apps). A free Apple ID doesn't sign for an Apple TV in this version.</li>
+<li><strong>A decrypted tvOS IPA.</strong> Graft decrypts iPhone and iPad apps on this Mac,
+but a tvOS app doesn't run on a Mac, so Graft can't decrypt one. The App
+Store tabs stay iPhone and iPad; bring a decrypted IPA.</li>
+<li><strong>An Apple TV on tvOS 17 or later</strong>, on the same network as this Mac.</li>
+<li><strong>A tvOS App Development profile</strong> that includes the Apple TV, or an App
+Store Connect API key so Graft makes one (see below).</li>
+</ul>
+<h2 id="pair-the-apple-tv">Pair the Apple TV</h2>
+<ol>
+<li>On the Apple TV, open <strong>Settings › Remotes and Devices › Remote App and
+Devices</strong>, and keep that screen open.</li>
+<li>In Graft, open <strong>Settings › Apple TV</strong> and choose <strong>Add Apple TV…</strong>.
+Graft looks for the TV on the network. With several waiting, choose one.</li>
+<li>The TV shows a PIN. Type it in the sheet. Graft never fills it in.</li>
+<li>Graft pairs, then reads the TV's name, model, tvOS version and Developer
+Mode. The TV appears in the sidebar with your other devices.</li>
+</ol>
+<figure class="wiki-shot"><img src="/wiki/img/apple-tv-settings.png" alt="Settings › Apple TV: &quot;Install Apple TV apps on a TV paired over Wi-Fi.&quot; with Add Apple TV…, then Default Apple TV set to Ask each time, and the tvOS profile, a tvOS App Development profile&#x27;s path." width="1280" height="338" loading="lazy"><figcaption>Settings › Apple TV, with an Apple TV paired.</figcaption></figure>
+<figure class="wiki-shot"><img src="/wiki/img/apple-tv-pairing.png" alt="The Add Apple TV sheet: the steps to open Remote App and Devices on the TV, then &quot;Living Room is showing a PIN&quot; above a PIN field, with Pair and Cancel." width="1120" height="920" loading="lazy"><figcaption>Add Apple TV…, asking for the PIN the TV shows.</figcaption></figure>
+<p>The pairing is kept in Graft's own data folder, not shared with other tools.
+<strong>Forget This Apple TV</strong> on the TV's page removes it; to remove this Mac on
+the TV too, open Settings › Remotes and Devices › Remote App and Devices
+there.</p>
+<p>In Terminal: <code>graft --pair-apple-tv</code>, then type the PIN when asked. It's read
+as one line from the keyboard, never as an argument.</p>
+<h2 id="the-apple-tvs-page">The Apple TV's page</h2>
+<p>Choose the TV in the sidebar for its page: its model, tvOS version and
+Developer Mode, whether it answers over Wi-Fi, when Graft last reached it,
+whether your developer account has it, its UDID, and the Apple TV apps Graft
+installed on it. <strong>Copy UDID</strong> and <strong>Forget This Apple TV…</strong> are at the
+bottom.</p>
+<p>A TV that's asleep, off, or on another network shows <strong>Not reachable</strong>.
+Graft asks it again every half minute while its window is in front, and
+whenever you open its page.</p>
+<figure class="wiki-shot"><img src="/wiki/img/apple-tv-page.png" alt="Living Room&#x27;s page: Apple TV 4K (3rd generation), tvOS 26.1, Developer Mode On, Reachable over Wi-Fi, when Graft last reached it, Developer account Registered, its UDID, the Player app up to date, and Copy UDID and Forget This Apple TV…." width="1600" height="1040" loading="lazy"><figcaption>An Apple TV&#x27;s page.</figcaption></figure>
+<h2 id="the-developer-account">The developer account</h2>
+<p>Graft never registers a device. A registration takes one of your developer
+account's yearly device slots, and removing the device doesn't give it back,
+so adding the Apple TV is yours to do.</p>
+<p>After pairing, the sheet shows the TV's UDID with a Copy button. With an App
+Store Connect API key (Settings › App Store Connect), Graft reads your
+registered devices again for a TV new to it, and says whether your account
+has it; the TV's page says so too. When it doesn't, or Graft can't tell, the
+sheet and the page show the steps:</p>
+<ol>
+<li>At developer.apple.com, <strong>Devices › +</strong>: register the Apple TV, choosing
+the platform that includes tvOS, with a name and its UDID.</li>
+<li>With a key, turn on <strong>Create the provisioning profile automatically</strong> for
+the app, and Graft makes a tvOS App Development profile for the TV when it
+builds. That's all.</li>
+<li>Without one, <strong>Profiles › +</strong>: choose <strong>tvOS App Development</strong>, your
+wildcard App ID, your Apple Development certificate and the Apple TV.
+Leave &quot;Offline support&quot; off. Name the profile, then choose <strong>Generate</strong>.
+Download it, and choose it as the tvOS profile in <strong>Settings › Apple TV</strong>
+(or <code>graft --set-settings --signing-tvos-profile &lt;path&gt;</code>).
+An app can also have its own profile, in Edit App.</li>
+</ol>
+<p>An iPhone profile doesn't sign for an Apple TV, and a tvOS profile doesn't
+sign for an iPhone: the check before a build says which one it found.</p>
+<h2 id="add-a-tvos-app">Add a tvOS app</h2>
+<p>Drop the IPA on Graft's window, or use <strong>Add App › From IPA</strong>, or <strong>Add App ›
+Manual</strong> with the app's name and bundle id and its IPA. Graft reads the
+platform from the IPA (its Info.plist and its main binary) and makes it an
+Apple TV app, delivered by Sideload. An encrypted tvOS IPA is refused. An app
+sold for both iPhone and Apple TV comes as two IPAs, and becomes two Graft
+apps; their IPAs are kept apart even when they share a bundle id.</p>
+<p>For a newer version, use <strong>Replace IPA…</strong> on the app's page, or drop the IPA
+there: Graft stages it and builds again. Update all builds an Apple TV app
+when a newer IPA is staged or one of its options changed.</p>
+<h2 id="build-and-install">Build and install</h2>
+<p>Build &amp; Install works as for an iPhone, with the app's Apple TVs in its
+device list. With one TV paired, it goes there; with several, choose one,
+or set <strong>Default Apple TV</strong> in <strong>Settings › Apple TV</strong>. An iPhone app's
+list never has an Apple TV: with only a TV around, its bar says &quot;Apple TVs
+install Apple TV apps only.&quot; Before it builds, Graft checks, in this order:</p>
+<ol>
+<li>the Apple TV answers;</li>
+<li>Developer Mode is on (tvOS has no switch for it: pairing the TV with
+Xcode turns on its developer settings);</li>
+<li>the profile is a tvOS profile;</li>
+<li>it includes the TV and every bundle id the build will have;</li>
+<li>the app's minimum tvOS is at most the TV's.</li>
+</ol>
+<p>The install uses the same upload and the same patience as an iPhone's: if
+the TV stops answering mid-install, Graft says so and the next install
+removes what was left on it.</p>
+<h2 id="what-isnt-supported-and-why">What isn't supported, and why</h2>
+<ul>
+<li><strong>Tweaks.</strong> They're built for iPhone and iPad, and don't load in an Apple
+TV app. Graft refuses them for a tvOS app.</li>
+<li><strong>App Store search, download and decryption</strong> for tvOS apps (see above),
+so Edit App has no App Store row for an Apple TV app.</li>
+<li><strong>LiveContainer</strong>: there's none for tvOS. Apple TV apps are Sideload only.</li>
+<li><strong>Edit App's icon, Remove the Apple Watch app, Show its Documents in Files
+and Strip supported devices</strong>: they're iPhone and iPad options, and Edit
+App says &quot;Not for Apple TV apps&quot;. A tvOS icon is a layered image stack,
+which Graft doesn't make.</li>
+<li><strong>Fakesign (for TrollStore)</strong>, under For Export IPA… in Edit App:
+TrollStore installs iPhone and iPad apps only, so an Apple TV app's export
+isn't fakesigned.</li>
+<li><strong>Opening the app from the Mac</strong>: it needs the TV's developer services
+and a developer disk image, which this version doesn't set up. Open it from
+the TV's Home screen.</li>
+<li><strong>Open with JIT</strong>: it's for iPhone and iPad apps in this version.</li>
+<li><strong>A free Apple ID</strong>: this version signs with a paid account's
+certificate and profiles; signing with a free Apple ID is planned
+separately.</li>
+</ul>
+<nav class="pager"><a rel="prev" href="/wiki/livecontainer/">← LiveContainer</a><a rel="next" href="/wiki/cli-install/">Installing the CLI →</a></nav>
+</main>
+</div>
+<footer>
+      <p><a href="/wiki/changelog/">Changelog</a> · <a href="https://discord.gg/dnJTnu3X7X">Graft Discord</a> · <a class="star-link" href="https://github.com/GreenglassT/Graft"><svg class="star-icon" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" focusable="false"><path d="M12 2.6l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.4l-5.8 3.1 1.1-6.5-4.7-4.6 6.5-.9z" fill="currentColor"/></svg>Star Graft on GitHub</a></p>
+      <p>Made by <a href="https://github.com/GreenglassT">GreenglassT</a>. Also free: <a href="https://m4bapp.com">M4B Converter</a> and <a href="https://github.com/GreenglassT/SpoolBridge">SpoolBridge</a>.</p>
+      <p>This website counts visits with Cloudflare Web Analytics, which uses no cookies and doesn't follow you across sites. The app sends nothing of the kind.</p>
+      <p>Graft is not affiliated with Apple Inc. Apple, iPhone, iPad, App Store and macOS are trademarks of Apple Inc.</p>
+    </footer>
+</div>
+<!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "251ed09e53ff475288e293feb0333e34"}'></script><!-- End Cloudflare Web Analytics -->
+</body>
+</html>

@@ -55,6 +55,7 @@
 <a href="/wiki/building-and-delivery/">Building &amp; Delivery</a>
 <a href="/wiki/jit/">Open Apps with JIT</a>
 <a href="/wiki/livecontainer/">LiveContainer</a>
+<a href="/wiki/apple-tv/">Apple TV</a>
 <p class="sidebar-label">Terminal</p>
 <a href="/wiki/cli-install/">Installing the CLI</a>
 <a href="/wiki/cli-quick-start/">Quick Start</a>
@@ -86,6 +87,7 @@ graft --appstore-search &quot;example&quot; --country GB --limit 10
 graft --add-app https://apps.apple.com/app/id123456789 [--delivery livecontainer]
 graft --add-app-manual --name example --bundle-id com.example.app --display-name Example --store-country GB
 graft --add-app-manual --provide-ipa ~/Downloads/Example.ipa      # the app, from the IPA's own name and bundle id, then the IPA staged for it
+graft --add-app-manual --name example --bundle-id com.example.tv --platform tvos   # an Apple TV app (Sideload)
 graft --remove-app example                         # cached IPAs and build history are kept
 </code></pre>
 <ul>
@@ -365,10 +367,26 @@ graft --lc-clean                      # remove the certificate and the IPAs Graf
 <p><code>--lc-status</code> and <code>--lc-clean</code> work with either account. <code>--devices</code> names the
 LiveContainer a push would use.</p>
 <h2 id="devices">Devices</h2>
-<pre><code class="language-bash">graft --devices                     # connected devices over USB and Wi-Fi
+<pre><code class="language-bash">graft --devices                     # connected devices over USB and Wi-Fi, and paired Apple TVs
 graft --device-info [--device &lt;UDID&gt;]   # storage, battery, Developer Mode
 graft --device-apps [--with-icons]  # user apps on the device
+graft --pair-apple-tv [--name &lt;name or identifier&gt;]   # pair an Apple TV over Wi-Fi; type the PIN it shows
+graft --forget-device &lt;UDID&gt;        # forget a paired Apple TV
 </code></pre>
+<ul>
+<li><code>--pair-apple-tv</code> needs the Apple TV showing Settings › Remotes and Devices ›
+Remote App and Devices. It reads the PIN as one line from the keyboard (or
+stdin), never as an argument. With several TVs waiting, it lists them and
+asks for <code>--name</code>.</li>
+<li><code>--forget-device</code> removes this Mac's pairing with an Apple TV and what Graft
+remembers of it. To remove this Mac on the TV too, open Settings › Remotes
+and Devices › Remote App and Devices there. An iPhone's or iPad's pairing is
+macOS's, not Graft's.</li>
+<li>Graft never registers a device. With an App Store Connect key,
+<code>--pair-apple-tv</code> reads your registered devices and says when your account
+doesn't have the TV, with its UDID and where to add it at
+developer.apple.com.</li>
+</ul>
 <h2 id="open-with-jit">Open with JIT</h2>
 <pre><code class="language-bash">graft --jit-check [--app example]   # is the device, and the app on it, ready? Changes nothing on the device
 graft --jit --app example           # open the app with JIT over the USB cable (closes it first if it's open)
@@ -410,12 +428,15 @@ app that's part of iOS (<code>com.apple.*</code>). <a href="/wiki/jit/">Open App
 devices need apps to ask, and what Graft.app shows.</p>
 <p>A failed <code>--jit</code>, <code>--jit-prepare</code> or <code>--jit-remove-ddi</code> exits 23. Developer
 Mode off exits 3, a LiveContainer problem 21, several devices connected with
-none named 22, and a refused option, such as <code>--bundle-id com.apple.…</code>, 2.</p>
+none named 22, and a refused option, such as <code>--bundle-id com.apple.…</code> or a
+paired Apple TV as <code>--device</code>, 2.</p>
 <h2 id="settings-and-account">Settings and account</h2>
 <pre><code class="language-bash">graft --settings                    # the global settings
 graft --set-settings --default-device &lt;UDID&gt;      # '' to unset
 graft --set-settings --archive-keep 3
 graft --set-settings --signing-cert &lt;file&gt; --signing-profile &lt;file&gt; --signing-team-id ABCDE12345
+graft --set-settings --signing-tvos-profile &lt;file&gt;   # the tvOS profile Apple TV apps sign with ('' to unset)
+graft --set-settings --default-tv &lt;UDID&gt;             # the Apple TV a tvOS app's build goes to ('' to unset)
 graft --set-p12-password
 graft --set-portal --asc-key-id ABCDE12345 \
   --asc-issuer-id 00000000-0000-0000-0000-000000000000 \
