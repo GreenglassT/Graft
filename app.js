@@ -4,9 +4,9 @@
   if (!form) return;
 
   var source = {
-    have: "Drop an IPA you already have on the app's pane. Graft checks that its bundle id matches the app, and that every binary in it is decrypted. One that's still encrypted is decrypted on the way in, once decryption is set up.",
-    device: "The device's Decrypt card dumps the app off your own jailbroken iPhone or iPad, with frida-ios-dump or bagbak over SSH, and Graft picks whichever can run. Those tools aren't in the app: you install them yourself.",
-    store: "Sign in and set up decryption once, in Settings › App Store. Then Get latest from App Store, on the app's pane, downloads it with your Apple ID through ipatool, and UnfairPlay decrypts it on your Mac. A free app your Apple ID doesn't have yet shows Get (free) instead. Your Apple ID and license are stripped from the copy."
+    have: "Drop an IPA you already have on the app's page. Graft checks that its bundle id matches the app, and that every binary in it is decrypted. One that's still encrypted is decrypted on the way in, once decryption is set up.",
+    device: "Dump an app, on the device's page, dumps the app off your own jailbroken iPhone or iPad, with frida-ios-dump or bagbak over SSH, and Graft picks whichever can run. Those tools aren't in the app: you install them yourself.",
+    store: "Sign in and set up decryption once, in Settings › App Store. Then Get latest from App Store, on the app's page, downloads it with your Apple ID through ipatool, and UnfairPlay decrypts it on your Mac. A free app your Apple ID doesn't have yet shows Get (free) instead. Your Apple ID and license are stripped from the copy."
   };
   var delivery = {
     livecontainer: {
