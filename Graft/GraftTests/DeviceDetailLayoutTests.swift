@@ -175,9 +175,11 @@ final class DeviceDetailLayoutTests: XCTestCase {
     /// One `app` event, with everything `AppRecord` requires — every field is
     /// non-optional there by design, so a shortened line decodes to nothing and
     /// the section measures an empty list.
-    private static func appJSON(_ name: String, displayName: String? = nil) -> String {
+    private static func appJSON(
+        _ name: String, displayName: String? = nil, platform: String = "ios", needsDeveloperMode: Bool = false
+    ) -> String {
         let display = displayName.map { "\"\($0)\"" } ?? "null"
-        return #"{"type":"app","name":"\#(name)","bundle_id":"com.example.\#(name)","preferred_version":"latest","tweaks":["a.deb"],"display_name":\#(display),"delivery":"livecontainer","auto_profile":false,"keep_bundle_id":true,"strip_extensions":false,"strip_supported_devices":true,"compression_level":6}\n"#
+        return #"{"type":"app","name":"\#(name)","bundle_id":"com.example.\#(name)","preferred_version":"latest","tweaks":["a.deb"],"display_name":\#(display),"platform":"\#(platform)","delivery":"livecontainer","auto_profile":false,"keep_bundle_id":true,"strip_extensions":false,"strip_supported_devices":true,"compression_level":6,"needs_developer_mode":\#(needsDeveloperMode)}\n"#
     }
 
     /// One `delivery-state` event, as `--delivery-state --device <udid>` emits
@@ -423,7 +425,7 @@ final class DeviceDetailLayoutTests: XCTestCase {
     static let longSummary = "No root password is stored for this iPhone, and its frida-server "
         + "17.2.1 has not dumped here yet: set the password, then install 16.6.6 from Set up too"
 
-    private static let longSummaryCheck = #"{"type":"decrypt-check","device":"\#(udid)","device_name":"iPhone 13 Pro","ready":false,"can_dump_from_list":false,"recommended_backend":null,"frontmost_bundle_id":null,"frontmost_name":null,"checks":[{"key":"frida","label":"frida reachable","ok":true,"detail":"reachable, 429 processes","fix":null,"blocking":true,"reason":null},{"key":"ssh","label":"SSH login","ok":false,"detail":"SSH-2.0-OpenSSH_9.7, but no root password is stored for it","fix":"set the root password","blocking":true,"reason":"no_password"}],"backends":[{"name":"frida-ios-dump","usable":false,"reason":"no root password is stored","note":null,"proven":true}],"summary":"\#(longSummary)","jailbreak_type":"rootless","frida_server_setup":{"deb":"frida_16.6.6_iphoneos-arm64.deb","sha256":"2049b5a2","tested":true,"steps":["curl -fLO https://example.invalid/frida_16.6.6_iphoneos-arm64.deb","shasum -a 256 frida_16.6.6_iphoneos-arm64.deb"]}}\n"#
+    private static let longSummaryCheck = #"{"type":"decrypt-check","device":"\#(udid)","device_name":"iPhone 13 Pro","ready":false,"can_dump_from_list":false,"recommended_backend":null,"frontmost_bundle_id":null,"frontmost_name":null,"checks":[{"key":"frida","label":"frida","ok":true,"detail":"reachable, 429 processes","fix":null,"blocking":true,"reason":null},{"key":"ssh","label":"SSH login","ok":false,"detail":"SSH-2.0-OpenSSH_9.7, but no root password is stored for it","fix":"set the root password","blocking":true,"reason":"no_password"}],"backends":[{"name":"frida-ios-dump","usable":false,"reason":"no root password is stored","note":null,"proven":true}],"summary":"\#(longSummary)","jailbreak_type":"rootless","frida_server_setup":{"deb":"frida_16.6.6_iphoneos-arm64.deb","sha256":"2049b5a2","tested":true,"steps":["curl -fLO https://example.invalid/frida_16.6.6_iphoneos-arm64.deb","shasum -a 256 frida_16.6.6_iphoneos-arm64.deb"]}}\n"#
 
     /// "Set up jailbreak dumping" with more rows than its window: every check
     /// failed, both tools unusable with a note each, and the frida-server
@@ -434,8 +436,8 @@ final class DeviceDetailLayoutTests: XCTestCase {
             + "root@device:/var/mobile/Downloads/frida_16.6.6_iphoneos-arm64.deb"
         let steps = (1...8).map { "\"\(step) step \($0)\"" }.joined(separator: ",")
         let checks = [
-            checkJSON(key: "frida", label: "frida reachable", ok: false,
-                      detail: "frida-server is not reachable: timed out",
+            checkJSON(key: "frida", label: "frida", ok: false,
+                      detail: "not reachable: timed out",
                       fix: "restart frida-server from your jailbreak app, then check again"),
             #"{"key":"ssh","label":"SSH login","ok":false,"detail":"SSH-2.0-OpenSSH_9.7, but no root password is stored for it","fix":"set the root password","blocking":true,"reason":"no_password"}"#,
             checkJSON(key: "trust", label: "Device trust", ok: false,
@@ -478,7 +480,7 @@ final class DeviceDetailLayoutTests: XCTestCase {
     private static var failedDumpCommand: String {
         let error = "3 of 12 binaries are still encrypted — all of them app extensions"
         let hint = "these are all app extensions, and you asked to keep them. "
-            + "\(CLIContract.DecryptLabel.dropAndRetry) dumps it again without them and stages "
+            + "Click \(CLIContract.DecryptLabel.dropAndRetry) to dump the app again without them and stage "
             + "the rest: the app keeps working, minus its widgets and share sheet. bagbak can "
             + "dump extensions, but not ones whose MinimumOSVersion is newer than the device's "
             + "iOS — those can't launch, so they can't be read."
@@ -584,6 +586,12 @@ final class DeviceDetailLayoutTests: XCTestCase {
         /// Open with JIT's store, for the case that measures the JIT
         /// section; nil for every other case, which then shows none.
         @ObservedOptionalObject var jit: JITStore? = nil
+        /// The page's way to an app's page, for the case that clicks an app
+        /// from Graft; a no-op for every other case.
+        var onSelectApp: (String) -> Void = { _ in }
+        /// Copy UDID's pasteboard: one of the case's own for the case that
+        /// copies, nil for every other case.
+        var pasteboard: NSPasteboard? = nil
 
         var body: some View {
             NavigationSplitView {
@@ -615,11 +623,12 @@ final class DeviceDetailLayoutTests: XCTestCase {
                     // before a device answers.
                     liveContainer: LiveContainerStore(runner: config.runner),
                     appStore: AppStoreStore(runner: config.runner, shell: NoAdminShell()),
-                    // No sidebar to navigate in this harness — this file
-                    // measures layout, not the `.configured` row's click,
-                    // which `InstalledAppsSectionTests` already pins.
-                    onSelectApp: { _ in },
-                    onSetUpLiveContainer: {},
+                    // No sidebar to navigate in this harness: the cases
+                    // that click an app from Graft record the click here.
+                    // The `.configured` row's is `InstalledAppsSectionTests`'.
+                    onSelectApp: onSelectApp,
+                    onSetUpLiveContainer: { _ in },
+                    pasteboard: pasteboard,
                     jit: jit
                 )
                 // The Decrypt card is behind Settings' switch (spec 2.4
@@ -634,10 +643,8 @@ final class DeviceDetailLayoutTests: XCTestCase {
     /// A suite with Settings' dumping switch on, named for this one case and
     /// removed when it ends.
     private func dumpingOn() -> UserDefaults {
-        let name = "DeviceDetailLayoutTests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: name)!
+        let defaults = throwawayDefaults("DeviceDetailLayoutTests")
         DumpSetting.set(true, defaults)
-        addTeardownBlock { UserDefaults(suiteName: name)?.removePersistentDomain(forName: name) }
         return defaults
     }
 
@@ -1125,6 +1132,35 @@ final class DeviceDetailLayoutTests: XCTestCase {
         )
     }
 
+    /// An Apple TV app is built for TVs, never delivered to a phone, so the
+    /// iPhone or iPad page leaves it out (the TV page lists only these).
+    func test_device_page_lists_no_apple_tv_apps() async throws {
+        try AccessibilityTree.requireServed()
+        let devices = await devicesStore(printing: Self.deviceJSON())
+        let info = await infoStore(printing: Self.infoJSON)
+        let lines = Self.appJSON("phoneapp") + Self.appJSON("tvapp", platform: "tvos")
+        let config = await configStore(printing: lines)
+        let delivery = await deliveryStore(printing: "")
+        XCTAssertEqual(config.apps.map(\.name).sorted(), ["phoneapp", "tvapp"], "premise: both configured")
+        XCTAssertEqual(config.apps.first { $0.name == "tvapp" }?.platform, .tvos, "premise: tvOS decoded")
+        let device = try XCTUnwrap(devices.devices.first)
+        let view = Harness(
+            device: device, devices: devices, info: info, config: config, delivery: delivery,
+            deviceApps: DeviceAppsStore(runner: config.runner),
+            staged: StagedIPAStore(runner: config.runner),
+            appStorage: dumpingOn(), jit: nil
+        )
+        let box = hosted(view, size: NSSize(width: 900, height: 900))
+        settle(box)
+        // Each app from Graft is a button named for it (2.7 usability
+        // batch, item 6).
+        let nodes = try AccessibilityTree.nodes(in: box.window)
+        let rows = nodes.filter { $0.role == kAXButtonRole }.map(\.name)
+        let texts = nodes.filter { $0.role == kAXStaticTextRole }.compactMap { $0.value as? String }
+        XCTAssertTrue(rows.contains("phoneapp"), "\(rows)")
+        XCTAssertFalse(rows.contains("tvapp") || texts.contains("tvapp"), "\(rows) \(texts)")
+    }
+
     // MARK: - The decrypt card fits
 
     /// Everything on the pane *except* the decrypt card, at its ordinary
@@ -1393,7 +1429,7 @@ final class DeviceDetailLayoutTests: XCTestCase {
             nodes.first { $0.role == kAXStaticTextRole && ($0.value as? String) == Self.longSummary },
             "no text reading the summary"
         )
-        let line = try XCTUnwrap(Self.frame(of: summary), "the summary has no frame")
+        let line = try XCTUnwrap(AccessibilityTree.frame(of: summary), "the summary has no frame")
         let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
         let needed = (Self.longSummary as NSString).boundingRect(
             with: CGSize(width: line.width, height: .greatestFiniteMagnitude),
@@ -1409,7 +1445,7 @@ final class DeviceDetailLayoutTests: XCTestCase {
         for name in ["Set root password…", "Set up…"] {
             let button = try XCTUnwrap(nodes.first { $0.role == kAXButtonRole && $0.name == name },
                                        "no \(name) on the card's first line")
-            let rect = try XCTUnwrap(Self.frame(of: button), "\(name) has no frame")
+            let rect = try XCTUnwrap(AccessibilityTree.frame(of: button), "\(name) has no frame")
             XCTAssertGreaterThanOrEqual(rect.minX, window.minX - 1, name)
             XCTAssertLessThanOrEqual(rect.maxX, window.maxX + 1, "\(name) is past the window's edge")
             XCTAssertGreaterThan(rect.width, 20, "\(name) was squeezed to \(rect.width)pt")
@@ -1422,22 +1458,6 @@ final class DeviceDetailLayoutTests: XCTestCase {
         XCTAssertTrue(DeviceDecryptSection.offersPasswordUpFront(readiness.checks),
                       "premise: Set root password… is on the line")
         XCTAssertTrue(DeviceDecryptSection.offersSetup(readiness), "premise: Set up… is on the line")
-    }
-
-    /// An element's frame, from the accessibility tree: top-left based on
-    /// the primary screen, as `clickButton` reads it.
-    private static func frame(of node: AccessibilityTree.Node) -> CGRect? {
-        let element = node.element
-        return AccessibilityTree.offMain { () -> CGRect? in
-            guard let position = AccessibilityTree.attribute(element, kAXPositionAttribute),
-                  let size = AccessibilityTree.attribute(element, kAXSizeAttribute)
-            else { return nil }
-            var origin = CGPoint.zero
-            var extent = CGSize.zero
-            AXValueGetValue(position as! AXValue, .cgPoint, &origin)
-            AXValueGetValue(size as! AXValue, .cgSize, &extent)
-            return CGRect(origin: origin, size: extent)
-        } ?? nil
     }
 
     // MARK: - "Set up jailbreak dumping" fits
@@ -1562,8 +1582,9 @@ final class DeviceDetailLayoutTests: XCTestCase {
         XCTAssertEqual(jit.removeErrors[device.udid], long, "premise: the long refusal is shown")
         XCTAssertEqual(jit.check(app: nil, udid: device.udid)?.ddiOurs, true,
                        "premise: the device's check is in, so the section and its Remove are shown")
-        XCTAssertNotNil(jit.check(app: nil, udid: device.udid).flatMap(DeviceJITSection.setUpLine(check:)),
-                        "premise: when Graft set the disk image up is shown")
+        XCTAssertTrue(jit.check(app: nil, udid: device.udid).map {
+            DeviceJITSection.diskImageLine(check: $0, kind: "iPhone").contains("set up by Graft on")
+        } ?? false, "premise: when Graft set the disk image up is shown")
         jit.start(app: "example", appName: String(repeating: "Example With A Long Name ", count: 6),
                   device: device, livecontainer: false)
         await eventually({ jit.session?.phase == .waiting }, "premise: the session line is shown")
@@ -1572,9 +1593,421 @@ final class DeviceDetailLayoutTests: XCTestCase {
         jit.quitStop()
         await jit.waitForEnd()
     }
+
+    // MARK: - The page says less (2.7, D§6.2)
+
+    /// A reading with Developer Mode, the strip's third cell.
+    private static func infoJSON(developerMode: Bool) -> String {
+        #"{"type":"device-info","udid":"\#(udid)","reachable":true,"total_bytes":128000000000,"free_bytes":35728093184,"battery_percent":70,"battery_charging":true,"developer_mode":\#(developerMode)}\n"#
+    }
+
+    /// The four apps of `listJSON`, with `delta` signed with a development
+    /// profile, so Developer Mode matters on this phone.
+    private static let developmentListJSON =
+        appJSON("bravo", displayName: "Bravo (no ads)")
+        + appJSON("delta", needsDeveloperMode: true)
+        + appJSON("example", displayName: "Example+")
+        + appJSON("charlie", displayName: "Charlie Premium-ish")
+        + deliveryJSON(app: "example", kind: "current", summary: "Matches the last delivery.")
+
+    /// The page, hosted to read its words, not its geometry: the default
+    /// phone, four apps from Graft, and this phone's delivery states.
+    private func pageNodes(
+        developerMode: Bool, jit: JITStore? = nil
+    ) async throws -> [AccessibilityTree.Node] {
+        try AccessibilityTree.requireServed()
+        let devices = await devicesStore(printing: Self.deviceJSON(isDefault: true))
+        let info = await infoStore(printing: Self.infoJSON(developerMode: developerMode))
+        let config = await configStore(printing: Self.developmentListJSON)
+        let delivery = await deliveryStore(printing: Self.statesJSON)
+        XCTAssertEqual(config.apps.count, 4, "premise: four apps from Graft")
+        XCTAssertEqual(info.info[Self.udid]?.developerMode, developerMode, "premise: the reading landed")
+        let device = try XCTUnwrap(devices.devices.first)
+        let view = Harness(
+            device: device, devices: devices, info: info, config: config, delivery: delivery,
+            deviceApps: DeviceAppsStore(runner: config.runner),
+            staged: StagedIPAStore(runner: config.runner),
+            appStorage: dumpingOn(), jit: jit
+        )
+        let box = hosted(view, size: NSSize(width: 1100, height: 1400))
+        settle(box, seconds: 0.8)
+        return try AccessibilityTree.nodes(in: box.window)
+    }
+
+    private static func texts(_ nodes: [AccessibilityTree.Node]) -> [String] {
+        nodes.filter { $0.role == kAXStaticTextRole }.compactMap { $0.value as? String }
+    }
+
+    /// D§6.2's header, cells, app section and installed-apps section, as
+    /// they read on an ordinary default phone with Developer Mode on.
+    func test_the_device_page_says_each_thing_once() async throws {
+        let nodes = try await pageNodes(developerMode: true)
+        let shown = Self.texts(nodes)
+        // Header: the chip, and the subtitle without the kind the name says.
+        // `labelCaps` and the chip draw in capitals, and the accessibility
+        // tree reads them that way.
+        XCTAssertTrue(shown.contains("DEFAULT"), "the chip: \(shown)")
+        XCTAssertFalse(shown.contains("DEFAULT TARGET"), "\(shown)")
+        XCTAssertTrue(shown.contains("iOS 16.3.1 · USB"), "\(shown)")
+        XCTAssertFalse(shown.contains("iPhone · iOS 16.3.1 · USB"), "\(shown)")
+        // The UDID is in the name's tooltip, not a cell.
+        let name = try XCTUnwrap(
+            nodes.first { ($0.value as? String) == "iPhone 13 Pro" && ($0.help ?? "").contains(Self.udid) },
+            "the name's tooltip carries the UDID"
+        )
+        // Copy UDID is in the name's context menu: the name offers a menu.
+        let actions = AccessibilityTree.actionNames(of: name)
+        XCTAssertTrue(actions.contains(kAXShowMenuAction), "the name's actions: \(actions)")
+        XCTAssertFalse(shown.contains(Self.udid), "the UDID isn't on the page: \(shown)")
+        // Cells: Storage, Battery, Developer Mode.
+        for label in ["STORAGE", "BATTERY", "DEVELOPER MODE"] {
+            XCTAssertTrue(shown.contains(label), "\(label): \(shown)")
+        }
+        XCTAssertFalse(shown.contains("UDID"), "\(shown)")
+        XCTAssertFalse(shown.contains("LIVECONTAINER"), "the LiveContainer cell: \(shown)")
+        XCTAssertFalse(shown.contains("Installed"), "the LiveContainer cell: \(shown)")
+        XCTAssertTrue(shown.contains("On"), "Developer Mode on: \(shown)")
+        XCTAssertFalse(shown.contains("Developer Mode: On"), "the separate row: \(shown)")
+        // Apps from Graft: a count in the title, no caption, one status each.
+        XCTAssertTrue(shown.contains("APPS FROM GRAFT · 4"), "\(shown)")
+        XCTAssertFalse(shown.contains { $0.hasPrefix("What's on this") || $0.hasPrefix("YOUR APPS ON THIS") },
+                       "\(shown)")
+        // Each row is a button for its app, its status the value.
+        let rows = nodes.filter { $0.role == kAXButtonRole }
+        for status in ["Not delivered", "Out of date", "Up to date", "Status unknown"] {
+            XCTAssertTrue(rows.contains { ($0.value as? String) == status }, "\(status): \(rows.map(\.value))")
+        }
+        XCTAssertFalse(shown.contains("Matches the last delivery."), "the CLI's sentence is the tooltip: \(shown)")
+        let upToDate = try XCTUnwrap(rows.first { ($0.value as? String) == "Up to date" })
+        XCTAssertEqual(upToDate.help, "Matches the last delivery.", "the CLI's summary, on hover")
+        // Installed apps: the heading and the line before a listing.
+        XCTAssertTrue(shown.contains("INSTALLED APPS"), "\(shown)")
+        XCTAssertTrue(shown.contains("Click List apps to show installed apps. Loading may be slow."), "\(shown)")
+        XCTAssertFalse(shown.contains { $0.hasPrefix("EVERYTHING ON THIS") }, "\(shown)")
+        // One Refresh: LiveContainer's Re-check folded into the header's.
+        let buttons = nodes.filter { $0.role == kAXButtonRole }.map(\.name)
+        XCTAssertFalse(buttons.contains("Re-check"), "\(buttons)")
+        // The JIT section isn't there: no JIT store, no session.
+        XCTAssertFalse(shown.contains { $0.hasPrefix("Developer disk image") }, "\(shown)")
+    }
+
+    /// An app from Graft opens its page from the device page: a click on
+    /// its row reaches the page's `onSelectApp`, which `ContentView` turns
+    /// into the sidebar's selection, with that app's config key and no
+    /// other.
+    func test_a_click_on_an_app_from_graft_opens_its_page() async throws {
+        try AccessibilityTree.requireServed()
+        let devices = await devicesStore(printing: Self.deviceJSON(isDefault: true))
+        let info = await infoStore(printing: Self.infoJSON(developerMode: true))
+        let (config, delivery) = await appSectionStores()
+        let device = try XCTUnwrap(devices.devices.first)
+        final class Opened { var names: [String] = [] }
+        let opened = Opened()
+        let view = Harness(
+            device: device, devices: devices, info: info, config: config, delivery: delivery,
+            deviceApps: DeviceAppsStore(runner: config.runner), staged: StagedIPAStore(runner: config.runner),
+            appStorage: dumpingOn(), onSelectApp: { opened.names.append($0) }
+        )
+        let box = hosted(view, size: NSSize(width: 1100, height: 1400))
+        settle(box, seconds: 0.8)
+
+        try clickButton(named: "Bravo (no ads)", in: box.window)
+
+        XCTAssertEqual(opened.names, ["bravo"], "the row's app, by config key")
+    }
+
+    // MARK: - The header's buttons
+
+    /// An iPhone, as `--devices` lists it, with a placeholder UDID.
+    private static func headerDevice() throws -> DeviceRecord {
+        let json = #"{"udid":"0000XXXX-XXXXXXXXXXXXXX01","name":"iPhone 15 Pro","model":"iPhone16,1","ios_version":"26.1","connection_type":"USB","is_default":true}"#
+        return try JSONDecoder().decode(DeviceRecord.self, from: Data(json.utf8))
+    }
+
+    /// The height of the button named `name` in `view`, hosted alone at
+    /// `width`, off the accessibility tree.
+    private func buttonHeight<V: View>(_ view: V, named name: String, width: CGFloat) throws -> CGFloat {
+        let box = hosted(view, width: width)
+        settle(box, seconds: 0.2)
+        let nodes = try AccessibilityTree.nodes(in: box.window)
+        let node = try XCTUnwrap(nodes.first { $0.role == kAXButtonRole && $0.name == name }, "no \(name)")
+        let frame = AccessibilityTree.frame(of: node)
+        return try XCTUnwrap(frame, "\(name) has no frame").height
+    }
+
+    /// Refresh is small (item 9): as tall as a small button with its label,
+    /// shorter than a regular one.
+    func test_refresh_is_small() throws {
+        try AccessibilityTree.requireServed()
+        let regular = try buttonHeight(Button {} label: { Symbols.refresh.label("Refresh") },
+                                       named: "Refresh", width: 200)
+        let small = try buttonHeight(Button {} label: { Symbols.refresh.label("Refresh") }.controlSize(.small),
+                                     named: "Refresh", width: 200)
+        XCTAssertGreaterThan(regular, small + 1, "premise: a small button is shorter: \(regular) vs \(small)")
+        let header = DeviceHeader(device: try Self.headerDevice(), isDefaultTarget: true, account: .paid, pasteboard: nil)
+        let refresh = try buttonHeight(header, named: "Refresh", width: 640)
+        XCTAssertEqual(refresh, small, accuracy: 0.5, "a small button's height, not a regular one's (\(regular))")
+    }
+
+    // MARK: - Copy UDID in sight on a paid account
+
+    /// A pasteboard of the test's own, never the general one (a read of
+    /// which can raise macOS's paste prompt), released when the test ends.
+    private func ownPasteboard() -> NSPasteboard {
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("GraftTests.copy-udid.\(UUID().uuidString)"))
+        addTeardownBlock { pasteboard.releaseGlobally() }
+        return pasteboard
+    }
+
+    /// `--list`'s account event, after `listJSON`'s apps.
+    private static let paidListJSON = listJSON + #"{"type":"account","account":"paid"}\n"#
+
+    /// A paid account's header has Copy UDID, a small button on the
+    /// identity line, right after "iOS 26.1 · USB"; a free Apple ID's has
+    /// none, nor does one whose account isn't known yet. Every one keeps the
+    /// name's context menu.
+    func test_copy_udid_shows_for_a_paid_account_and_not_for_a_free_one() throws {
+        try AccessibilityTree.requireServed()
+        let device = try Self.headerDevice()
+        let small = try buttonHeight(Button(DeviceHeader.copyUDIDLabel) {}.controlSize(.small),
+                                     named: DeviceHeader.copyUDIDLabel, width: 200)
+        for account in [AccountMode.paid, .free, nil] {
+            let said = String(describing: account)
+            let box = hosted(DeviceHeader(device: device, isDefaultTarget: true, account: account, pasteboard: nil),
+                             width: 640)
+            settle(box, seconds: 0.2)
+            let nodes = try AccessibilityTree.nodes(in: box.window)
+            let copies = nodes.filter { $0.role == kAXButtonRole && $0.name == DeviceHeader.copyUDIDLabel }
+            XCTAssertEqual(copies.count, account == .paid ? 1 : 0, "\(said): \(nodes.map(\.name))")
+            let name = try XCTUnwrap(nodes.first { ($0.value as? String) == device.name }, "\(said): the name")
+            let actions = AccessibilityTree.actionNames(of: name)
+            XCTAssertTrue(actions.contains(kAXShowMenuAction), "\(said): the name's context menu: \(actions)")
+            if let copy = copies.first {
+                let subtitle = try XCTUnwrap(nodes.first { ($0.value as? String) == "iOS 26.1 · USB" }, "the subtitle")
+                let copyFound = AccessibilityTree.frame(of: copy)
+                let subtitleFound = AccessibilityTree.frame(of: subtitle)
+                let copyFrame = try XCTUnwrap(copyFound, "Copy UDID has no frame")
+                let subtitleFrame = try XCTUnwrap(subtitleFound, "the subtitle has no frame")
+                XCTAssertEqual(copyFrame.height, small, accuracy: 0.5, "a small button: \(copyFrame)")
+                XCTAssertEqual(copyFrame.midY, subtitleFrame.midY, accuracy: copyFrame.height / 2,
+                               "on the identity line: \(copyFrame) vs \(subtitleFrame)")
+                XCTAssertGreaterThan(copyFrame.minX, subtitleFrame.maxX, "after the iOS version")
+                XCTAssertLessThan(copyFrame.minX - subtitleFrame.maxX, 16, "right after it")
+            }
+            takeDown(box)
+        }
+    }
+
+    /// Copy UDID puts the UDID, and only it, on the pasteboard it was given,
+    /// where something else was: Graft registers nothing and runs nothing
+    /// (the header's one other action, Refresh, doesn't run).
+    func test_copy_udid_puts_the_udid_on_the_pasteboard_and_does_nothing_else() throws {
+        try AccessibilityTree.requireServed()
+        let device = try Self.headerDevice()
+        let pasteboard = ownPasteboard()
+        pasteboard.clearContents()
+        pasteboard.setString("example", forType: .string)
+        final class Count { var refreshes = 0 }
+        let count = Count()
+        let box = hosted(
+            DeviceHeader(device: device, isDefaultTarget: true, onRefresh: { count.refreshes += 1 },
+                         account: .paid, pasteboard: pasteboard),
+            width: 640
+        )
+        settle(box, seconds: 0.2)
+
+        try clickButton(named: DeviceHeader.copyUDIDLabel, in: box.window)
+
+        XCTAssertEqual(pasteboard.string(forType: .string), "0000XXXX-XXXXXXXXXXXXXX01")
+        XCTAssertEqual(pasteboard.pasteboardItems?.count, 1, "the UDID alone")
+        XCTAssertEqual(count.refreshes, 0, "Copy UDID reads nothing again")
+    }
+
+    /// The name's context menu's Copy UDID copies what the button does,
+    /// through the same code (`DeviceHeader.copyUDID`). The menu is the one
+    /// SwiftUI hands AppKit for a right-click on the name (`menu(for:)`),
+    /// chosen without showing it; the test skips when SwiftUI hands none
+    /// that way.
+    func test_the_context_menus_copy_udid_copies_what_the_button_copies() throws {
+        try AccessibilityTree.requireServed()
+        let device = try Self.headerDevice()
+        let fromButton = ownPasteboard()
+        let fromMenu = ownPasteboard()
+        let buttonBox = hosted(DeviceHeader(device: device, account: .paid, pasteboard: fromButton), width: 640)
+        settle(buttonBox, seconds: 0.2)
+        try clickButton(named: DeviceHeader.copyUDIDLabel, in: buttonBox.window)
+        let copied = fromButton.string(forType: .string)
+        XCTAssertEqual(copied, device.udid, "premise: the button copied the UDID")
+
+        let box = hosted(DeviceHeader(device: device, account: .paid, pasteboard: fromMenu), width: 640)
+        settle(box, seconds: 0.2)
+        let nodes = try AccessibilityTree.nodes(in: box.window)
+        let name = try XCTUnwrap(nodes.first { ($0.value as? String) == device.name }, "the name")
+        let found = AccessibilityTree.frame(of: name)
+        let frame = try XCTUnwrap(found, "the name has no frame")
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+        let point = NSPoint(x: frame.midX - box.window.frame.minX,
+                            y: (primaryHeight - frame.midY) - box.window.frame.minY)
+        let event = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .rightMouseDown, location: point, modifierFlags: [], timestamp: 0,
+            windowNumber: box.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+        ))
+        let content = try XCTUnwrap(box.window.contentView)
+        var view = content.hitTest(point)
+        var offered: NSMenu?
+        while let candidate = view, offered == nil {
+            offered = candidate.menu(for: event)
+            view = candidate.superview
+        }
+        guard let menu = offered else {
+            throw XCTSkip("SwiftUI hands AppKit no context menu for the name through menu(for:) in this run")
+        }
+        if menu.items.isEmpty { menu.delegate?.menuNeedsUpdate?(menu) }
+        let index = try XCTUnwrap(menu.items.firstIndex { $0.title == DeviceHeader.copyUDIDLabel },
+                                  "\(menu.items.map(\.title))")
+        menu.performActionForItem(at: index)
+
+        XCTAssertEqual(fromMenu.string(forType: .string), copied, "the same string as the button")
+    }
+
+    /// On the page: with a paid account, the header's Copy UDID copies this
+    /// device's UDID onto the pasteboard the page was given.
+    func test_a_paid_accounts_device_page_has_copy_udid_and_it_copies() async throws {
+        try AccessibilityTree.requireServed()
+        let devices = await devicesStore(printing: Self.deviceJSON(isDefault: true))
+        let info = await infoStore(printing: Self.infoJSON(developerMode: true))
+        let config = await configStore(printing: Self.paidListJSON)
+        let delivery = await deliveryStore(printing: Self.statesJSON)
+        XCTAssertEqual(config.account, .paid, "premise: the account event landed")
+        let device = try XCTUnwrap(devices.devices.first)
+        let pasteboard = ownPasteboard()
+        let view = Harness(
+            device: device, devices: devices, info: info, config: config, delivery: delivery,
+            deviceApps: DeviceAppsStore(runner: config.runner), staged: StagedIPAStore(runner: config.runner),
+            appStorage: dumpingOn(), pasteboard: pasteboard
+        )
+        let box = hosted(view, size: NSSize(width: 1100, height: 1400))
+        settle(box, seconds: 0.8)
+
+        try clickButton(named: DeviceHeader.copyUDIDLabel, in: box.window)
+
+        XCTAssertEqual(pasteboard.string(forType: .string), Self.udid)
+    }
+
+    /// Copy UDID on the identity line doesn't push the window, with a name
+    /// long enough to be cut short, at the smallest window.
+    func test_the_pane_fits_with_copy_udid_and_a_very_long_device_name() async throws {
+        let name = "iPhone 15 Pro on the bench by the window, the one with the name that runs past "
+            + "the header and keeps going well beyond any width the pane could give it"
+        let devices = await devicesStore(printing: Self.deviceJSON(name: name, isDefault: true))
+        let info = await infoStore(printing: Self.infoJSON)
+        let config = await configStore(printing: Self.paidListJSON)
+        let delivery = await deliveryStore(printing: Self.statesJSON)
+        let device = try XCTUnwrap(devices.devices.first)
+        XCTAssertEqual(config.account, .paid, "premise: Copy UDID shows")
+        XCTAssertEqual(device.name, name, "premise: the long name reached the view")
+        assertFits(
+            device: device, devices: devices, info: info,
+            config: config, delivery: delivery, "Copy UDID and a very long device name"
+        )
+    }
+
+    /// Developer Mode off, with an app that needs it: Off, and D§6.2's one
+    /// line under the cells.
+    func test_developer_mode_off_says_off_and_how_to_turn_it_on() async throws {
+        let shown = Self.texts(try await pageNodes(developerMode: false))
+        XCTAssertTrue(shown.contains("Off"), "\(shown)")
+        XCTAssertTrue(shown.contains(
+            "Turn on Developer Mode in Settings › Privacy & Security › Developer Mode, then restart this iPhone. "
+            + "If it isn't listed, use Build & Install on any app's page once to show it."
+        ), "\(shown)")
+        XCTAssertFalse(shown.contains("Developer Mode: Off"), "the separate row: \(shown)")
+    }
+
+    /// The header's Refresh re-reads everything on the page, LiveContainer
+    /// included: the card has no Re-check of its own (D§6.2).
+    func test_refresh_re_reads_the_phone_its_deliveries_and_its_livecontainer() async throws {
+        let cli = try ScriptCLI(":", test: self)
+        let lc = LiveContainerStore(runner: cli.runner)
+        await DeviceDetailView.refreshAll(
+            udid: Self.udid, devices: DevicesStore(runner: cli.runner),
+            deviceInfo: DeviceInfoStore(runner: cli.runner), delivery: DeviceDeliveryStore(runner: cli.runner),
+            liveContainerStore: lc
+        )
+        let ran = cli.argv()
+        for flag in [CLIContract.Flag.devices, CLIContract.Flag.deviceInfo, CLIContract.Flag.deliveryState,
+                     CLIContract.Flag.lcStatus] {
+            XCTAssertTrue(ran.contains { $0.split(separator: " ").contains(Substring(flag)) }, "\(flag): \(ran)")
+        }
+        XCTAssertTrue(ran.contains { $0.contains(CLIContract.Flag.lcStatus) && $0.contains(Self.udid) }, "\(ran)")
+    }
+
+    /// An iPhone with only an Apple TV app configured: that app is never
+    /// delivered here, so it neither makes Developer Mode's Off a warning
+    /// nor opens the JIT section (`DeviceAppsSection.listed`).
+    func test_an_apple_tv_app_counts_for_nothing_on_an_iphone_page() async throws {
+        try AccessibilityTree.requireServed()
+        let devices = await devicesStore(printing: Self.deviceJSON(isDefault: true))
+        let info = await infoStore(printing: Self.infoJSON(developerMode: false))
+        let config = await configStore(printing: Self.appJSON("tvapp", platform: "tvos", needsDeveloperMode: true))
+        let delivery = await deliveryStore(printing: "")
+        XCTAssertEqual(config.apps.map(\.needsDeveloperMode), [true], "premise: the TV app needs Developer Mode")
+        let jit = try await jitStore(JITStoreTests.checkLine(ddi: "mounted", untested: true))
+        let device = try XCTUnwrap(devices.devices.first)
+        let view = Harness(
+            device: device, devices: devices, info: info, config: config, delivery: delivery,
+            deviceApps: DeviceAppsStore(runner: config.runner), staged: StagedIPAStore(runner: config.runner),
+            appStorage: dumpingOn(), jit: jit
+        )
+        let box = hosted(view, size: NSSize(width: 1100, height: 1400))
+        settle(box, seconds: 0.8)
+        let shown = Self.texts(try AccessibilityTree.nodes(in: box.window))
+        XCTAssertTrue(shown.contains("Off"), "premise: the reading shows: \(shown)")
+        XCTAssertFalse(shown.contains { $0.hasPrefix("Turn on Developer Mode") }, "\(shown)")
+        XCTAssertFalse(shown.contains { $0.hasPrefix("Developer disk image") || $0.hasPrefix("Not tested on") },
+                       "the JIT section: \(shown)")
+    }
+
+    /// A JIT store whose check of this phone reads `line`.
+    private func jitStore(_ line: String) async throws -> JITStore {
+        let check = line.replacingOccurrences(of: JITStoreTests.udid, with: Self.udid)
+        let cli = try ScriptCLI("echo '\(check)'", test: self)
+        let jit = JITStore(runner: cli.runner, hold: TerminationHold(control: InertControl()), stopGrace: 1)
+        await jit.refresh(app: nil, udid: Self.udid)
+        XCTAssertNotNil(jit.check(app: nil, udid: Self.udid), "premise: the check landed")
+        return jit
+    }
+
+    /// Open with JIT's section stays off the page with nothing to say: no
+    /// session, no disk image of Graft's to remove, an image Graft could
+    /// read, and an iOS it has tested.
+    func test_the_jit_section_is_absent_with_nothing_to_say() async throws {
+        let jit = try await jitStore(JITStoreTests.checkLine(ddi: "mounted"))
+        let shown = Self.texts(try await pageNodes(developerMode: true, jit: jit))
+        XCTAssertFalse(shown.contains { $0.hasPrefix("Developer disk image") }, "\(shown)")
+        XCTAssertFalse(shown.contains { $0.contains("JIT") }, "\(shown)")
+    }
+
+    /// iOS 27's disk image Graft set up: one line with its date, and Remove,
+    /// whose tooltip carries the Xcode sentence.
+    func test_the_jit_section_shows_graft_s_disk_image_with_remove() async throws {
+        let at = "2026-12-06T18:00:00Z"
+        let jit = try await jitStore(JITStoreTests.checkLine(
+            ios: "27.0", ddi: "mounted", persists: "until-removed", ours: true, setUpAt: at))
+        let nodes = try await pageNodes(developerMode: true, jit: jit)
+        let shown = Self.texts(nodes)
+        let day = try XCTUnwrap(DateHelpers.parseISO8601(at))
+        let formatter = DateFormatter()
+        formatter.setLocalizedDateFormatFromTemplate("MMMd")
+        XCTAssertTrue(shown.contains("Developer disk image (set up by Graft on \(formatter.string(from: day)))"),
+                      "\(shown)")
+        let remove = try XCTUnwrap(nodes.first { $0.role == kAXButtonRole && $0.name == "Remove" })
+        XCTAssertTrue((remove.help ?? "").contains("If Xcode or another tool uses it too"), "\(remove.help ?? "")")
+        XCTAssertFalse(shown.contains { $0.contains("JIT only") }, "the TXM line is the sheet's: \(shown)")
+    }
 }
 
-/// The strip's four cells, tested as the values they render rather than
+/// The strip's cells, tested as the values they render rather than
 /// through the rendered view.
 ///
 /// Same reason `DeviceSilhouetteTests` asserts on `Face` instead of the shape:
@@ -1648,15 +2081,8 @@ final class DeviceStatStripValueTests: XCTestCase {
         let value = DeviceStatStrip.storageValue(free: 128_000_000_000, total: 128_000_000_000)
         let node = try AccessibilityTree.nodes(in: hosted.window)
             .first { $0.role == kAXStaticTextRole && ($0.value as? String) == value }
-        let element = try XCTUnwrap(node?.element, "no text reading \(value)")
-        let width = try XCTUnwrap(AccessibilityTree.offMain { () -> Double? in
-            var raw: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &raw) == .success,
-                  let raw, CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
-            var size = CGSize.zero
-            AXValueGetValue(raw as! AXValue, .cgSize, &size)
-            return Double(size.width)
-        } ?? nil)
+        let text = try XCTUnwrap(node, "no text reading \(value)")
+        let width = try XCTUnwrap(AccessibilityTree.frame(of: text).map { Double($0.width) })
         let needed = (value as NSString).size(
             withAttributes: [.font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)]
         ).width
@@ -1718,22 +2144,17 @@ final class DeviceStatStripValueTests: XCTestCase {
         XCTAssertEqual(DeviceStatStrip.batteryValue(percent: nil, charging: nil), "—")
     }
 
-    /// nil here means "the scan looked and found no LiveContainer", not
-    /// "unknown" — so it says so, rather than showing the strip's dash. One
-    /// found reads "Installed" (2.4): its bundle id is jargon on the page,
-    /// and the cell's tooltip has it.
-    func test_livecontainer_says_installed_or_that_it_is_absent() {
-        XCTAssertEqual(DeviceStatStrip.liveContainerValue("com.kdt.livecontainer.ABCDE12345"), "Installed")
-        XCTAssertEqual(DeviceStatStrip.liveContainerValue(nil), "not installed")
-    }
-
-    /// The header names the kind of device, and keeps the model identifier
-    /// for its tooltip (2.4).
-    func test_the_header_names_the_kind_and_keeps_the_model_on_its_tooltip() throws {
+    /// The header's subtitle is the iOS version and connection (D§6.2: the
+    /// name says the kind), with the model identifier on its tooltip (2.4);
+    /// the name's tooltip carries the UDID, and its context menu Copy UDID.
+    func test_the_header_says_ios_and_connection_and_keeps_the_udid_on_the_name() throws {
         let json = #"{"udid":"00008030-0000000000000004","name":"Example iPad","model":"iPad13,16","ios_version":"17.0","connection_type":"USB","is_default":false}"#
         let device = try JSONDecoder().decode(DeviceRecord.self, from: Data(json.utf8))
-        XCTAssertEqual(DeviceHeader.subtitle(device), "iPad · iOS 17.0 · USB")
+        XCTAssertEqual(DeviceHeader.subtitle(device), "iOS 17.0 · USB")
         XCTAssertEqual(DeviceHeader.modelHelp(device), "Model iPad13,16")
+        XCTAssertEqual(DeviceHeader.nameHelp(device), "Example iPad\nUDID 00008030-0000000000000004")
+        XCTAssertEqual(DeviceHeader.copyUDIDLabel, "Copy UDID")
+        XCTAssertEqual(DeviceHeader.defaultChip, "Default")
     }
 }
 

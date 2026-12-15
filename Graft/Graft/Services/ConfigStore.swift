@@ -143,7 +143,7 @@ final class ConfigStore: ObservableObject, CLIStore {
     /// ends (`launchBuild`). A build that fails or is stopped before
     /// installing keeps it, for the retry. A pick changed while the build ran
     /// is the next build's, and stays. An update takes no pick: it installs
-    /// on each device the app is on. An Install Update offered after a
+    /// on each device the app is on. A Build & Install offered after a
     /// Re-install (spec §11.1) is a Build & Install that picks its device.
     /// Not saved: Settings' default device is the lasting choice.
     @Published private(set) var devicePicks: [String: String] = [:]
@@ -158,6 +158,49 @@ final class ConfigStore: ObservableObject, CLIStore {
     /// or it succeeded (`note(_:forBuildOf:)`). Reset when a build launches.
     /// Unpublished: bookkeeping for `settlePick`, which no view reads.
     private var spentPicks: Set<String> = []
+
+    /// The app whose Edit App sheet the sidebar's Edit App… asked for, by
+    /// name, until that app's page opens the sheet and clears it
+    /// (`AppDetailView`). The sidebar selects the page as it asks, so the
+    /// sheet opens whichever page was showing. Nil for none.
+    @Published var editAppRequest: String?
+
+    /// The app whose Update sheet the sidebar's Update chip asked for, by
+    /// name. That app's page takes the request and clears it
+    /// (`AppDetailView`): the page opens the sheet when its Update… would,
+    /// and otherwise only shows. As with `editAppRequest`, the chip selects
+    /// the page as it asks. Nil for none.
+    @Published var updateRequest: String?
+
+    /// The app whose build the App menu's Build & Install asked for, by
+    /// name. That app's page takes the request and clears it
+    /// (`AppDetailView`): it builds when its Build & Install would, and
+    /// otherwise does nothing. Nil for none.
+    @Published var buildRequest: String?
+
+    /// File › New App… asked for Add App. The sidebar takes the request and
+    /// clears it (`SidebarView`), opening Add App as its + does. False for
+    /// none.
+    @Published var addAppRequest = false
+
+    /// The apps a line's Switch to LiveContainer or Switch to Sideload is
+    /// switching, by name (`switchDelivery`): that app's switch buttons wait
+    /// while it runs, so one click sends one change.
+    @Published private(set) var switchingDelivery: Set<String> = []
+
+    /// The last switch of each app that failed, by name, shown under the
+    /// button that started it. Cleared when the app's next switch starts,
+    /// and when any change to the app's options saves (`updateAppOptions`).
+    @Published private(set) var deliverySwitchFailures: [String: DeliverySwitchFailure] = [:]
+
+    /// A failed switch: what its line says, in Edit App's words for a failed
+    /// save (`EditAppSheet.saveFailed`), and the reason alone, which Switch
+    /// all to LiveContainer says once for every app that failed for it
+    /// (`AccountSetupView.switchAllFailure`).
+    struct DeliverySwitchFailure: Hashable {
+        let message: String
+        let reason: String
+    }
 
     /// `app`'s pick for its next Build & Install, or nil.
     func devicePick(for app: String) -> String? { devicePicks[app] }
@@ -432,18 +475,21 @@ final class ConfigStore: ObservableObject, CLIStore {
     ///
     /// With `clearingDevicePick`, the app's device pick goes when the build's Task ends.
     /// `reason` is what the quit question says is running; nil is a build's,
-    /// by `delivery` (`TerminationHold.reason(forBuild:)`).
+    /// by `delivery` (`TerminationHold.reason(forBuild:)`). `deviceName` is
+    /// the device the app page's bar named, for Stop's question.
     @discardableResult
     func launchBuild(
         appName: String,
         delivery: EffectiveDelivery,
         clearingDevicePick: Bool = false,
         reason: String? = nil,
+        deviceName: String? = nil,
         _ work: @escaping @MainActor () async -> Void
     ) -> Bool {
         guard busy == nil else { return false }
         // Set before `beginBuild`, which derives the run's device exposure from it.
         effectiveDelivery = delivery
+        buildDevice = deviceName
         beginBuild(appName: appName)
         spentPicks.remove(appName)
         let launchedPick = devicePicks[appName]
@@ -494,12 +540,12 @@ final class ConfigStore: ObservableObject, CLIStore {
             // file that was delivered correctly. Same channel and same reason
             // as `SidebarView.remove`'s stale-confirmation re-check.
             lastError = "That build already finished — nothing was stopped, "
-                + "and whatever it delivered is intact."
+                + "and anything it delivered is intact."
             return
         }
         guard appName == nil || appName == buildingApp else {
-            lastError = "\(appName.map(shownName(of:)) ?? "That app") isn't building any more. "
-                + "\(shownName(of: buildingApp)) is building now, and was left alone."
+            lastError = "\(appName.map(shownName(of:)) ?? "That app") isn't building. "
+                + "\(shownName(of: buildingApp)) is building and wasn't stopped."
             return
         }
         cancellingApp = buildingApp
@@ -516,7 +562,7 @@ final class ConfigStore: ObservableObject, CLIStore {
     /// the detail pane's Stop button and the sidebar's context menu — and a
     /// warning phrased twice is a warning that will eventually disagree with
     /// itself. It also puts the copy where a test can read it, the same reason
-    /// `DeliveryKind.stateLabel` lives on the model.
+    /// `DeliveryKind.statusLabel` lives on the model.
     ///
     /// The Stop is a SIGTERM, and the CLI runs the whole build under
     /// `lc_manage.exit_on_termination`, which turns it into `Stopped` — a
@@ -533,18 +579,28 @@ final class ConfigStore: ObservableObject, CLIStore {
     /// Worth stating plainly: none of this is new risk. Force-quitting the app
     /// does all of the same damage with no warning at all, and before there was
     /// a Stop button that was the only way to end a build.
+    ///
+    /// 2.7 (D§6.1 item 12): the risk sentence alone, naming the device the
+    /// build goes to (`buildDevice`). The temp-files sentence went: it was
+    /// plumbing, and nothing the person does depends on it.
     var cancelConsequence: String {
         if let waitingForPlayCover, waitingForPlayCover == buildingApp {
             return Self.waitingConsequence
         }
-        return deviceExposure.cancelWarning + " Graft stops and removes its temp files; "
-            + "they are left behind only if that takes longer than the "
-            + "\(Int(cliStopGrace)) seconds it is given before it is killed."
+        return deviceExposure.cancelWarning(device: buildDevice)
     }
 
+    /// The device the running build goes to, by name, as the app page's bar
+    /// named it when the build started; nil when it named none, or for a
+    /// build started anywhere else. Stop's question names it.
+    ///
+    /// Unpublished: read only as Stop's question is put up
+    /// (`cancelConsequence`), never while a view draws.
+    private(set) var buildDevice: String?
+
     /// What stopping costs once a Mac build is only waiting for PlayCover.
-    static let waitingConsequence = "PlayCover keeps the build and goes on installing it. "
-        + "Graft only stops waiting, so it won't say when the install is done."
+    static let waitingConsequence = "PlayCover keeps the build and continues installing it. "
+        + "Graft only stops waiting, and won't report when the install finishes."
 
     /// The building app's handoff has started waiting for PlayCover's
     /// install, or (nil) has stopped. Only the building app can be waiting.
@@ -1073,11 +1129,11 @@ final class ConfigStore: ObservableObject, CLIStore {
         /// `deviceCheckNote`); a file that's gone says so, as the card above
         /// does. With no device asked there is none to name.
         func cleanLine(knownName: String?) -> String {
-            guard let checked else { return "Checked — the record still stands." }
+            guard let checked else { return "Checked — the delivery record is correct." }
             let name = checked.deviceName ?? knownName ?? "the device"
             return checked.found
-                ? "Checked \(name) — the record still stands."
-                : "Checked \(name) — the delivered file isn't there."
+                ? "Checked \(name) — the delivery record is correct."
+                : "Checked \(name) — the delivered file is missing."
         }
     }
 
@@ -1645,6 +1701,9 @@ final class ConfigStore: ObservableObject, CLIStore {
         record?.warnings = events.warningLines
 
         try requireApplied(requestedFields, reportedIn: record?.changed ?? [])
+        // Whatever saved, a failed switch of this app is past: the line it
+        // was shown on reads the app's delivery as config.yaml has it.
+        deliverySwitchFailures[appName] = nil
         return record
     }
 
@@ -1687,5 +1746,50 @@ final class ConfigStore: ObservableObject, CLIStore {
             exportFakesign: draft.changed(\.exportFakesign),
             thin: draft.changed(\.thin)
         )
+    }
+
+    /// Switch `app`'s delivery to `delivery`: a line's Switch to
+    /// LiveContainer or Switch to Sideload, and Switch all to LiveContainer.
+    ///
+    /// The same change as choosing it in Edit App's Delivery and clicking
+    /// Save: the sheet's draft for it (`EditAppSheet.deliverySwitch`), with
+    /// the picker's checks, written by Save's own call. Nothing here writes
+    /// config.yaml a second way.
+    ///
+    /// Returns why it failed, or nil when it saved, when the app already has
+    /// that delivery, or when a switch of the app is already running (the
+    /// button waits on that one). A failure is also kept, for the line that
+    /// started it (`deliverySwitchFailures`).
+    @discardableResult
+    func switchDelivery(of app: AppRecord, to delivery: DeliveryMode) async -> String? {
+        guard !switchingDelivery.contains(app.name), app.delivery != delivery else { return nil }
+        deliverySwitchFailures[app.name] = nil
+        // The picker's lock: an Apple TV app is Sideload only, and a free
+        // Apple ID can't sideload. Said, never sent.
+        if let lock = EditAppSheet.deliveryLock(app: app, account: account) {
+            return failed(app, lock)
+        }
+        guard let draft = EditAppSheet.deliverySwitch(app, to: delivery, account: account) else { return nil }
+        switchingDelivery.insert(app.name)
+        defer { switchingDelivery.remove(app.name) }
+        do {
+            try await updateAppOptions(appName: app.name, draft: draft)
+            return nil
+        } catch {
+            return failed(app, error.localizedDescription)
+        }
+    }
+
+    /// Keep `app`'s failed switch for its line, and say it.
+    private func failed(_ app: AppRecord, _ reason: String) -> String {
+        let failure = DeliverySwitchFailure(message: EditAppSheet.saveFailed(app, reason), reason: reason)
+        deliverySwitchFailures[app.name] = failure
+        return failure.message
+    }
+
+    /// Why `app`'s switch buttons wait, or nil: a build of it, or an update
+    /// that builds it, is running. The account buttons' words in Settings.
+    func deliverySwitchWait(_ app: String) -> String? {
+        buildingApp == app || isUpdating(app) ? AccountMode.waitForBuild : nil
     }
 }

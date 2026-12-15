@@ -209,6 +209,77 @@ final class NoRealDefaultsTests: XCTestCase {
             """)
     }
 
+    /// The tripwire on the app's two wrappers a button can call with no seam
+    /// in between: the general pasteboard (`Pasteboard.copy(_:)`) and the
+    /// developer portal in the browser (`DeveloperPortal.open()`). Each
+    /// refuses in a test host before anything else, so a press in a test
+    /// copies and opens nothing, whatever the code under test does. Read
+    /// from the source, never by calling either: a test never reads the
+    /// general pasteboard, which can raise the paste-privacy prompt.
+    static let insideTestsGuard = "guard !AdminShell.insideTests else { return }"
+
+    /// The first line of code in the body of the function `signature`
+    /// starts, trimmed, skipping blank and comment lines; nil when `source`
+    /// has no such function.
+    static func firstStatement(of signature: String, in source: String) -> String? {
+        guard let found = source.range(of: signature) else { return nil }
+        let rest = source[found.upperBound...]
+        guard let brace = rest.firstIndex(of: "{") else { return nil }
+        return rest[rest.index(after: brace)...].split(separator: "\n", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { !$0.isEmpty && !$0.hasPrefix("//") }
+    }
+
+    func test_the_general_pasteboard_and_the_developer_portal_refuse_in_a_test_host() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "Graft")
+        let components = try String(contentsOf: root.appending(path: "DesignSystem/Components.swift"), encoding: .utf8)
+        XCTAssertEqual(Self.firstStatement(of: "static func copy(_ string: String)", in: components),
+                       Self.insideTestsGuard, "Pasteboard.copy(_:) writes the general pasteboard in a test host")
+        let sheet = try String(contentsOf: root.appending(path: "Views/Devices/AddAppleTVSheet.swift"), encoding: .utf8)
+        let portal = try XCTUnwrap(sheet.range(of: "enum DeveloperPortal"), "premise: DeveloperPortal is there")
+        XCTAssertEqual(Self.firstStatement(of: "static func open()", in: String(sheet[portal.upperBound...])),
+                       Self.insideTestsGuard, "DeveloperPortal.open() opens the browser in a test host")
+    }
+
+    /// The check above fails on a wrapper without the guard, its mutant,
+    /// read from a string: no build of the app ever has a wrapper that a
+    /// test host could reach the general pasteboard or the browser through.
+    func test_the_tripwire_check_fails_without_the_guard() {
+        let without = """
+        enum Pasteboard {
+            static func copy(_ string: String) {
+                copy(string, to: NSPasteboard.general)
+            }
+        """
+        let commentedOut = """
+            static func copy(_ string: String) {
+                // guard !AdminShell.insideTests else { return }
+                copy(string, to: NSPasteboard.general)
+            }
+        """
+        let later = """
+            static func copy(_ string: String) {
+                copy(string, to: NSPasteboard.general)
+                guard !AdminShell.insideTests else { return }
+            }
+        """
+        let with = """
+            /// `string` on the general pasteboard.
+            static func copy(_ string: String) {
+                guard !AdminShell.insideTests else { return }
+                copy(string, to: NSPasteboard.general)
+            }
+        """
+        let signature = "static func copy(_ string: String)"
+        for source in [without, commentedOut, later] {
+            XCTAssertNotEqual(Self.firstStatement(of: signature, in: source), Self.insideTestsGuard, source)
+        }
+        XCTAssertEqual(Self.firstStatement(of: signature, in: with), Self.insideTestsGuard)
+        XCTAssertNil(Self.firstStatement(of: "static func open()", in: with), "no such function")
+    }
+
     /// The scanner sees each default the 2026-11-22 refactor removed, in the
     /// shapes they had: single and multi-line signatures, stored properties,
     /// leading-dot defaults, and a nil default made real by `??`.

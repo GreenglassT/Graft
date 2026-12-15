@@ -434,7 +434,7 @@ _FOLDERS: tuple[tuple[str, Callable[[], Path], str, str], ...] = (
         "you picked during setup stay where they were.",
     ),
     (
-        "cache", data_dirs.xdg_cache_home, "Staged IPAs, archived builds and icons",
+        "cache", data_dirs.xdg_cache_home, "IPAs, archived builds and icons",
         "The decrypted IPAs Graft builds from, the builds it keeps for re-installing, and "
         "cached app icons. Often several GB.",
     ),
@@ -623,13 +623,13 @@ def _unfairplay_model(raw: dict[str, Any], kept: list[Item]) -> Item:
     default = unfairplay_default_models()
     item = Item(
         id="unfairplay-model", group=GROUP_APP_STORE, title="The decryption model",
-        detail="What Set Up Decryption made, which UnfairPlay decrypts App Store downloads "
+        detail="What Set up decryption made, which UnfairPlay decrypts App Store downloads "
         "with. Setting up decryption again makes another.",
         note="If you use UnfairPlay on its own, it uses this model too.",
     )
     if os.path.normpath(models) == os.path.normpath(default):
         # The `unfairplay` folder around `models`, as the README has always
-        # said to remove: Set Up Decryption made both
+        # said to remove: Set up decryption made both
         # (`enrollment.prepare_model_dir`), and both are UnfairPlay's.
         if _there(default.parent):
             item.paths, item.present = [default.parent], True
@@ -797,7 +797,7 @@ def _temp_leftovers() -> Item:
 
 #: config.yaml's keys for folders and files, with what each holds.
 _CHOSEN = (
-    ("cache_dir", "Staged IPAs"),
+    ("cache_dir", "IPAs"),
     ("built_dir", "Archived builds"),
     ("tweaks_dir", "Tweaks"),
     ("state_dir", "Build history"),

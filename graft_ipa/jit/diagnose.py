@@ -175,7 +175,8 @@ RULES: tuple[Rule, ...] = (
          "(or let Graft make the profile), Build & Install, then try again.", APP),
     Rule("lc-no-get-task-allow", ATTACH, None,
          "LiveContainer can't use JIT: it wasn't signed for debugging",
-         "Install LiveContainer again with Set Up LiveContainer…, then try again.", APP,
+         "Install LiveContainer again with the LiveContainer button on {device}'s page, then try again.",
+         APP,
          cli_hint="Install LiveContainer again with `graft --lc-install --device {udid}`, "
          "then try again."),
     Rule("attach-failed", ATTACH, None, "Graft couldn't attach to {app}: {reason}", _CLOSE_IT, DEVICE),
@@ -218,10 +219,10 @@ RULES: tuple[Rule, ...] = (
     # T1: the universal protocol's prepare hasn't passed on a device.
     Rule("universal-untested", LOOP, None,
          "Graft hasn't been tested yet with apps that ask for JIT the way {app} does",
-         "Graft answers it all the same, and says whether it worked.", GRAFT),
+         "Graft attempts it anyway and reports the result.", GRAFT),
     Rule("ios-untested", CHECK, None,
          "Opening apps with JIT isn't tested on iOS {version} yet",
-         "Graft tries all the same, and says whether it worked.", GRAFT),
+         "Graft attempts it anyway and reports the result.", GRAFT),
 )
 
 #: The rules that are said as a warning, never raised.

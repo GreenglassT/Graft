@@ -34,12 +34,7 @@ final class AddAppFreeAccountTests: XCTestCase {
     private func add(
         via path: Path, account: AccountMode, remembered: String?
     ) async throws -> Outcome {
-        let suiteName = "AddAppFreeAccountTests.\(UUID().uuidString)"
-        guard let defaults = UserDefaults(suiteName: suiteName) else {
-            XCTFail("could not create an isolated UserDefaults suite")
-            return Outcome(delivery: nil, rememberedAfter: nil)
-        }
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = throwawayDefaults("AddAppFreeAccountTests")
         if let remembered { defaults.set(remembered, forKey: "lastDeliveryMode") }
 
         let dir = NSTemporaryDirectory()
@@ -173,16 +168,14 @@ final class AddAppFreeAccountTests: XCTestCase {
         }
     }
 
-    /// A free account has one delivery, so it's said, not offered: a plain
-    /// "Delivery: LiveContainer" with the reason under it, and no picker. A
-    /// paid one gets the picker, with a line saying what each mode does.
-    func test_a_free_account_is_told_its_delivery_and_a_paid_one_picks() async throws {
+    /// A free account keeps the Delivery row, greyed at LiveContainer, with
+    /// the reason under it. A paid one gets the picker. Neither shows the
+    /// explanation under the row: it is in the options' tooltips.
+    func test_free_account_delivery_row_is_shown_greyed_with_reason() async throws {
         try AccessibilityTree.requireServed()
         for account in [AccountMode.free, .paid] {
             let store = try await accountTestStore([accountEventLine(account.rawValue)])
-            let suiteName = "AddAppFreeAccountTests.picker.\(UUID().uuidString)"
-            let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-            defer { defaults.removePersistentDomain(forName: suiteName) }
+            let defaults = throwawayDefaults("AddAppFreeAccountTests.picker")
             defaults.set("sideload", forKey: "lastDeliveryMode")
             let box = hosted(
                 AddAppSheet(store: store, appStore: AppStoreStore(runner: store.runner, shell: NoAdminShell()))
@@ -198,24 +191,43 @@ final class AddAppFreeAccountTests: XCTestCase {
             }
             let selected = segments.first { ($0.value as? NSNumber)?.boolValue == true }?.name
             let texts = nodes.filter { $0.role == kAXStaticTextRole }.compactMap { $0.value as? String }
+            XCTAssertTrue(texts.contains("Delivery"), "the row is there: \(texts)")
+            XCTAssertEqual(segments.count, 2, "both segments are on screen")
             switch account {
             case .free:
-                XCTAssertEqual(segments.count, 0, "no picker: \(segments.map(\.name))")
-                XCTAssertTrue(texts.contains(DeliveryMode.livecontainer.displayName), "\(texts)")
-                XCTAssertTrue(texts.contains(PaidOnly.sideload), "\(texts)")
-                XCTAssertFalse(texts.contains(AddAppSheet.deliveryExplanation), "\(texts)")
+                XCTAssertEqual(selected, DeliveryMode.livecontainer.displayName, "greyed at LiveContainer")
+                XCTAssertTrue(segments.allSatisfy { $0.enabled == false }, "\(segments.map(\.enabled))")
+                XCTAssertTrue(texts.contains("Sideload needs a paid Apple Developer account."), "\(texts)")
+                XCTAssertFalse(texts.contains(PaidOnly.sideload), "the 18-word explanation is not shown")
             case .paid:
-                XCTAssertEqual(segments.count, 2, "both segments are on screen")
                 XCTAssertEqual(selected, DeliveryMode.sideload.displayName, "the remembered choice")
                 XCTAssertTrue(segments.allSatisfy { $0.enabled != false })
-                XCTAssertTrue(texts.contains(AddAppSheet.deliveryExplanation), "\(texts)")
-                XCTAssertFalse(texts.contains(PaidOnly.sideload))
+                XCTAssertFalse(texts.contains("Sideload needs a paid Apple Developer account."))
             }
         }
     }
 
-    func test_the_delivery_line_says_what_each_mode_does() {
-        XCTAssertEqual(AddAppSheet.deliveryExplanation,
-                       "LiveContainer: goes into the LiveContainer app. Sideload: installs as a normal app.")
+    func test_the_delivery_options_explain_themselves_in_their_tooltips() {
+        XCTAssertEqual(AddAppSheet.livecontainerHelp, "Runs inside the LiveContainer app.")
+        XCTAssertEqual(AddAppSheet.sideloadHelp,
+                       "Installs as a standalone app. Needs a paid Apple Developer account.")
+        XCTAssertEqual(AddAppSheet.freeDeliveryReason, "Sideload needs a paid Apple Developer account.")
+    }
+
+    /// The From URL tab says what to paste and nothing about the lookup; the
+    /// Search tab doesn't repeat the store the picker names.
+    func test_the_url_tab_has_no_lookup_line_and_search_has_no_storefront_line() async throws {
+        try AccessibilityTree.requireServed()
+        let store = try await accountTestStore([accountEventLine("paid")])
+        let defaults = throwawayDefaults("AddAppFreeAccountTests.url")
+        let box = hosted(
+            AddAppSheet(store: store, appStore: AppStoreStore(runner: store.runner, shell: NoAdminShell()),
+                        initialMode: .url).defaultAppStorage(defaults),
+            width: 480)
+        settle(box)
+        let texts = try AccessibilityTree.texts(in: box.window)
+        XCTAssertTrue(texts.contains("Paste an App Store URL"), "premise: \(texts)")
+        XCTAssertFalse(texts.contains("Graft looks the app up on the App Store."), "\(texts)")
+        XCTAssertFalse(texts.contains { $0.hasPrefix("From the ") }, "\(texts)")
     }
 }

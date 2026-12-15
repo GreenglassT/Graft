@@ -146,7 +146,8 @@ struct CachePaneView: View {
     /// The Install to Mac control's tooltip: what it does, and what to expect
     /// of any app under PlayCover (spec 5d item 4).
     static func installHelp(for record: StagedIPARecord) -> String {
-        "Install \(record.displayName) on this Mac with PlayCover. " + PlayCover.expectations
+        "Installs this IPA on this Mac with PlayCover. Some apps don't run under PlayCover; "
+            + "if one fails, try it without tweaks first."
     }
 
     /// The three controls a row draws.
@@ -211,9 +212,8 @@ struct CachePaneView: View {
             // calls `unlink`. Reusing the sentence would be a promise the CLI
             // does not keep.
             return .confirm(
-                "\(record.filename) — \(size). This deletes the file outright; it does "
-                + "not go to the Trash. Getting it back means dumping the app from a "
-                + "device again."
+                "\(record.filename) — \(size). This deletes the IPA permanently; it "
+                + "doesn't go to the Trash."
             )
         }
     }
@@ -231,7 +231,7 @@ struct CachePaneView: View {
     static func confirmTitle(for control: Control?) -> String? {
         switch control {
         case .installToMac: return "Install a partial dump?"
-        case .delete: return "Delete this staged IPA?"
+        case .delete: return "Delete this IPA?"
         // `.addAsApp` never reaches a confirm (see `intent(_:for:)`), so it has
         // no title rather than a placeholder one that could be shown by
         // accident.
@@ -334,9 +334,9 @@ struct CachePaneView: View {
             // nothing asked yet, a listing still in flight, and a listing that
             // failed (this store keeps no error channel; see its own doc for
             // why). None of them licenses a word about what the cache holds.
-            return "Not read yet — no cache listing has come back."
+            return "Not loaded. No IPA listing was received."
         case .empty:
-            return "Nothing staged. Dumping an app from a device puts its IPA here."
+            return "No IPAs. IPAs you download, drop or dump appear here."
         case .rows:
             return nil
         }
@@ -362,10 +362,14 @@ struct CachePaneView: View {
     /// above is already saying "Nothing staged." in body type across the
     /// content area — so a "0 files" beside the title repeats it and adds a
     /// second number to reconcile.
-    static func headerCount(for state: ListState) -> String? {
-        guard case let .rows(records) = state else { return nil }
-        return pluralized(records.count, "file")
+    static func headerTitle(for state: ListState) -> String {
+        guard case let .rows(records) = state else { return SidebarView.IPAsName }
+        return "\(SidebarView.IPAsName) · \(records.count)"
     }
+
+    static let usedForBuildsLabel = "Used for builds"
+    static let installOnMacLabel = "Install on Mac…"
+    static let addAsAppLabel = "Add as app"
 
     /// The one line under a row's name: what the file is called, how much room
     /// it is taking, and what a strip took out of it.
@@ -446,7 +450,7 @@ struct CachePaneView: View {
         let hasSibling = all.contains {
             $0.bundleId == record.bundleId && $0.path != record.path
         }
-        return hasSibling ? "BUILD USES THIS" : nil
+        return hasSibling ? usedForBuildsLabel : nil
     }
 
     var body: some View {
@@ -476,7 +480,7 @@ struct CachePaneView: View {
             content
         }
         .background(Palette.bg)
-        .navigationTitle("Cache")
+        .navigationTitle(SidebarView.IPAsName)
         // One alert for both confirms, because there is one question — "this
         // press wants an answer first, here is why" — and `intent(_:for:)` is
         // where which presses ask is decided. Two alerts would be two places to
@@ -528,13 +532,7 @@ struct CachePaneView: View {
     /// which decides that and is where the rule is pinned.
     private var header: some View {
         HStack {
-            SectionTitle(text: "Staged IPAs")
-            if let count = Self.headerCount(for: Self.listState(of: staged)) {
-                Text(count)
-                    .font(AppFont.monoSmall)
-                    .foregroundStyle(Palette.textDim)
-                    .lineLimit(1)
-            }
+            SectionTitle(text: Self.headerTitle(for: Self.listState(of: staged)))
             Spacer()
         }
     }
@@ -641,8 +639,8 @@ struct CachePaneView: View {
     /// It is the shape `canRetryDroppingExtensions` already uses, which design
     /// spec §3 names as the model for this exact two-step: the CLI's own
     /// sentence beside a button that undoes the objection, sitting in the pane
-    /// rather than over it. The decrypt card puts its "Drop them anyway and
-    /// retry" there for the same reason — the refusal is not a warning, it is
+    /// rather than over it. The decrypt card puts its "Retry without the extensions"
+    /// button there for the same reason — the refusal is not a warning, it is
     /// an offer, and the warning already happened one dialog ago.
     ///
     /// It also removes a presentation race this had while it was an alert.
@@ -779,8 +777,8 @@ struct CacheRow: View {
                     if let preferredLabel {
                         TagChip(label: preferredLabel)
                             .help(
-                                "This bundle id has more than one staged file. "
-                                + "A build would use this one."
+                                "More than one IPA has this bundle ID. "
+                                + "Builds use this one."
                             )
                     }
                 }
@@ -816,18 +814,18 @@ struct CacheRow: View {
     /// `CachePaneTests`' click section passes if two of these swap.
     private var controls: some View {
         HStack(spacing: Self.controlSpacing) {
-            control(Symbols.installToMac, label: "Install \(record.displayName) on this Mac",
-                    help: mac.unavailableLine ?? CachePaneView.installHelp(for: record)) {
-                onInstall(record)
-            }
-            // Disabled, not gone: the three keep their places (`CachePaneTests`).
-            .disabled(mac.unavailableLine != nil)
-            control(Symbols.add, label: "Add \(record.displayName) as an app",
-                    help: "Add \(record.displayName) to your apps, prefilled from this dump.") {
-                onAdd(record)
-            }
+            Button(CachePaneView.installOnMacLabel) { onInstall(record) }
+                .controlSize(.small)
+                .help(mac.unavailableLine ?? CachePaneView.installHelp(for: record))
+                .accessibilityLabel("Install \(record.displayName) on Mac…")
+                // Disabled, not gone: the three keep their places (`CachePaneTests`).
+                .disabled(mac.unavailableLine != nil)
+            Button(CachePaneView.addAsAppLabel) { onAdd(record) }
+                .controlSize(.small)
+                .help("Add \(record.displayName) to Graft, prefilled from this IPA.")
+                .accessibilityLabel("Add \(record.displayName) as app")
             control(Symbols.delete, label: "Delete \(record.filename)",
-                    help: "Delete \(record.filename) from the cache.") {
+                    help: "Delete \(record.filename) permanently. It doesn't go to the Trash.") {
                 onDelete(record)
             }
         }

@@ -78,7 +78,7 @@ def test_a_full_disk_is_said_as_one(exc: BaseException) -> None:
 
     assert isinstance(shown, GraftError)
     assert (shown.message, shown.hint) == (OUT_OF_SPACE, None)
-    assert str(shown) == "Your Mac is out of disk space: free some and press Try Again"
+    assert str(shown) == "Your Mac is out of disk space: free some and click Try again"
 
 
 def test_it_keeps_the_error_s_exit_status() -> None:

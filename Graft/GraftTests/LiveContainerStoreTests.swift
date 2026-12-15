@@ -104,7 +104,7 @@ final class LiveContainerStoreTests: XCTestCase {
         XCTAssertTrue(notes[0].contains("keeps its data"), notes[0])
         XCTAssertTrue(notes[0].contains("Force Sign"), notes[0])
         XCTAssertFalse(notes.joined().contains("apps inside it are kept"))
-        XCTAssertFalse(notes.joined().contains("delete"), "no wildcard copy here")
+        XCTAssertFalse(notes.joined().contains("Delete"), "no wildcard copy here")
     }
 
     func test_a_wildcard_signed_copy_is_told_to_delete_first_and_lose_its_data() throws {
@@ -112,10 +112,27 @@ final class LiveContainerStoreTests: XCTestCase {
             for: try status(managedBy: "unknown", wildcard: [false, true])
         )
 
-        let deleteLine = try XCTUnwrap(notes.first { $0.contains("delete") })
+        let deleteLine = try XCTUnwrap(notes.first { $0.contains("Delete") })
         XCTAssertTrue(deleteLine.contains("LiveContainer3"), deleteLine)
         XCTAssertFalse(deleteLine.contains("LiveContainer2"), deleteLine)
-        XCTAssertTrue(deleteLine.contains("loses its data"), deleteLine)
+        // Tone §2 #105.
+        XCTAssertEqual(deleteLine, "LiveContainer3 can't be updated in place because of how it was signed. "
+                       + "Delete it on the device first (this erases its data), then install.")
+    }
+
+    /// The line names the card's button in that state by its word.
+    func test_wildcard_line_says_deleting_erases_data() {
+        XCTAssertEqual(
+            DeviceLiveContainerSection.wildcardLine(button: .setUp),
+            "Apps in this copy can't stay signed in: it has a wildcard signature. Delete it on the "
+            + "device, which erases its data, then use Set up to install a copy that keeps sign-ins."
+        )
+        XCTAssertEqual(
+            DeviceLiveContainerSection.wildcardLine(button: .update),
+            "Apps in this copy can't stay signed in: it has a wildcard signature. Delete it on the "
+            + "device, which erases its data, then use Update to install a copy that keeps sign-ins."
+        )
+        XCTAssertTrue(DeviceLiveContainerSection.wildcardLine(button: .update).contains("which erases its data"))
     }
 
     /// Our own install, same certificate: nothing to re-sign, nothing to say.
@@ -407,6 +424,100 @@ final class LiveContainerStoreTests: XCTestCase {
     /// One record reads as it always has. More than one names each instance —
     /// by the name it calls itself when the status lists it, by bundle id when
     /// it doesn't — so the user can tell which LiveContainer lost which file.
+    // MARK: - The device page's card (D§6.2)
+
+    private func instance(_ version: String, role: String = "primary") throws -> LCInstanceRecord {
+        let line = #"{"type":"lc-status","udid":"U","reachable":true,"instances":[{"bundle_id":"com.kdt.livecontainer.ABCDE12345","version":"\#(version)","role":"\#(role)","wildcard_signed":false}],"managed_by":"graft","latest":null,"update_available":false,"sources":{}}"#
+        guard case let .lcStatus(status)? = line.buildEvents().first, let first = status.instances.first else {
+            throw XCTSkip("fixture did not decode")
+        }
+        return first
+    }
+
+    /// One line per copy: up to date, a newer version available, or no
+    /// status when the latest release is unknown. Versions compare as
+    /// numbers, so 3.10.0 is newer than 3.9.0.
+    func test_a_copy_reads_in_one_line() throws {
+        typealias S = DeviceLiveContainerSection
+        let latest = LCStatusRecord.Latest(version: "3.4.0", channel: "nightly")
+        XCTAssertEqual(S.instanceLine(try instance("3.4.0"), latest: latest), "LiveContainer 3.4.0 · up to date")
+        XCTAssertEqual(S.instanceLine(try instance("3.4.0"), latest: .init(version: "3.5.0", channel: "nightly")),
+                       "LiveContainer 3.4.0 · 3.5.0 available")
+        XCTAssertEqual(S.instanceLine(try instance("3.9.0"), latest: .init(version: "3.10.0", channel: "nightly")),
+                       "LiveContainer 3.9.0 · 3.10.0 available")
+        XCTAssertEqual(S.instanceLine(try instance("3.4.0"), latest: nil), "LiveContainer 3.4.0",
+                       "the lookup failed: no claim either way")
+        XCTAssertFalse(S.instanceLine(try instance("3.3.0", role: "legacy"), latest: latest).contains("·"),
+                       "the CLI counts no update for a legacy copy")
+        XCTAssertEqual(S.notInstalledLine, "LiveContainer not installed")
+    }
+
+    /// The card's button, named for what the device needs (the usability
+    /// batch, item 9): Install with none there, Update when the CLI says a
+    /// newer release is out (`update_available`), Set up otherwise. A free
+    /// Apple ID's sheet installs nothing, so on a free Apple ID it's Set up
+    /// in every state, none there included; nil (not known yet) is named as
+    /// a paid account is. Only Update is filled.
+    func test_the_livecontainer_button_is_named_for_what_the_device_needs() throws {
+        typealias S = DeviceLiveContainerSection
+        func status(instances: String, update: Bool) throws -> LCStatusRecord {
+            let line = #"{"type":"lc-status","udid":"U","reachable":true,"instances":\#(instances),"managed_by":"unknown","latest":{"version":"3.9.0","channel":"nightly"},"update_available":\#(update),"sources":{}}"#
+            guard case let .lcStatus(record)? = line.buildEvents().first else {
+                throw XCTSkip("fixture did not decode: \(line)")
+            }
+            return record
+        }
+        let copy = #"[{"bundle_id":"com.kdt.livecontainer.ABCDE12345","version":"3.8.14","role":"primary","wildcard_signed":false}]"#
+        let none = try status(instances: "[]", update: false)
+        let behind = try status(instances: copy, update: true)
+        let current = try status(instances: copy, update: false)
+        for account in [AccountMode.paid, nil] {
+            XCTAssertEqual(S.setUpButton(for: none, account: account), .install, "\(String(describing: account))")
+        }
+        for account in [AccountMode.paid, .free, nil] {
+            XCTAssertEqual(S.setUpButton(for: current, account: account), .setUp, "\(String(describing: account))")
+        }
+        XCTAssertEqual(S.setUpButton(for: none, account: .free), .setUp, "a free Apple ID's sheet installs nothing")
+        XCTAssertEqual(S.setUpButton(for: behind, account: .paid), .update)
+        XCTAssertEqual(S.setUpButton(for: behind, account: nil), .update, "not known to be free")
+        XCTAssertEqual(S.setUpButton(for: behind, account: .free), .setUp, "the other tool updates it")
+        XCTAssertEqual([S.SetUpButton.install, .update, .setUp].map(\.label),
+                       ["Install LiveContainer…", "Update LiveContainer…", "Set up LiveContainer…"])
+        XCTAssertEqual([S.installLabel, S.updateLabel, S.setUpLabel],
+                       ["Install LiveContainer…", "Update LiveContainer…", "Set up LiveContainer…"])
+        XCTAssertEqual([S.SetUpButton.install, .update, .setUp].map(\.filled), [false, true, false])
+    }
+
+    /// ⋯ holds Remove certificate and IPAs…, which asks first, in D§6.2's
+    /// words; a device with no LiveContainer has nothing in it.
+    func test_remove_certificate_and_ipas_asks_first() throws {
+        typealias S = DeviceLiveContainerSection
+        guard case let .lcStatus(status)? = Self.ipadStatus.buildEvents().first else {
+            return XCTFail("status fixture did not decode")
+        }
+        XCTAssertEqual(S.moreItems(for: status), [.removeCertificateAndIPAs])
+        XCTAssertEqual(S.MoreItem.removeCertificateAndIPAs.label, "Remove certificate and IPAs…")
+        XCTAssertEqual(S.removeTitle(name: "iPhone 15 Pro"), "Remove the certificate and IPAs from iPhone 15 Pro?")
+        XCTAssertEqual(S.removeMessage, "Removes the signing certificate and the IPAs Graft delivered from "
+                       + "LiveContainer's Documents folder. Nothing else changes.")
+        let empty = #"{"type":"lc-status","udid":"U","reachable":true,"instances":[],"managed_by":"unknown","latest":null,"update_available":false,"sources":{}}"#
+        guard case let .lcStatus(none)? = empty.buildEvents().first else { return XCTFail("fixture did not decode") }
+        XCTAssertEqual(S.moreItems(for: none), [])
+        XCTAssertFalse(S.blocks(for: none, account: .paid).contains(.more))
+    }
+
+    /// D§6.2's other shortened warnings, word for word: the certificate
+    /// left on the device and another device's task.
+    func test_the_cards_warnings_are_short_and_keep_their_fact() {
+        typealias S = DeviceLiveContainerSection
+        XCTAssertEqual(S.reminder(name: "iPhone 15 Pro"),
+                       "Certificate still on iPhone 15 Pro. Apps in LiveContainer can read it.")
+        XCTAssertEqual(S.removeCertificateLabel, "Remove certificate")
+        XCTAssertEqual(S.busyLine(elsewhere: "iPad mini"),
+                       "LiveContainer task running on iPad mini. This device's actions wait until it finishes.")
+        XCTAssertEqual(S.setUpLabel, "Set up LiveContainer…")
+    }
+
     func test_the_clean_report_names_each_instance_when_there_is_more_than_one() throws {
         func record(_ id: String, _ removed: [String]) throws -> LCCleanedRecord {
             let names = removed.map { "\"\($0)\"" }.joined(separator: ",")
@@ -429,12 +540,17 @@ final class LiveContainerStoreTests: XCTestCase {
         )
         XCTAssertEqual(DeviceLiveContainerSection.cleanedLines([], instances: status.instances), [])
         XCTAssertEqual(
+            DeviceLiveContainerSection.cleanedLines([try record("com.kdt.livecontainer.ABCDE12345", [])],
+                                                    instances: status.instances),
+            ["✓ Nothing to remove"], "the action is Remove certificate and IPAs…, not Clean up"
+        )
+        XCTAssertEqual(
             DeviceLiveContainerSection.cleanedLines(
                 [primary, second, unknown], instances: status.instances
             ),
             [
                 "✓ LiveContainer: removed AppleDevelopment.p12",
-                "✓ LiveContainer2: nothing to clean up",
+                "✓ LiveContainer2: nothing to remove",
                 "✓ com.example.lc.other: removed a.ipa",
             ]
         )

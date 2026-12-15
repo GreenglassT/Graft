@@ -1,22 +1,24 @@
 import SwiftUI
 
-/// Settings › Apple TV (2.6): what only someone with an Apple TV needs, in a
-/// section of its own, as jailbreak dumping has one. Add Apple TV… (the
-/// pairing sheet), the tvOS profile Apple TV apps sign with, and the Default
-/// Apple TV once a TV is paired. The paired TVs themselves are listed in the
-/// sidebar's devices, not here.
+/// Settings › Other's Apple TV row (2.6, D§6.3): what only someone with an
+/// Apple TV needs. Add Apple TV… (the pairing sheet), the tvOS profile Apple
+/// TV apps sign with, and the Default Apple TV once a TV is paired, inside
+/// the row. The paired TVs themselves are listed in the sidebar's devices,
+/// not here.
 ///
 /// **Nothing here looks for a TV.** Only Add Apple TV…'s sheet searches the
 /// network. A search when Settings opens, or at launch, would show macOS's
 /// Local Network prompt to everyone, Apple TV or not.
 ///
-/// **On a free Apple ID it's shown disabled, never hidden**, with the reason
-/// (`PaidOnly.appleTV`), as the signing fields are: an Apple TV build signs.
+/// **On a free Apple ID it's shown disabled, never hidden**, as the signing
+/// rows are: an Apple TV build signs. The reason is the one shared line under
+/// Settings' account row (`PaidOnly.settings`), and each control's tooltip.
 ///
-/// **The fields are the Settings card's draft** (`SettingsStore.draft`), so an
-/// edit here lights both cards' Save, and either one saves everything pending.
-/// This card's Save is the Settings card's own (`save`), so a save that moved
-/// the Default Apple TV re-reads the device list from here too.
+/// **The Default Apple TV applies at once**, as Settings' other pickers do
+/// (`SettingsView.appliedAtOnce`), and a pick that moves it re-reads the
+/// device list. **The tvOS profile is Settings' draft**
+/// (`SettingsStore.draft`): a typed path waits for the Save under it, with
+/// Revert beside it, which act on this row's field alone.
 struct AppleTVSettingsSection: View {
     @ObservedObject var store: SettingsStore
     /// The paired TVs, for the Default Apple TV row: `ContentView`'s store,
@@ -27,33 +29,22 @@ struct AppleTVSettingsSection: View {
     /// Add Apple TV…, which opens the pairing sheet. Nil hides the button
     /// (`SettingsView.onAddAppleTV`).
     var onAddAppleTV: (() -> Void)?
-    /// The Settings card's Save: `SettingsView.saveAndRescanIfDefaultDeviceMoved`.
-    let save: () async -> Void
 
-    /// The section's own title: what anything pointing here names
-    /// ("Settings › Apple TV").
+    /// The row's name: what anything pointing here names ("Settings › Apple
+    /// TV").
     static let sectionTitle = "Apple TV"
     static let note = "Install Apple TV apps on a TV paired over Wi-Fi."
     static let addLabel = "Add Apple TV…"
 
-    private var paidReason: String? { account.isFree ? PaidOnly.appleTV : nil }
+    private var paidReason: String? { account.isFree ? PaidOnly.settings : nil }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Metrics.titleGap) {
-            HStack(alignment: .firstTextBaseline) {
-                SectionTitle(text: Self.sectionTitle)
-                Spacer()
-                // The Settings card's Revert and Save, with an edit pending
-                // in either card: it's one draft.
-                if store.draft.hasChanges {
-                    SettingsDraftButtons(store: store, save: save)
-                }
-            }
+        settingRow(Self.sectionTitle) {
             VStack(alignment: .leading, spacing: Metrics.rowGap) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(Self.note)
                         .font(AppFont.body)
-                        .foregroundStyle(Palette.textMuted)
+                        .foregroundStyle(account.isFree ? Palette.textDim : Palette.textMuted)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                     if let onAddAppleTV {
@@ -62,53 +53,55 @@ struct AppleTVSettingsSection: View {
                             .paidOnly(paidReason)
                     }
                 }
-                if let paidReason {
-                    Text(paidReason)
-                        .font(AppFont.monoSmall)
-                        .foregroundStyle(Palette.textDim)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                // The Settings card's gate: with no settings read there's no
-                // draft to edit, and that card says why.
+                // With no settings read there's nothing to edit, and the
+                // account group says why.
                 if store.settings != nil {
+                    if SettingsView.showsDefaultTV(devices: devicesStore.devices,
+                                                   saved: store.settings?.defaultTVUDID) {
+                        defaultTVPicker
+                            .paidOnly(paidReason)
+                            // Usable while a write runs, as Builds' controls
+                            // are; frozen while config.yaml doesn't parse.
+                            .disabled(store.parseError != nil)
+                    }
                     Group {
-                        if SettingsView.showsDefaultTV(devices: devicesStore.devices,
-                                                       saved: store.settings?.defaultTVUDID) {
-                            defaultTVPicker
-                        }
                         // A tvOS App Development profile, which the iPhone
                         // one can't stand in for.
                         signingField("tvOS profile", $store.draft.edited.signingTvosProfile)
+                        SettingsDraftButtons(store: store, group: .appleTV)
                     }
                     .paidOnly(paidReason)
                     // Frozen for a save's round trip, and while config.yaml
-                    // doesn't parse, as the Settings card's rows are.
+                    // doesn't parse, as the other rows are.
                     .disabled(store.isSaving || store.parseError != nil)
                 }
             }
-            .padding(Metrics.cardPadding)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .cardStyle()
         }
     }
 
-    /// Where a tvOS app's build goes when none is picked. With none set, the
-    /// CLI uses the only paired TV, and asks when there are several.
+    /// Where a tvOS app's build goes when none is chosen. With none set, the
+    /// CLI uses the only paired TV, and asks when there are several. A pick
+    /// is written at once.
     private var defaultTVPicker: some View {
         settingRow("Default Apple TV") {
-            Picker("", selection: $store.draft.edited.defaultTVUDID) {
-                Text("Ask each time").tag("")
-                ForEach(SettingsView.defaultTVChoices(devicesStore.devices)) { device in
-                    Text(device.name).tag(device.udid)
+            VStack(alignment: .leading, spacing: 4) {
+                Picker("", selection: SettingsView.appliedAtOnce(
+                    store, devicesStore, shown: { store.shownDefaultTV }, as: { .defaultTV($0) }
+                )) {
+                    Text("Ask each time").tag("")
+                    ForEach(SettingsView.defaultTVChoices(devicesStore.devices)) { device in
+                        Text(device.name).tag(device.udid)
+                    }
+                    if let saved = store.settings?.defaultTVUDID, !saved.isEmpty,
+                       !SettingsView.defaultTVChoices(devicesStore.devices).contains(where: { $0.udid == saved }) {
+                        Text(SettingsView.notConnectedLabel(saved, remembered: devicesStore.remembered))
+                            .tag(saved)
+                    }
                 }
-                if let saved = store.settings?.defaultTVUDID, !saved.isEmpty,
-                   !SettingsView.defaultTVChoices(devicesStore.devices).contains(where: { $0.udid == saved }) {
-                    Text(SettingsView.notConnectedLabel(saved, remembered: devicesStore.remembered))
-                        .tag(saved)
-                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                AtOnceFailureLine(text: store.atOnceFailure[.defaultTV])
             }
-            .labelsHidden()
-            .pickerStyle(.menu)
         }
     }
 }

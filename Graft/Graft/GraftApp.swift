@@ -133,7 +133,14 @@ struct GraftApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("Graft") {
+        // One main window: a `Window` scene has one at most, so New App…
+        // and Settings… open it once it's closed, or bring it forward, and
+        // never make a second (`MainWindowCommands`). Closing it leaves
+        // Graft running because `GraftAppDelegate` says so, whatever other
+        // scenes the app has: SwiftUI takes the delegate's answer over its
+        // own, which for an app whose one scene is a `Window` is to quit as
+        // that window closes (`MainMenuTests`).
+        Window("Graft", id: Self.mainWindowID) {
             if AdminShell.insideTests {
                 TestHostWindow()
             } else {
@@ -165,7 +172,15 @@ struct GraftApp: App {
                             ),
                             // The Decrypt card's Show in Finder and Save
                             // IPA…: Finder, and the Save panel in Downloads.
-                            stagedIPAFiles: .live
+                            stagedIPAFiles: .live,
+                            // A device page's Copy UDID, and the account
+                            // review's.
+                            pasteboard: .general,
+                            // The account review's Open developer.apple.com,
+                            // in the browser.
+                            openPortal: { NSWorkspace.shared.open($0) },
+                            // File › New App…, Settings… and the App menu.
+                            commands: .shared
                         )
                         // A quit installs a checked update on the way out
                         // (`UpdateStore.handOver`). Here, not in the
@@ -185,9 +200,7 @@ struct GraftApp: App {
                         // Help › Remove Graft's Data…, over the setup
                         // screen as over the panes: someone who gave up
                         // during setup may want it most.
-                        .sheet(isPresented: $removeData.isPresented) {
-                            RemoveDataSheet(store: removeData)
-                        }
+                        .modifier(RemoveDataSheet.Presenter(store: removeData))
                     } else {
                         // Not an overlay: while a rebuild is running the app is
                         // about to be replaced and quit, so letting ContentView
@@ -253,7 +266,18 @@ struct GraftApp: App {
         }
         .windowResizability(.contentSize)
         .commands {
-            CommandGroup(replacing: .newItem) {}
+            // In New Window's place: Graft has one main window.
+            CommandGroup(replacing: .newItem) {
+                MainWindowCommand(.newApp, commands: .shared, available: support.runsApp && rebuild.phase == .ready)
+            }
+            // Where macOS puts Settings…: the window's Settings page.
+            CommandGroup(replacing: .appSettings) {
+                MainWindowCommand(.settings, commands: .shared, available: support.runsApp && rebuild.phase == .ready)
+            }
+            // Between View and Window, for the app whose page is showing.
+            CommandMenu(MainWindowCommands.appMenuTitle) {
+                AppMenuItems(commands: .shared)
+            }
             // The standard panel, with credits built here rather than read
             // from a Credits.rtf, so they can carry this copy's version.
             CommandGroup(replacing: .appInfo) {
@@ -262,7 +286,8 @@ struct GraftApp: App {
                 }
             }
             CommandGroup(after: .help) {
-                // Says what it found in the window's alert (`UpdateStore.answerAlert`).
+                // Says what it found in the main window's alert
+                // (`UpdateStore.answerAlert`), the window opened first.
                 // Not where this copy can't run, which runs no CLI at all.
                 CheckForUpdatesCommand(updates: updates, runsApp: support.runsApp)
                 WhatsNewCommand(store: whatsNew)
@@ -277,15 +302,17 @@ struct GraftApp: App {
                 }
                 Divider()
                 // What Graft keeps outside Graft.app, before moving it to the
-                // Trash. Not where this copy can't run, which runs no CLI, nor
-                // while a rebuild replaces the app.
-                Button(RemoveDataSheet.menuTitle) { removeData.open() }
-                    .disabled(!support.runsApp || rebuild.phase != .ready)
+                // Trash, in a sheet over the main window, opened first. Not
+                // where this copy can't run, which runs no CLI, nor while a
+                // rebuild replaces the app.
+                RemoveDataCommand(store: removeData, available: support.runsApp && rebuild.phase == .ready)
             }
         }
 
         // Help › What's New…: the changelog this copy carries. One window,
-        // which the menu opens or brings forward.
+        // which the menu opens or brings forward. Whether closing the main
+        // window quits Graft doesn't depend on this scene: it stays running
+        // with or without it, as `GraftAppDelegate` answers.
         Window(WhatsNew.windowTitle, id: WhatsNew.windowID) {
             WhatsNewView(changelog: Changelog.bundled, store: whatsNew, open: { NSWorkspace.shared.open($0) })
                 .preferredColorScheme(.dark)
@@ -296,11 +323,11 @@ struct GraftApp: App {
     }
 }
 
-/// The app's delegate, for one thing: answering macOS's quit, ⌘Q's and the
+/// The app's delegate, for two things: answering macOS's quit, ⌘Q's and the
 /// one a logout, restart or shutdown sends, while Graft works
-/// (`QuitGuard`). Named here, with the real alert, the real reply and the
-/// real run loop, because `NSApplicationDelegateAdaptor` builds it with no
-/// arguments.
+/// (`QuitGuard`); and keeping Graft running when its last window closes.
+/// Named here, with the real alert, the real reply and the real run loop,
+/// because `NSApplicationDelegateAdaptor` builds it with no arguments.
 @MainActor
 final class GraftAppDelegate: NSObject, NSApplicationDelegate {
     private lazy var quitGuard = QuitGuard(
@@ -324,6 +351,15 @@ final class GraftAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         quitGuard.shouldTerminate()
+    }
+
+    /// No: closing the main window, the last one open, leaves Graft
+    /// running, and Window › Graft, New App… and Settings… bring the window
+    /// back. Said here so it holds whatever scenes the app has: SwiftUI's
+    /// own answer for an app whose one scene is a `Window` is yes, and it
+    /// gives this one in its place (`MainMenuTests`).
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
     }
 
     /// What a quit does on the way out, once nothing is held: an update's
@@ -557,7 +593,7 @@ enum AboutGraft {
 }
 
 /// Help's Star on GitHub, Support on Ko-fi and the community invite (the Graft Discord),
-/// with the same links in About Graft and Settings › Version. Graft opens them
+/// with the same links in About Graft and Settings' footer. Graft opens them
 /// only when they're chosen, in the browser, like every other page it links
 /// (docs/network.md).
 enum SupportLinks {
@@ -600,6 +636,10 @@ extension GraftApp {
     /// `shellImportsRemoved` stays the first thing `GraftApp` declares.
     static let testHostExecutable = URL(fileURLWithPath: "/var/empty/graft-test-host-runs-nothing")
 
+    /// The main window's scene, one window, which New App… and Settings…
+    /// open when it's closed (`MainWindowCommands`).
+    static let mainWindowID = "main"
+
     /// Which runner the app's stores share.
     enum RunnerChoice: Equatable {
         /// A test host's: `testHostExecutable`, which runs nothing.
@@ -637,17 +677,46 @@ struct TestHostWindow: View {
 /// Help › Check for Updates…. A view of its own, so the menu item follows
 /// the store: it waits while a check by hand runs, and the banner says Graft
 /// is checking (`UpdateStore.checkingByHand`).
+///
+/// The answer is an alert in the main window (`ContentView`), so the window
+/// opens first, or comes forward, as for New App…: with the window closed,
+/// the answer would have nowhere on screen to show.
 struct CheckForUpdatesCommand: View {
     @ObservedObject var updates: UpdateStore
     /// Not where this copy can't run, which runs no CLI at all.
     let runsApp: Bool
 
+    @Environment(\.openWindow) private var openWindow
+
     static let title = "Check for Updates…"
 
     var body: some View {
         Button(Self.title) {
+            openWindow(id: GraftApp.mainWindowID)
             Task { await updates.checkNow() }
         }
         .disabled(!runsApp || updates.checkingByHand)
+    }
+}
+
+/// Help › Remove Graft's Data…: its sheet (`RemoveDataSheet`) over the main
+/// window, which opens first, or comes forward, as for New App…: with the
+/// window closed, the sheet would have nowhere on screen to show.
+struct RemoveDataCommand: View {
+    /// Observed, as every view that holds a store observes it
+    /// (`ObservableStoresTests`), though the item draws nothing of its state.
+    @ObservedObject var store: RemoveDataStore
+    /// Not where this copy can't run, which runs no CLI, nor while a rebuild
+    /// replaces the app.
+    let available: Bool
+
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Button(RemoveDataSheet.menuTitle) {
+            openWindow(id: GraftApp.mainWindowID)
+            store.open()
+        }
+        .disabled(!available)
     }
 }

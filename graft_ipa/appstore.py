@@ -297,7 +297,7 @@ def status(tools: AppStoreToolsConfig) -> dict[str, Any]:
         commands.append(
             "# set up decryption once: install an iPhone or iPad app on this Mac from "
             f"the Mac App Store and open it once ({unfairplay.SAME_APPLE_ID}); then, "
-            "in Graft.app, Settings › App Store › Set Up Decryption…; in Terminal, run "
+            "in Graft.app, Settings › App Store › Set up decryption…; in Terminal, run "
             "this with that app's name in the path, run the script it prints with "
             "`sudo /bin/sh`, then `graft --appstore-enroll-finish <the folder it prints>`:"
         )
@@ -453,7 +453,7 @@ def report_status(cfg: Config, *, emitter: JsonEmitter | None, say: Say) -> None
 
 
 #: What a check says when the App Store gave no answer at all
-#: (`itunes.OFFLINE`: no connection, a timeout): the app's Source IPA row
+#: (`itunes.OFFLINE`: no connection, a timeout): the app's IPA section
 #: shows it after "Couldn't check the App Store:", and the CLI after "couldn't
 #: check the App Store —". It was the HTTP library's own text,
 #: "HTTPSConnectionPool(host='itunes.apple.com', port=443): …".
@@ -1037,7 +1037,7 @@ def _require_signed_in(
             f"the App Store device item in your login keychain (anisette-v4) was made by {maker}, "
             f"and {user} can't use it without a Keychain dialog",
             # The sign-in is Graft's (`account` just read signed in), so
-            # Settings shows Sign In Again…, not Sign In… (delta audit #8).
+            # Settings shows Sign in again…, not Sign in… (delta audit #8).
             hint=f"{ipatool.RENEW_HINT}; signing in replaces it",
         )
     try:
@@ -1403,7 +1403,7 @@ VERSIONS_LIMIT_MAX = 50
 #: names one build for good, so what it says never changes and nothing here
 #: expires; the list of ids is asked for afresh each time. Dotted and not an
 #: .ipa, like `ipa_memo`'s file beside it: nothing that lists the cache offers
-#: it, and Remove Graft's Data's Staged IPAs takes it with the folder.
+#: it, and Remove Graft's data's IPAs item takes it with the folder.
 VERSIONS_CACHE = ".appstore-versions.json"
 _VERSIONS_CACHE_FORMAT = 1
 #: The most of `VERSIONS_CACHE` that is read. A row is under 100 bytes, so

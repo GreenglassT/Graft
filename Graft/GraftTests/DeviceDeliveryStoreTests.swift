@@ -191,44 +191,49 @@ final class DeviceAppsSectionCopyTests: XCTestCase {
         )
     }
 
-    /// The answered case renders the CLI's own sentence, unedited. Every word
-    /// the user reads about a delivery comes from the CLI — the same rule
-    /// `AppDetailView` follows, and the reason `DeliveryKind.stateLabel`'s
-    /// strings are not rendered here as a second opinion.
-    func test_an_answered_app_shows_the_clis_own_summary() {
+    /// The answered case is one status (D§6.2), the app page's words
+    /// (`DeliveryKind.statusLabel`), with the CLI's own sentence and its
+    /// reasons, unedited, on the tooltip.
+    func test_an_answered_app_shows_one_status_with_the_clis_summary_on_hover() {
         let readout = DeviceDeliveryStore.Readout.ready([
-            "example": Self.record(kind: .stale, summary: "Changed since the last delivery."),
+            "example": Self.record(kind: .stale, summary: "Changed since the last delivery.",
+                                   reasons: ["a-tweak.deb added"]),
         ])
-        XCTAssertEqual(
-            DeviceAppsSection.statusLine(of: "example", in: readout, kind: "iPhone"),
-            "Changed since the last delivery."
-        )
+        XCTAssertEqual(DeviceAppsSection.statusLine(of: "example", in: readout, kind: "iPhone"), "Out of date")
+        XCTAssertEqual(DeviceAppsSection.statusHelp(of: "example", in: readout, kind: "iPhone"),
+                       Self.record(kind: .stale, summary: "Changed since the last delivery.",
+                                   reasons: ["a-tweak.deb added"]).detail)
+        for kind in [DeliveryKind.current, .unknown] {
+            let one = DeviceDeliveryStore.Readout.ready(["example": Self.record(kind: kind, summary: "x")])
+            XCTAssertEqual(DeviceAppsSection.statusLine(of: "example", in: one, kind: "iPhone"), kind.statusLabel)
+        }
     }
 
     /// Bar one: `never` on a device's page is about that device. The CLI's
-    /// "Not sent to a device yet." was untrue of an app sent to another one
-    /// (the 2.3.2 review), so the page says it of itself, by its kind.
-    func test_an_app_never_sent_here_says_so_of_this_device() {
+    /// "Not sent to a device yet." was untrue of an app delivered to another
+    /// one (the 2.3.2 review), so the tooltip says it of this device, by its
+    /// kind (tone §2 #74).
+    func test_an_app_never_delivered_here_says_so_of_this_device() {
         let readout = DeviceDeliveryStore.Readout.ready([
             "example": Self.record(kind: .never, summary: "Not sent to a device yet."),
         ])
-        XCTAssertEqual(DeviceAppsSection.statusLine(of: "example", in: readout, kind: "iPhone"),
-                       "Not sent to this iPhone yet.")
-        XCTAssertEqual(DeviceAppsSection.statusLine(of: "example", in: readout, kind: "iPad"),
-                       "Not sent to this iPad yet.")
+        XCTAssertEqual(DeviceAppsSection.statusLine(of: "example", in: readout, kind: "iPhone"), "Not delivered")
+        XCTAssertEqual(DeviceAppsSection.statusHelp(of: "example", in: readout, kind: "iPhone"),
+                       "Not delivered to this iPhone.")
+        XCTAssertEqual(DeviceAppsSection.statusHelp(of: "example", in: readout, kind: "iPad"),
+                       "Not delivered to this iPad.")
     }
 
     /// Asked, answered, and this app wasn't in the answer — an older CLI, or a
-    /// state it declined to compute. Deliberately the same wording
-    /// `AppDetailView` uses for the same fact.
+    /// state it declined to compute: Status unknown, with the reason
+    /// `AppDetailView` uses for the same fact on hover.
     func test_an_app_the_cli_did_not_describe_says_so() {
         let readout = DeviceDeliveryStore.Readout.ready([
             "example": Self.record(kind: .current, summary: "Matches the last delivery."),
         ])
-        XCTAssertEqual(
-            DeviceAppsSection.statusLine(of: "charlie", in: readout, kind: "iPhone"),
-            "No delivery state reported for this app."
-        )
+        XCTAssertEqual(DeviceAppsSection.statusLine(of: "charlie", in: readout, kind: "iPhone"), "Status unknown")
+        XCTAssertEqual(DeviceAppsSection.statusHelp(of: "charlie", in: readout, kind: "iPhone"),
+                       "No delivery state reported for this app.")
     }
 
     /// The load hasn't landed. This is the assertion the section exists to keep
@@ -329,6 +334,277 @@ final class DeviceAppsSectionCopyTests: XCTestCase {
             """
         )
     }
+
+    // MARK: - A row opens its app
+
+    /// Two apps, one up to date and one out of date, in the section hosted
+    /// alone with the page's gutter around it: a row's highlight reaches
+    /// past its content, as on the page.
+    private func rows(onSelectApp: ((String) -> Void)?) -> Hosted {
+        let runner = CLIRunner(executable: URL(fileURLWithPath: "/bin/sh"))
+        let section = DeviceAppsSection(
+            apps: [UpdatePlanFixture.appRecord("example", displayName: "Example+"),
+                   UpdatePlanFixture.appRecord("example-beta", displayName: "Example Beta")],
+            readout: .ready([
+                "example": Self.record(kind: .current, summary: "Matches the last delivery."),
+                "example-beta": Self.outOfDate,
+            ]),
+            kind: "iPhone", artwork: ArtworkStore(runner: runner), onSelectApp: onSelectApp
+        )
+        return hosted(section.padding(.horizontal, Metrics.paneGutter), width: 520)
+    }
+
+    private static let outOfDate = record(
+        app: "example-beta", kind: .stale, summary: "Changed since the last delivery.",
+        reasons: ["example-tweak.deb added"]
+    )
+
+    /// The window's buttons, without its title bar's own.
+    private func buttons(_ nodes: [AccessibilityTree.Node]) -> [AccessibilityTree.Node] {
+        let titleBar: Set<String> = [kAXCloseButtonSubrole, kAXMinimizeButtonSubrole, kAXZoomButtonSubrole,
+                                     kAXFullScreenButtonSubrole]
+        return nodes.filter { $0.role == kAXButtonRole && !titleBar.contains($0.subrole ?? "") }
+    }
+
+    /// A point the accessibility tree gives (top-left based, on the primary
+    /// screen), in `window`'s base coordinates, as `clickButton` aims.
+    private func windowPoint(x: CGFloat, y: CGFloat, in window: NSWindow) -> NSPoint {
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+        return NSPoint(x: x - window.frame.minX, y: (primaryHeight - y) - window.frame.minY)
+    }
+
+    /// `Palette.hover` as AppKit draws it, in sRGB, over the window as the
+    /// rows are: a square of it, hosted and drawn the way the rows are (as
+    /// `OpenWithJITSheetTests` reads `Palette.bg`), since a drawn color
+    /// isn't the palette's numbers.
+    private func drawnHover() throws -> NSColor {
+        let box = hosted(Palette.hover.frame(width: 40, height: 40), width: 40)
+        settle(box)
+        let content = try XCTUnwrap(box.window.contentView)
+        let picture = try XCTUnwrap(content.bitmapImageRepForCachingDisplay(in: content.bounds))
+        content.cacheDisplay(in: content.bounds, to: picture)
+        return try XCTUnwrap(picture.colorAt(x: 3, y: 3)?.usingColorSpace(.sRGB), "no pixel")
+    }
+
+    /// The share of the window's pixels drawn in `Palette.hover`, the
+    /// highlight's fill, its opacity included: the content view's picture
+    /// has no window background under it, so a half-opaque fill keeps its
+    /// own color and an opaque one of the same color differs only there.
+    /// Nothing else in these rows draws it.
+    private func hoverShare(_ box: Hosted) throws -> Double {
+        let content = try XCTUnwrap(box.window.contentView)
+        let picture = try XCTUnwrap(content.bitmapImageRepForCachingDisplay(in: content.bounds))
+        content.cacheDisplay(in: content.bounds, to: picture)
+        let fill = try drawnHover()
+        var hits = 0
+        for x in 0..<picture.pixelsWide {
+            for y in 0..<picture.pixelsHigh {
+                guard let color = picture.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                if abs(color.redComponent - fill.redComponent) < 0.02,
+                   abs(color.greenComponent - fill.greenComponent) < 0.02,
+                   abs(color.blueComponent - fill.blueComponent) < 0.02,
+                   abs(color.alphaComponent - fill.alphaComponent) < 0.02 {
+                    hits += 1
+                }
+            }
+        }
+        return Double(hits) / Double(picture.pixelsWide * picture.pixelsHigh)
+    }
+
+    /// A click on a row opens that row's app, by its config key, and no
+    /// other; a click on the row's empty right end, past its name and
+    /// status, opens it too.
+    func test_a_click_on_a_row_opens_that_app_and_no_other() throws {
+        try AccessibilityTree.requireServed()
+        final class Opened { var names: [String] = [] }
+        let opened = Opened()
+        let box = rows(onSelectApp: { opened.names.append($0) })
+        settle(box)
+
+        try clickButton(named: "Example Beta", in: box.window)
+        XCTAssertEqual(opened.names, ["example-beta"], "the row's own app, by config key")
+        try clickButton(named: "Example+", in: box.window)
+        XCTAssertEqual(opened.names, ["example-beta", "example"])
+
+        let nodes = try AccessibilityTree.nodes(in: box.window)
+        let row = try XCTUnwrap(nodes.first { $0.role == kAXButtonRole && $0.name == "Example+" })
+        let found = AccessibilityTree.frame(of: row)
+        let frame = try XCTUnwrap(found, "the row has no frame")
+        click(at: windowPoint(x: frame.maxX - 12, y: frame.midY, in: box.window), in: box.window)
+        XCTAssertEqual(opened.names, ["example-beta", "example", "example"], "the row's empty right end")
+    }
+
+    /// To VoiceOver each row is a button named for the app (its shown name),
+    /// with its status as the value and the status's tooltip as its own.
+    func test_each_row_is_a_button_named_for_its_app_with_its_status() throws {
+        try AccessibilityTree.requireServed()
+        let box = rows(onSelectApp: { _ in })
+        settle(box)
+        let nodes = try AccessibilityTree.nodes(in: box.window)
+        let rowButtons = buttons(nodes)
+        XCTAssertEqual(rowButtons.map(\.name), ["Example+", "Example Beta"])
+        XCTAssertEqual(rowButtons.map { $0.value as? String }, ["Up to date", "Out of date"])
+        XCTAssertEqual(rowButtons.map(\.help), ["Matches the last delivery.", Self.outOfDate.detail])
+    }
+
+    /// An up to date app with an update due on this device says when it
+    /// was delivered, never Up to date, with the update as its tooltip, and
+    /// draws no green dot; one with no update due here says Up to date, as
+    /// before. Which apps have one comes from their plans, for this device
+    /// only (`DeviceDetailView.updates`).
+    func test_an_app_with_an_update_due_here_never_reads_up_to_date() throws {
+        try AccessibilityTree.requireServed()
+        typealias F = UpdatePlanFixture
+        let plans = ["example": F.plan(F.app("example", to: "2.1.0")),
+                     "example-beta": F.plan(F.app("example-beta", install: false))]
+        let updates = DeviceDetailView.updates(plans, on: F.phone)
+        XCTAssertEqual(Array(updates.keys), ["example"], "premise: an update due for Example+ alone")
+        XCTAssertEqual(DeviceDetailView.updates(plans, on: F.pad), [:], "none on a device the app isn't on")
+        let pushed = "2026-05-13T16:20:00+00:00"
+        func current(_ app: String) -> DeliveryStateRecord {
+            DeliveryStateRecord(app: app, kind: .current, summary: "Up to date with the last delivery.", reasons: [],
+                                pushedAt: pushed)
+        }
+        let runner = CLIRunner(executable: URL(fileURLWithPath: "/bin/sh"))
+        let section = DeviceAppsSection(
+            apps: [UpdatePlanFixture.appRecord("example", displayName: "Example+"),
+                   UpdatePlanFixture.appRecord("example-beta", displayName: "Example Beta")],
+            readout: .ready(["example": current("example"), "example-beta": current("example-beta")]),
+            kind: "iPhone", artwork: ArtworkStore(runner: runner), onSelectApp: { _ in }, updates: updates
+        )
+        let box = hosted(section.padding(.horizontal, Metrics.paneGutter), width: 520)
+        settle(box)
+        let nodes = try AccessibilityTree.nodes(in: box.window)
+        let rows = buttons(nodes)
+        let delivered = AppStatusLine.delivered(at: DateHelpers.parseISO8601(pushed), now: Date())
+        XCTAssertEqual(rows.map(\.name), ["Example+", "Example Beta"])
+        XCTAssertEqual(rows.map { $0.value as? String }, [delivered, DeliveryKind.current.statusLabel],
+                       "Example+ says when it was delivered; Example Beta, with no update, Up to date")
+        XCTAssertEqual(rows.map(\.help), [updates["example"], "Up to date with the last delivery."],
+                       "the update, in place of the CLI's Up to date")
+
+        let green = try AppPageLayoutBTests.drawn(Palette.success)
+        let content = try XCTUnwrap(box.window.contentView)
+        let picture = try XCTUnwrap(content.bitmapImageRepForCachingDisplay(in: content.bounds))
+        content.cacheDisplay(in: content.bounds, to: picture)
+        var greens = 0
+        for x in 0..<picture.pixelsWide {
+            for y in 0..<picture.pixelsHigh {
+                guard let color = picture.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                if AppPageLayoutBTests.same(color, green) { greens += 1 }
+            }
+        }
+        XCTAssertEqual(greens, 0, "no green dot in the list")
+    }
+
+    /// Without a way to open an app (the Apple TV's page), a row is no
+    /// button, and says its status as it does on the page.
+    func test_rows_that_open_nothing_are_no_buttons() throws {
+        try AccessibilityTree.requireServed()
+        let box = rows(onSelectApp: nil)
+        settle(box)
+        let nodes = try AccessibilityTree.nodes(in: box.window)
+        XCTAssertEqual(buttons(nodes).map(\.name), [])
+        let shown = nodes.filter { $0.role == kAXStaticTextRole }.compactMap { $0.value as? String }
+        XCTAssertTrue(shown.contains("Up to date") && shown.contains("Out of date"), "\(shown)")
+    }
+
+    /// The highlight: a row that opens its app draws `Palette.hover`
+    /// behind it while the pointer is over it, and nothing otherwise; a
+    /// row that opens nothing draws none even then. No tree read.
+    func test_a_row_that_opens_its_app_is_highlighted_under_the_pointer() throws {
+        func row(opens: Bool, hovering: Bool) -> DeviceAppDeliveryRow {
+            var open: (() -> Void)?
+            if opens { open = {} }
+            return DeviceAppDeliveryRow(
+                app: UpdatePlanFixture.appRecord("example", displayName: "Example+"),
+                state: Self.record(kind: .current, summary: "Matches the last delivery."),
+                status: "Up to date", help: "Matches the last delivery.", artwork: nil,
+                onOpen: open, hovering: hovering
+            )
+        }
+        let gutter = Metrics.paneGutter
+        let hovered = try hoverShare(hosted(row(opens: true, hovering: true).padding(gutter), width: 520))
+        let away = try hoverShare(hosted(row(opens: true, hovering: false).padding(gutter), width: 520))
+        let inert = try hoverShare(hosted(row(opens: false, hovering: true).padding(gutter), width: 520))
+        XCTAssertGreaterThan(hovered, 0.2, "under the pointer, the row's fill: \(hovered)")
+        XCTAssertLessThan(away, 0.01, "away from the pointer, none: \(away)")
+        XCTAssertLessThan(inert, 0.01, "a row that opens nothing, none: \(inert)")
+        XCTAssertEqual(DeviceAppDeliveryRow.highlight(hovering: true), Palette.hover)
+    }
+
+    /// Graft's hover fill is lighter than a selected row's (`Palette.surface`,
+    /// Add App's picked search result): less opaque, and over the window's
+    /// background (`Palette.bg`) less contrast with it. A hover never reads
+    /// as a selection. No tree read.
+    func test_the_hover_fill_is_lighter_than_a_selected_row() throws {
+        let hover = try XCTUnwrap(NSColor(Palette.hover).usingColorSpace(.sRGB))
+        let selected = try XCTUnwrap(NSColor(Palette.surface).usingColorSpace(.sRGB))
+        let bg = try XCTUnwrap(NSColor(Palette.bg).usingColorSpace(.sRGB))
+        XCTAssertLessThan(hover.alphaComponent, selected.alphaComponent, "less opaque than the selected fill")
+        // WCAG relative luminance of `color` drawn over `bg`.
+        func luminance(_ color: NSColor) -> CGFloat {
+            func channel(_ c: CGFloat, _ under: CGFloat) -> CGFloat {
+                let v = c * color.alphaComponent + under * (1 - color.alphaComponent)
+                return v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * channel(color.redComponent, bg.redComponent)
+                + 0.7152 * channel(color.greenComponent, bg.greenComponent)
+                + 0.0722 * channel(color.blueComponent, bg.blueComponent)
+        }
+        func contrast(_ color: NSColor) -> CGFloat { (luminance(color) + 0.05) / (luminance(bg) + 0.05) }
+        XCTAssertGreaterThan(contrast(hover), 1.0, "premise: the hover shows against the background")
+        XCTAssertLessThan(contrast(hover), contrast(selected),
+                          "the hover \(contrast(hover)):1 against the selected fill's \(contrast(selected)):1")
+    }
+
+    /// The pointer itself: with it over a row, the row is highlighted; with
+    /// it off the rows, nothing is. A probe with its own hover handler, the
+    /// pointer sent over it the same way first, says whether this run can
+    /// put a pointer over a hosted window at all: when it can't, the test
+    /// skips.
+    func test_moving_the_pointer_over_a_row_highlights_it() throws {
+        try AccessibilityTree.requireServed()
+        func move(to point: NSPoint, in window: NSWindow) {
+            window.acceptsMouseMovedEvents = true
+            guard let event = NSEvent.mouseEvent(
+                with: .mouseMoved, location: point, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0
+            ) else { return }
+            window.sendEvent(event)
+        }
+        final class Hovered { var yes = false }
+        let hovered = Hovered()
+        let probe = hosted(
+            Color.clear.frame(width: 120, height: 40).contentShape(Rectangle()).onHover { hovered.yes = $0 },
+            width: 120
+        )
+        settle(probe)
+        move(to: NSPoint(x: 60, y: 20), in: probe.window)
+        settle(probe, seconds: 0.3)
+        guard hovered.yes else {
+            throw XCTSkip("a synthetic pointer move reaches no hover handler in this run")
+        }
+        takeDown(probe)
+
+        let box = rows(onSelectApp: { _ in })
+        settle(box)
+        let nodes = try AccessibilityTree.nodes(in: box.window)
+        let row = try XCTUnwrap(nodes.first { $0.role == kAXButtonRole && $0.name == "Example+" })
+        let found = AccessibilityTree.frame(of: row)
+        let frame = try XCTUnwrap(found, "the row has no frame")
+        let before = try hoverShare(box)
+        XCTAssertLessThan(before, 0.01, "premise: nothing is highlighted: \(before)")
+
+        move(to: windowPoint(x: frame.midX, y: frame.midY, in: box.window), in: box.window)
+        settle(box, seconds: 0.3)
+        let over = try hoverShare(box)
+        XCTAssertGreaterThan(over, 0.05, "the row under the pointer: \(over)")
+        move(to: NSPoint(x: 2, y: 2), in: box.window)
+        settle(box, seconds: 0.3)
+        let off = try hoverShare(box)
+        XCTAssertLessThan(off, 0.01, "the pointer off the rows: \(off)")
+    }
 }
 
 /// The device page names the device by its kind (hands-on of 2.3): an iPad's
@@ -357,7 +633,7 @@ final class DeviceKindWordingTests: XCTestCase {
         XCTAssertEqual(DeviceAppsSection.statusLine(of: "example", in: .pending, kind: "iPad"),
                        "Reading this iPad's delivery log…")
         XCTAssertEqual(InstalledAppsSection.emptyStateMessage(isLoading: true, kind: "iPad"),
-                       "Reading everything installed on this iPad…")
+                       "Listing the apps installed on this iPad…")
     }
 
     /// An iPad's page, rendered: every line that said "phone" says "iPad",
@@ -388,11 +664,10 @@ final class DeviceKindWordingTests: XCTestCase {
             .joined(separator: "\n").lowercased()
 
         for line in [
-            "your apps on this ipad", "what's on this ipad, app by app.",
-            "an app sent to another device and never to this one",
+            "each app's delivery status on this ipad",
             "couldn't read this ipad's delivery log.", "graft opens the app on the ipad",
-            "keychain for this ipad", "everything on this ipad", "launch example on the ipad",
-            "pulls the app bundle off the ipad over ssh",
+            "launch example on the ipad",
+            "graft uses this password to copy apps from example ipad over ssh",
         ] {
             XCTAssertTrue(words.contains(line), "\(line) isn't on the iPad's page")
         }

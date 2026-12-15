@@ -37,8 +37,8 @@ log as it is (JSON Lines, since only builds run with `--json` save one),
 | `REQUESTS_CA_BUNDLE`, `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `SSL_CERT_DIR` | trust another CA, such as a TLS-inspecting proxy's root |
 
 Graft.app reads these from your login shell when it starts, and again when you
-press Check again (on the setup screen or beside Settings' PATH line) or Re-run
-in Preflight, at most once every 10 seconds.
+click Check again (on the setup screen, beside Settings' PATH line, or in
+Settings › Checks), at most once every 10 seconds.
 
 - It runs the shell as an interactive login shell, given 5 seconds. csh and
   tcsh run as interactive shells, which read `~/.tcshrc` or `~/.cshrc` but not

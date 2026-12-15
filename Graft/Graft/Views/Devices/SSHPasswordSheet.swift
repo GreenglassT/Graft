@@ -23,6 +23,13 @@ struct SSHPasswordSheet: View {
     let device: DeviceRecord
     let onSave: (String) async -> Void
 
+    static let title = "Root password"
+    static func body(deviceName: String) -> String {
+        "Graft uses this password to copy apps from \(deviceName) over SSH. The stock jailbreak default "
+            + "is alpine."
+    }
+    static let note = "Saved in your login keychain for this device only."
+
     @State private var password = ""
     @State private var saving = false
     @Environment(\.dismiss) private var dismiss
@@ -30,12 +37,10 @@ struct SSHPasswordSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Metrics.sectionGap) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Root SSH password")
+                Text(Self.title)
                     .font(AppFont.bodyMedium)
                     .foregroundStyle(Palette.text)
-                Text("\(device.name) — needed by the frida-ios-dump decrypt backend, "
-                     + "which pulls the app bundle off the \(device.kindName) over SSH. On a stock "
-                     + "jailbreak this is `alpine`; if you changed it, use yours.")
+                Text(Self.body(deviceName: device.name))
                     .font(AppFont.monoSmall)
                     .foregroundStyle(Palette.textDim)
                     .lineLimit(4)
@@ -44,8 +49,7 @@ struct SSHPasswordSheet: View {
             SecureField("Password", text: $password)
                 .textFieldStyle(.roundedBorder)
                 .onSubmit { save() }
-            Text("Stored in your login Keychain for this device only, so the app can "
-                 + "use it without a shell environment.")
+            Text(Self.note)
                 .font(AppFont.monoSmall)
                 .foregroundStyle(Palette.textDim)
                 .lineLimit(3)

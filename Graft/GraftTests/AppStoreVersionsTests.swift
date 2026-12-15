@@ -344,11 +344,12 @@ final class AppStoreVersionsTests: XCTestCase {
 
     @MainActor
     func test_the_sheet_states_the_limits_plainly() {
-        let limits = AppStoreVersionsSheet.limits
-        XCTAssertTrue(limits.contains("Only apps this Apple ID has"))
-        XCTAssertTrue(limits.contains("Apple doesn't serve every old version"))
-        XCTAssertTrue(limits.contains("refuse to run once they're too old"))
-        XCTAssertTrue(limits.contains("holds the app at that version"))
+        XCTAssertEqual(AppStoreVersionsSheet.title, "Get an older version")
+        XCTAssertEqual(
+            AppStoreVersionsSheet.limits,
+            "Only versions Apple still offers this Apple ID. Old versions may not run. "
+                + "Downloading one holds the app at that version until you choose Get latest from App Store.")
+        XCTAssertEqual(AppStoreVersionsSheet.loadingLine, "Loading versions from the App Store…")
     }
 
     @MainActor
@@ -357,12 +358,14 @@ final class AppStoreVersionsTests: XCTestCase {
         XCTAssertEqual(AppStoreVersionsSheet.headline(newest, state: .ready), "1.4.0")
         XCTAssertEqual(
             AppStoreVersionsSheet.detailLine(newest, held: "1.4.0", heldId: nil, state: .ready),
-            "Aug 1, 2026 · newest · held: builds use this one · staged · id 800400"
+            "Aug 1, 2026 · newest · in use · downloaded"
         )
+        XCTAssertEqual(AppStoreVersionsSheet.idHelp(newest), "App Store version ID 800400",
+                       "the id is the row's tooltip, not its text")
         let unread = Self.record("800100", index: 12, version: nil)
-        XCTAssertEqual(AppStoreVersionsSheet.headline(unread, state: .unread), "Not read yet")
-        XCTAssertEqual(AppStoreVersionsSheet.detailLine(unread, held: nil, heldId: nil, state: .unread), "Show More reads it · id 800100")
-        XCTAssertEqual(AppStoreVersionsSheet.headline(unread, state: .reading), "Reading…")
+        XCTAssertEqual(AppStoreVersionsSheet.headline(unread, state: .unread), "Not loaded")
+        XCTAssertEqual(AppStoreVersionsSheet.detailLine(unread, held: nil, heldId: nil, state: .unread), "Click Show more to load")
+        XCTAssertEqual(AppStoreVersionsSheet.headline(unread, state: .reading), "Loading…")
     }
 
     @MainActor
@@ -398,7 +401,7 @@ final class AppStoreVersionsTests: XCTestCase {
         for state in [AppStoreVersionsStore.RowState.reading, .unread, .unavailable("gone")] {
             XCTAssertFalse(Sheet.offersGet(unread, held: nil, heldId: nil, state: state), "\(state)")
         }
-        XCTAssertTrue(Sheet.getHelp(heldGone, held: "1.2.0", heldId: nil).contains("isn't staged any more"))
+        XCTAssertTrue(Sheet.getHelp(heldGone, held: "1.2.0", heldId: nil).contains("downloaded copy is missing"))
         XCTAssertTrue(Sheet.getHelp(other, held: "1.2.0", heldId: nil).contains("Download, decrypt and stage 1.3.0"))
     }
 
@@ -605,7 +608,31 @@ final class AppStoreVersionsTests: XCTestCase {
         XCTAssertEqual(store.lastHoldChange?.app, "example")
         let staged = try XCTUnwrap(store.staged["example"])
         XCTAssertTrue(staged.chosen)
-        XCTAssertEqual(staged.message, "✓ Staged 1.2.0 from the App Store. Builds use it until you get the latest.")
+        XCTAssertEqual(staged.message, "✓ Staged 1.2.0 from the App Store. Builds use it until you choose Get latest from App Store.")
+    }
+
+    /// The result lines name the button, say what happened in the page's
+    /// words, and keep the permanence of Get (free) on the page.
+    @MainActor
+    func test_the_result_lines_say_what_happened() {
+        var already = AppStoreStore.Staged(source: .appStore, version: "4.1.0", decrypted: true)
+        already.chosen = true
+        already.alreadyStaged = true
+        XCTAssertEqual(already.message,
+                       "✓ 4.1.0 is already downloaded. Builds use it until you choose Get latest from App Store.")
+        XCTAssertEqual(AppStoreStore.getRunningReason, "Wait for the App Store download to finish, or stop it, first.")
+        XCTAssertEqual(
+            AppStoreStore.claimConfirmation(app: "Example", email: nil).message,
+            "Graft adds Example to this Apple ID's purchases, at no cost, as Get in the App Store would. "
+                + "This is permanent: the app stays in the purchase history. Then Graft downloads it.")
+        XCTAssertEqual(
+            AppStoreStore.busyRefusal(.getting),
+            "Not staged: an App Store download is running for this app. "
+                + "Wait for it, or click Stop, then drop the IPA again.")
+        XCTAssertEqual(
+            AppStoreStore.busyRefusal(.claiming),
+            "Not staged: Graft is adding this app to your Apple ID's purchases (Get (free)). "
+                + "Wait for it, or click Stop, then drop the IPA again.")
     }
 
     @MainActor
@@ -669,19 +696,25 @@ final class AppStoreVersionsTests: XCTestCase {
         )
     }
 
+    /// A held app: the chip by the version, and the App Store's part says
+    /// whether it has something newer, never "update available" as an update
+    /// (D§6.1 item 2).
     @MainActor
     func test_a_held_app_says_so_and_never_update_available() {
         typealias Row = AppStoreSourceRow
-        XCTAssertEqual(Row.versionLine(Self.version(store: "1.4.0", cached: "1.2.0", held: "1.2.0")),
-                       "Held at 1.2.0 · newest 1.4.0")
-        XCTAssertEqual(Row.versionLine(Self.version(store: "1.2.0", cached: "1.2.0", held: "1.2.0")),
-                       "Held at 1.2.0 · the App Store's newest")
-        XCTAssertEqual(Row.versionLine(Self.version(store: "1.4.0", cached: nil, held: "1.2.0")),
-                       "Held at 1.2.0 (not staged) · newest 1.4.0")
-        XCTAssertEqual(Row.versionLine(Self.version(store: nil, cached: "1.2.0", held: "1.2.0")),
-                       "Held at 1.2.0 · couldn't check the App Store: offline")
-        XCTAssertEqual(Row.versionLine(Self.version(store: "1.4.0", cached: "1.2.0", held: nil, update: true)),
-                       "App Store 1.4.0 · you have 1.2.0 — update available")
+        let newer = Self.version(store: "1.4.0", cached: "1.2.0", held: "1.2.0")
+        XCTAssertEqual(Row.heldChip(newer), "Held at 1.2.0")
+        XCTAssertEqual(Row.storePart(newer), "App Store: 1.4.0 available")
+        let newest = Self.version(store: "1.2.0", cached: "1.2.0", held: "1.2.0")
+        XCTAssertEqual(Row.heldChip(newest), "Held at 1.2.0")
+        XCTAssertEqual(Row.storePart(newest), "App Store: up to date")
+        XCTAssertEqual(Row.heldChip(Self.version(store: "1.4.0", cached: nil, held: "1.2.0")),
+                       "Held at 1.2.0 (not downloaded)")
+        XCTAssertEqual(Row.storePart(Self.version(store: nil, cached: "1.2.0", held: "1.2.0")),
+                       "App Store: couldn't check")
+        XCTAssertNil(Row.heldChip(Self.version(store: "1.4.0", cached: "1.2.0", held: nil, update: true)))
+        XCTAssertEqual(Row.storePart(Self.version(store: "1.4.0", cached: "1.2.0", held: nil, update: true)),
+                       "App Store: 1.4.0 available")
     }
 
     /// Spec §6: a hold by build says which build, in the sheet's own words
@@ -700,19 +733,19 @@ final class AppStoreVersionsTests: XCTestCase {
         }
         let first = AppStoreVersionRecord.HeldBuild(number: 1, count: 2)
         let second = AppStoreVersionRecord.HeldBuild(number: 2, count: 2)
-        XCTAssertEqual(Row.versionLine(held(store: "2026.47.0", cached: "2026.42.0", build: first)),
-                       "Held at 2026.42.0 (build 1 of 2) · newest 2026.47.0")
-        XCTAssertEqual(Row.versionLine(held(store: "2026.42.0", cached: "2026.42.0", build: first)),
-                       "Held at 2026.42.0 (build 1 of 2) · newest 2026.42.0 (build 2 of 2)",
+        XCTAssertEqual(Row.heldChip(held(store: "2026.47.0", cached: "2026.42.0", build: first)),
+                       "Held at 2026.42.0 (build 1 of 2)")
+        XCTAssertEqual(Row.storePart(held(store: "2026.47.0", cached: "2026.42.0", build: first)),
+                       "App Store: 2026.47.0 available")
+        XCTAssertEqual(Row.storePart(held(store: "2026.42.0", cached: "2026.42.0", build: first)),
+                       "App Store: 2026.42.0 (build 2 of 2) available",
                        "build 1 is not the App Store's newest, though its number is")
-        XCTAssertEqual(Row.versionLine(held(store: "2026.42.0", cached: "2026.42.0", build: second)),
-                       "Held at 2026.42.0 (build 2 of 2) · the App Store's newest")
-        XCTAssertEqual(Row.versionLine(held(store: "2026.47.0", cached: nil, build: first)),
-                       "Held at 2026.42.0 (build 1 of 2) (not staged) · newest 2026.47.0")
-        XCTAssertEqual(Row.versionLine(held(store: nil, cached: "2026.42.0", build: first)),
-                       "Held at 2026.42.0 (build 1 of 2) · couldn't check the App Store: offline")
-        XCTAssertEqual(Row.versionLine(held(store: "2026.47.0", cached: "2026.42.0", build: nil)),
-                       "Held at 2026.42.0 · newest 2026.47.0", "one build of that number: no count")
+        XCTAssertEqual(Row.storePart(held(store: "2026.42.0", cached: "2026.42.0", build: second)),
+                       "App Store: up to date")
+        XCTAssertEqual(Row.heldChip(held(store: "2026.47.0", cached: nil, build: first)),
+                       "Held at 2026.42.0 (build 1 of 2) (not downloaded)")
+        XCTAssertEqual(Row.heldChip(held(store: "2026.47.0", cached: "2026.42.0", build: nil)),
+                       "Held at 2026.42.0", "one build of that number: no count")
     }
 
     // MARK: Holds by build
@@ -725,9 +758,9 @@ final class AppStoreVersionsTests: XCTestCase {
         XCTAssertTrue(Sheet.isHeld(first, held: "2026.42.0", heldId: "800200"))
         XCTAssertFalse(Sheet.isHeld(second, held: "2026.42.0", heldId: "800200"))
         XCTAssertTrue(Sheet.detailLine(first, held: "2026.42.0", heldId: "800200", state: .ready)
-            .contains("held: builds use this one"))
+            .contains("in use"))
         XCTAssertFalse(Sheet.detailLine(second, held: "2026.42.0", heldId: "800200", state: .ready)
-            .contains("held:"))
+            .contains("in use"))
         XCTAssertFalse(Sheet.offersGet(first, held: "2026.42.0", heldId: "800200", state: .ready),
                        "held and staged: nothing to get")
         XCTAssertTrue(Sheet.offersGet(second, held: "2026.42.0", heldId: "800200", state: .ready),

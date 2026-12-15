@@ -364,7 +364,7 @@ def test_developer_mode_off_is_a_row_that_waits_for_the_person(
     assert off.action_key == preflight.WAITS_FOR_DEVELOPER_MODE == "developer-mode"
     assert "Settings › Privacy & Security › Developer Mode" in off.hint
     assert off.hint.endswith(
-        "If Developer Mode isn't listed there, press Build & Install once: Graft makes it appear."
+        "If it isn't listed, use Build & Install on any app's page once to show it."
     )
 
 
@@ -398,7 +398,7 @@ def test_only_check_reads_developer_mode_a_build_never_does(
 
 
 def test_the_app_says_the_not_listed_line_in_the_clis_words() -> None:
-    """The device's page and Settings › Preflight say one sentence about a
+    """The device's page and Settings › Checks say one sentence about a
     switch iOS hasn't listed yet."""
-    swift = (Path(__file__).parents[1] / "Graft/Graft/Views/Devices/DeviceDeveloperModeRow.swift").read_text()
+    swift = (Path(__file__).parents[1] / "Graft/Graft/Views/Devices/DeviceStatStrip.swift").read_text()
     assert f'static let notListed = "{preflight.DEVELOPER_MODE_NOT_LISTED}"' in swift

@@ -360,6 +360,6 @@ def test_decrypt_check_says_how_to_set_frida_ios_dump_up(
     (frida,) = [b for b in decrypt_ready._backends(True, True, "16.5.9")
                 if b.name == FRIDA]
     assert frida.usable is False
-    assert frida.reason.startswith("frida-ios-dump is not set up")
+    assert frida.reason.startswith("not set up")
     # The command alone, for the app's Copy button; the prose is in `reason`.
     assert frida.note == frida_venv.setup_command()

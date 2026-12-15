@@ -3,6 +3,12 @@ import Foundation
 /// Per-build flags chosen in the UI. These modify a single build — they are
 /// deliberately NOT persisted to config.yaml. Callers are expected to reset
 /// these when the selected app changes.
+///
+/// A switch turned on in Build options stays on for every build of the app
+/// until it's cleared (its pill's ✕, or the switch). An action that wants one
+/// for a single build sets it on a copy: Build without installing
+/// (`installSkipped()`), Build for this Mac (`forPlaycover`) and Export IPA…
+/// (`exporting(to:replacing:)`).
 struct BuildOptions: Equatable {
     var dryRun = false
     var skipInstall = false
@@ -108,10 +114,10 @@ struct BuildOptions: Equatable {
         /// still have suppressed delivery correctly and said "Install skipped"
         /// — half true, and the wrong half. The three surfaces that read this
         /// string put it in front of a consequence: the notification says
-        /// "\(reason) — nothing was sent to the device.", the cancel warning
-        /// says "\(reason) — nothing is being sent to the device on this run",
-        /// and `BuildTargetBar` says "\(reason) — this build won't be sent to a
-        /// device." All three are true of a Mac build and none of them says
+        /// "\(reason): nothing reached a device.", the cancel warning says
+        /// "\(reason): nothing reaches a device on this run", and
+        /// `BuildTargetBar` says "\(reason): nothing reaches a device on this
+        /// build." All three are true of a Mac build and none of them says
         /// what *did* happen; "Install skipped" reads as a phone build the user
         /// held back, which is the one thing a Mac build is not. Worded as a
         /// tense-neutral phrase because those three sentences are past, present
@@ -239,6 +245,15 @@ struct BuildOptions: Equatable {
     /// These options with the device picked for this build
     /// (`ConfigStore.devicePick(for:)`), which the pane keeps on the store
     /// rather than here, so it outlives the pane and goes with its build.
+    /// These options with Skip install on, for one build (Build without
+    /// installing, D§6.1 item 9). The pane's own options, and with them Build
+    /// options' switch, stay as they were.
+    func installSkipped() -> BuildOptions {
+        var options = self
+        options.skipInstall = true
+        return options
+    }
+
     func picking(_ udid: String?) -> BuildOptions {
         var options = self
         options.deviceUDID = udid

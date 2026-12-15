@@ -87,7 +87,7 @@ final class StagedIPAStore: ObservableObject {
     @Published private(set) var hasLoaded = false
 
     private let runner: CLIRunner
-    /// Holds the quit while Install to Mac… from Builds or the Cache waits
+    /// Holds the quit while Install on Mac… from Builds or IPAs waits
     /// for PlayCover (`installToMac`'s `holdingQuit`); a test passes its own.
     private let hold: TerminationHold
 
@@ -137,7 +137,7 @@ final class StagedIPAStore: ObservableObject {
         let generation = loadGeneration
 
         guard let events = try? await runner.runEvents(
-            argsOverride ?? Self.loadArgs(), failing: "List staged IPAs"
+            argsOverride ?? Self.loadArgs(), failing: "List IPAs"
         ) else {
             // Left standing rather than blanked, and `hasLoaded` left alone: a
             // failed refresh has learned nothing, and must neither erase the
@@ -321,7 +321,7 @@ final class StagedIPAStore: ObservableObject {
     ///
     /// With `holdingQuit`, the quit is held until it ends
     /// (`TerminationHold.waitingForPlayCover`), and Quit Anyway stops it as
-    /// Stop does: Builds' and the Cache's Install to Mac…, which nothing
+    /// Stop does: Install on Mac… in Builds and IPAs, which nothing
     /// else holds for, so ⌘Q during the wait quit without asking (review
     /// 23-2, §11). The app pane's handoff runs inside its Mac build, whose
     /// hold already covers it (`ConfigStore.launchBuild`).
@@ -384,7 +384,7 @@ struct MacInstall: Equatable {
         case refused(String)
     }
 
-    /// Where Install to Mac… is tried again, which the unconfirmed line names.
+    /// Where Install on Mac… is tried again, which the unconfirmed line names.
     enum Retry {
         /// A Mac build, from Builds or the app's pane.
         case buildsRow
@@ -432,7 +432,7 @@ struct MacInstall: Equatable {
                 ending = exitCode == 0
                     ? .handedOnly
                     : .refused(CLIError.exited(
-                        doing: "Install to Mac", code: exitCode, stderr: stderr
+                        doing: "Install on Mac", code: exitCode, stderr: stderr
                     ).localizedDescription)
             } else if stopped || [129, 130, 143].contains(exitCode) {
                 // 143 is a SIGTERM, 129 a hang-up, 130 Ctrl-C: all a Stop.
@@ -513,7 +513,7 @@ struct MacInstall: Equatable {
         case let .unconfirmed(record):
             let whereTo = retry == .buildsRow ? "on the build's row in Builds" : "on its row"
             return [LogLine(kind: .warn, text: "PlayCover hasn't finished installing \(app). Check "
-                            + "PlayCover's window; if the install failed there, Install to Mac… "
+                            + "PlayCover's window; if the install failed there, Install on Mac… "
                             + "\(whereTo) tries again.")]
                 + record.settings.lines(app: app)
         case .stopped:

@@ -16,6 +16,7 @@ from graft_ipa import (
     devices,
     devices_seen,
     lc_manage,
+    preflight,
     update_readiness,
 )
 from graft_ipa.config import set_app_options, set_settings
@@ -181,11 +182,12 @@ def _sideload(world, entitlements=DEVELOPMENT, devices_in_profile=None) -> None:
 
 
 #: An update never has the phone show the switch, as a real build's refusal
-#: does (final review 1): so the hint says how to make it appear.
+#: does (final review 1): so the hint says how to make it appear, in the
+#: device page's words.
 DEVELOPER_MODE_OFF = (
     "Turn on Developer Mode on your iPhone or iPad in Settings › Privacy & Security › "
-    "Developer Mode, then restart it. If the switch isn't there, Build & Install the app once: "
-    "Graft makes it appear."
+    "Developer Mode, then restart it. If it isn't listed, use Build & Install on any app's "
+    "page once to show it."
 )
 
 
@@ -195,6 +197,7 @@ def test_developer_mode_off_blocks_a_development_signed_install(world) -> None:
 
     assert _ready(world, "example", FullProbe(world.cfg.state_dir)).blocked_reason == DEVELOPER_MODE_OFF
     assert DEVELOPER_MODE_OFF.startswith(developer_mode.TURN_ON), "the build's own hint, then how"
+    assert DEVELOPER_MODE_OFF.endswith(preflight.DEVELOPER_MODE_NOT_LISTED), "the device page's words"
 
 
 def test_developer_mode_off_on_one_device_blocks_that_one(world) -> None:

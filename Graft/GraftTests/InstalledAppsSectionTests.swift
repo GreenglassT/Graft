@@ -203,6 +203,43 @@ final class InstalledAppsSectionTests: XCTestCase {
         XCTAssertFalse(dumped, "Dump ran on a device that can't be dumped from here")
     }
 
+    /// D§6.2: the lock and Dump show only with dumping on. With the Dump card
+    /// off the page, an encrypted row — dumpable, already in Graft, or
+    /// addable — draws neither, and the chip reads "In Graft".
+    func test_with_dumping_off_no_row_draws_the_lock_or_dump() throws {
+        try AccessibilityTree.requireServed()
+        XCTAssertEqual(DeviceAppTile.configuredChipLabel, "In Graft")
+        let record = try stagedIPARecord(bundleId: "com.a.one")
+        for state: InstalledAppsSection.RowState in [.dumpable, .configured("example", siblings: []), .addable(record)] {
+            for dumpingOn in [true, false] {
+                let tile = DeviceAppTile(
+                    app: Self.installed("com.a.one", encrypted: true), state: state, dumpingOn: dumpingOn
+                )
+                let box = hosted(tile, width: 500)
+                settle(box)
+                let nodes = try AccessibilityTree.nodes(in: box.window)
+                let dump = nodes.contains { $0.role == kAXButtonRole && $0.name == "Dump" }
+                let lock = nodes.contains { ($0.help ?? "").hasPrefix("FairPlay-encrypted") }
+                XCTAssertEqual(dump, dumpingOn, "\(state), dumping on: \(dumpingOn): Dump")
+                XCTAssertEqual(lock, dumpingOn, "\(state), dumping on: \(dumpingOn): the lock")
+                box.window.orderOut(nil)
+            }
+        }
+    }
+
+    /// A click where Dump sits on a dumpable row reaches nothing with
+    /// dumping off: the button isn't there to press.
+    func test_with_dumping_off_a_dumpable_row_does_nothing() {
+        var dumped = false
+        let tile = DeviceAppTile(
+            app: Self.installed("com.a.one", encrypted: true), state: .dumpable, dumpingOn: false,
+            onDump: { dumped = true }
+        )
+        let box = hosted(tile, width: 500)
+        click(at: NSPoint(x: box.size.width - 16, y: box.size.height / 2), in: box.window)
+        XCTAssertFalse(dumped)
+    }
+
     /// Guards against a mutant that draws `dumpButton` for `.inert` the way
     /// `.dumpable` does: nothing at the trailing edge of a truly inert row
     /// may answer a click.

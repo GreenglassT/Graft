@@ -332,6 +332,9 @@ def test_it_refuses_to_write_into_a_folder_graft_manages(
 
     assert isinstance(error, ConfigError)
     assert "Graft's own folder" in error.message
+    # The folder by the name the app gives it: IPAs, not "staged IPAs".
+    assert ("Graft's own folder for IPAs" if folder == "cache_dir"
+            else "Graft's own folder for archived builds") in error.message
     assert not dest.exists()
     assert paid.injected == [], "refused before the build ran"
     assert events[0]["type"] == "build-start" and events[-1]["ok"] is False

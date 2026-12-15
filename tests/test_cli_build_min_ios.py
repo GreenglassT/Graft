@@ -147,7 +147,7 @@ def test_terminal_s_hint_names_commands_and_the_app_s_its_buttons(tmp_path: Path
     for_app = _stop(tmp_path / "app", JsonEmitter())
     for_terminal = _stop(tmp_path / "terminal", None)
 
-    assert "Edit App › Advanced" in (for_app.hint or "") and "--" not in (for_app.hint or "")
+    assert "Edit App › General" in (for_app.hint or "") and "--" not in (for_app.hint or "")
     assert "graft --set-app-options --app example --minimum-ios" in (for_terminal.hint or "")
 
 

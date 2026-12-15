@@ -40,11 +40,13 @@ struct FakeLiveContainerCLI {
         *--lc-status*)
           while [ -f "$D/hold-status" ]; do sleep 0.05; done
           if [ -f "$D/cert.mark" ]; then P=true; else P=false; fi
-          I='[{"bundle_id":"\(p)","version":"3.8.14","role":"primary","wildcard_signed":false}]'
+          V=3.8.14; U=false
+          if [ -f "$D/behind" ]; then V=3.8.0; U=true; fi
+          I='[{"bundle_id":"\(p)","version":"'"$V"'","role":"primary","wildcard_signed":false}]'
           if [ -f "$D/no-primary" ]; then I='[]'; fi
           M=graft
           if [ -f "$D/altstore" ]; then M=altstore; fi
-          printf '%s\\n' '{"type":"lc-status","udid":"\(udid)","reachable":true,"instances":'"$I"',"managed_by":"'"$M"'","latest":{"version":"3.8.14","channel":"nightly"},"update_available":false,"sources":{},"certificate_pushed":'"$P"',"free_setup_steps":[\(steps)]}'
+          printf '%s\\n' '{"type":"lc-status","udid":"\(udid)","reachable":true,"instances":'"$I"',"managed_by":"'"$M"'","latest":{"version":"3.8.14","channel":"nightly"},"update_available":'"$U"',"sources":{},"certificate_pushed":'"$P"',"free_setup_steps":[\(steps)]}'
           ;;
         *--lc-install*)
           if [ -f "$D/fail-check" ]; then
@@ -90,7 +92,8 @@ struct FakeLiveContainerCLI {
     }
 
     /// Turn a marker on or off: `fail-check`, `fail-install`, `hang-install`,
-    /// `fail-push`, `no-primary`, `altstore`, `hold-status`, `no-key`,
+    /// `fail-push`, `no-primary`, `behind` (an older copy, with an update
+    /// out), `altstore`, `hold-status`, `no-key`,
     /// `devmode-off`, `devmode-on`, or `cert.mark` (the certificate's record).
     func set(_ marker: String, _ on: Bool = true) throws {
         let file = dir.appending(path: marker)
@@ -131,9 +134,14 @@ final class LiveContainerSetUpTests: XCTestCase {
         return nil
     }
 
-    /// The iPad, as `--devices` lists it.
-    func deviceRecord() -> DeviceRecord? {
-        let line = #"{"type":"device","udid":"\#(Self.udid)","name":"Example iPad","model":"iPad13,16","ios_version":"26.1","connection_type":"USB","livecontainer_bundle_id":null,"is_default":false}"#
+    /// Another device, an iPhone, for choices kept per device.
+    static let otherUDID = "0000XXXX-XXXXXXXXXXXXXX03"
+
+    /// The iPad, as `--devices` lists it, or another device by `udid` and
+    /// `name`.
+    func deviceRecord(udid other: String? = nil, name: String = "Example iPad") -> DeviceRecord? {
+        let udid = other ?? Self.udid
+        let line = #"{"type":"device","udid":"\#(udid)","name":"\#(name)","model":"iPad13,16","ios_version":"26.1","connection_type":"USB","livecontainer_bundle_id":null,"is_default":false}"#
         if case let .device(record)? = line.buildEvents().first { return record }
         return nil
     }
@@ -158,8 +166,13 @@ final class LiveContainerSetUpTests: XCTestCase {
     /// review part 1, #4), as the README and the CLI's note say it.
     func test_the_certificate_checkbox_note_says_selecting() {
         XCTAssertEqual(SetUpLiveContainerSheet.tickNote(name: "Example iPad"),
-                       "Selecting it takes the certificate off Example iPad at once: LiveContainer's apps can "
-                           + "read its Documents folder.")
+                       "Checking this removes it from Example iPad, where LiveContainer's apps could read it.")
+        XCTAssertEqual(SetUpLiveContainerSheet.tickWaits(name: "Example iPad"),
+                       "No Graft certificate is on Example iPad. Set up copies one to it.")
+        XCTAssertEqual(SetUpLiveContainerSheet.tickWaits(name: "Example iPad", verb: .install),
+                       "No Graft certificate is on Example iPad. Install copies one to it.")
+        XCTAssertEqual(SetUpLiveContainerSheet.tickWaits(name: "Example iPad", verb: .update),
+                       "No Graft certificate is on Example iPad. Update copies one to it.")
     }
 
     func test_the_stand_in_cli_answers_as_the_real_one() async throws {
@@ -478,10 +491,11 @@ final class LiveContainerSetUpTests: XCTestCase {
         // An iPod touch's folder is "On My iPod", as the Files app names it.
         let pod = SetUpLiveContainerSheet.deviceSteps(account: .paid, kind: BuildTarget.deviceKind(model: "iPod9,1"))
         XCTAssertTrue(pod[0].text.contains("(On My iPod › LiveContainer)"), pod[0].text)
-        XCTAssertTrue(steps[0].text.contains("LiveContainer asks for it on the device; Graft can't type it for you."),
-                      steps[0].text)
+        // Spec §7.9's step 1, word for word.
+        XCTAssertEqual(steps[0].text, "Settings › Import Certificate: choose AppleDevelopment.p12 (On My iPad › "
+                       + "LiveContainer), then enter its password on the device. On iOS 26 and later, apps "
+                       + "won't open until the certificate is imported.")
         XCTAssertFalse(steps[0].text.contains("never asks"), steps[0].text)
-        XCTAssertTrue(steps[0].text.hasSuffix("On iOS 26, apps won't open until it's done."), steps[0].text)
         XCTAssertTrue(steps[1].text.contains("JIT-Less Diagnose"), steps[1].text)
         XCTAssertEqual(steps[2].text, "Import your apps from the Documents folder.")
         XCTAssertEqual(steps[3].text, "Long-press each app › Convert to Shared App.")
@@ -504,7 +518,8 @@ final class LiveContainerSetUpTests: XCTestCase {
         let steps = SetUpLiveContainerSheet.deviceSteps(account: .paid, kind: "iPad", managedBy: .altstore)
         XCTAssertFalse(steps.contains(where: \.removesCertificate))
         XCTAssertTrue(steps[0].text.hasPrefix("Settings › Import Certificate from SideStore"), steps[0].text)
-        XCTAssertTrue(steps[0].text.contains("On iOS 26, apps won't open until it's done."), steps[0].text)
+        XCTAssertTrue(steps[0].text.contains("On iOS 26 and later, apps won't open until the certificate is imported."),
+                      steps[0].text)
         XCTAssertFalse(steps.contains { $0.text.contains("AppleDevelopment.p12") })
         XCTAssertEqual(steps.dropFirst().map(\.text), Array(SetUpLiveContainerSheet.deviceSteps(
             account: .paid, kind: "iPad").dropFirst().map(\.text)))
@@ -561,9 +576,9 @@ final class LiveContainerSetUpTests: XCTestCase {
         XCTAssertEqual(Sheet.stepLine(.install, .stopped, name: "Example iPad"),
                        "Install LiveContainer from its GitHub releases: stopped")
         XCTAssertEqual(Sheet.stepLine(.pushCert, .notRun, name: "Example iPad"),
-                       "Put the certificate on Example iPad: not run")
+                       "Copy the certificate to Example iPad: not run")
         XCTAssertEqual(Sheet.stepLine(.pushCert, .waiting, name: "Example iPad"),
-                       "Put the certificate on Example iPad")
+                       "Copy the certificate to Example iPad")
     }
 
     /// The check's tooltip says when the registered devices are read
@@ -580,17 +595,17 @@ final class LiveContainerSetUpTests: XCTestCase {
         setUp.states = [.check: .failed("x"), .install: .notRun, .pushCert: .notRun]
         setUp.finished = true
         XCTAssertEqual(Sheet.leftLine(setUp, name: "Example iPad"),
-                       "Left: check Example iPad, install LiveContainer, put the certificate on "
-                       + "Example iPad. Set Up again starts from the check.")
+                       "Remaining: check Example iPad, install LiveContainer, copy the certificate to "
+                       + "Example iPad. Running it again starts from the check.")
 
         setUp.states = [.check: .done, .install: .done, .pushCert: .failed("x")]
         XCTAssertEqual(Sheet.leftLine(setUp, name: "Example iPad"),
-                       "Left: put the certificate on Example iPad. Set Up again puts it on without "
-                       + "installing again.")
+                       "Remaining: copy the certificate to Example iPad. Running it again copies the "
+                       + "certificate without reinstalling.")
 
         setUp.resumed = true
         XCTAssertEqual(Sheet.leftLine(setUp, name: "Example iPad"),
-                       "Left: put the certificate on Example iPad. Set Up again starts from the check.",
+                       "Remaining: copy the certificate to Example iPad. Running it again starts from the check.",
                        "a resumed push that failed again starts over")
 
         setUp.states = [.check: .done, .install: .done, .pushCert: .done]
@@ -615,7 +630,7 @@ final class LiveContainerSetUpTests: XCTestCase {
         setUp.states = [.check: .done, .install: .done, .pushCert: .done]
         setUp.finished = true
         XCTAssertEqual(Sheet.announcement(setUp, name: "Example iPad"),
-                       "Set Up is done: LiveContainer and the certificate are on Example iPad.")
+                       "Done: LiveContainer and the certificate are on Example iPad.")
         setUp.states = [.check: .done, .install: .failed("x"), .pushCert: .notRun]
         XCTAssertEqual(Sheet.announcement(setUp, name: "Example iPad"), Sheet.leftLine(setUp, name: "Example iPad"))
     }
@@ -672,7 +687,7 @@ final class LiveContainerSetUpTests: XCTestCase {
         let key = #","app_store_connect":{"key_id":"K","issuer_id":"I","key_file":"/k.p8","key_file_exists":true}"#
         let lost = #","app_store_connect":{"key_id":"K","issuer_id":"I","key_file":"/k.p8","key_file_exists":false}"#
         XCTAssertEqual(Sheet.needsKeyLine,
-                       "Set up an App Store Connect key in Settings › App Store Connect first.")
+                       "Add an App Store Connect key in Settings › Account and signing first.")
         XCTAssertEqual(Sheet.needsKey(account: .paid, settings: try settings(#","app_store_connect":null"#)),
                        Sheet.needsKeyLine)
         XCTAssertEqual(Sheet.needsKey(account: .paid, settings: try settings(lost)), Sheet.needsKeyLine,
@@ -769,19 +784,24 @@ final class LiveContainerSetUpTests: XCTestCase {
 
     // MARK: - The sheet, hosted
 
+    /// The sheet for `device` (the iPad when nil), over `store`, or a new
+    /// store when nil: as `ContentView` presents it, a new sheet each time
+    /// it opens, over the one store.
     private func hostedSheet(
         account: AccountMode, cli: FakeLiveContainerCLI, onRunEnded: @escaping () -> Void = {},
-        onOpenSettings: (() -> Void)? = nil
+        onOpenSettings: (() -> Void)? = nil, optionsOpen: Bool = true,
+        store kept: LiveContainerStore? = nil, device shown: DeviceRecord? = nil,
+        verb: DeviceLiveContainerSection.SetUpButton = .setUp
     ) async throws -> (Hosted, LiveContainerStore) {
         try AccessibilityTree.requireServed()
-        let store = LiveContainerStore(runner: cli.runner)
-        await store.load(udid: Self.udid)
-        let device = try XCTUnwrap(deviceRecord())
+        let store = kept ?? LiveContainerStore(runner: cli.runner)
+        let device = try XCTUnwrap(shown ?? deviceRecord())
+        await store.load(udid: device.udid)
         let box = hosted(
             SetUpLiveContainerSheet(
                 device: device, store: store, settings: SettingsStore(runner: cli.runner),
-                deviceInfo: DeviceInfoStore(runner: cli.runner), account: account,
-                onRunEnded: onRunEnded, onOpenSettings: onOpenSettings
+                deviceInfo: DeviceInfoStore(runner: cli.runner), account: account, verb: verb,
+                onRunEnded: onRunEnded, onOpenSettings: onOpenSettings, optionsOpen: optionsOpen
             ),
             size: NSSize(width: 600, height: 900)
         )
@@ -803,8 +823,8 @@ final class LiveContainerSetUpTests: XCTestCase {
         XCTAssertNotNil(buttons.first { $0.name == SetUpLiveContainerSheet.pushLabel })
         XCTAssertTrue(nodes.contains { node in
             node.role == "AXHeading"
-                && ((node.value as? String) == "Set Up LiveContainer on Example iPad"
-                    || node.name == "Set Up LiveContainer on Example iPad")
+                && ((node.value as? String) == "Set up LiveContainer on Example iPad"
+                    || node.name == "Set up LiveContainer on Example iPad")
         }, "the title is a heading, for VoiceOver's rotor: \(nodes.map { ($0.role, $0.name) })")
         let tick = try XCTUnwrap(
             nodes.first { $0.role == kAXCheckBoxRole && $0.name == SetUpLiveContainerSheet.tickLabel },
@@ -821,6 +841,452 @@ final class LiveContainerSetUpTests: XCTestCase {
         XCTAssertTrue(cli.argv.contains("--json --lc-clean --cert-only --device \(Self.udid)"), "\(cli.argv)")
         XCTAssertFalse(cli.argv.contains("--json --lc-clean --device \(Self.udid)"), "the IPAs stay")
         XCTAssertEqual(store.status[Self.udid]?.certificatePushed, false)
+    }
+
+    // MARK: - The choices kept per device
+
+    /// What the sheet shows for its choices: the LiveContainer checkboxes
+    /// that are on, the channel, and the "Certificate imported" tick.
+    private func shownChoices(in box: Hosted) throws -> (instances: Set<Int>, channel: String?, ticked: Bool?) {
+        let nodes = try AccessibilityTree.nodes(in: box.window)
+        let boxes = nodes.filter { $0.role == kAXCheckBoxRole }
+        func on(_ name: String) -> Bool? { (boxes.first { $0.name == name }?.value as? NSNumber)?.boolValue }
+        let instances = Set((1...3).filter { on(SetUpLiveContainerSheet.instanceLabel($0)) == true })
+        let channel = nodes.first {
+            $0.role == kAXPopUpButtonRole && $0.name == SetUpLiveContainerSheet.channelLabel
+        }?.value as? String
+        return (instances, channel, on(SetUpLiveContainerSheet.tickLabel))
+    }
+
+    /// The sheet goes, as Close or its Settings button takes it away: its
+    /// view, and every state of its own, with it.
+    private func close(_ box: Hosted) {
+        box.window.contentView = nil
+        box.window.orderOut(nil)
+    }
+
+    /// Two LiveContainers, the stable channel and "Certificate imported",
+    /// each chosen in the sheet: closed and opened again for the iPad, it
+    /// shows all three. Not written anywhere but the store.
+    func test_the_choices_are_back_when_the_sheet_opens_again_for_the_device() async throws {
+        let cli = try FakeLiveContainerCLI(for: self, udid: Self.udid)
+        try cli.set("cert.mark")
+        let (first, store) = try await hostedSheet(account: .paid, cli: cli)
+        let fresh = try shownChoices(in: first)
+        XCTAssertEqual(fresh.instances, [1], "premise: the primary alone")
+        XCTAssertEqual(fresh.channel, "nightly", "premise: nightly")
+        XCTAssertEqual(fresh.ticked, false, "premise: not ticked")
+
+        try clickButton(named: SetUpLiveContainerSheet.instanceLabel(2), in: first.window, role: kAXCheckBoxRole)
+        chooseInPicker("stable", in: first, test: self, picker: {
+            $0.name == SetUpLiveContainerSheet.channelLabel
+        }) { store.setUpChoices[Self.udid]?.channel == "stable" }
+        try clickButton(named: SetUpLiveContainerSheet.tickLabel, in: first.window, role: kAXCheckBoxRole)
+        await eventually({ store.status[Self.udid]?.certificatePushed == false && !store.isBusy },
+                         timeout: 10, "the tick's removal never ended")
+        settle(first, seconds: 0.2)
+        let chosen = try shownChoices(in: first)
+        XCTAssertEqual(chosen.instances, [1, 2], "premise: two LiveContainers chosen")
+        XCTAssertEqual(chosen.channel, "stable", "premise: stable chosen")
+        XCTAssertEqual(chosen.ticked, true, "premise: ticked")
+        close(first)
+
+        let (again, _) = try await hostedSheet(account: .paid, cli: cli, store: store)
+        let back = try shownChoices(in: again)
+        XCTAssertEqual(back.instances, [1, 2], "the LiveContainers chosen are gone")
+        XCTAssertEqual(back.channel, "stable", "the channel chosen is gone")
+        XCTAssertEqual(back.ticked, true, "Certificate imported is gone")
+    }
+
+    /// The iPad's choices, kept: the sheet for another device starts from
+    /// its own defaults, and the iPad's stay.
+    func test_another_device_starts_fresh() async throws {
+        let cli = try FakeLiveContainerCLI(for: self, udid: Self.udid)
+        try cli.set("cert.mark")
+        let (first, store) = try await hostedSheet(account: .paid, cli: cli)
+        try clickButton(named: SetUpLiveContainerSheet.instanceLabel(2), in: first.window, role: kAXCheckBoxRole)
+        store.setUpChoices[Self.udid]?.channel = "stable"
+        settle(first, seconds: 0.2)
+        let chosen = try shownChoices(in: first)
+        XCTAssertEqual(chosen.instances, [1, 2], "premise: two LiveContainers chosen")
+        XCTAssertEqual(chosen.channel, "stable", "premise: stable chosen")
+        close(first)
+
+        let other = try XCTUnwrap(deviceRecord(udid: Self.otherUDID, name: "Example iPhone"))
+        let (box, _) = try await hostedSheet(account: .paid, cli: cli, store: store, device: other)
+        let shown = try shownChoices(in: box)
+        XCTAssertEqual(shown.instances, [1], "another device has the iPad's LiveContainers")
+        XCTAssertEqual(shown.channel, "nightly", "another device has the iPad's channel")
+        XCTAssertEqual(shown.ticked, false, "another device has a tick")
+        XCTAssertEqual(store.setUpChoices[Self.udid]?.instances, [1, 2], "the iPad's choices went")
+    }
+
+    /// An install or update that finishes on the iPad, Install or update
+    /// only here, forgets its choices: opened again, the sheet starts
+    /// fresh.
+    func test_after_a_finished_install_the_device_starts_fresh() async throws {
+        let cli = try FakeLiveContainerCLI(for: self, udid: Self.udid)
+        try cli.set("cert.mark")
+        let (first, store) = try await hostedSheet(account: .paid, cli: cli)
+        try clickButton(named: SetUpLiveContainerSheet.instanceLabel(2), in: first.window, role: kAXCheckBoxRole)
+        store.setUpChoices[Self.udid]?.channel = "stable"
+        store.setUpChoices[Self.udid]?.ticked = true
+        settle(first, seconds: 0.2)
+        let chosen = try shownChoices(in: first)
+        XCTAssertEqual(chosen.instances, [1, 2], "premise: two LiveContainers chosen")
+        XCTAssertEqual(chosen.channel, "stable", "premise: stable chosen")
+
+        try clickButton(named: SetUpLiveContainerSheet.installLabel, in: first.window)
+        let install = try XCTUnwrap(store.currentAction, "premise: the click started the install")
+        await install.value
+        XCTAssertNil(store.run(for: Self.udid)?.error, "premise: the install worked")
+        XCTAssertTrue(cli.argv.contains("--json --lc-install --device \(Self.udid) --instances 1,2 --channel stable"),
+                      "premise: it installed the choices: \(cli.argv)")
+        close(first)
+
+        let (again, _) = try await hostedSheet(account: .paid, cli: cli, store: store)
+        let shown = try shownChoices(in: again)
+        XCTAssertEqual(shown.instances, [1], "the LiveContainers chosen before the install are back")
+        XCTAssertEqual(shown.channel, "nightly", "the channel chosen before the install is back")
+        XCTAssertEqual(shown.ticked, false, "Certificate imported is kept over a new install")
+    }
+
+    /// The store's half: Set Up forgets a device's choices once it has done
+    /// every step, and only that device's; one whose push failed keeps
+    /// them, so Set up again, with the same choices, puts the certificate
+    /// on only. Install or update only forgets them when it works, and
+    /// keeps them when it fails.
+    func test_a_finished_set_up_or_install_forgets_the_devices_choices_and_a_failure_keeps_them() async throws {
+        let cli = try FakeLiveContainerCLI(for: self, udid: Self.udid)
+        let store = LiveContainerStore(runner: cli.runner)
+        let kept = LiveContainerStore.SetUpChoices(instances: [1, 2], channel: "stable", ticked: true)
+        store.setUpChoices = [Self.udid: kept, Self.otherUDID: kept]
+
+        try cli.set("fail-push")
+        await store.runSetUp(udid: Self.udid, instances: [1, 2], channel: "stable")
+        XCTAssertEqual(store.setUpChoices[Self.udid], kept, "a Set Up whose push failed forgot the choices")
+        XCTAssertTrue(store.resumesAtCertificate(udid: Self.udid, instances: [1, 2], channel: "stable"),
+                      "premise: the same choices resume")
+        try cli.set("fail-push", false)
+        await store.runSetUp(udid: Self.udid, instances: [1, 2], channel: "stable")
+        XCTAssertTrue(store.setUp?.finished == true && store.setUp?.left == [], "premise: Set Up did every step")
+        XCTAssertNil(store.setUpChoices[Self.udid], "a finished Set Up kept the choices")
+        XCTAssertEqual(store.setUpChoices[Self.otherUDID], kept, "another device's choices went too")
+
+        store.setUpChoices[Self.udid] = kept
+        try cli.set("fail-install")
+        store.startInstall(udid: Self.udid, instances: [1, 2], channel: "stable")
+        await store.currentAction?.value
+        XCTAssertNotNil(store.run(for: Self.udid)?.error, "premise: the install failed")
+        XCTAssertEqual(store.setUpChoices[Self.udid], kept, "a failed install forgot the choices")
+        try cli.set("fail-install", false)
+        store.startInstall(udid: Self.udid, instances: [1, 2], channel: "stable")
+        await store.currentAction?.value
+        XCTAssertNil(store.run(for: Self.udid)?.error, "premise: the install worked")
+        XCTAssertNil(store.setUpChoices[Self.udid], "a finished install kept the choices")
+    }
+
+    // MARK: - Spec §7.9: Set up first, the choices under Options
+
+    func test_the_sheets_words() {
+        typealias Sheet = SetUpLiveContainerSheet
+        XCTAssertEqual(Sheet.title(name: "iPad mini"), "Set up LiveContainer on iPad mini")
+        XCTAssertEqual(Sheet.setUpLabel, "Set up")
+        XCTAssertEqual(Sheet.paidIntro(name: "iPad mini"),
+                       "Installs LiveContainer from GitHub, signed with your certificate so its apps stay "
+                       + "signed in, then copies the certificate to iPad mini.")
+        XCTAssertEqual(Sheet.tickLabel, "Certificate imported")
+        XCTAssertEqual([Sheet.installLabel, Sheet.pushLabel, Sheet.optionsLabel],
+                       ["Install or update only", "Copy certificate only", "Options"])
+        XCTAssertEqual(Sheet.developerModeNote(name: "iPad mini"),
+                       "LiveContainer from Graft needs Developer Mode on iOS 16 and later. On iPad mini: "
+                       + "Settings › Privacy & Security › Developer Mode, then confirm after it restarts. "
+                       + "The switch appears once LiveContainer is installed.")
+        XCTAssertEqual(Sheet.busyLine(name: "iPad mini"),
+                       "LiveContainer task running on iPad mini. This device's actions wait until it finishes.")
+        XCTAssertEqual(Sheet.closeWaits,
+                       "Wait for setup to finish, or click Stop. Closing the sheet leaves setup running with no window.")
+        XCTAssertEqual(Sheet.channelHelp, "The LiveContainer developers recommend nightly.")
+        XCTAssertEqual(Sheet.individualStepsLabel, "Individual steps:")
+        XCTAssertEqual(Sheet.freeFallback.last,
+                       "In LiveContainer, open Settings and tap Import Certificate from SideStore, so it can "
+                       + "sign the apps you import. iloader doesn't do this. On iOS 26 and later, apps "
+                       + "won't open until the certificate is imported.")
+    }
+
+    /// Set up is the first button, and the LiveContainers, the channel and
+    /// the two one-step buttons are inside Options: closed, none of them is
+    /// there; open, all are.
+    func test_set_up_is_first_and_the_choices_are_inside_options() async throws {
+        let cli = try FakeLiveContainerCLI(for: self, udid: Self.udid)
+        try cli.set("cert.mark")
+        let (closed, _) = try await hostedSheet(account: .paid, cli: cli, optionsOpen: false)
+        let shut = try AccessibilityTree.nodes(in: closed.window)
+        let shutButtons = shut.filter { $0.role == kAXButtonRole }.map(\.name)
+        XCTAssertEqual(shutButtons.first { $0 != "" && $0 != "Options" }, SetUpLiveContainerSheet.setUpLabel,
+                       "Set up is the first button: \(shutButtons)")
+        for hidden in [SetUpLiveContainerSheet.installLabel, SetUpLiveContainerSheet.pushLabel] {
+            XCTAssertFalse(shutButtons.contains(hidden), "\(hidden) is inside Options: \(shutButtons)")
+        }
+        XCTAssertFalse(shut.contains { $0.role == kAXCheckBoxRole && $0.name == SetUpLiveContainerSheet.instanceLabel(2) },
+                       "the LiveContainers are inside Options")
+        XCTAssertFalse(shut.contains { $0.role == kAXPopUpButtonRole && $0.name == SetUpLiveContainerSheet.channelLabel },
+                       "the channel is inside Options")
+
+        let (open, _) = try await hostedSheet(account: .paid, cli: cli, optionsOpen: true)
+        let nodes = try AccessibilityTree.nodes(in: open.window)
+        let buttons = nodes.filter { $0.role == kAXButtonRole }.map(\.name)
+        let order = buttons.firstIndex(of: SetUpLiveContainerSheet.setUpLabel) ?? Int.max
+        for inside in [SetUpLiveContainerSheet.installLabel, SetUpLiveContainerSheet.pushLabel] {
+            let at = try XCTUnwrap(buttons.firstIndex(of: inside), "\(inside): \(buttons)")
+            XCTAssertLessThan(order, at, "Set up comes before \(inside): \(buttons)")
+        }
+        XCTAssertTrue(nodes.contains { $0.role == kAXCheckBoxRole && $0.name == SetUpLiveContainerSheet.instanceLabel(2) })
+        XCTAssertTrue(nodes.contains { $0.role == kAXPopUpButtonRole && $0.name == SetUpLiveContainerSheet.channelLabel })
+    }
+
+    // MARK: - Set up is the filled default
+
+    /// Press Return in `window`, as a person does: offered to the window's
+    /// key equivalents first, then, if nothing took it, sent as a key-down
+    /// and a key-up.
+    private func pressReturn(in window: NSWindow) throws {
+        func key(_ type: NSEvent.EventType) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(
+                with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
+            ))
+        }
+        let down = try key(.keyDown)
+        if window.performKeyEquivalent(with: down) { return }
+        window.sendEvent(down)
+        window.sendEvent(try key(.keyUp))
+    }
+
+    /// The share of `node`'s own pixels in a saturated, bright color: the
+    /// app's tint, where a button is filled with it.
+    private func tintShare(of node: AccessibilityTree.Node, in box: Hosted) throws -> Double {
+        let found = AccessibilityTree.frame(of: node)
+        let frame = try XCTUnwrap(found, "\(node.name) has no frame")
+        let content = try XCTUnwrap(box.window.contentView)
+        let picture = try XCTUnwrap(content.bitmapImageRepForCachingDisplay(in: content.bounds))
+        content.cacheDisplay(in: content.bounds, to: picture)
+        let onScreen = box.window.convertToScreen(content.convert(content.bounds, to: nil))
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+        let left = frame.minX - onScreen.minX
+        let top = frame.minY - (primaryHeight - onScreen.maxY)
+        let scale = CGFloat(picture.pixelsWide) / content.bounds.width
+        let x0 = max(0, Int(left * scale)), x1 = min(picture.pixelsWide, Int((left + frame.width) * scale))
+        let y0 = max(0, Int(top * scale)), y1 = min(picture.pixelsHigh, Int((top + frame.height) * scale))
+        guard x0 < x1, y0 < y1 else {
+            XCTFail("\(node.name) is outside the window: \(frame)")
+            return 0
+        }
+        let xs = x0..<x1
+        let ys = y0..<y1
+        var tinted = 0
+        for x in xs {
+            for y in ys {
+                guard let color = picture.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                if color.saturationComponent > 0.45, color.brightnessComponent > 0.3 { tinted += 1 }
+            }
+        }
+        return Double(tinted) / Double(max(1, xs.count * ys.count))
+    }
+
+    /// Return presses Set up while it's enabled: the run starts
+    /// (`--lc-install`), as a click on it does.
+    func test_return_runs_set_up_while_it_is_enabled() async throws {
+        let cli = try FakeLiveContainerCLI(for: self, udid: Self.udid)
+        let (box, store) = try await hostedSheet(account: .paid, cli: cli, optionsOpen: false)
+        let nodes = try AccessibilityTree.nodes(in: box.window)
+        let setUp = try XCTUnwrap(nodes.first { $0.role == kAXButtonRole && $0.name == SetUpLiveContainerSheet.setUpLabel },
+                                  "\(nodes.map(\.name))")
+        XCTAssertNotEqual(setUp.enabled, false, "premise: Set up is enabled")
+        XCTAssertFalse(cli.verbs.contains("--lc-install"), "premise: nothing has run")
+
+        try pressReturn(in: box.window)
+
+        await eventually({ cli.verbs.contains("--lc-install") }, timeout: 10, "Return didn't press Set up")
+        await eventually({ !store.isBusy }, timeout: 15, "Set up never ended")
+    }
+
+    /// Return does nothing while Set up is disabled: here SideStore or
+    /// AltStore is on the device, so Graft installs nothing there.
+    func test_return_does_nothing_while_set_up_is_disabled() async throws {
+        let cli = try FakeLiveContainerCLI(for: self, udid: Self.udid)
+        try cli.set("altstore")
+        let (box, store) = try await hostedSheet(account: .paid, cli: cli, optionsOpen: false)
+        let nodes = try AccessibilityTree.nodes(in: box.window)
+        let setUp = try XCTUnwrap(nodes.first { $0.role == kAXButtonRole && $0.name == SetUpLiveContainerSheet.setUpLabel },
+                                  "\(nodes.map(\.name))")
+        XCTAssertEqual(setUp.enabled, false, "premise: Set up is disabled")
+
+        try pressReturn(in: box.window)
+        settle(box, seconds: 0.5)
+        try await Task.sleep(nanoseconds: 500_000_000)
+
+        let ran = cli.verbs.filter { $0 == "--lc-install" || $0 == "--lc-push-cert" }
+        XCTAssertEqual(ran, [], "Return ran Set up while it was disabled")
+        XCTAssertFalse(store.isBusy, "nothing is running")
+    }
+
+    /// Set up is filled with the app's tint (a prominent style), and keeps
+    /// its place: the sheet's first button, with Close the footer's last.
+    /// The pixels skip when a prominent button draws gray (the test host
+    /// isn't the active app), and are read with the sheet's window key
+    /// again once the probe has taken key from it (`makeKeyForDrawing`).
+    func test_set_up_is_filled_and_keeps_its_place() async throws {
+        XCTAssertTrue(type(of: SetUpLiveContainerSheet.setUpStyle) == BorderedProminentButtonStyle.self, "prominent")
+        let cli = try FakeLiveContainerCLI(for: self, udid: Self.udid)
+        let (box, _) = try await hostedSheet(account: .paid, cli: cli, optionsOpen: false)
+        let nodes = try AccessibilityTree.nodes(in: box.window)
+        // The sheet's buttons, without the test window's own title bar's.
+        let titleBar: Set<String> = [kAXCloseButtonSubrole, kAXMinimizeButtonSubrole, kAXZoomButtonSubrole,
+                                     kAXFullScreenButtonSubrole]
+        let buttons = nodes.filter { $0.role == kAXButtonRole && !titleBar.contains($0.subrole ?? "") }
+        let names = buttons.map(\.name)
+        XCTAssertEqual(names.first { $0 != "" && $0 != SetUpLiveContainerSheet.optionsLabel },
+                       SetUpLiveContainerSheet.setUpLabel, "Set up is the first button: \(names)")
+        XCTAssertEqual(names.last, SetUpLiveContainerSheet.closeLabel, "Close ends the footer: \(names)")
+        let setUp = try XCTUnwrap(buttons.first { $0.name == SetUpLiveContainerSheet.setUpLabel })
+        let close = try XCTUnwrap(buttons.first { $0.name == SetUpLiveContainerSheet.closeLabel })
+
+        let probe = hosted(Button("Set up") {}.buttonStyle(.borderedProminent).padding(8), width: 160)
+        settle(probe, seconds: 0.2)
+        let probeNodes = try AccessibilityTree.nodes(in: probe.window)
+        let probeButton = try XCTUnwrap(probeNodes.first { $0.role == kAXButtonRole && $0.name == "Set up" })
+        let tint = try tintShare(of: probeButton, in: probe)
+        guard tint > 0.3 else {
+            throw XCTSkip("this run draws a prominent button without the tint (\(tint)): "
+                          + "the test host isn't the active app, so a fill can't be seen")
+        }
+        takeDown(probe)
+        try makeKeyForDrawing(box, "the sheet")
+        let filled = try tintShare(of: setUp, in: box)
+        let plain = try tintShare(of: close, in: box)
+        XCTAssertGreaterThan(filled, 0.3, "Set up is filled with the tint: \(filled)")
+        XCTAssertLessThan(plain, 0.05, "Close isn't: \(plain)")
+    }
+
+    /// The checkbox keeps its note, and the tooltip that repeated the note
+    /// is gone: with a certificate on the device it has none.
+    /// The sheet says the verb of the button that opened it, in its title
+    /// and on its run's button: Install LiveContainer… opens "Install
+    /// LiveContainer on Example iPad" with Install, Update LiveContainer…
+    /// "Update LiveContainer on …" with Update, and Set up LiveContainer…
+    /// "Set up LiveContainer on …" with Set up. No other verb is on a
+    /// button there.
+    func test_the_sheet_says_the_verb_of_the_button_that_opened_it() async throws {
+        let verbs: [(DeviceLiveContainerSection.SetUpButton, String)] = [
+            (.install, "Install"), (.update, "Update"), (.setUp, "Set up"),
+        ]
+        for (verb, word) in verbs {
+            let cli = try FakeLiveContainerCLI(for: self, udid: Self.udid)
+            let (box, _) = try await hostedSheet(account: .paid, cli: cli, optionsOpen: false, verb: verb)
+            let nodes = try AccessibilityTree.nodes(in: box.window)
+            let title = "\(word) LiveContainer on Example iPad"
+            XCTAssertTrue(nodes.contains { $0.role == "AXHeading" && (($0.value as? String) == title || $0.name == title) },
+                          "the title, \(title): \(nodes.compactMap { $0.value as? String })")
+            let names = nodes.filter { $0.role == kAXButtonRole }.map(\.name)
+            XCTAssertTrue(names.contains(word), "\(word) runs it: \(names)")
+            for other in verbs.map(\.1) where other != word {
+                XCTAssertFalse(names.contains(other), "no \(other) beside \(word): \(names)")
+            }
+            takeDown(box)
+        }
+        XCTAssertEqual(SetUpLiveContainerSheet.runLabel(.setUp), SetUpLiveContainerSheet.setUpLabel)
+    }
+
+    /// Opened by Install, Update or Set up, the sheet names no button it
+    /// doesn't show: no line or tooltip says another verb's word, the
+    /// certificate's tooltip names the run's own button, and the lines that
+    /// describe the run name none.
+    func test_the_sheet_names_no_button_it_doesnt_show() async throws {
+        typealias Sheet = SetUpLiveContainerSheet
+        let verbs: [DeviceLiveContainerSection.SetUpButton] = [.install, .update, .setUp]
+        for verb in verbs {
+            let cli = try FakeLiveContainerCLI(for: self, udid: Self.udid)
+            let (box, _) = try await hostedSheet(account: .paid, cli: cli, optionsOpen: false, verb: verb)
+            let nodes = try AccessibilityTree.nodes(in: box.window)
+            let said = nodes.compactMap { $0.value as? String } + nodes.compactMap(\.help)
+                + nodes.filter { $0.role == kAXButtonRole }.map(\.name)
+            let tick = nodes.first { $0.role == kAXCheckBoxRole && $0.name == Sheet.tickLabel }?.help
+            let run = nodes.first { $0.role == kAXButtonRole && $0.name == verb.verb }?.help
+            for other in verbs where other != verb {
+                let named = said.filter { $0.range(of: "\\b\(other.verb)\\b", options: .regularExpression) != nil }
+                XCTAssertEqual(named, [], "opened by \(verb.verb), the sheet names \(other.verb)")
+            }
+            XCTAssertEqual(tick, Sheet.tickWaits(name: "Example iPad", verb: verb), "the tick's tooltip names \(verb.verb)")
+            XCTAssertEqual(run, Sheet.runHelp(name: "Example iPad", verb: verb), "\(verb.verb)'s tooltip")
+            takeDown(box)
+        }
+        var setUp = LiveContainerStore.SetUp(udid: Self.udid, instances: [1], channel: nil)
+        setUp.states = [.check: .done, .install: .done, .pushCert: .failed("x")]
+        setUp.finished = true
+        let left = Sheet.leftLine(setUp, name: "Example iPad") ?? ""
+        setUp.states = [.check: .done, .install: .done, .pushCert: .done]
+        let done = Sheet.announcement(setUp, name: "Example iPad") ?? ""
+        for verb in verbs {
+            XCTAssertNil(left.range(of: "\\b\(verb.verb)\\b", options: .regularExpression), left)
+            XCTAssertNil(done.range(of: "\\b\(verb.verb)\\b", options: .regularExpression), done)
+        }
+        XCTAssertEqual(Sheet.runHelp(name: "Example iPad", verb: .update),
+                       "Check Example iPad, update LiveContainer and copy the certificate, in that order")
+        XCTAssertEqual(Sheet.runHelp(name: "Example iPad", verb: .install),
+                       "Check Example iPad, install LiveContainer and copy the certificate, in that order")
+    }
+
+    /// The device card's Install LiveContainer… and Update LiveContainer…
+    /// each hand the sheet their verb, and the sheet they open says it: in
+    /// its title and on its run button. As Set up does.
+    func test_the_cards_install_and_update_open_the_sheet_with_their_verb() async throws {
+        try AccessibilityTree.requireServed()
+        final class Opened { var verbs: [DeviceLiveContainerSection.SetUpButton] = [] }
+        let states: [(String?, DeviceLiveContainerSection.SetUpButton)] = [
+            ("no-primary", .install), ("behind", .update), (nil, .setUp),
+        ]
+        for (marker, expected) in states {
+            let cli = try FakeLiveContainerCLI(for: self, udid: Self.udid)
+            if let marker { try cli.set(marker) }
+            let store = LiveContainerStore(runner: cli.runner)
+            await store.load(udid: Self.udid)
+            let device = try XCTUnwrap(deviceRecord())
+            let opened = Opened()
+            let card = hosted(
+                DeviceLiveContainerSection(device: device, store: store, account: .paid,
+                                           confirmingRemove: .constant(false), onSetUp: { opened.verbs.append($0) }),
+                width: 700
+            )
+            try await Task.sleep(nanoseconds: 300_000_000)
+            settle(card)
+            try clickButton(named: expected.label, in: card.window)
+            XCTAssertEqual(opened.verbs, [expected], "\(expected.label) hands the sheet its verb")
+            takeDown(card)
+            let verb = try XCTUnwrap(opened.verbs.first, "nothing opened the sheet")
+            let (sheet, _) = try await hostedSheet(account: .paid, cli: cli, optionsOpen: false, store: store,
+                                                    verb: verb)
+            let nodes = try AccessibilityTree.nodes(in: sheet.window)
+            let title = "\(expected.verb) LiveContainer on Example iPad"
+            let titled = nodes.contains { $0.role == "AXHeading" && (($0.value as? String) == title || $0.name == title) }
+            let buttons = nodes.filter { $0.role == kAXButtonRole }.map(\.name)
+            XCTAssertTrue(titled, "the sheet's title is \(title)")
+            XCTAssertTrue(buttons.contains(expected.verb), "its run button is \(expected.verb): \(buttons)")
+            takeDown(sheet)
+        }
+    }
+
+    func test_the_checkbox_has_its_note_and_no_repeating_tooltip() async throws {
+        let cli = try FakeLiveContainerCLI(for: self, udid: Self.udid)
+        try cli.set("cert.mark")
+        let (box, _) = try await hostedSheet(account: .paid, cli: cli, optionsOpen: false)
+        let nodes = try AccessibilityTree.nodes(in: box.window)
+        let tick = try XCTUnwrap(nodes.first { $0.role == kAXCheckBoxRole && $0.name == SetUpLiveContainerSheet.tickLabel })
+        XCTAssertTrue((tick.help ?? "").isEmpty, "the note beside it says it: \(tick.help ?? "")")
+        let texts = try AccessibilityTree.texts(in: box.window)
+        XCTAssertTrue(texts.contains(SetUpLiveContainerSheet.tickNote(name: "Example iPad")), "\(texts)")
+        XCTAssertTrue(texts.contains(SetUpLiveContainerSheet.paidIntro(name: "Example iPad")), "\(texts)")
+        XCTAssertTrue(texts.contains(SetUpLiveContainerSheet.deviceSteps(account: .paid, kind: "iPad")[0].text), "\(texts)")
     }
 
     func test_the_free_sheet_has_no_set_up_and_no_certificate_of_grafts() async throws {
@@ -849,7 +1315,8 @@ final class LiveContainerSetUpTests: XCTestCase {
     }
 
     /// No App Store Connect key: Set Up and Install / Update wait, with the
-    /// line saying what to do and Open Settings beside it.
+    /// line saying what to do and, beside it, the button named for the
+    /// Settings row it opens.
     func test_a_paid_sheet_without_a_key_says_where_to_set_one_up() async throws {
         let cli = try FakeLiveContainerCLI(for: self, udid: Self.udid)
         try cli.set("no-key")
@@ -865,7 +1332,7 @@ final class LiveContainerSetUpTests: XCTestCase {
         XCTAssertTrue(texts.contains(SetUpLiveContainerSheet.needsKeyLine), "\(texts)")
         XCTAssertTrue(cli.argv.contains("--json --settings"), "the sheet read the settings: \(cli.argv)")
 
-        try clickButton(named: SetUpLiveContainerSheet.openSettingsLabel, in: box.window)
+        try clickButton(named: "Open App Store Connect key settings", in: box.window)
         XCTAssertEqual(opened.count, 1)
         XCTAssertFalse(cli.verbs.contains("--lc-install"))
     }
@@ -877,7 +1344,7 @@ final class LiveContainerSetUpTests: XCTestCase {
         try cli.set("devmode-off")
         let (box, _) = try await hostedSheet(account: .paid, cli: cli)
         let texts = try AccessibilityTree.texts(in: box.window)
-        XCTAssertTrue(texts.contains(DeviceDeveloperModeRow.line(isOn: false)), "\(texts)")
+        XCTAssertTrue(texts.contains(SetUpLiveContainerSheet.developerModeLine(isOn: false)), "\(texts)")
         XCTAssertTrue(texts.contains(SetUpLiveContainerSheet.developerModeNote(name: "Example iPad")), "\(texts)")
         XCTAssertTrue(cli.argv.contains("--json --device-info --device \(Self.udid)"), "\(cli.argv)")
 
@@ -890,8 +1357,9 @@ final class LiveContainerSetUpTests: XCTestCase {
             try await Task.sleep(nanoseconds: 100_000_000)
             settle(box)
             after = try AccessibilityTree.texts(in: box.window)
-        } while !after.contains(DeviceDeveloperModeRow.line(isOn: true)) && Date() < deadline
-        XCTAssertTrue(after.contains(DeviceDeveloperModeRow.line(isOn: true)), "\(after)")
+        } while !after.contains(SetUpLiveContainerSheet.developerModeLine(isOn: true)) && Date() < deadline
+        XCTAssertTrue(after.contains(SetUpLiveContainerSheet.developerModeLine(isOn: true)), "\(after)")
+        XCTAssertEqual(SetUpLiveContainerSheet.developerModeLine(isOn: true), "Developer Mode: On")
         XCTAssertFalse(after.contains(SetUpLiveContainerSheet.developerModeNote(name: "Example iPad")), "\(after)")
     }
 
@@ -959,8 +1427,9 @@ final class LiveContainerSetUpTests: XCTestCase {
         XCTAssertTrue(texts.contains(SetUpLiveContainerSheet.altStoreNote(name: "Example iPad")), "\(texts)")
         XCTAssertTrue(cli.argv.contains("--json --settings"), "premise: the settings were read: \(cli.argv)")
         XCTAssertFalse(texts.contains(SetUpLiveContainerSheet.needsKeyLine), "\(texts)")
-        XCTAssertFalse(try AccessibilityTree.nodes(in: box.window).contains {
-            $0.role == kAXButtonRole && $0.name == SetUpLiveContainerSheet.openSettingsLabel
+        let nodes = try AccessibilityTree.nodes(in: box.window)
+        XCTAssertFalse(nodes.contains {
+            $0.role == kAXButtonRole && $0.name == "Open App Store Connect key settings"
         })
     }
 
@@ -973,9 +1442,9 @@ final class LiveContainerSetUpTests: XCTestCase {
         final class Ended { var count = 0 }
         let ended = Ended()
         let (box, store) = try await hostedSheet(account: .paid, cli: cli, onRunEnded: { ended.count += 1 })
-        XCTAssertNotEqual(try AccessibilityTree.nodes(in: box.window)
-            .first { $0.role == kAXButtonRole && $0.name == SetUpLiveContainerSheet.closeLabel }?.enabled,
-            false, "premise: nothing runs, Close closes")
+        let beforeRun = try AccessibilityTree.nodes(in: box.window)
+        XCTAssertNotEqual(beforeRun.first { $0.role == kAXButtonRole && $0.name == SetUpLiveContainerSheet.closeLabel }?
+            .enabled, false, "premise: nothing runs, Close closes")
 
         try clickButton(named: SetUpLiveContainerSheet.setUpLabel, in: box.window)
         var deadline = Date().addingTimeInterval(10)
@@ -994,8 +1463,9 @@ final class LiveContainerSetUpTests: XCTestCase {
             try await Task.sleep(nanoseconds: 50_000_000)
         }
         settle(box)
-        XCTAssertNotEqual(try AccessibilityTree.nodes(in: box.window)
-            .first { $0.role == kAXButtonRole && $0.name == SetUpLiveContainerSheet.closeLabel }?.enabled, false)
+        let afterStop = try AccessibilityTree.nodes(in: box.window)
+        XCTAssertNotEqual(afterStop.first { $0.role == kAXButtonRole && $0.name == SetUpLiveContainerSheet.closeLabel }?
+            .enabled, false)
         XCTAssertEqual(ended.count, 1, "the run ended: read the devices once")
     }
 
@@ -1006,11 +1476,11 @@ final class LiveContainerSetUpTests: XCTestCase {
         let off = try XCTUnwrap(status(""))
         XCTAssertEqual(DeviceLiveContainerSection.blocks(for: on, account: .paid).first, .certificateReminder)
         XCTAssertEqual(DeviceLiveContainerSection.blocks(for: on, account: .free).first, .certificateReminder,
-                       "a push from a paid account before: Remove it works on either")
+                       "a push from a paid account before: Remove certificate works on either")
         XCTAssertFalse(DeviceLiveContainerSection.blocks(for: off, account: .paid).contains(.certificateReminder))
         XCTAssertEqual(DeviceLiveContainerSection.reminder(name: "Example iPad"),
-                       "The certificate is still on Example iPad:")
-        XCTAssertEqual(DeviceLiveContainerSection.removeItLabel, "Remove it")
+                       "Certificate still on Example iPad. Apps in LiveContainer can read it.")
+        XCTAssertEqual(DeviceLiveContainerSection.removeCertificateLabel, "Remove certificate")
     }
 
     /// A free Apple ID's sheet installs nothing and puts no certificate on.
@@ -1021,31 +1491,35 @@ final class LiveContainerSetUpTests: XCTestCase {
         XCTAssertTrue(free.contains("SideStore or iloader"), free)
         let paid = DeviceLiveContainerSection.setUpHelp(account: .paid, name: "Example iPad")
         XCTAssertTrue(paid.hasPrefix("Install LiveContainer on Example iPad"), paid)
+        // Tone §2 #150: no "in one sheet", and the certificate is copied.
+        XCTAssertFalse(free.contains("in one sheet") || paid.contains("in one sheet"), "\(free) / \(paid)")
+        XCTAssertTrue(paid.contains("copy its certificate"), paid)
     }
 
-    func test_the_device_page_reminds_and_its_buttons_open_set_up_and_remove_it() async throws {
+    func test_the_device_page_reminds_and_its_buttons_open_set_up_and_remove_the_certificate() async throws {
         try AccessibilityTree.requireServed()
         let cli = try FakeLiveContainerCLI(for: self, udid: Self.udid)
         try cli.set("cert.mark")
         let store = LiveContainerStore(runner: cli.runner)
         await store.load(udid: Self.udid)
-        final class Opened { var count = 0 }
+        final class Opened { var verbs: [DeviceLiveContainerSection.SetUpButton] = [] }
         let opened = Opened()
         let device = try XCTUnwrap(deviceRecord())
         let box = hosted(
             DeviceLiveContainerSection(device: device, store: store, account: .paid,
-                                       onSetUp: { opened.count += 1 }),
+                                       confirmingRemove: .constant(false), onSetUp: { opened.verbs.append($0) }),
             width: 700
         )
         try await Task.sleep(nanoseconds: 400_000_000)
         settle(box)
         let before = try AccessibilityTree.texts(in: box.window)
-        XCTAssertTrue(before.contains("The certificate is still on Example iPad:"), "\(before)")
+        XCTAssertTrue(before.contains("Certificate still on Example iPad. Apps in LiveContainer can read it."),
+                      "\(before)")
 
         try clickButton(named: DeviceLiveContainerSection.setUpLabel, in: box.window)
-        XCTAssertEqual(opened.count, 1, "Set Up LiveContainer… opens the sheet")
+        XCTAssertEqual(opened.verbs, [.setUp], "Set up LiveContainer… opens the sheet, with its verb")
 
-        try clickButton(named: DeviceLiveContainerSection.removeItLabel, in: box.window)
+        try clickButton(named: DeviceLiveContainerSection.removeCertificateLabel, in: box.window)
         let deadline = Date().addingTimeInterval(10)
         while store.status[Self.udid]?.certificatePushed != false, Date() < deadline {
             try await Task.sleep(nanoseconds: 50_000_000)
@@ -1054,7 +1528,113 @@ final class LiveContainerSetUpTests: XCTestCase {
         XCTAssertFalse(cli.argv.contains("--json --lc-clean --device \(Self.udid)"), "the certificate only")
         settle(box)
         let after = try AccessibilityTree.texts(in: box.window)
-        XCTAssertFalse(after.contains("The certificate is still on Example iPad:"), "\(after)")
+        XCTAssertFalse(after.contains("Certificate still on Example iPad. Apps in LiveContainer can read it."),
+                       "\(after)")
+    }
+
+    // MARK: - ⋯ › Remove certificate and IPAs… asks first
+
+    final class Asking: ObservableObject {
+        @Published var on = false
+    }
+
+    /// The section as the device page has it, with Remove certificate and
+    /// IPAs…'s question bound to a value the test can read and raise.
+    private struct RemoveHarness: View {
+        let device: DeviceRecord
+        @ObservedObject var store: LiveContainerStore
+        @ObservedObject var asking: Asking
+        var body: some View {
+            DeviceLiveContainerSection(device: device, store: store, account: .paid, confirmingRemove: $asking.on)
+        }
+    }
+
+    private func allViews(in view: NSView?) -> [NSView] {
+        guard let view else { return [] }
+        return [view] + view.subviews.flatMap { allViews(in: $0) }
+    }
+
+    /// Choose `title` in the window's one SwiftUI `Menu`, as a click does
+    /// (`BuildsViewTests.choose`): SwiftUI fills the `NSMenu` as it opens,
+    /// so this asks for the same fill, then performs the item.
+    private func choose(_ title: String, in window: NSWindow) throws {
+        let popups = allViews(in: window.contentView).compactMap { $0 as? NSPopUpButton }
+        XCTAssertEqual(popups.count, 1, "one menu in the section")
+        let popup = try XCTUnwrap(popups.first, "no ⋯ in the section")
+        let menu = try XCTUnwrap(popup.menu)
+        let fill = NSSelectorFromString("popUpButtonCell:willShowMenu:")
+        let coordinator = try XCTUnwrap(menu.delegate as AnyObject?, "⋯ has no SwiftUI coordinator")
+        guard coordinator.responds(to: fill) else {
+            return XCTFail("SwiftUI doesn't fill a Menu through \(fill): this test needs another way in")
+        }
+        _ = coordinator.perform(fill, with: popup.cell, with: menu)
+        let index = try XCTUnwrap(menu.items.firstIndex { $0.title == title }, "no \(title) in \(menu.items.map(\.title))")
+        menu.performActionForItem(at: index)
+    }
+
+    /// The question `.alert` puts over the window, once it's there.
+    private func confirmation(over window: NSWindow) -> NSWindow? {
+        let deadline = Date().addingTimeInterval(3)
+        while window.attachedSheet == nil, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        return window.attachedSheet
+    }
+
+    private func waitUntilGone(_ sheet: NSWindow, from window: NSWindow) {
+        let deadline = Date().addingTimeInterval(3)
+        while window.attachedSheet === sheet, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+    }
+
+    /// ⋯ › Remove certificate and IPAs… asks first (D§6.2): choosing it puts
+    /// the question up and runs nothing on the device; Cancel runs nothing;
+    /// only the alert's Remove runs `--lc-clean`, once.
+    func test_remove_certificate_and_ipas_asks_first_and_cleans_only_once_confirmed() async throws {
+        try AccessibilityTree.requireServed()
+        let cli = try FakeLiveContainerCLI(for: self, udid: Self.udid)
+        let store = LiveContainerStore(runner: cli.runner)
+        await store.load(udid: Self.udid)
+        let status = try XCTUnwrap(store.status[Self.udid], "premise: the device was read")
+        XCTAssertEqual(DeviceLiveContainerSection.moreItems(for: status), [.removeCertificateAndIPAs], "premise")
+        let device = try XCTUnwrap(deviceRecord())
+        let asking = Asking()
+        let box = hosted(RemoveHarness(device: device, store: store, asking: asking), width: 700)
+        try await Task.sleep(nanoseconds: 400_000_000)
+        settle(box)
+        func cleans() -> [String] { cli.argv.filter { $0.contains(CLIContract.Flag.lcClean) } }
+        let label = DeviceLiveContainerSection.MoreItem.removeCertificateAndIPAs.label
+
+        try choose(label, in: box.window)
+        settle(box)
+        // Long enough for a clean started by the choice to have run.
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertEqual(cleans(), [], "choosing \(label) ran --lc-clean before the question was answered")
+        XCTAssertTrue(asking.on, "choosing \(label) didn't put its question up")
+        let sheet = try XCTUnwrap(confirmation(over: box.window), "\(label) shows no question")
+        let texts = allViews(in: sheet.contentView).compactMap { ($0 as? NSTextField)?.stringValue }
+        XCTAssertTrue(texts.contains(DeviceLiveContainerSection.removeTitle(name: "Example iPad")), "\(texts)")
+        XCTAssertTrue(texts.contains(DeviceLiveContainerSection.removeMessage), "\(texts)")
+
+        let buttons = allViews(in: sheet.contentView).compactMap { $0 as? NSButton }
+        try XCTUnwrap(buttons.first { $0.title == "Cancel" }).performClick(nil)
+        waitUntilGone(sheet, from: box.window)
+        settle(box)
+        XCTAssertFalse(asking.on)
+        XCTAssertEqual(cleans(), [], "Cancel ran --lc-clean")
+
+        asking.on = true
+        settle(box)
+        let again = try XCTUnwrap(confirmation(over: box.window), "asked again")
+        let remove = try XCTUnwrap(allViews(in: again.contentView).compactMap { $0 as? NSButton }
+            .first { $0.title == "Remove" }, "no Remove in the question")
+        remove.performClick(nil)
+        waitUntilGone(again, from: box.window)
+        await eventually({ !cleans().isEmpty }, "the alert's Remove ran nothing")
+        XCTAssertEqual(cleans(), [LiveContainerStore.cleanArgs(udid: Self.udid).joined(separator: " ")],
+                       "confirmed: the whole clean, once")
+        await eventually({ !store.isBusy }, "the clean never ended")
     }
 
     // MARK: - The app pane's way in
@@ -1068,24 +1648,29 @@ final class LiveContainerSetUpTests: XCTestCase {
         XCTAssertEqual(BuildTargetBar.setUpTarget(missing)?.kind, "iPad")
         XCTAssertNil(BuildTargetBar.setUpTarget(.noDevice))
         XCTAssertNil(BuildTargetBar.setUpTarget(.device(name: "Example iPad", mode: "LiveContainer")))
-        let why = BuildTargetBar.explanation(for: missing)
-        XCTAssertTrue(why.contains("Set Up LiveContainer…"), why)
-        XCTAssertFalse(why.contains("page"), "the button sets it up here, not on the device's page: \(why)")
+        for account in [AccountMode.free, .paid, nil] {
+            let why = BuildTargetBar.explanation(for: missing, account: account)
+            let label = BuildTargetBar.setUpButton(account: account).label
+            XCTAssertTrue(why.contains("\(label) sets it up on this iPad"), "\(String(describing: account)): \(why)")
+            XCTAssertFalse(why.contains("page"), "the button sets it up here, not on the device's page: \(why)")
+        }
     }
 
-    /// The bar doesn't know the account, and a free Apple ID's sheet
-    /// installs nothing and puts no certificate on: its words promise
-    /// neither.
-    func test_the_bars_words_suit_a_free_apple_id_too() {
+    /// The bar's words, its LiveContainer button's tooltip too, follow the
+    /// button's name. On a free Apple ID the sheet installs nothing and puts
+    /// no certificate on, so they promise neither; a paid account's, or one
+    /// not known yet, name Install LiveContainer….
+    func test_the_bars_words_follow_the_buttons_name() {
         let missing = BuildTarget.liveContainerMissing(name: "Example iPad", udid: Self.udid, kind: "iPad")
-        let why = BuildTargetBar.explanation(for: missing)
-        let help = BuildTargetBar.setUpHelp(kind: "iPad")
-        for words in [why, help] {
-            XCTAssertFalse(words.contains("installs it"), words)
-            XCTAssertFalse(words.contains("Install LiveContainer"), words)
-            XCTAssertFalse(words.contains("certificate"), words)
+        let free = BuildTargetBar.explanation(for: missing, account: .free)
+        XCTAssertFalse(free.contains("installs it"), free)
+        XCTAssertFalse(free.contains("Install LiveContainer"), free)
+        XCTAssertFalse(free.contains("certificate"), free)
+        for account in [AccountMode.paid, nil] {
+            let why = BuildTargetBar.explanation(for: missing, account: account)
+            XCTAssertTrue(why.contains("Install LiveContainer… sets it up on this iPad"), why)
+            XCTAssertFalse(why.contains("Set up LiveContainer…"), why)
         }
-        XCTAssertTrue(help.contains("this iPad"), help)
     }
 
     func test_the_bars_button_opens_set_up_for_that_device() async throws {
@@ -1105,7 +1690,8 @@ final class LiveContainerSetUpTests: XCTestCase {
         XCTAssertTrue(texts.contains("LiveContainer isn't on Example iPad"), "no trailing period: \(texts)")
         XCTAssertFalse(texts.contains(BuildTargetBar.sideloadOffer), "not known to be paid: \(texts)")
 
-        try clickButton(named: DeviceLiveContainerSection.setUpLabel, in: box.window)
+        // No account passed: not known yet, named as a paid one is.
+        try clickButton(named: DeviceLiveContainerSection.installLabel, in: box.window)
 
         XCTAssertEqual(asked.udids, [Self.udid])
     }

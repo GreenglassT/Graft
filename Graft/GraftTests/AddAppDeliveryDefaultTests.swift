@@ -22,12 +22,7 @@ import XCTest
 final class AddAppDeliveryDefaultTests: XCTestCase {
     private func selectedDelivery(remembered: String?, account: AccountMode? = nil) async throws -> String? {
         try AccessibilityTree.requireServed()
-        let suiteName = "AddAppDeliveryDefaultTests.\(UUID().uuidString)"
-        guard let defaults = UserDefaults(suiteName: suiteName) else {
-            XCTFail("could not create an isolated UserDefaults suite")
-            return nil
-        }
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = throwawayDefaults("AddAppDeliveryDefaultTests")
         if let remembered { defaults.set(remembered, forKey: "lastDeliveryMode") }
 
         let store: ConfigStore
@@ -79,9 +74,7 @@ final class AddAppDeliveryDefaultTests: XCTestCase {
     /// keeping the guess it opened with.
     func test_an_untouched_picker_follows_an_account_that_arrives_late() async throws {
         try AccessibilityTree.requireServed()
-        let suiteName = "AddAppDeliveryDefaultTests.late.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = throwawayDefaults("AddAppDeliveryDefaultTests.late")
         let body = "printf '%s\\n' '\(accountEventLine("paid"))'"
         let store = ConfigStore(runner: accountTestShell, cliArgs: ["-c", body], notify: { _ in })
         let box = hosted(

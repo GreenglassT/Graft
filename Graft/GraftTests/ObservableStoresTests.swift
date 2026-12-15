@@ -690,7 +690,7 @@ final class ObservableStoresTests: XCTestCase {
             ("DeviceAppsStore.lastError", deviceApps, { deviceApps.lastError = "x" }),
             ("LiveContainerStore.loadErrors", liveContainer, { liveContainer.loadErrors["UDID"] = "x" }),
             ("BuildsStore.lastError", builds, { builds.lastError = "x" }),
-            ("RepoStore.fetchResult", repos, { repos.fetchResult = "x" }),
+            ("RepoStore.fetchResult", repos, { repos.fetchResult = .status("x") }),
             ("RepoStore.lastError", repos, { repos.lastError = "x" }),
             ("CanisterStore.lastError", canister, { canister.lastError = "x" }),
             ("TweaksStore.lastError", tweaks, { tweaks.lastError = "x" }),

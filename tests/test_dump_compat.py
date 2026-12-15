@@ -120,6 +120,82 @@ def phone(monkeypatch):
     return state
 
 
+def test_the_check_rows_do_not_repeat_their_label(phone, capsys):
+    """A row prints "<label>: <detail>", so neither side says the other's word:
+    "frida: reachable, 113 processes" and "bagbak: not installed"."""
+    phone.server = "16.6.6"
+    report = decrypt_ready.check("U")
+    frida = next(c for c in report.checks if c.key == "frida")
+    assert (frida.label, frida.detail) == ("frida", "reachable, 113 processes")
+    cli._do_decrypt_check(SimpleNamespace(default_device_udid="U"), device="U", emitter=None)
+    assert "frida: reachable, 113 processes" in capsys.readouterr().out
+
+
+def test_a_failing_frida_row_does_not_repeat_the_tool(monkeypatch, capsys):
+    """"frida: not reachable: …" in the row; the card line says whose server."""
+    class Phone:
+        def enumerate_processes(self):
+            raise RuntimeError("cannot import module")
+
+    monkeypatch.setattr(frida_client, "import_frida", lambda _need: SimpleNamespace(__version__="16.7.19"))
+    monkeypatch.setattr(frida_client, "frida_device", lambda _frida, _udid: Phone())
+    monkeypatch.setattr(decrypt_ready, "_check_ssh", lambda _u: (True, "SSH-2.0", None, None))
+    monkeypatch.setattr(decrypt_ready, "_frontmost", lambda _u: None)
+    monkeypatch.setattr(frida_client, "ssh_read", lambda _u: frida_client.SSHRead())
+    monkeypatch.setattr(frida_client, "server_path", lambda _u: None)
+    monkeypatch.setattr(frida_ios_dump, "installed", lambda: "/x/.venv/bin/python")
+    monkeypatch.setattr(bagbak, "installed", lambda: None)
+    report = decrypt_ready.check("U")
+    frida = next(c for c in report.checks if c.key == "frida")
+    assert (frida.label, frida.detail) == ("frida", "not reachable: cannot import module")
+    assert report.summary.startswith("frida-server is not reachable: cannot import module")
+    cli._do_decrypt_check(SimpleNamespace(default_device_udid="U"), device="U", emitter=None)
+    assert "frida: not reachable: cannot import module" in capsys.readouterr().out
+
+
+def test_a_missing_bagbak_is_not_installed_without_its_own_name(phone, monkeypatch):
+    phone.server = "16.6.6"
+    monkeypatch.setattr(bagbak, "installed", lambda: None)
+    rows = {b.name: b for b in decrypt_ready.check("U").backends}
+    assert rows[BAGBAK].reason == "not installed"
+
+
+@pytest.mark.parametrize("server, bagbak_frida, bagbak_gone, ios_dump_gone", [
+    ("16.6.6", "16.7.19", True, True),     # neither tool is set up
+    ("16.6.6", "17.0.2", False, False),    # bagbak's frida is another major
+    ("17.0.2", "16.7.19", False, False),   # bagbak 4.x cannot speak 17
+    ("18.0.0", "17.0.2", False, False),    # a major the table doesn't know
+])
+def test_no_backend_row_repeats_its_own_name(phone, monkeypatch, server, bagbak_frida,
+                                            bagbak_gone, ios_dump_gone):
+    """The row prints "<name>: <reason>": no reason opens with its name, in
+    every state a backend can be refused in."""
+    phone.server, phone.bagbak_frida = server, bagbak_frida
+    if bagbak_gone:
+        monkeypatch.setattr(bagbak, "installed", lambda: None)
+    if ios_dump_gone:
+        monkeypatch.setattr(frida_ios_dump, "installed", lambda: None)
+    refused = [b for b in decrypt_ready.check("U").backends if b.reason]
+    assert refused, "premise: some backend is refused"
+    assert [b.name for b in refused if b.reason.startswith(b.name)] == []
+
+
+def test_the_card_line_for_a_refused_backend_names_it(phone, monkeypatch):
+    """Said without its row's name, the reason is named again on the card."""
+    phone.server = "16.6.6"
+    monkeypatch.setattr(frida_ios_dump, "installed", lambda: None)
+    monkeypatch.setattr(bagbak, "installed", lambda: None)
+    summary = decrypt_ready.check("U").summary
+    assert summary.startswith("No dump tool can run here — frida-ios-dump: not set up"), summary
+
+
+def test_the_untested_note_takes_the_tested_version_from_compat(phone, monkeypatch):
+    phone.server, phone.bagbak_major, phone.bagbak_frida = "17.0.2", 5, "17.0.2"
+    monkeypatch.setattr(compat, "PROVEN_SERVER", "9.9.9")
+    row = {b.name: b for b in decrypt_ready.check("U").backends}[BAGBAK]
+    assert "frida-server 9.9.9 with frida-ios-dump" in row.note and "16.6.6" not in row.note
+
+
 def test_frida_16_opens_with_frida_ios_dump_and_falls_back_to_bagbak(phone):
     phone.server = "16.6.6"
     report = decrypt_ready.check("U")
@@ -152,8 +228,8 @@ def test_frida_17_opens_with_a_bagbak_that_speaks_it(phone):
     # Usable, and tried, but not "Ready": on the one device tested, bagbak 5.x
     # against frida-server 17 handed back the installed binary (2026-11-28).
     assert report.recommended_backend == BAGBAK
-    assert report.summary == "Ready to try with bagbak — unproven against frida-server 17"
-    assert rows[BAGBAK].note.startswith("unproven against frida-server 17")
+    assert report.summary == "Ready to try with bagbak — untested against frida-server 17"
+    assert rows[BAGBAK].note.startswith("untested against frida-server 17")
     assert flow.plan("U") == [BAGBAK], "and no fallback to frida-ios-dump"
 
 
@@ -227,14 +303,14 @@ class TestAnotherMajor:
         """No dump is proven against frida-server 17, and the setup sheet
         shows this fix right under the steps to 16.6.6: "dump it with bagbak
         5.x" sent the person down the unproven path. The proven frida-server,
-        and the button with its steps, come first; bagbak 5 is called unproven.
+        and the button with its steps, come first; bagbak 5 is called untested.
         The app shows it, so no flag."""
         rootless.server = "17.0.2"
         report = decrypt_ready.check("U")
         assert report.frida_server_setup is not None, "premise: Set up… lists the steps"
         fix = next(c for c in report.checks if c.key == "frida").fix
-        assert fix == (f"the device runs frida-server 17, which Graft hasn't proven: install "
-                       f"frida-server 16.6.6 with {SET_UP}, or try bagbak 5.x (unproven)"), fix
+        assert fix == (f"This device runs frida-server 17. Graft is tested with {compat.PROVEN_SERVER}: "
+                       f"install it with {SET_UP}, or try bagbak 5.x (untested)."), fix
         assert fix.index("16.6.6") < fix.index("bagbak 5")
         assert "dump it with" not in fix and "--" not in fix
 
@@ -246,7 +322,7 @@ class TestAnotherMajor:
         report = decrypt_ready.check("U")
         assert not report.can_dump_from_list, "premise: the frida check leads the line"
         assert report.summary.endswith(
-            "— install frida-server 16.6.6, or try bagbak 5.x (unproven)"), report.summary
+            f"— install frida-server {compat.PROVEN_SERVER}, or try bagbak 5.x (untested)"), report.summary
         assert len(report.summary) <= decrypt_ready.SUMMARY_MAX
 
     def test_terminal_names_the_steps_it_prints(self, rootless, capsys):
@@ -255,7 +331,7 @@ class TestAnotherMajor:
         rootless.server = "17.0.2"
         frida = next(c for c in decrypt_ready.check("U").checks if c.key == "frida")
         assert frida.cli_fix is not None and SET_UP not in frida.cli_fix
-        assert "install frida-server 16.6.6 with the steps below, or try bagbak 5.x (unproven)" in frida.cli_fix
+        assert "install it with the steps below, or try bagbak 5.x (untested)" in frida.cli_fix
         cli._do_decrypt_check(SimpleNamespace(default_device_udid="U"), device="U", emitter=None)
         out = " ".join(capsys.readouterr().out.split())
         assert "with the steps below" in out and SET_UP not in out
@@ -268,7 +344,7 @@ class TestAnotherMajor:
         report = decrypt_ready.check("U")
         assert report.frida_server_setup is None, "premise"
         fix = next(c for c in report.checks if c.key == "frida").fix
-        assert "install frida-server 16.6.6, or try bagbak 5.x (unproven)" in fix
+        assert "install it, or try bagbak 5.x (untested)" in fix
         assert SET_UP not in fix
 
     def test_a_frida_16_phone_with_a_drifted_virtualenv_is_told_to_put_16_back(self, refused):
@@ -315,7 +391,7 @@ class TestAnotherMajor:
         refused.server, refused.bagbak_major, refused.bagbak_frida = "17.0.2", 5, "17.0.2"
         bag = {b.name: b for b in decrypt_ready.check("U").backends}[BAGBAK]
         assert bag.usable and bag.note.endswith(bagbak.FRIDA_SERVER_OTHER_MAJOR)
-        assert bag.note.startswith("unproven against frida-server 17")
+        assert bag.note.startswith("untested against frida-server 17")
         assert "isn't set up" not in bag.note
 
     def test_the_app_on_screen_is_said_to_be_unreadable_not_absent(self, refused, capsys):

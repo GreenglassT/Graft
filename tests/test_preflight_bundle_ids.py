@@ -132,7 +132,7 @@ def test_an_explicit_profile_and_a_renamed_id_fails_before_the_build(tmp_path: P
     row = _row(cfg, app)
     assert row.ok is False
     assert "com.example.app.plus" in row.detail
-    assert "Keep bundle id" in row.hint
+    assert "Keep bundle ID" in row.hint
 
 
 def test_an_extension_the_profile_doesnt_cover_fails(tmp_path: Path) -> None:
@@ -252,7 +252,7 @@ def test_extra_args_that_may_change_the_bundle_id_unseen_skip_the_row(tmp_path: 
 def test_keep_bundle_id_is_offered_when_the_apps_own_id_is_covered(tmp_path: Path) -> None:
     cfg, app = _cfg(tmp_path, "com.example.app", cyan=CyanOptions(keep_bundle_id=False))
     _ipa(cfg.cache_dir)
-    assert "Keep bundle id" in _row(cfg, app).hint
+    assert "Keep bundle ID" in _row(cfg, app).hint
 
 
 def test_keep_bundle_id_isnt_offered_when_it_wouldnt_help(tmp_path: Path) -> None:
@@ -260,7 +260,7 @@ def test_keep_bundle_id_isnt_offered_when_it_wouldnt_help(tmp_path: Path) -> Non
     cfg, app = _cfg(tmp_path, "com.other.*", cyan=CyanOptions(keep_bundle_id=False))
     _ipa(cfg.cache_dir)
     row = _row(cfg, app)
-    assert row.ok is False and "Keep bundle id" not in row.hint
+    assert row.ok is False and "Keep bundle ID" not in row.hint
 
 
 def test_the_exact_profile_fix_is_offered_only_when_it_is_on_and_in_plain_words(tmp_path: Path) -> None:
@@ -275,7 +275,7 @@ def test_the_exact_profile_fix_is_offered_only_when_it_is_on_and_in_plain_words(
                     cyan=CyanOptions(extra_args=["-b", "com.other.app"]))
     hint = _row(cfg, app).hint
     assert "wildcard App ID" not in hint and "exact_app_id" not in hint
-    assert "Keep bundle id" not in hint, "extra_args' -b would still win"
+    assert "Keep bundle ID" not in hint, "extra_args' -b would still win"
 
 
 def test_keep_bundle_id_isnt_offered_over_a_bundle_id_in_extra_args(tmp_path: Path) -> None:
@@ -284,4 +284,4 @@ def test_keep_bundle_id_isnt_offered_over_a_bundle_id_in_extra_args(tmp_path: Pa
                     cyan=CyanOptions(keep_bundle_id=False, extra_args=["-b", "com.other.app"]))
     _ipa(cfg.cache_dir)
     row = _row(cfg, app)
-    assert row.ok is False and "Keep bundle id" not in row.hint
+    assert row.ok is False and "Keep bundle ID" not in row.hint

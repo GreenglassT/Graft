@@ -50,10 +50,11 @@ NOT_IN_PROFILE = "{device} isn't in the provisioning profile that signs {app}"
 #: A target blocked for Developer Mode off: the build's hint, then how to make
 #: the switch appear, which iOS hides until a development app is installed.
 #: Only a real build's refusal has the phone show it (`developer_mode.require_on`);
-#: an update never does.
+#: an update never does. The second sentence is the device page's and
+#: `--check`'s (`preflight.DEVELOPER_MODE_NOT_LISTED`), word for word.
 DEVELOPER_MODE_OFF = (
-    f"{developer_mode.TURN_ON} If the switch isn't there, Build & Install the app once: "
-    "Graft makes it appear."
+    f"{developer_mode.TURN_ON} If it isn't listed, use Build & Install on any app's page once "
+    "to show it."
 )
 
 

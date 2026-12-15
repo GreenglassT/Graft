@@ -95,7 +95,7 @@ final class AddAppSheetPrefillTests: XCTestCase {
     // 128,299,008 bytes through `ByteCountFormatter`'s `.file` style — decimal
     // (1000-based) units, not binary. This is not a free choice: it is the
     // formatter every other size in this app already uses (`IPADropZone` in
-    // this very file, `DeviceStatStrip`, `TweaksView`, `RepoStore`,
+    // this very file, `DeviceStatStrip`, `TweaksView`, `DownloadedTweakLine`,
     // `AttachTweaksSheet`, `BuildEvent.RetentionSweep`), and `DeviceStatStrip`
     // says why — "the 1000-based ones Apple quotes device capacity in", the
     // same convention Finder uses. A prior draft of this test assumed binary
@@ -173,7 +173,7 @@ final class AddAppSheetPrefillTests: XCTestCase {
 
     /// The hole `test_essential_and_ordinary_extensions_both_get_counted`'s
     /// own fix opened: `stagedLine` names 1 of 5 stripped extensions here
-    /// ("including one this app is arguably for: Tunnel.appex"), and a first
+    /// ("including one that may be essential to this app: Tunnel.appex"), and a first
     /// version of this rule read "an essential entry exists" as "something
     /// was named" and hid all five — the other four reachable from nowhere
     /// in the UI. The rule is `stripped.count > essentialNames.count`, not
@@ -242,7 +242,7 @@ final class AddAppSheetPrefillTests: XCTestCase {
         )
         XCTAssertEqual(
             prefill.stagedLine,
-            "Staged, minus an extension this app is arguably for: Tunnel.appex."
+            "Staged, minus an extension that may be essential to this app: Tunnel.appex."
         )
     }
 
@@ -261,8 +261,8 @@ final class AddAppSheetPrefillTests: XCTestCase {
         )
         XCTAssertEqual(
             prefill.stagedLine,
-            "Staged, minus 2 app extensions no tool could decrypt — including 2 this app "
-            + "is arguably for: Blocker.appex, Tunnel.appex."
+            "Staged, minus 2 app extensions no tool could decrypt — including 2 that may be "
+            + "essential to this app: Blocker.appex, Tunnel.appex."
         )
     }
 
@@ -283,8 +283,8 @@ final class AddAppSheetPrefillTests: XCTestCase {
         )
         XCTAssertEqual(
             prefill.stagedLine,
-            "Staged, minus 5 app extensions no tool could decrypt — including one this "
-            + "app is arguably for: Tunnel.appex."
+            "Staged, minus 5 app extensions no tool could decrypt — including one that may be "
+            + "essential to this app: Tunnel.appex."
         )
     }
 
@@ -427,11 +427,7 @@ final class AddAppSheetPrefillTests: XCTestCase {
     /// throwaway suite, torn down in `defer`, so this render never touches
     /// the app host's actual `UserDefaults.standard`.
     func test_clicking_add_on_a_prefilled_sheet_sends_the_staged_name_and_bundle_id() async throws {
-        let suiteName = "AddAppSheetPrefillTests.\(UUID().uuidString)"
-        guard let testDefaults = UserDefaults(suiteName: suiteName) else {
-            return XCTFail("could not create an isolated UserDefaults suite for this render")
-        }
-        defer { testDefaults.removePersistentDomain(forName: suiteName) }
+        let testDefaults = throwawayDefaults("AddAppSheetPrefillTests")
 
         let dir = NSTemporaryDirectory()
         let capturePath = dir + "add_app_sheet_captured_args_\(UUID().uuidString).txt"
@@ -540,9 +536,7 @@ final class AddAppSheetPrefillTests: XCTestCase {
         // A throwaway preferences suite, as every render of the sheet has:
         // `lastDeliveryMode` is an `@AppStorage` (NoRealDefaultsTests'
         // `allowedWrappers`), and this render must not read the host's own.
-        let suiteName = "AddAppSheetPrefillTests.height.\(UUID().uuidString)"
-        let testDefaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { testDefaults.removePersistentDomain(forName: suiteName) }
+        let testDefaults = throwawayDefaults("AddAppSheetPrefillTests.height")
         func sheetHeight(_ prefill: AddAppSheet.Prefill) -> CGFloat {
             let runner = CLIRunner(executable: URL(fileURLWithPath: "/bin/sh"))
             return hosted(AddAppSheet(
@@ -564,5 +558,159 @@ final class AddAppSheetPrefillTests: XCTestCase {
             + "sheets should differ by roughly one wrapped line's height if the "
             + "long line actually wraps rather than being clipped or omitted"
         )
+    }
+
+    // MARK: - One Name field (2.7)
+
+    /// Add App's one Name field is what the sidebar shows, so a name typed
+    /// there is stored as the app's display name. The command name under it
+    /// is derived from Name by the slug `Prefill.suggestedName` uses.
+    func test_one_name_field_derives_the_command_name() throws {
+        let typed = AddAppSheet.NameFields(name: "Photo Lab")
+        XCTAssertEqual(typed.commandName, "photo_lab")
+        XCTAssertEqual(typed.displayName, "Photo Lab")
+        XCTAssertEqual(AddAppSheet.NameFields.commandLine("photo_lab"), "Command name: photo_lab")
+        XCTAssertEqual(AddAppSheet.NameFields(name: "  Photo   Lab 2 ").commandName, "photo_lab_2",
+                       "the same slug as the prefill's")
+        // Seeded with what the file or the phone says, an unchanged Name keeps
+        // the seeded command name, and a changed one derives its own.
+        let seed = AddAppSheet.NameFields.Seed(name: "Example", commandName: "example_app")
+        XCTAssertEqual(AddAppSheet.NameFields(name: "Example", seed: seed).commandName, "example_app")
+        XCTAssertEqual(AddAppSheet.NameFields(name: "Other App", seed: seed).commandName, "other_app")
+        XCTAssertEqual(AddAppSheet.NameFields(name: "微博", seed: seed).commandName, "example_app",
+                       "a name with no letters or digits falls back to the seed")
+    }
+
+    func test_command_name_edit_overrides() throws {
+        var names = AddAppSheet.NameFields(name: "Photo Lab")
+        names.edited = " photolab "
+        XCTAssertEqual(names.commandName, "photolab")
+        XCTAssertEqual(names.displayName, "Photo Lab", "Edit changes the command name only")
+        names.edited = "   "
+        XCTAssertEqual(names.commandName, "photo_lab", "a blank edit is the derived name")
+    }
+
+    /// On screen: one Name field, the command name under it, and Edit, which
+    /// reveals a field holding the command name.
+    func test_the_sheet_shows_name_and_the_command_name_with_edit() async throws {
+        try AccessibilityTree.requireServed()
+        let defaults = throwawayDefaults("AddAppSheetPrefillTests.names")
+        let runner = CLIRunner(executable: URL(fileURLWithPath: "/bin/sh"))
+        let prefill = AddAppSheet.Prefill(
+            staged: try stagedIPARecord(bundleId: "com.example.photo", displayName: "Photo Lab"),
+            installedVersion: nil, installedName: "Photo Lab")
+        let box = hosted(
+            AddAppSheet(store: ConfigStore(runner: runner, notify: { _ in }),
+                        appStore: AppStoreStore(runner: runner, shell: NoAdminShell()), prefill: prefill)
+                .defaultAppStorage(defaults),
+            width: 480)
+        settle(box)
+        let before = try AccessibilityTree.nodes(in: box.window)
+        let texts = before.filter { $0.role == kAXStaticTextRole }.compactMap { $0.value as? String }
+        XCTAssertTrue(texts.contains("Command name: photo_lab"), "\(texts)")
+        XCTAssertTrue(texts.contains("Name"), "\(texts)")
+        XCTAssertFalse(texts.contains("Name in Graft"), "\(texts)")
+        XCTAssertFalse(texts.contains { $0.hasPrefix("Name in the sidebar") }, "\(texts)")
+        let fieldsBefore = before.filter { $0.role == kAXTextFieldRole }.count
+
+        try clickButton(named: "Edit", in: box.window)
+        settle(box)
+        let after = try AccessibilityTree.nodes(in: box.window)
+        XCTAssertEqual(after.filter { $0.role == kAXTextFieldRole }.count, fieldsBefore + 1,
+                       "Edit reveals a field for the command name")
+        XCTAssertTrue(after.contains { $0.role == kAXTextFieldRole && ($0.value as? String) == "photo_lab" })
+    }
+
+    private func argv(of request: AddAppSheet.Request) async throws -> [String] {
+        let dir = NSTemporaryDirectory()
+        let capture = dir + "add_names_args_\(UUID().uuidString).txt"
+        let script = dir + "add_names_cli_\(UUID().uuidString).sh"
+        let sentinel = "__INVOCATION_END__"
+        try """
+        #!/bin/sh
+        for arg in "$@"; do printf '%s\\n' "$arg" >> "\(capture)"; done
+        printf '%s\\n' "\(sentinel)" >> "\(capture)"
+        printf '{"type":"app-added","name":"photo_lab","bundle_id":"com.example.photo","display_name":"Photo Lab","delivery":"livecontainer"}\\n'
+        """.write(toFile: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script)
+        defer {
+            try? FileManager.default.removeItem(atPath: script)
+            try? FileManager.default.removeItem(atPath: capture)
+        }
+        let store = ConfigStore(runner: CLIRunner(executable: URL(fileURLWithPath: script)), notify: { _ in })
+        _ = try await AddAppSheet.add(
+            request, store: store, appStore: AppStoreStore(runner: store.runner, shell: NoAdminShell()))
+        let lines = ((try? String(contentsOfFile: capture, encoding: .utf8)) ?? "")
+            .split(separator: "\n").map(String.init)
+        return Array(lines.prefix { $0 != sentinel })
+    }
+
+    /// With both of today's fields filled, one Name and its derived command
+    /// name send the arguments the two fields sent.
+    func test_one_name_sends_the_arguments_the_two_fields_sent() async throws {
+        let two = try await argv(of: .manual(
+            name: "photo_lab", bundleId: "com.example.photo", displayName: "Photo Lab",
+            delivery: .livecontainer, ipa: nil))
+        let one = try await argv(of: AddAppSheet.manualRequest(
+            names: AddAppSheet.NameFields(name: "Photo Lab"), bundleId: "com.example.photo",
+            delivery: .livecontainer, ipa: nil))
+        XCTAssertTrue(two.contains("--add-app-manual"), "premise: \(two)")
+        XCTAssertEqual(one, two)
+        let edited = try await argv(of: AddAppSheet.manualRequest(
+            names: AddAppSheet.NameFields(name: "Photo Lab", edited: "plab"), bundleId: "com.example.photo",
+            delivery: .livecontainer, ipa: nil))
+        let twoEdited = try await argv(of: .manual(
+            name: "plab", bundleId: "com.example.photo", displayName: "Photo Lab",
+            delivery: .livecontainer, ipa: nil))
+        XCTAssertEqual(edited, twoEdited, "an edited command name goes where Name in Graft went")
+    }
+
+    /// The intended behavior: a name typed alone is the app's display name,
+    /// where an empty "Name in the sidebar" left the slug in its place.
+    func test_a_name_typed_alone_is_stored_as_the_display_name() async throws {
+        let sent = try await argv(of: AddAppSheet.manualRequest(
+            names: AddAppSheet.NameFields(name: "Photo Lab"), bundleId: "com.example.photo",
+            delivery: .livecontainer, ipa: nil))
+        XCTAssertEqual(sent.value(after: "--name"), "photo_lab")
+        XCTAssertEqual(sent.value(after: "--display-name"), "Photo Lab")
+    }
+
+    /// With Name empty, as before: no display name, and the CLI keeps the slug.
+    func test_an_empty_name_sends_no_display_name() async throws {
+        var names = AddAppSheet.NameFields(name: "")
+        names.edited = "photo_lab"
+        let sent = try await argv(of: AddAppSheet.manualRequest(
+            names: names, bundleId: "com.example.photo", delivery: .livecontainer, ipa: nil))
+        XCTAssertEqual(sent.value(after: "--name"), "photo_lab")
+        XCTAssertFalse(sent.contains("--display-name"), "\(sent)")
+        XCTAssertEqual(AddAppSheet.NameFields(name: "").commandName, "", "Add stays disabled with no name")
+    }
+
+    // MARK: - Attach tweaks rows
+
+    /// A tweak's file line shows only when it differs from its name; the
+    /// size stays.
+    func test_a_tweak_row_names_the_file_only_when_it_differs_from_the_name() throws {
+        XCTAssertEqual(AttachTweaksSheet.fileLine(name: "com.example.tweak.deb", filename: "com.example.tweak.deb",
+                                                  size: "1.2 MB"), "1.2 MB")
+        XCTAssertEqual(AttachTweaksSheet.fileLine(name: "Example Tweak", filename: "com.example.tweak.deb",
+                                                  size: "1.2 MB"), "com.example.tweak.deb · 1.2 MB")
+        // The row passes the tweak's name and its file the right way round.
+        let named = TweakRecord(filename: "com.example.tweak.deb", sizeBytes: 1_200_000, usedBy: [],
+                                name: "Example Tweak", version: nil, section: nil, author: nil)
+        let unnamed = TweakRecord(filename: "com.example.tweak.deb", sizeBytes: 1_200_000, usedBy: [],
+                                  name: nil, version: nil, section: nil, author: nil)
+        XCTAssertEqual(AttachTweaksSheet.fileLine(for: named), "com.example.tweak.deb · \(fileSize(1_200_000))")
+        XCTAssertEqual(AttachTweaksSheet.fileLine(for: unnamed), fileSize(1_200_000))
+        XCTAssertEqual(AttachTweaksSheet.title(app: "Photos"), "Attach tweaks to Photos")
+        XCTAssertEqual(AttachTweaksSheet.emptyLine,
+                       "No tweaks in your library. Download tweaks from Canister or Repos in the sidebar.")
+    }
+}
+
+private extension Array where Element == String {
+    /// The argument after `flag`.
+    func value(after flag: String) -> String? {
+        firstIndex(of: flag).flatMap { $0 + 1 < count ? self[$0 + 1] : nil }
     }
 }

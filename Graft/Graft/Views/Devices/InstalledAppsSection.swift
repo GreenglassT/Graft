@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// Everything installed on this phone — not just the apps this Mac configures.
+/// The apps installed on this phone — not just the ones from Graft (D§6.2:
+/// "Installed apps").
 ///
 /// `DeviceAppsSection` (Task 10, above this one on the pane) answers "how is
 /// *my* app doing on this phone?" for the rows in `config.yaml`. This section
@@ -78,12 +79,14 @@ struct InstalledAppsSection: View {
     /// button is disabled while it is: the store takes one dump at a time and
     /// refuses the second silently.
     var isDumping: Bool = false
-    /// Why dumping is off on this device, when the page hides the Decrypt
-    /// card (`DeviceDetailView.decryptCard`): Dump waits, saying so. With the
-    /// card hidden nothing asks the device whether it can be dumped, so
-    /// `dumpUnavailable` would never answer and Dump would stay live on a
-    /// stock device.
-    var dumpOff: String? = nil
+    /// Settings' Jailbreak dumping switch is on (`DeviceDetailView.decryptCard`
+    /// is `.shown`). Off, rows draw no lock and no Dump (D§6.2), on a device
+    /// that appears jailbroken too, whose card offers to turn the switch on.
+    var dumpingOn: Bool = true
+    /// The page shows the Dump card, with the switch or with its offer: a
+    /// row's Show in Finder and Save IPA… for the file a dump staged come
+    /// with the card, whose error line says why a copy didn't save.
+    var cardShown: Bool = true
     /// Start a dump of this app. Defaulted rather than optional, so a caller
     /// that forgets it still renders the button — a layout test measuring rows
     /// with the buttons quietly absent would be measuring a list this app never
@@ -222,11 +225,12 @@ struct InstalledAppsSection: View {
                             state: state,
                             isDumpingThis: dumpingBundleId == app.bundleId,
                             isBusy: isDumping,
-                            unavailable: dumpOff ?? Self.dumpUnavailable(
+                            dumpingOn: dumpingOn,
+                            unavailable: Self.dumpUnavailable(
                                 deviceApps.readiness[device.udid], appleSilicon: mac.appleSiliconFeatures
                             ),
                             dumpedFile: Self.dumpedFile(
-                                for: state, last: deviceApps.lastDecrypt, cardShown: dumpOff == nil
+                                for: state, last: deviceApps.lastDecrypt, cardShown: cardShown
                             ),
                             isSavingCopy: deviceApps.isSavingCopy,
                             onDump: { onDump(app) },
@@ -274,12 +278,14 @@ struct InstalledAppsSection: View {
         return appleSilicon ? DeviceDecryptSection.unavailableLine : DeviceDecryptSection.unavailableLineWithoutAppStore
     }
 
-    /// The line in place of the list: a listing under way, or none yet.
-    /// `kind`: `DeviceRecord.kindName`.
+    static let title = "Installed apps"
+
+    /// The line in place of the list: a listing under way, or what to click
+    /// (D§6.2). `kind`: `DeviceRecord.kindName`.
     static func emptyStateMessage(isLoading: Bool, kind: String) -> String {
         isLoading
-            ? "Reading everything installed on this \(kind)…"
-            : "Not read yet — this listing resolves real icons, so it's slower and manual."
+            ? "Listing the apps installed on this \(kind)…"
+            : "Click List apps to show installed apps. Loading may be slow."
     }
 
     /// Title, the count once a listing has actually finished, and the
@@ -292,7 +298,7 @@ struct InstalledAppsSection: View {
     /// now per phone rather than for whichever one asked last.
     private var header: some View {
         HStack {
-            SectionTitle(text: "Everything on this \(device.kindName)")
+            SectionTitle(text: Self.title)
             if let lastLoad = deviceApps.lastLoad[device.udid] {
                 Text("\(lastLoad.count) installed")
                     .font(AppFont.monoSmall)
@@ -362,7 +368,10 @@ struct DeviceAppTile: View {
     /// Some dump is running — this row's or another's, on this pane or in the
     /// card above. One at a time, so every button is out.
     var isBusy: Bool = false
-    /// The decrypt card found this device can't be dumped from here
+    /// Dumping is on: without it, no lock and no Dump
+    /// (`InstalledAppsSection.dumpingOn`).
+    var dumpingOn = true
+    /// The Dump card found this device can't be dumped from here
     /// (`InstalledAppsSection.dumpUnavailable`): Dump waits, saying why.
     var unavailable: String? = nil
     /// The IPA this row's Add offers, when it's the one the last dump staged
@@ -389,8 +398,8 @@ struct DeviceAppTile: View {
     ///
     /// Before this fix `.configured` alone wrapped `row` in a `Button` that
     /// filled the whole card, and `rowState` returning `.configured` before
-    /// any `app.encrypted` test meant that arm drew *only* the "IN YOUR
-    /// APPS" chip — an encrypted app already added lost both its lock badge
+    /// any `app.encrypted` test meant that arm drew *only* the "In Graft"
+    /// chip — an encrypted app already added lost both its lock badge
     /// and its Dump button the moment it was configured, with no other
     /// per-app dump control anywhere in the app to fall back on. Putting
     /// them back by nesting a second `Button` (`dumpButton`) inside the
@@ -401,8 +410,8 @@ struct DeviceAppTile: View {
     /// element it would have to compete with for a Dump press.
     ///
     /// So the navigation moves to the one control that used to just be a
-    /// static label: `configuredChip(primary:siblings:)` below wraps the "IN
-    /// YOUR APPS" chip in its own small `Button`, sitting as an ordinary
+    /// static label: `configuredChip(primary:siblings:)` below wraps the "In
+    /// Graft" chip in its own small `Button`, sitting as an ordinary
     /// sibling of `encryptedBadge`/`dumpButton` in `row`'s trailing
     /// `HStack` rather than as their container. Nothing on this row
     /// overlaps anything else, so there is no dispatch ambiguity to resolve.
@@ -445,7 +454,7 @@ struct DeviceAppTile: View {
                         .foregroundStyle(Palette.textDim)
                         .lineLimit(1)
                     if app.frontmost {
-                        TagChip(label: "ON SCREEN")
+                        TagChip(label: Self.frontmostChip)
                     }
                 }
                 bundleIdLine
@@ -461,9 +470,9 @@ struct DeviceAppTile: View {
                 // and this button entirely before this fix — see `body`'s
                 // own doc for why, and for why the fix moves the click onto
                 // the chip rather than nesting a second `Button` here.
-                if app.encrypted { encryptedBadge }
+                if offersDump { encryptedBadge }
                 configuredChip(primary: primary, siblings: siblings)
-                if app.encrypted { dumpButton }
+                if offersDump { dumpButton }
             case let .addable(record):
                 // Badge leads, Dump trails, Add sits between them — reads as
                 // an accident (`app.encrypted` tested twice with a button in
@@ -473,7 +482,7 @@ struct DeviceAppTile: View {
                 // order `.dumpable` below draws them; Add is the one control
                 // every `.addable` row has, and it sits where the eye lands
                 // reading left to right, not pinned to either edge.
-                if app.encrypted { encryptedBadge }
+                if offersDump { encryptedBadge }
                 addButton(record)
                 if let dumpedFile {
                     StagedIPAFileButtons(
@@ -489,10 +498,12 @@ struct DeviceAppTile: View {
                 // The Dump stays: a newer version on the phone than the one
                 // staged is still worth dumping, even though this app could
                 // already be added from the older cached copy.
-                if app.encrypted { dumpButton }
+                if offersDump { dumpButton }
             case .dumpable:
-                encryptedBadge
-                dumpButton
+                if offersDump {
+                    encryptedBadge
+                    dumpButton
+                }
             case .inert:
                 EmptyView()
             }
@@ -521,7 +532,16 @@ struct DeviceAppTile: View {
             .help(app.bundleId)
     }
 
-    /// This app on the phone is FairPlay-encrypted — a decrypt candidate.
+    /// The lock and Dump: an encrypted app, with the Dump card on the page.
+    private var offersDump: Bool { dumpingOn && app.encrypted }
+
+    /// The chip on the app shown on the device's screen.
+    static let frontmostChip = "In foreground"
+    /// The chip on an app already in Graft (D§5.4), here and on Add App's
+    /// search results (`AppStoreSearchForm.inGraftLabel`).
+    static let configuredChipLabel = "In Graft"
+
+    /// This app on the phone is FairPlay-encrypted — a dump candidate.
     ///
     /// Extracted rather than repeated: `.dumpable` and `.addable` (when
     /// `app.encrypted`) drew the identical glyph, size, color and
@@ -531,11 +551,11 @@ struct DeviceAppTile: View {
     private var encryptedBadge: some View {
         Symbols.encrypted.image(size: 10)
             .foregroundStyle(Palette.textDim)
-            .help("FairPlay-encrypted — a candidate for the decrypt card above")
+            .help("FairPlay-encrypted: Dump can decrypt it")
     }
 
     /// The row's one interactive control when nothing else is a `Button`:
-    /// wraps the "IN YOUR APPS" chip so it — and only it — selects `primary`
+    /// wraps the "In Graft" chip so it — and only it — selects `primary`
     /// on a click. See `body`'s own doc for why this replaced a whole-row
     /// `Button` rather than gaining a second, nested one.
     ///
@@ -548,12 +568,12 @@ struct DeviceAppTile: View {
         Button {
             onSelectApp(primary)
         } label: {
-            TagChip(label: "IN YOUR APPS")
+            TagChip(label: Self.configuredChipLabel)
         }
         .buttonStyle(.plain)
         .help(Self.configuredHelp(primary: primary, siblings: siblings))
         // The chip's own accessibility element, replacing what VoiceOver
-        // would otherwise read off `TagChip`'s bare text ("IN YOUR APPS,
+        // would otherwise read off `TagChip`'s bare text ("In Graft,
         // button") with what a click actually does. Scoped to just this
         // control now rather than concatenating the whole row into one
         // announcement the way wrapping `row` itself in a `Button` used to
@@ -563,8 +583,8 @@ struct DeviceAppTile: View {
         .accessibilityLabel(Self.configuredAccessibilityLabel(app: app, primary: primary))
     }
 
-    /// What hovering the chip says. Named because it always reads "IN YOUR
-    /// APPS" regardless of which config key a click actually opens —
+    /// What hovering the chip says. Named because it always reads "In Graft"
+    /// regardless of which config key a click actually opens —
     /// `primary` — and, per design spec §4, two config entries can share a
     /// bundle id, so a tooltip that only ever said the primary's name would
     /// make a sibling's presence here invisible.
@@ -591,8 +611,8 @@ struct DeviceAppTile: View {
             .controlSize(.small)
             .fixedSize()
             .help(
-                "Add \(app.name) to your apps. \(record.filename) is already "
-                + "staged, so it can be built without downloading anything."
+                "Add \(app.name) to Graft. \(record.filename) is already in "
+                + "IPAs, so it can be built without downloading anything."
             )
     }
 
@@ -628,8 +648,8 @@ struct DeviceAppTile: View {
         .controlSize(.small)
         .disabled(isBusy || unavailable != nil)
         .fixedSize()
-        .help(unavailable ?? ("Launch \(app.name) on the \(deviceKind), dump it, and stage it for a build. "
-              + "Progress and the result appear in the decrypt card above."))
+        .help(unavailable ?? ("Launch \(app.name) on the \(deviceKind), dump it, and add the IPA to IPAs. "
+              + "Dump an app, above, shows the progress and the result."))
     }
 
     /// Resolved from `iconPath` on each draw, through

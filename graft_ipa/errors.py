@@ -384,7 +384,7 @@ EXIT_CODES: dict[int, str] = {
 #: review's T2-B6): staging, a tweak update, ipatool's download, a config or
 #: log write. Mapped once, where errors are shown (`presented`), rather than
 #: at every place that writes a file.
-OUT_OF_SPACE = "Your Mac is out of disk space: free some and press Try Again"
+OUT_OF_SPACE = "Your Mac is out of disk space: free some and click Try again"
 
 #: A full disk: no space left, or the user's quota used up.
 _FULL_ERRNOS = frozenset({errno.ENOSPC, errno.EDQUOT})

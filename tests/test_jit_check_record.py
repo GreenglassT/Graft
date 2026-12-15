@@ -111,7 +111,9 @@ def test_no_livecontainer_on_the_device_blocks_in_the_app_s_words() -> None:
     c = check(facts(apps={}, livecontainers=[]), target(delivery="livecontainer", get_task_allow=None))
     row = next(r for r in c.checks if r.key == "livecontainer")
     assert not row.ok and row.blocking and not c.ready
-    assert "--" not in row.fix and "Set Up LiveContainer" in row.fix
+    # The device page's button, by where it is: its label depends on the
+    # account (Install LiveContainer… or Set up LiveContainer…).
+    assert row.fix == "Set LiveContainer up on this device with the LiveContainer button on its page in Graft."
     assert row.cli_fix and "graft" in row.cli_fix  # Terminal keeps the command
 
 

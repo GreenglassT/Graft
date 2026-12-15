@@ -2,9 +2,9 @@ import SwiftUI
 
 /// An Apple TV's page (2.6, spec §2.6): its name, model, tvOS version,
 /// Developer Mode, and whether it answered; whether the developer account
-/// has it, and if not, its UDID with Copy and the developer-portal steps
-/// (Graft never registers a device); the apps Graft installed on it; and
-/// Forget This Apple TV. No LiveContainer, dump or silhouette: those are
+/// has it, and if not, its UDID and the numbered developer-portal steps with
+/// Copy UDID (Graft never registers a device); the apps Graft installed on
+/// it; and Forget this Apple TV…. No LiveContainer, dump or silhouette: those are
 /// iPhone and iPad things.
 struct AppleTVDetailView: View {
     let device: DeviceRecord
@@ -23,9 +23,9 @@ struct AppleTVDetailView: View {
     /// (`preflight.TV_DEVELOPER_MODE_OFF`) says the same.
     static let developerModeOff = "Developer Mode is off on this Apple TV. tvOS has no switch for it: "
         + "pairing the TV with Xcode turns on its developer settings."
-    static let forgetLabel = "Forget This Apple TV…"
-    static let forgetQuestion = "Graft removes this Mac's pairing with the Apple TV and what it "
-        + "remembers about it. You can pair it again later."
+    static let forgetLabel = "Forget this Apple TV…"
+    static let forgetQuestion = "Graft removes this Mac's pairing with the Apple TV and its saved "
+        + "details. You can pair it again later."
 
     /// One row of the page: a label and its value.
     struct Fact: Hashable {
@@ -33,17 +33,22 @@ struct AppleTVDetailView: View {
         let value: String
     }
 
+    /// The line under the name: the tvOS version, and Wi-Fi when the TV
+    /// answered. One that didn't says so in its Status row instead.
+    static func subtitle(of device: DeviceRecord) -> String {
+        device.isReachable ? "\(device.osLabel) · Wi-Fi" : device.osLabel
+    }
+
     /// Its rows, in order: what the page says about the TV, as text, for the
-    /// page and its tests.
+    /// page and its tests. The tvOS version is in the subtitle; Status and
+    /// Last reached show only while the TV isn't reachable.
     static func facts(of device: DeviceRecord) -> [Fact] {
         [
             Fact(label: "Model", value: device.modelName ?? "Apple TV"),
-            Fact(label: "tvOS", value: device.osVersion ?? device.iosVersion),
             Fact(label: "Developer Mode",
                  value: device.developerMode.map { $0 ? "On" : "Off" } ?? "Unknown"),
-            Fact(label: "Status",
-                 value: device.isReachable ? "Reachable over Wi-Fi" : DeviceSidebarRow.notReachable),
-        ] + (device.lastSeen.map { [Fact(label: "Last reached", value: DateHelpers.readable($0))] } ?? [])
+        ] + (device.isReachable ? [] : [Fact(label: "Status", value: DeviceSidebarRow.notReachable)])
+          + (device.isReachable ? [] : device.lastSeen.map { [Fact(label: "Last reached", value: DateHelpers.readable($0))] } ?? [])
           + (device.registered.map { [Fact(label: "Developer account", value: $0 ? "Registered" : "Not registered")] } ?? [])
           + [Fact(label: "UDID", value: device.udid)]
     }
@@ -68,7 +73,7 @@ struct AppleTVDetailView: View {
                         .font(AppFont.title)
                         .foregroundStyle(Palette.text)
                         .accessibilityAddTraits(.isHeader)
-                    Text(device.osLabel)
+                    Text(Self.subtitle(of: device))
                         .font(AppFont.monoSmall)
                         .foregroundStyle(Palette.textDim)
                 }
@@ -110,12 +115,7 @@ struct AppleTVDetailView: View {
                         artwork: artwork
                     )
                     if Self.showsPortalSteps(registered: device.registered) {
-                        Text(AddAppleTVSheet.portalSteps(hasKey: settings.settings?.appStoreConnect != nil,
-                                                         picker: false))
-                            .font(AppFont.monoSmall)
-                            .foregroundStyle(Palette.textDim)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .textSelection(.enabled)
+                        PortalStepsView(hasKey: settings.settings?.appStoreConnect != nil, udid: device.udid)
                     }
                     Divider().background(Palette.line)
                     actions
@@ -144,7 +144,10 @@ struct AppleTVDetailView: View {
 
     private var actions: some View {
         HStack(spacing: Metrics.controlGap) {
-            Button("Copy UDID") { Pasteboard.copy(device.udid) }
+            // With the steps showing, Copy UDID is in step 1.
+            if !Self.showsPortalSteps(registered: device.registered) {
+                Button(AddAppleTVSheet.copyUDIDLabel) { Pasteboard.copy(device.udid) }
+            }
             Spacer()
             Button(Self.forgetLabel) { confirmingForget = true }
                 .disabled(working)

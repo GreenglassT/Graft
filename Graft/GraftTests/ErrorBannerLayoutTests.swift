@@ -71,7 +71,7 @@ final class ErrorBannerContentTests: XCTestCase {
     private let realFailure =
         "5 of 128 binaries are still encrypted — all of them app extensions "
         + "hint: these are all app extensions, and you asked to keep them. "
-        + "\(CLIContract.DecryptLabel.dropAndRetry) dumps it again without them and stages "
+        + "Click \(CLIContract.DecryptLabel.dropAndRetry) to dump the app again without them and stage "
         + "the rest: the app keeps working, minus its widgets and share sheet. "
         + "frida-ios-dump can't decrypt extensions (they run in their own processes), so a "
         + "dump that keeps them stops here every time."
@@ -119,8 +119,8 @@ extension ErrorBannerContentTests {
           hint: these are not widgets — the app is a shell without them \
         (com.apple.Safari.content-blocker). No backend can decrypt an extension \
         that cannot be launched on demand, so dumping it again as it is will not \
-        help. If a partial app is still useful to you, Drop them anyway and retry \
-        dumps it without them.
+        help. If a partial app is still useful, click Retry without the extensions \
+        to dump the app without them.
         """
     }
 
@@ -128,7 +128,7 @@ extension ErrorBannerContentTests {
         let shown = ErrorBanner.displayed(essentialRefusal)
         XCTAssertTrue(shown.contains("cannot be decrypted without losing what it is for"),
                       "the reason must survive")
-        XCTAssertTrue(shown.contains("\(CLIContract.DecryptLabel.dropAndRetry) dumps it without them"),
+        XCTAssertTrue(shown.contains("click \(CLIContract.DecryptLabel.dropAndRetry) to dump the app without them"),
                       "the remedy must survive — it is the whole point of the message")
         XCTAssertTrue(shown.contains("ContentBlocker iOS.appex"),
                       "and which extension it is about")

@@ -98,10 +98,10 @@ _ENROLL_IN_TERMINAL = (
 )
 #: Where to set up decryption, in Graft.app and in Terminal, on a Mac that
 #: isn't enrolled yet ...
-SET_UP_DECRYPTION = f"in Graft.app, Settings › App Store › Set Up Decryption…; {_ENROLL_IN_TERMINAL}"
-#: ... and on one that is, where Settings' button reads "Set Up Again…"
+SET_UP_DECRYPTION = f"in Graft.app, Settings › App Store › Set up decryption…; {_ENROLL_IN_TERMINAL}"
+#: ... and on one that is, where Settings' button reads "Set up again…"
 #: (AppStoreSettingsSection): a decrypt only fails after enrollment.
-SET_UP_AGAIN = f"in Graft.app, Settings › App Store › Set Up Again…; {_ENROLL_IN_TERMINAL}"
+SET_UP_AGAIN = f"in Graft.app, Settings › App Store › Set up again…; {_ENROLL_IN_TERMINAL}"
 
 
 def build_steps(path: Path) -> list[str]:

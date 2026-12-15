@@ -62,9 +62,7 @@ final class AppUpdateViewsTests: XCTestCase {
     /// A store and its `ConfigStore` over `cli`, with a throwaway defaults
     /// suite and a hold that does nothing.
     private func stores(_ cli: ScriptCLI, checkApps: Bool = true) throws -> (AppUpdatesStore, ConfigStore) {
-        let name = "AppUpdateViewsTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        addTeardownBlock { defaults.removePersistentDomain(forName: name) }
+        let defaults = throwawayDefaults("AppUpdateViewsTests")
         defaults.set(checkApps, forKey: AppUpdatesStore.Key.check)
         let hold = TerminationHold(control: InertControl())
         let config = ConfigStore(runner: cli.runner, notify: { _ in }, hold: hold)
@@ -74,17 +72,29 @@ final class AppUpdateViewsTests: XCTestCase {
 
     // MARK: The sidebar
 
-    func test_a_row_with_an_update_shows_the_chip_in_place_of_the_dot() throws {
+    /// The chip is a button, named for what it does to which app, and its
+    /// tooltip says what the update is, then that a click opens it. It wins
+    /// over Out of date: one status chip per row.
+    func test_a_row_with_an_update_shows_the_update_chip_not_out_of_date() throws {
         try AccessibilityTree.requireServed()
         let row = AppSidebarRow(app: F.appRecord("example", displayName: "Example+"), state: stale(),
                                 isSelected: false, artwork: nil, update: F.plan(F.app("example")))
 
         let found = try nodes(row, width: 260)
 
-        let chip = try XCTUnwrap(found.first { $0.name == AppUpdateText.badgeLabel }, "VoiceOver's words for the chip")
-        XCTAssertEqual(chip.help, "Update available: the latest build isn't on Example iPhone yet",
-                       "its tooltip names the device")
-        XCTAssertFalse(found.contains { $0.name == DeliveryKind.stale.markLabel }, "one mark per row")
+        let chip = try XCTUnwrap(found.first { $0.name == "Update Example+…" },
+                                 "VoiceOver's words for the chip: \(found.map(\.name))")
+        XCTAssertEqual(chip.role, kAXButtonRole, "a button to VoiceOver")
+        // The row's one button, and the name isn't in it: a click on the
+        // rest of the row selects the app, as a list row does.
+        XCTAssertEqual(found.filter { $0.role == kAXButtonRole }.map(\.name), ["Update Example+…"])
+        let name = try frame(found.first { ($0.value as? String) == "Example+" }, "the name")
+        let chipFrame = try frame(chip, "the chip")
+        XCTAssertFalse(chipFrame.intersects(name), "the name is inside the chip's button: \(name), \(chipFrame)")
+        XCTAssertEqual(chip.help, "Update available: the latest build isn't on Example iPhone yet. "
+                       + "Click to see the update.", "its tooltip names the device, then what a click does")
+        XCTAssertFalse(found.contains { $0.name == Self.outOfDate }, "one status chip per row: \(found.map(\.name))")
+        XCTAssertFalse(found.contains { $0.name == DeliveryKind.stale.markLabel }, "no dot either")
     }
 
     /// The chip reads "Update", whole, in the real sidebar at its 260 pt
@@ -102,58 +112,38 @@ final class AppUpdateViewsTests: XCTestCase {
         settle(h)
 
         let nodes = try AccessibilityTree.nodes(in: h.window)
-        let chip = try XCTUnwrap(nodes.first { $0.name == AppUpdateText.badgeLabel }, "the chip is drawn")
-        let frame = try XCTUnwrap(Self.frame(of: chip), "the chip's frame")
+        let chip = try XCTUnwrap(nodes.first { $0.name == AppUpdateText.chipLabel(app: long) }, "the chip is drawn")
+        let frame = try XCTUnwrap(AccessibilityTree.frame(of: chip), "the chip's frame")
         let needed = (AppUpdateText.badge as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 11)]).width
         XCTAssertGreaterThanOrEqual(frame.width + 0.5, needed + 12, "\"Update\" was cut to \(frame.width) pt")
         XCTAssertLessThanOrEqual(frame.maxX, 260 + 1, "the chip runs past the 260 pt sidebar")
         // The name gave the width, and doesn't run under the chip.
         let name = try XCTUnwrap(nodes.first { ($0.value as? String)?.hasPrefix("A very long app name") == true },
                                  "the name is drawn")
-        let nameFrame = try XCTUnwrap(Self.frame(of: name))
+        let nameFrame = try XCTUnwrap(AccessibilityTree.frame(of: name))
         XCTAssertLessThanOrEqual(nameFrame.maxX, frame.minX + 0.5, "the name runs under the chip")
         XCTAssertGreaterThan(nameFrame.width, 40, "the name kept some room")
     }
 
-    /// An element's frame on screen, off the accessibility tree.
-    private static func frame(of node: AccessibilityTree.Node) -> CGRect? {
-        let element = node.element
-        return AccessibilityTree.offMain { () -> CGRect? in
-            guard let size = AccessibilityTree.attribute(element, kAXSizeAttribute),
-                  let origin = AccessibilityTree.attribute(element, kAXPositionAttribute),
-                  CFGetTypeID(size) == AXValueGetTypeID(), CFGetTypeID(origin) == AXValueGetTypeID()
-            else { return nil }
-            var s = CGSize.zero, o = CGPoint.zero
-            AXValueGetValue(size as! AXValue, .cgSize, &s)
-            AXValueGetValue(origin as! AXValue, .cgPoint, &o)
-            return CGRect(origin: o, size: s)
-        } ?? nil
-    }
+    /// The sidebar's words for a stale delivery: the device page's.
+    static let outOfDate = "Out of date"
 
-    /// VoiceOver's words for the row's delivery dot (2.3.2): what it means,
-    /// as a shape alone has none.
-    func test_the_rows_delivery_dot_says_what_it_means() throws {
+    /// An out-of-date row with no update has the "Out of date" chip where
+    /// the dot was: a label that says its words to VoiceOver, with the
+    /// dot's tooltip, the CLI's sentence.
+    func test_an_out_of_date_row_has_the_out_of_date_chip_with_the_dots_tooltip() throws {
         try AccessibilityTree.requireServed()
+        XCTAssertEqual(DeliveryKind.stale.statusLabel, Self.outOfDate, "premise: the device page's words")
         let row = AppSidebarRow(app: F.appRecord("example", displayName: "Example+"), state: stale(),
                                 isSelected: false, artwork: nil, update: nil)
 
         let found = try nodes(row, width: 260)
 
-        let dot = try XCTUnwrap(found.first { $0.name == DeliveryKind.stale.markLabel }, "\(found.map(\.name))")
-        XCTAssertEqual(dot.help, "Something changed.", "its tooltip is still the CLI's sentence")
-    }
-
-    /// The LiveContainer chip says "LiveContainer" to VoiceOver, not "L C"
-    /// (2.3.2).
-    func test_the_livecontainer_chip_says_livecontainer() throws {
-        try AccessibilityTree.requireServed()
-        let row = AppSidebarRow(app: F.appRecord("example", displayName: "Example+"), state: nil,
-                                isSelected: false, artwork: nil, update: nil)
-
-        let found = try nodes(row, width: 260)
-
-        XCTAssertTrue(found.contains { $0.name == "LiveContainer" }, "\(found.map(\.name))")
-        XCTAssertFalse(found.contains { $0.name == "LC" }, "read as \"L C\"")
+        let chip = try XCTUnwrap(found.first { $0.name == Self.outOfDate }, "\(found.map(\.name))")
+        XCTAssertEqual(chip.help, "Something changed.", "its tooltip is still the CLI's sentence")
+        XCTAssertNotEqual(chip.role, kAXButtonRole, "a label, not a button")
+        XCTAssertFalse(found.contains { $0.name == DeliveryKind.stale.markLabel },
+                       "the dot is gone: \(found.map(\.name))")
     }
 
     /// An app not sent to a device yet has no mark at all (2.3.2): every app
@@ -178,7 +168,9 @@ final class AppUpdateViewsTests: XCTestCase {
                                 isSelected: false, artwork: nil,
                                 update: F.plan(F.app("example", install: false, nothingToDo: true)))
 
-        XCTAssertFalse(try nodes(row, width: 260).contains { $0.name == AppUpdateText.badgeLabel })
+        let found = try nodes(row, width: 260)
+        XCTAssertFalse(found.contains { $0.name == AppUpdateText.chipLabel(app: "Example+") })
+        XCTAssertTrue(found.contains { $0.name == Self.outOfDate }, "with no update, Out of date: \(found.map(\.name))")
     }
 
     func test_update_all_shows_for_two_or_more_apps() {
@@ -193,6 +185,8 @@ final class AppUpdateViewsTests: XCTestCase {
         /// sidebar must observe it itself.
         @PassedThrough var jit: JITStore? = nil
         @State var selection: SidebarItem?
+        /// The sidebar's width: 260, its usual, or 220, its narrowest.
+        var sidebarWidth: CGFloat = 260
 
         var body: some View {
             NavigationSplitView {
@@ -202,7 +196,7 @@ final class AppUpdateViewsTests: XCTestCase {
                     appStore: AppStoreStore(runner: config.runner, shell: NoAdminShell()),
                     appUpdates: appUpdates, jit: jit
                 )
-                .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 360)
+                .navigationSplitViewColumnWidth(min: 220, ideal: sidebarWidth, max: 360)
             } detail: {
                 Text("detail")
             }
@@ -228,8 +222,10 @@ final class AppUpdateViewsTests: XCTestCase {
         let h = hosted(SidebarHarness(config: config, appUpdates: appUpdates), size: NSSize(width: 700, height: 600))
         settle(h)
 
-        XCTAssertEqual(try AccessibilityTree.nodes(in: h.window).filter { $0.name == AppUpdateText.badgeLabel }.count, 2)
-        try clickButton(named: "Update All (2)", in: h.window)
+        let chips = ["example", "bravo", "charlie", "delta"].map { AppUpdateText.chipLabel(app: $0) }
+        let shown = try AccessibilityTree.nodes(in: h.window).filter { chips.contains($0.name) }.map(\.name)
+        XCTAssertEqual(shown.sorted(), [AppUpdateText.chipLabel(app: "bravo"), AppUpdateText.chipLabel(app: "example")])
+        try clickButton(named: "Update all (2)", in: h.window)
         settle(h, seconds: 0.2)
 
         XCTAssertEqual(appUpdates.sheet, .confirm)
@@ -268,22 +264,302 @@ final class AppUpdateViewsTests: XCTestCase {
                        size: NSSize(width: 700, height: 600))
         settle(h)
         func updateAll() throws -> AccessibilityTree.Node? {
-            try AccessibilityTree.nodes(in: h.window).first { $0.role == kAXButtonRole && $0.name == "Update All (2)" }
+            try AccessibilityTree.nodes(in: h.window).first { $0.role == kAXButtonRole && $0.name == "Update all (2)" }
         }
-        XCTAssertEqual(try updateAll()?.enabled, true, "premise: Update All, ready")
+        let ready = try updateAll()
+        XCTAssertEqual(ready?.enabled, true, "premise: Update All, ready")
 
         XCTAssertTrue(jit.start(app: "example", appName: "Example", device: try JITStoreTests.device(),
                                 livecontainer: false))
         await eventually({ jit.session?.phase == .waiting }, "waiting")
         settle(h)
-        let waiting = try XCTUnwrap(try updateAll(), "Update All went")
+        let inSession = try updateAll()
+        let waiting = try XCTUnwrap(inSession, "Update All went")
         XCTAssertEqual(waiting.enabled, false, "it waits while example is open with JIT")
         XCTAssertEqual(waiting.help, JITStore.buildWait(appName: "Example", running: true))
 
         jit.quitStop()
         await jit.waitForEnd()
         settle(h)
-        XCTAssertEqual(try updateAll()?.enabled, true, "it doesn't wait once the session ended")
+        let afterSession = try updateAll()
+        XCTAssertEqual(afterSession?.enabled, true, "it doesn't wait once the session ended")
+    }
+
+    /// A button's height, hosted alone and read off the tree: `title` as a
+    /// regular bordered button. Checked against a small one, which is
+    /// shorter. Hosted before the window under test, so that window is the
+    /// one in front.
+    private func regularButtonHeight(_ title: String) throws -> CGFloat {
+        func height(_ size: ControlSize) throws -> CGFloat {
+            let box = hosted(Button(title) {}.buttonStyle(.bordered).controlSize(size), width: 220)
+            settle(box, seconds: 0.2)
+            let node = try AccessibilityTree.nodes(in: box.window).first { $0.role == kAXButtonRole && $0.name == title }
+            return try XCTUnwrap(node.flatMap(AccessibilityTree.frame(of:)), "\(title) alone").height
+        }
+        let regular = try height(.regular)
+        let small = try height(.small)
+        XCTAssertGreaterThan(regular, small + 1, "premise: a small button is shorter: \(regular) vs \(small)")
+        return regular
+    }
+
+    /// A hosted row's parts: the name's text, the status chip (Update or
+    /// Out of date) and the Sideload chip, each if it's there.
+    private func chips(_ nodes: [AccessibilityTree.Node], name: String)
+        -> (name: AccessibilityTree.Node?, update: AccessibilityTree.Node?, outOfDate: AccessibilityTree.Node?,
+            sideload: AccessibilityTree.Node?) {
+        (
+            nodes.first { node in
+                guard node.role == kAXStaticTextRole else { return false }
+                return [name, "\(name), Sideload"].contains((node.value as? String) ?? node.name)
+            },
+            nodes.first { $0.name == AppUpdateText.chipLabel(app: name) },
+            nodes.first { $0.name == Self.outOfDate },
+            nodes.first { $0.name == AppSidebarRow.sideloadChip || ($0.value as? String) == AppSidebarRow.sideloadChip }
+        )
+    }
+
+    /// One chip per row, at every width: Update or Out of date when the app
+    /// has one (Update wins), otherwise Sideload for a Sideload app,
+    /// otherwise none. A status chip in Sideload's place leaves Sideload in
+    /// the name's tooltip and in what VoiceOver hears.
+    func test_a_row_shows_one_chip_its_status_else_sideload() throws {
+        try AccessibilityTree.requireServed()
+        let withUpdate = F.plan(F.app("example"))
+        for delivery in ["sideload", "livecontainer"] {
+            let sideload = delivery == "sideload"
+            let app = F.appRecord("example", displayName: "Example+", delivery: delivery)
+            for (what, state, update) in [("Update", stale(), withUpdate), ("Out of date", stale(), nil),
+                                          ("no status", nil, nil)] as [(String, DeliveryStateRecord?, UpdatePlanApp?)] {
+                let row = AppSidebarRow(app: app, state: state, isSelected: false, artwork: nil, update: update)
+                let found = try nodes(row, width: 260)
+                let parts = chips(found, name: "Example+")
+                let shown = [parts.update.map { _ in "Update" }, parts.outOfDate.map { _ in "Out of date" },
+                             parts.sideload.map { _ in "Sideload" }].compactMap { $0 }
+                let expected: [String]
+                switch what {
+                case "no status": expected = sideload ? ["Sideload"] : []
+                default: expected = [what]
+                }
+                XCTAssertEqual(shown, expected, "\(delivery), \(what): one chip, \(found.map(\.name))")
+                let mentions = sideload && what != "no status"
+                let spoken = (parts.name?.value as? String) ?? parts.name?.name
+                XCTAssertEqual(spoken, mentions ? "Example+, Sideload" : "Example+",
+                               "\(delivery), \(what): what VoiceOver hears")
+                XCTAssertEqual(parts.name?.help, mentions ? "com.example.app · Sideload" : "com.example.app",
+                               "\(delivery), \(what): the name's tooltip")
+            }
+        }
+    }
+
+    /// A long name beside Out of date in the sidebar at 220 and 260 pt: the
+    /// chip whole, the name giving the width and not running under it.
+    func test_a_long_name_beside_out_of_date_at_220_and_260() async throws {
+        try AccessibilityTree.requireServed()
+        let long = "A very long app name that cannot fit in the sidebar"
+        let stale = #"{"type":"delivery-state","app":"example","kind":"stale","summary":"Changed since the last "#
+            + #"delivery.","reasons":["example-tweak.deb updated"],"pushed_at":"2026-05-13T16:20:00+00:00"}"#
+        let chipWhole = NSHostingView(rootView: TagChip(label: Self.outOfDate, tint: Palette.warn).fixedSize())
+            .fittingSize.width
+        let nameWhole = NSHostingView(rootView: Text(long).font(AppFont.bodyMedium).fixedSize()).fittingSize.width
+        for width: CGFloat in [220, 260] {
+            let cli = try fakeCLI(list: F.appLine("example", displayName: long, delivery: "sideload") + "\n" + stale)
+            let (appUpdates, config) = try stores(cli)
+            _ = try await config.loadApps()
+            XCTAssertEqual(config.deliveryStates["example"]?.kind, .stale, "premise: out of date")
+            let h = hosted(SidebarHarness(config: config, appUpdates: appUpdates, sidebarWidth: width),
+                           size: NSSize(width: 700, height: 600))
+            settle(h)
+            let found = try AccessibilityTree.nodes(in: h.window)
+            let parts = chips(found, name: long)
+            let name = try frame(parts.name, "the name at \(Int(width))")
+            let chip = try frame(parts.outOfDate, "Out of date at \(Int(width))")
+            print(String(format: "AppUpdateViewsTests: at %.0f pt beside Out of date, the name %.1f pt of %.1f, "
+                         + "Out of date %.1f pt", width, name.width, nameWhole, chip.width))
+            XCTAssertGreaterThanOrEqual(chip.width + 0.5, chipWhole, "Out of date was cut at \(Int(width)): \(chip)")
+            XCTAssertLessThanOrEqual(chip.maxX - h.window.frame.minX, width + 1, "past the sidebar at \(Int(width))")
+            XCTAssertLessThanOrEqual(name.maxX, chip.minX + 0.5, "the name runs under the chip: \(name), \(chip)")
+            XCTAssertLessThan(name.width, nameWhole, "premise: the name is cut at \(Int(width))")
+            XCTAssertNil(parts.sideload, "one chip at \(Int(width))")
+        }
+    }
+
+    /// Update all (2) is a regular-size button, as tall as one, not a small
+    /// one.
+    func test_update_all_is_a_regular_size_button() async throws {
+        try AccessibilityTree.requireServed()
+        let regular = try regularButtonHeight("Update all (2)")
+        let cli = try fakeCLI(quick: F.planLine([F.app("example"), F.app("bravo", tweaks: [F.tweak("a.deb")])]),
+                              list: [F.appLine("example"), F.appLine("bravo")].joined(separator: "\n"))
+        let (appUpdates, config) = try stores(cli)
+        _ = try await config.loadApps()
+        await appUpdates.checkIfDue()
+        let h = hosted(SidebarHarness(config: config, appUpdates: appUpdates), size: NSSize(width: 700, height: 600))
+        settle(h)
+
+        let node = try AccessibilityTree.nodes(in: h.window)
+            .first { $0.role == kAXButtonRole && $0.name == "Update all (2)" }
+        let frame = try XCTUnwrap(node.flatMap(AccessibilityTree.frame(of:)), "Update all (2) in the sidebar")
+        XCTAssertEqual(frame.height, regular, accuracy: 1, "a regular button's height, not a small one's: \(frame)")
+    }
+
+    /// `ContentView` on Builds, with Example+ and Bravo each with an update
+    /// on Example iPhone and the quick plan read: the window and its stores.
+    /// `selection`: the page the window opens on. `free`: the Apple ID is a
+    /// free one and Example+ is a Sideload app, so Example+'s Update… waits
+    /// (a build refusal).
+    private func updatesWindow(on selection: SidebarItem = .section(.builds), free: Bool = false) async throws
+        -> (window: NSWindow, appUpdates: AppUpdatesStore, config: ConfigStore) {
+        let account = #"{"type":"account","account":"\#(free ? "free" : "paid")"}"#
+        let cli = try fakeCLI(
+            quick: F.planLine([F.app("example", to: "2.0"), F.app("bravo", to: "3.0")]),
+            full: F.planLine([F.app("example", to: "2.0")], quick: false),
+            list: [account, F.appLine("example", displayName: "Example+", delivery: free ? "sideload" : "livecontainer"),
+                   F.appLine("bravo", displayName: "Bravo")]
+                .joined(separator: "\n")
+        )
+        let (appUpdates, config) = try stores(cli)
+        appUpdates.announce = { _ in }
+        let window = hosted(ContentView(store: config, selection: selection, adminShell: NoAdminShell(),
+                                        appUpdates: appUpdates),
+                            size: NSSize(width: 1100, height: 700)).window
+        addTeardownBlock {
+            window.attachedSheet.map { window.endSheet($0) }
+            appUpdates.closeSheet()
+        }
+        await eventually({ config.hasLoadedApps && config.apps.count == 2 }, timeout: 10, "the app list")
+        await appUpdates.checkIfDue()
+        await eventually({ appUpdates.plans.count == 2 }, "both apps' plans")
+        try await Task.sleep(nanoseconds: 800_000_000)
+        window.contentView?.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        XCTAssertNil(window.attachedSheet, "premise: nothing over the window")
+        let showing = showsExamplePage(window)
+        XCTAssertFalse(showing, "premise: Example+'s page isn't showing")
+        return (window, appUpdates, config)
+    }
+
+    /// Whether `updatesWindow`'s window shows Example+'s page: its update
+    /// line's headline, which only the page says.
+    private func showsExamplePage(_ window: NSWindow) -> Bool {
+        showsPage(window, headline: "Update available: App Store 2.0 · Example iPhone")
+    }
+
+    /// Whether `window` shows the page whose update line says `headline`.
+    private func showsPage(_ window: NSWindow, headline: String) -> Bool {
+        let nodes = (try? AccessibilityTree.nodes(in: window)) ?? []
+        return nodes.contains { $0.role == kAXStaticTextRole && ($0.value as? String) == headline }
+    }
+
+    /// The Update chip opens its app's page and that app's update, as the
+    /// page's Update… does, and only that app's: Bravo also has one.
+    func test_the_update_chip_opens_its_apps_update_and_only_that_apps() async throws {
+        try AccessibilityTree.requireServed()
+        let (window, appUpdates, config) = try await updatesWindow()
+        let chip = AppUpdateText.chipLabel(app: "Example+")
+        let bravo = try AccessibilityTree.nodes(in: window)
+            .first { $0.role == kAXButtonRole && $0.name == AppUpdateText.chipLabel(app: "Bravo") }
+        XCTAssertNotNil(bravo, "premise: Bravo has a chip too")
+
+        try clickButton(named: chip, in: window)
+
+        await eventually({ appUpdates.sheet == .confirm }, "the update's confirmation")
+        XCTAssertEqual(appUpdates.confirmation?.apps, ["example"], "Example+'s update, and only it")
+        await eventually({ self.showsExamplePage(window) }, "Example+'s page")
+        XCTAssertNil(config.updateRequest, "the page took the request")
+    }
+
+    /// From another app's page, Bravo's, which has an update too, Example+'s
+    /// chip opens Example+'s page and its update, and only it: Bravo's page
+    /// never opens one.
+    func test_from_another_apps_page_the_chip_opens_only_its_apps_update() async throws {
+        try AccessibilityTree.requireServed()
+        let (window, appUpdates, config) = try await updatesWindow(on: .app("bravo"))
+        let onBravo = showsPage(window, headline: "Update available: App Store 3.0 · Example iPhone")
+        XCTAssertTrue(onBravo, "premise: Bravo's page")
+
+        try clickButton(named: AppUpdateText.chipLabel(app: "Example+"), in: window)
+
+        await eventually({ appUpdates.sheet == .confirm }, "the update's confirmation")
+        XCTAssertEqual(appUpdates.confirmation?.apps, ["example"], "Example+'s update, not Bravo's")
+        await eventually({ self.showsExamplePage(window) }, "Example+'s page")
+        XCTAssertNil(config.updateRequest, "the page took the request")
+    }
+
+    /// A page takes only its own app's request: one for another app opens
+    /// nothing and stays for that app's page; one for this app opens its
+    /// update, once. The page hosted alone, with no sidebar to select it.
+    func test_a_page_takes_only_its_own_apps_update_request() async throws {
+        let cli = try fakeCLI(quick: F.planLine([F.app("example", to: "2.0"), F.app("bravo", to: "3.0")]),
+                              full: F.planLine([F.app("example", to: "2.0")], quick: false))
+        let (appUpdates, config) = try stores(cli)
+        appUpdates.announce = { _ in }
+        await appUpdates.checkIfDue()
+        XCTAssertNotNil(appUpdates.plans["bravo"], "premise: Bravo has an update too")
+        let h = hosted(detail(F.appRecord("example", displayName: "Example+"), config: config, appUpdates: appUpdates),
+                       size: NSSize(width: 1000, height: 800))
+        addTeardownBlock { appUpdates.closeSheet() }
+        settle(h, seconds: 0.8)
+
+        config.updateRequest = "bravo"
+        settle(h, seconds: 0.5)
+        XCTAssertNil(appUpdates.sheet, "Bravo's request opened an update on Example+'s page")
+        XCTAssertEqual(config.updateRequest, "bravo", "Example+'s page took Bravo's request")
+
+        config.updateRequest = "example"
+        await eventually({ appUpdates.sheet == .confirm }, "Example+'s request opens its update")
+        XCTAssertEqual(appUpdates.confirmation?.apps, ["example"])
+        XCTAssertNil(config.updateRequest, "the request was used up")
+    }
+
+    /// While Update… on the page waits (here, as Example+ is a Sideload app
+    /// on a free Apple ID), the chip does what a click on the row does:
+    /// Example+'s page, and no update.
+    func test_while_update_waits_the_chip_opens_the_page_only() async throws {
+        try AccessibilityTree.requireServed()
+        let (window, appUpdates, config) = try await updatesWindow(free: true)
+        XCTAssertEqual(config.account, .free, "premise: a free Apple ID")
+
+        try clickButton(named: AppUpdateText.chipLabel(app: "Example+"), in: window)
+
+        await eventually({ self.showsExamplePage(window) }, "Example+'s page")
+        await eventually({ config.updateRequest == nil }, "the page took the request")
+        try await Task.sleep(nanoseconds: 500_000_000)
+        let update = try AccessibilityTree.nodes(in: window)
+            .first { $0.role == kAXButtonRole && $0.name == AppUpdateText.buttonTitle }
+        XCTAssertEqual(update?.enabled, false, "premise: the page's Update… waits")
+        XCTAssertNil(appUpdates.sheet, "no update opened")
+        XCTAssertNil(appUpdates.confirmation, "no update opened")
+        XCTAssertNil(window.attachedSheet, "nothing over the window")
+    }
+
+    /// While Update… on the page waits (here, as an update of Bravo holds
+    /// the busy slot), the chip's request for this page's app opens
+    /// nothing: the chip has done what a click on the row does, shown the
+    /// page. The request is used up. The page hosted alone, waiting on the
+    /// slot; the window's test above waits on a build refusal.
+    func test_while_update_waits_a_request_for_the_update_opens_nothing() async throws {
+        try AccessibilityTree.requireServed()
+        let cli = try fakeCLI(quick: F.planLine([F.app("example", to: "2.0"), F.app("bravo", to: "3.0")]),
+                              full: F.planLine([F.app("example", to: "2.0")], quick: false))
+        let (appUpdates, config) = try stores(cli)
+        appUpdates.announce = { _ in }
+        await appUpdates.checkIfDue()
+        let h = hosted(detail(F.appRecord("example", displayName: "Example+"), config: config, appUpdates: appUpdates),
+                       size: NSSize(width: 1000, height: 800))
+        addTeardownBlock { appUpdates.closeSheet() }
+        settle(h, seconds: 0.8)
+        XCTAssertTrue(config.beginUpdate(apps: ["bravo"]), "premise: the slot was free")
+        defer { config.endUpdate() }
+        settle(h, seconds: 0.3)
+        let update = try AccessibilityTree.nodes(in: h.window)
+            .first { $0.role == kAXButtonRole && $0.name == AppUpdateText.buttonTitle }
+        XCTAssertEqual(update?.enabled, false, "premise: the page's Update… waits")
+
+        config.updateRequest = "example"
+        await eventually({ config.updateRequest == nil }, "the page took the request")
+        settle(h, seconds: 0.5)
+        XCTAssertNil(appUpdates.sheet, "no update opened")
+        XCTAssertNil(appUpdates.confirmation, "no update opened")
     }
 
     /// With the switch off, the sidebar still offers the check by hand, which
@@ -295,7 +571,6 @@ final class AppUpdateViewsTests: XCTestCase {
         _ = try await config.loadApps()
         let h = hosted(SidebarHarness(config: config, appUpdates: appUpdates), size: NSSize(width: 700, height: 600))
         settle(h)
-
         try clickButton(named: AppUpdateText.checkNow, in: h.window)
 
         await eventually { cli.argv().contains("--json --update --all --plan --quick") }
@@ -311,10 +586,139 @@ final class AppUpdateViewsTests: XCTestCase {
 
         let found = try nodes(AppUpdateLine(line: line, isBusy: false, help: "where it goes") {})
 
-        XCTAssertTrue(found.contains { ($0.value as? String) == "Update available: App Store 2026.47.0 · 1 tweak" })
-        let button = try XCTUnwrap(found.first { $0.role == kAXButtonRole && $0.name == "Update & Install" })
+        XCTAssertTrue(found.contains { ($0.value as? String) == "Update available: App Store 2026.47.0 · 1 tweak · Example iPhone" })
+        let button = try XCTUnwrap(found.first { $0.role == kAXButtonRole && $0.name == "Update…" })
         XCTAssertEqual(button.enabled, true)
         XCTAssertEqual(button.help, "where it goes")
+    }
+
+    /// With an update, the page's status line says when the app was
+    /// delivered, never Up to date, and its dot isn't green: the update
+    /// line under it says the update. With none, Up to date with a green
+    /// dot, as before.
+    func test_with_an_update_the_status_line_never_says_up_to_date_and_its_dot_isnt_green() async throws {
+        try AccessibilityTree.requireServed()
+        let green = try AppPageLayoutBTests.drawn(Palette.success)
+        let pushed = Date().addingTimeInterval(-3 * 86_400)
+        let delivery = #"{"type":"delivery-state","app":"example","kind":"current","#
+            + #""summary":"Up to date with the last delivery.","reasons":[],"#
+            + #""pushed_at":"\#(DateHelpers.iso8601.string(from: pushed))"}"#
+        for update in [true, false] {
+            let plan = update ? F.app("example", to: "2.1.0") : F.app("example", install: false)
+            let cli = try fakeCLI(quick: F.planLine([plan]),
+                                  list: [F.appLine("example", displayName: "Example+"), delivery].joined(separator: "\n"))
+            let (appUpdates, config) = try stores(cli)
+            _ = try await config.loadApps()
+            await appUpdates.checkIfDue()
+            XCTAssertEqual(appUpdates.plans["example"]?.hasUpdate, update, "premise: an update, \(update)")
+            XCTAssertEqual(config.deliveryStates["example"]?.kind, .current, "premise: up to date with its delivery")
+            let h = hosted(detail(F.appRecord("example", displayName: "Example+"), config: config, appUpdates: appUpdates),
+                           size: NSSize(width: 900, height: 700))
+            try await Task.sleep(nanoseconds: 800_000_000)
+            settle(h)
+            let nodes = try AccessibilityTree.nodes(in: h.window)
+            let texts = nodes.compactMap { $0.value as? String }
+            let words = update ? AppStatusLine.delivered(at: pushed, now: Date())
+                : AppStatusLine.text(.idle(.current, deliveredAt: pushed), now: Date())
+            let line = try XCTUnwrap(nodes.first { $0.role == kAXStaticTextRole && ($0.value as? String) == words },
+                                     "the status line, \(words): \(texts)")
+            let dot = try AppPageLayoutBTests.statusDot(before: line, in: h.window)
+            if update {
+                XCTAssertFalse(texts.contains { $0.hasPrefix(DeliveryKind.current.statusLabel) },
+                               "no Up to date beside an update: \(texts)")
+                XCTAssertTrue(texts.contains { $0.hasPrefix("Update available:") }, "premise: the update line: \(texts)")
+                XCTAssertFalse(AppPageLayoutBTests.same(dot, green), "the dot isn't green beside an update: \(dot)")
+            } else {
+                XCTAssertTrue(AppPageLayoutBTests.same(dot, green), "Up to date's dot is green, as before: \(dot)")
+            }
+            takeDown(h)
+        }
+    }
+
+    /// Example+'s page with the update `plan` says, in a window like Graft's
+    /// of `size`, beside a sidebar at its usual 260 pt.
+    private func updatePage(_ plan: [String: Any], size: NSSize) async throws -> Hosted {
+        let cli = try fakeCLI(quick: F.planLine([plan]))
+        let (appUpdates, config) = try stores(cli)
+        await appUpdates.checkIfDue()
+        let pane = detail(F.appRecord("example", displayName: "Example+"), config: config, appUpdates: appUpdates)
+        let h = AppPageLayoutBTests.hostedResizable(
+            NavigationSplitView {
+                List { Text("Bravo"); Text("Example+") }
+                    .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 360)
+            } detail: { pane },
+            size: size, fullSize: true)
+        // The page's own loads, then its layout.
+        try await Task.sleep(nanoseconds: 800_000_000)
+        settle(h, seconds: 0.3)
+        return h
+    }
+
+    /// Where `node` sits on screen, from the tree.
+    private func frame(_ node: AccessibilityTree.Node?, _ what: String,
+                       file: StaticString = #filePath, line: UInt = #line) throws -> CGRect {
+        try XCTUnwrap(node.flatMap(AccessibilityTree.frame(of:)), "no \(what)", file: file, line: line)
+    }
+
+    /// Update… comes right after the headline, on its line, at the regular
+    /// size, in a wide window and in the narrowest: no Spacer pushes it to
+    /// the line's far end.
+    func test_update_follows_the_headline_at_the_regular_size_at_1200_and_at_900() async throws {
+        try AccessibilityTree.requireServed()
+        let regular = try regularButtonHeight(AppUpdateText.buttonTitle)
+        let headline = "Update available: App Store 2026.47.0 · Example iPhone"
+        for size in [NSSize(width: 1200, height: 780), NSSize(width: Metrics.windowMinWidth, height: 612)] {
+            let h = try await updatePage(F.app("example", to: "2026.47.0"), size: size)
+            let nodes = try AccessibilityTree.nodes(in: h.window)
+            let text = try frame(nodes.first { $0.role == kAXStaticTextRole && ($0.value as? String) == headline },
+                                 "headline at \(size.width)")
+            let update = try frame(nodes.first { $0.role == kAXButtonRole && $0.name == AppUpdateText.buttonTitle },
+                                   "Update… at \(size.width)")
+            let gap = update.minX - text.maxX
+            XCTAssertGreaterThanOrEqual(gap, 0, "Update… after the headline at \(size.width): \(text), \(update)")
+            XCTAssertLessThanOrEqual(gap, Metrics.controlGap + 4,
+                                     "Update… right after the headline at \(size.width), \(gap) pt from it")
+            XCTAssertTrue(update.minY < text.midY && text.midY < update.maxY,
+                          "on the headline's line at \(size.width): \(text), \(update)")
+            XCTAssertEqual(update.height, regular, accuracy: 1,
+                           "a regular button's height at \(size.width), not a small one's: \(update)")
+            let content = try XCTUnwrap(h.window.contentView)
+            XCTAssertEqual(content.bounds.size.width, size.width, accuracy: 0.5, "the window widened")
+            XCTAssertEqual(content.bounds.size.height, size.height, accuracy: 0.5, "the window grew")
+        }
+    }
+
+    /// In the narrowest window, a headline too long to share its line with
+    /// Update… (a long version, three tweaks, three devices) wraps whole, in
+    /// the line's width, and Update… goes under it, at its left edge, at the
+    /// regular size. The window keeps its size.
+    func test_a_long_headline_wraps_whole_with_update_under_it_in_the_narrowest_window() async throws {
+        try AccessibilityTree.requireServed()
+        let regular = try regularButtonHeight(AppUpdateText.buttonTitle)
+        let version = "2026.47.0 (build 20261209.1234567890) release candidate 12 for iPhone and iPad"
+        let plan = F.app("example", to: version, tweaks: [F.tweak("a.deb"), F.tweak("b.deb"), F.tweak("c.deb")],
+                         targets: [F.target("iPhone 15 Pro"), F.target("iPad mini", udid: F.pad),
+                                   F.target("Spare iPhone", udid: F.spare)])
+        let headline = "Update available: App Store \(version) · 3 tweaks · iPhone 15 Pro, iPad mini, and Spare iPhone"
+        let size = NSSize(width: Metrics.windowMinWidth, height: 612)
+        let h = try await updatePage(plan, size: size)
+
+        let nodes = try AccessibilityTree.nodes(in: h.window)
+        let text = try frame(nodes.first { $0.role == kAXStaticTextRole && ($0.value as? String) == headline },
+                             "headline: \(nodes.compactMap { $0.value as? String })")
+        let update = try frame(nodes.first { $0.role == kAXButtonRole && $0.name == AppUpdateText.buttonTitle },
+                               "Update…")
+        // As tall as the whole headline is at the width it was given.
+        let whole = NSHostingView(rootView: Text(headline).font(AppFont.body)
+            .frame(width: text.width + 1, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)).fittingSize.height
+        XCTAssertGreaterThanOrEqual(text.height + 1, whole, "the headline is cut short: \(text), whole \(whole) pt tall")
+        XCTAssertGreaterThanOrEqual(update.minY, text.maxY - 1, "Update… under the headline: \(text), \(update)")
+        XCTAssertEqual(update.minX, text.minX, accuracy: 1, "at the headline's left edge: \(text), \(update)")
+        XCTAssertEqual(update.height, regular, accuracy: 1, "a regular button's height: \(update)")
+        let content = try XCTUnwrap(h.window.contentView)
+        XCTAssertEqual(content.bounds.size.width, size.width, accuracy: 0.5, "the window widened")
+        XCTAssertEqual(content.bounds.size.height, size.height, accuracy: 0.5, "the window grew")
     }
 
     /// A device block is a note, and Update stays offered (review S3).
@@ -326,7 +730,7 @@ final class AppUpdateViewsTests: XCTestCase {
         let found = try nodes(AppUpdateLine(line: line, isBusy: false) {})
 
         XCTAssertTrue(found.contains { ($0.value as? String) == "Example iPad isn't connected" })
-        XCTAssertEqual(found.filter { $0.role == kAXButtonRole }.map(\.name), ["Update & Install"])
+        XCTAssertEqual(found.filter { $0.role == kAXButtonRole }.map(\.name), ["Update…"])
     }
 
     /// Work waiting for a device (spec §11.3): its sentence, a menu that
@@ -345,7 +749,7 @@ final class AppUpdateViewsTests: XCTestCase {
         XCTAssertEqual(found.filter { $0.role == kAXButtonRole }.map(\.name), [], "nothing can run")
     }
 
-    /// The devices a new build installs on are named under the headline.
+    /// The devices a new build installs on are named on the headline.
     func test_the_line_names_the_devices_it_installs_on() throws {
         try AccessibilityTree.requireServed()
         let line = try XCTUnwrap(AppUpdateText.paneLine(F.plan(F.app("example", to: "2.0", targets: [
@@ -354,8 +758,8 @@ final class AppUpdateViewsTests: XCTestCase {
 
         let found = try nodes(AppUpdateLine(line: line, isBusy: false) {})
 
-        XCTAssertTrue(found.contains { ($0.value as? String) == "Installs on Example iPhone and Spare iPhone" })
-        XCTAssertNotNil(found.first { $0.role == kAXButtonRole && $0.name == "Update & Install" })
+        XCTAssertTrue(found.contains { ($0.value as? String) == "Update available: App Store 2.0 · Example iPhone and Spare iPhone" })
+        XCTAssertNotNil(found.first { $0.role == kAXButtonRole && $0.name == "Update…" })
     }
 
     func test_intel_shows_the_newer_version_with_no_button_for_it() throws {
@@ -370,14 +774,38 @@ final class AppUpdateViewsTests: XCTestCase {
         XCTAssertEqual(found.filter { $0.role == kAXButtonRole }.map(\.name), [])
     }
 
+    /// B5: before the App Store is set up, the line's button names where it
+    /// goes, whole in the narrowest pane, and opens Settings there.
+    func test_before_the_app_store_is_set_up_the_line_offers_open_app_store_settings() throws {
+        try AccessibilityTree.requireServed()
+        let line = try XCTUnwrap(AppUpdateText.paneLine(F.plan(F.app(
+            "example", to: "2.0", skipped: CLIContract.Update.decryptionNotSetUp, install: false,
+            nothingToDo: true))))
+        final class Opened { var count = 0 }
+        let opened = Opened()
+        let box = hosted(AppUpdateLine(line: line, isBusy: false, onOpenSettings: { opened.count += 1 }) {},
+                         width: PaneFit.widestSidebarWidth - 2 * Metrics.paneGutter)
+        settle(box)
+
+        let found = try AccessibilityTree.nodes(in: box.window)
+        XCTAssertEqual(found.filter { $0.role == kAXButtonRole }.map(\.name), ["Open App Store settings"])
+        let button = try XCTUnwrap(found.first { $0.role == kAXButtonRole })
+        let shown = try XCTUnwrap(AccessibilityTree.frame(of: button), "no frame")
+        let words = ("Open App Store settings" as NSString)
+            .size(withAttributes: [.font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)]).width
+        XCTAssertGreaterThan(shown.width, words, "the label is cut: the button is \(shown.width) pt, its words \(words)")
+        try clickButton(named: "Open App Store settings", in: box.window)
+        XCTAssertEqual(opened.count, 1)
+    }
+
     func test_while_busy_the_button_waits() throws {
         try AccessibilityTree.requireServed()
         let line = try XCTUnwrap(AppUpdateText.paneLine(F.plan(F.app("example"))))
 
-        let button = try XCTUnwrap(try nodes(AppUpdateLine(line: line, isBusy: true) {})
-            .first { $0.role == kAXButtonRole })
+        let found = try nodes(AppUpdateLine(line: line, isBusy: true) {})
+        let button = try XCTUnwrap(found.first { $0.role == kAXButtonRole })
 
-        XCTAssertEqual(button.name, "Install Update")
+        XCTAssertEqual(button.name, "Update…")
         XCTAssertEqual(button.enabled, false)
     }
 
@@ -404,7 +832,7 @@ final class AppUpdateViewsTests: XCTestCase {
             tweaksStore: TweaksStore(runner: runner), staged: StagedIPAStore(runner: runner),
             appStore: AppStoreStore(runner: runner, shell: NoAdminShell()),
             liveContainer: LiveContainerStore(runner: runner), settings: SettingsStore(runner: runner),
-            showSettings: {}, playCover: .inert, appUpdates: appUpdates, jit: jit
+            showSettings: { _ in }, playCover: .inert, appUpdates: appUpdates, jit: jit
         )
     }
 
@@ -425,14 +853,16 @@ final class AppUpdateViewsTests: XCTestCase {
         func button(_ name: String) throws -> AccessibilityTree.Node? {
             try AccessibilityTree.nodes(in: h.window).first { $0.role == kAXButtonRole && $0.name == name }
         }
-        XCTAssertEqual(try button("Update & Install")?.enabled, true, "premise")
+        let ready = try button("Update…")
+        XCTAssertEqual(ready?.enabled, true, "premise")
 
         XCTAssertTrue(jit.start(app: "example", appName: app.shownName, device: try JITStoreTests.device(),
                                 livecontainer: true))
         jit.hide()
         await eventually({ jit.session?.phase == .waiting }, "waiting")
         settle(h)
-        let update = try XCTUnwrap(try button("Update & Install"))
+        let inSession = try button("Update…")
+        let update = try XCTUnwrap(inSession)
         XCTAssertEqual(update.enabled, false)
         XCTAssertEqual(update.help, JITStore.buildWait(appName: app.shownName, running: true))
         XCTAssertNil(appUpdates.confirmation)
@@ -440,7 +870,8 @@ final class AppUpdateViewsTests: XCTestCase {
         jit.quitStop()
         await jit.waitForEnd()
         settle(h)
-        XCTAssertEqual(try button("Update & Install")?.enabled, true, "it doesn't wait once the session ended")
+        let afterSession = try button("Update…")
+        XCTAssertEqual(afterSession?.enabled, true, "it doesn't wait once the session ended")
     }
 
     /// Composition (review S10): the pane reads its app's plan from the store,
@@ -456,13 +887,13 @@ final class AppUpdateViewsTests: XCTestCase {
         settle(h)
 
         var found = try AccessibilityTree.nodes(in: h.window)
-        XCTAssertTrue(found.contains { ($0.value as? String) == "Update available: App Store 2026.47.0" })
-        XCTAssertEqual(found.first { $0.role == kAXButtonRole && $0.name == "Update & Install" }?.enabled, true)
+        XCTAssertTrue(found.contains { ($0.value as? String) == "Update available: App Store 2026.47.0 · Example iPhone" })
+        XCTAssertEqual(found.first { $0.role == kAXButtonRole && $0.name == "Update…" }?.enabled, true)
 
         XCTAssertTrue(config.beginUpdate(apps: ["bravo"]))
         settle(h)
         found = try AccessibilityTree.nodes(in: h.window)
-        XCTAssertEqual(found.first { $0.role == kAXButtonRole && $0.name == "Update & Install" }?.enabled, false)
+        XCTAssertEqual(found.first { $0.role == kAXButtonRole && $0.name == "Update…" }?.enabled, false)
         XCTAssertEqual(found.first { $0.role == kAXButtonRole && $0.name == "Build & Install" }?.enabled, false,
                        "Build & Install waits for an update of any app")
         config.endUpdate()
@@ -505,16 +936,23 @@ final class AppUpdateViewsTests: XCTestCase {
     /// install on the iPad after a Re-install of an older build there (spec
     /// §11.1), the iPhone being current. `devices` is what `--devices`
     /// listed.
-    private func offeredPane(devices lines: [String], jit: JITStore? = nil) async throws
+    /// The offered install's name on the page: Build & Install, named for
+    /// its device, so it isn't taken for the header's Build & Install.
+    static let offeredName = "Build & Install on Example iPad"
+
+    /// `account`, when given, is the Apple ID `--list` names ("free",
+    /// "paid").
+    private func offeredPane(devices lines: [String], jit: JITStore? = nil, account: String? = nil) async throws
         -> (Hosted, ConfigStore, ScriptCLI) {
         let plan = F.planLine([F.app("example", targets: [
             F.target("Example iPhone", install: false),
             F.target("Example iPad", udid: F.pad, install: false, installSkipped: "Re-installed an older build",
                      manualInstall: true),
         ])])
+        let listed = (account.map { [#"{"type":"account","account":"\#($0)"}"#] } ?? []) + [Self.appLine]
         let cli = try ScriptCLI("""
         case " $* " in
-          *" --list "*) printf '%s\\n' '\(Self.appLine)' ;;
+          *" --list "*) printf '%s\\n' \(listed.map { "'\($0)'" }.joined(separator: " ")) ;;
           *" --quick "*) printf '%s\\n' '\(plan)' ;;
         esac
         exit 0
@@ -535,7 +973,7 @@ final class AppUpdateViewsTests: XCTestCase {
             tweaksStore: TweaksStore(runner: sh), staged: StagedIPAStore(runner: sh),
             appStore: AppStoreStore(runner: sh, shell: NoAdminShell()),
             liveContainer: LiveContainerStore(runner: sh), settings: SettingsStore(runner: sh),
-            showSettings: {}, playCover: .inert, appUpdates: appUpdates, jit: jit
+            showSettings: { _ in }, playCover: .inert, appUpdates: appUpdates, jit: jit
         )
         let h = hosted(view, size: NSSize(width: 1000, height: 1000))
         settle(h)
@@ -550,7 +988,7 @@ final class AppUpdateViewsTests: XCTestCase {
             && words.dropLast().allSatisfy { $0 == "--json" || $0 == "--device" || !$0.hasPrefix("--") }
     }
 
-    /// J3 (the release review): an offered Install Update waits while its
+    /// J3 (the release review): an offered Build & Install waits while its
     /// app is open with JIT, with Build & Install's words.
     func test_an_offered_install_waits_while_its_app_is_open_with_jit() async throws {
         try AccessibilityTree.requireServed()
@@ -559,16 +997,18 @@ final class AppUpdateViewsTests: XCTestCase {
             Self.deviceLine(F.phone, "Example iPhone", isDefault: true), Self.deviceLine(F.pad, "Example iPad"),
         ], jit: jit)
         func install() throws -> AccessibilityTree.Node? {
-            try AccessibilityTree.nodes(in: h.window).first { $0.role == kAXButtonRole && $0.name == "Install Update" }
+            try AccessibilityTree.nodes(in: h.window).first { $0.role == kAXButtonRole && $0.name == Self.offeredName }
         }
-        XCTAssertEqual(try install()?.enabled, true, "premise")
+        let ready = try install()
+        XCTAssertEqual(ready?.enabled, true, "premise")
 
         XCTAssertTrue(jit.start(app: "example", appName: "Example+", device: try JITStoreTests.device(),
                                 livecontainer: true))
         jit.hide()
         await eventually({ jit.session?.phase == .waiting }, "waiting")
         settle(h)
-        let waiting = try XCTUnwrap(try install())
+        let inSession = try install()
+        let waiting = try XCTUnwrap(inSession)
         XCTAssertEqual(waiting.enabled, false)
         XCTAssertEqual(waiting.help, JITStore.buildWait(appName: "Example+", running: true))
         XCTAssertFalse(cli.argv().contains(where: Self.isBuild))
@@ -578,8 +1018,8 @@ final class AppUpdateViewsTests: XCTestCase {
         await jit.waitForEnd()
     }
 
-    /// J3 (the release review): a press that reaches Install Update before
-    /// the pane redrew for a session, the button still enabled, is refused
+    /// J3 (the release review): a press that reaches the offered Build &
+    /// Install before the pane redrew for a session, the button still enabled, is refused
     /// by the build's own start (`startBuild`): no build, and no pick of
     /// the device it offered. The session is drawn first with nothing
     /// running; then its task (unpublished) is set, so the pane doesn't
@@ -595,19 +1035,10 @@ final class AppUpdateViewsTests: XCTestCase {
         session.phase = .waiting
         jit.session = session
         settle(h, seconds: 1)
-        let node = try XCTUnwrap(try AccessibilityTree.nodes(in: h.window)
-            .first { $0.role == kAXButtonRole && $0.name == "Install Update" })
+        let onPane = try AccessibilityTree.nodes(in: h.window)
+        let node = try XCTUnwrap(onPane.first { $0.role == kAXButtonRole && $0.name == Self.offeredName })
         XCTAssertEqual(node.enabled, true, "premise: nothing runs yet, so the button is ready")
-        let element = node.element
-        let frame = try XCTUnwrap(AccessibilityTree.offMain { () -> CGRect? in
-            guard let position = AccessibilityTree.attribute(element, kAXPositionAttribute),
-                  let size = AccessibilityTree.attribute(element, kAXSizeAttribute) else { return nil }
-            var origin = CGPoint.zero
-            var extent = CGSize.zero
-            AXValueGetValue(position as! AXValue, .cgPoint, &origin)
-            AXValueGetValue(size as! AXValue, .cgSize, &extent)
-            return CGRect(origin: origin, size: extent)
-        } ?? nil, "Install Update has no frame")
+        let frame = try XCTUnwrap(AccessibilityTree.frame(of: node), "the offered Build & Install has no frame")
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
 
         jit.runTask = Task {}
@@ -636,13 +1067,13 @@ final class AppUpdateViewsTests: XCTestCase {
         ])
         XCTAssertNil(config.devicePick(for: "example"), "premise: nothing picked, so the bar's device is the iPhone")
 
-        try clickButton(named: "Install Update", in: h.window)
+        try clickButton(named: Self.offeredName, in: h.window)
 
         var build: String?
         await eventually({
             build = cli.argv().first(where: Self.isBuild)
             return build != nil
-        }, "Install Update never started a build")
+        }, "the offered Build & Install never started a build")
         XCTAssertEqual(build, "--json --device \(F.pad) example")
     }
 
@@ -653,8 +1084,8 @@ final class AppUpdateViewsTests: XCTestCase {
         try AccessibilityTree.requireServed()
         let (h, config, _) = try await offeredPane(devices: [Self.deviceLine(F.spare, "Spare iPhone")])
 
-        let button = try XCTUnwrap(try AccessibilityTree.nodes(in: h.window)
-            .first { $0.role == kAXButtonRole && $0.name == "Install Update" })
+        let onPane = try AccessibilityTree.nodes(in: h.window)
+        let button = try XCTUnwrap(onPane.first { $0.role == kAXButtonRole && $0.name == Self.offeredName })
         XCTAssertEqual(button.enabled, false)
         XCTAssertEqual(button.help, "Example iPad isn't connected. Connect it to install the update there.")
         XCTAssertNil(config.devicePick(for: "example"))
@@ -663,7 +1094,7 @@ final class AppUpdateViewsTests: XCTestCase {
     /// The offered install's block, in words (spec §11.1, review part 2,
     /// 3B): its device unplugged says so; a device that can take the build
     /// blocks nothing.
-    func test_an_offered_installs_block_says_its_device_isnt_connected() {
+    func test_an_offered_installs_block_says_its_device_isnt_connected() throws {
         XCTAssertEqual(AppDetailView.offeredBlock(.overrideMissing(udid: F.pad, name: "Example iPad"),
                                                   device: "Example iPad"),
                        "Example iPad isn't connected. Connect it to install the update there.")
@@ -672,6 +1103,32 @@ final class AppUpdateViewsTests: XCTestCase {
         let missing = BuildTarget.liveContainerMissing(name: "Example iPad", udid: F.pad, kind: "iPad")
         XCTAssertEqual(AppDetailView.offeredBlock(missing, device: "Example iPad"),
                        BuildTargetBar.explanation(for: missing))
+        // A free Apple ID's: the LiveContainer button the bar shows it.
+        let free = try XCTUnwrap(AppDetailView.offeredBlock(missing, device: "Example iPad", account: .free))
+        XCTAssertTrue(free.contains("Set up LiveContainer… sets it up on this iPad"), free)
+        XCTAssertEqual(free, BuildTargetBar.explanation(for: missing, account: .free))
+    }
+
+    /// On a free Apple ID, an offered install on a device without
+    /// LiveContainer waits with the bar's words as the page asks for them,
+    /// with the account: they name Set up LiveContainer…, the button the bar
+    /// shows there.
+    func test_on_a_free_account_an_offered_installs_wait_names_set_up_livecontainer() async throws {
+        try AccessibilityTree.requireServed()
+        let bare = Self.deviceLine(F.pad, "Example iPad").replacingOccurrences(
+            of: #""livecontainer_bundle_id":"com.kdt.livecontainer.ABCDE12345""#,
+            with: #""livecontainer_bundle_id":null"#)
+        let (h, config, _) = try await offeredPane(
+            devices: [Self.deviceLine(F.phone, "Example iPhone", isDefault: true), bare], account: "free")
+        XCTAssertEqual(config.account, .free, "premise: a free Apple ID")
+
+        let onPane = try AccessibilityTree.nodes(in: h.window)
+        let button = try XCTUnwrap(onPane.first { $0.role == kAXButtonRole && $0.name == Self.offeredName },
+                                   "no offered install: \(onPane.filter { $0.role == kAXButtonRole }.map(\.name))")
+        XCTAssertEqual(button.enabled, false, "premise: the offered install waits")
+        let help = try XCTUnwrap(button.help, "the offered install has no tooltip")
+        XCTAssertTrue(help.contains("Set up LiveContainer… sets it up on this iPad"),
+                      "the offered install's wait, on a free Apple ID: \(help)")
     }
 
     // MARK: The sheet
@@ -698,8 +1155,7 @@ final class AppUpdateViewsTests: XCTestCase {
         let texts = nodes.compactMap { $0.value as? String }
         XCTAssertTrue(texts.contains("App Store 1.0 → 2.0"))
         XCTAssertTrue(texts.contains("A Tweak 1.0 → 1.1 from repo.example.com"), "and where it comes from")
-        XCTAssertTrue(texts.contains("Example+ → Example iPhone via LiveContainer"), "its device")
-        XCTAssertTrue(texts.contains(AppUpdateText.importNote(device: "Example iPhone")))
+        XCTAssertTrue(texts.contains("Example+ → Example iPhone · import in LiveContainer"), "its device, and the import")
         XCTAssertTrue(texts.contains("also used by Bravo: it will need an install afterward"))
         XCTAssertTrue(texts.contains("Developer Mode is off on Example iPad"))
         let toggle = try XCTUnwrap(nodes.first { $0.role == kAXCheckBoxRole })
@@ -708,6 +1164,9 @@ final class AppUpdateViewsTests: XCTestCase {
         XCTAssertNotNil(nodes.first { $0.role == kAXButtonRole && $0.name == "Update" && $0.enabled == true },
                         "one app ready: Update")
         XCTAssertNotNil(nodes.first { $0.role == kAXButtonRole && $0.name == "Cancel" })
+        XCTAssertTrue(texts.contains("Update apps"), "sentence case: \(texts)")
+        XCTAssertFalse(texts.contains { $0.contains("You'll import") },
+                       "the import is said on the device's line: \(texts)")
     }
 
     /// A tweak update whose source isn't verified (2.3.1 A1): where it comes
@@ -754,7 +1213,7 @@ final class AppUpdateViewsTests: XCTestCase {
         settle(h)
 
         let texts = try AccessibilityTree.nodes(in: h.window).compactMap { $0.value as? String }
-        XCTAssertTrue(texts.contains("Example+ → Example iPad via LiveContainer"), "the second device's line names its app too")
+        XCTAssertTrue(texts.contains("Example+ → Example iPad · import in LiveContainer"), "the second device's line names its app too")
         XCTAssertTrue(texts.contains(F.notConnected("Example iPad")))
         try clickButton(named: "Stop updating Example+ on Example iPad", in: h.window)
 
@@ -823,8 +1282,8 @@ final class AppUpdateViewsTests: XCTestCase {
         let nodes = try sheetNodes(store)
 
         let texts = nodes.compactMap { $0.value as? String }
-        XCTAssertTrue(texts.contains("Couldn't check the App Store; showing what Graft knows."), "\(texts)")
-        XCTAssertTrue(texts.contains("App Store 1.0 → 2.0: couldn't check the App Store now; Update gets it once it answers"))
+        XCTAssertTrue(texts.contains("Couldn't check the App Store; showing the last known results."), "\(texts)")
+        XCTAssertTrue(texts.contains("App Store 1.0 → 2.0: couldn't reach the App Store; Update downloads it when the App Store responds"))
         XCTAssertFalse(texts.contains("App Store 1.0 → 2.0"), "not among what Update runs")
         XCTAssertFalse(texts.contains(AppUpdateText.nothingLeft))
         XCTAssertEqual(nodes.first { $0.role == kAXButtonRole && $0.name == "Done" }?.enabled, true)
@@ -850,10 +1309,10 @@ final class AppUpdateViewsTests: XCTestCase {
         XCTAssertTrue(texts.contains("Done"))
         XCTAssertTrue(texts.contains("Open LiveContainer on Example iPhone to import it"))
         XCTAssertTrue(texts.contains("Failed"))
-        XCTAssertTrue(texts.contains("cyan exited with code 1. Left to do: the build and install."))
+        XCTAssertTrue(texts.contains("cyan exited with code 1. Remaining: the build and install."))
         XCTAssertTrue(texts.contains { $0.contains("→ Example+: Building") }, "the live log")
         let names = nodes.filter { $0.role == kAXButtonRole }.map(\.name)
-        XCTAssertTrue(names.contains("Try Again"))
+        XCTAssertTrue(names.contains("Try again"))
         XCTAssertTrue(names.contains("Done"))
         XCTAssertFalse(names.contains("Stop"), "nothing to stop")
         XCTAssertFalse(names.contains(AppUpdateText.tryAgainName(app: "Example+", device: "Example iPhone")),
@@ -881,7 +1340,7 @@ final class AppUpdateViewsTests: XCTestCase {
         settle(h)
 
         let texts = try AccessibilityTree.nodes(in: h.window).compactMap { $0.value as? String }
-        XCTAssertTrue(texts.contains("the install failed. Left to do: the install."))
+        XCTAssertTrue(texts.contains("the install failed. Remaining: the install."))
         try clickButton(named: AppUpdateText.tryAgainName(app: "Bravo+", device: "Example iPad"), in: h.window)
 
         await eventually { store.sheet == .confirm }
@@ -940,12 +1399,12 @@ final class AppUpdateViewsTests: XCTestCase {
         stopping.stopping = UpdateStoppingRecord(app: "example", step: "install")
         stopping.offersForceStop = true
         XCTAssertEqual(AppUpdatesSheet.announcements(from: installed, to: stopping),
-                       ["Finishing the install, then stopping…", "Force Stop is available"])
+                       ["Finishing the install, then stopping…", "Force stop is available"])
 
         var ended = stopping
         ended.finish(UpdateAppEndRecord(app: "example", ok: true, stopped: false, done: ["build"], left: [], error: nil))
         ended.isRunning = false
-        XCTAssertEqual(AppUpdatesSheet.announcements(from: stopping, to: ended), ["Example+: Done", "Update Finished"])
+        XCTAssertEqual(AppUpdatesSheet.announcements(from: stopping, to: ended), ["Example+: Done", "Update finished"])
     }
 
     /// Update All across many apps and devices (review part 2, #6): the
@@ -978,7 +1437,7 @@ final class AppUpdateViewsTests: XCTestCase {
         progress.stopRequested = true
         XCTAssertNil(AppUpdatesSheet.stopTitle(progress), "stopping: nothing more to press")
         progress.stopping = UpdateStoppingRecord(app: "example", step: "lc-push")
-        XCTAssertEqual(AppUpdatesSheet.stopTitle(progress), "Stop Now")
+        XCTAssertEqual(AppUpdatesSheet.stopTitle(progress), "Stop now")
         progress.isRunning = false
         XCTAssertNil(AppUpdatesSheet.stopTitle(progress))
     }
@@ -992,9 +1451,7 @@ final class AppUpdateViewsTests: XCTestCase {
         try AccessibilityTree.requireServed()
         let cli = try fakeCLI(quick: F.planLine([F.app("example")]))
         let (appUpdates, _) = try stores(cli)
-        let name = "AppUpdateViewsTests.self.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        addTeardownBlock { defaults.removePersistentDomain(forName: name) }
+        let defaults = throwawayDefaults("AppUpdateViewsTests.self")
         let log = FileManager.default.temporaryDirectory.appending(path: "update-\(UUID().uuidString).log")
         let updates = UpdateStore(runner: cli.runner, defaults: defaults, now: Date.init, appVersion: "2.3",
                                   open: { _ in }, updateLog: log)
@@ -1046,16 +1503,19 @@ final class AppUpdateViewsTests: XCTestCase {
         func updateButton() throws -> AccessibilityTree.Node? {
             try AccessibilityTree.nodes(in: pane.window).first { $0.role == kAXButtonRole && $0.name == "Update Alpha Tweak" }
         }
-        XCTAssertEqual(try updateButton()?.enabled, true, "premise")
+        let ready = try updateButton()
+        XCTAssertEqual(ready?.enabled, true, "premise")
 
         XCTAssertTrue(config.beginUpdate(apps: ["bravo"]))
         settle(pane)
-        XCTAssertEqual(try updateButton()?.enabled, true, "an update of an app that doesn't use it")
+        let duringBravo = try updateButton()
+        XCTAssertEqual(duringBravo?.enabled, true, "an update of an app that doesn't use it")
         config.endUpdate()
 
         XCTAssertTrue(config.beginUpdate(apps: ["example"]))
         settle(pane)
-        XCTAssertEqual(try updateButton()?.enabled, false, "example uses it")
+        let duringExample = try updateButton()
+        XCTAssertEqual(duringExample?.enabled, false, "example uses it")
         config.endUpdate()
     }
 
@@ -1088,7 +1548,7 @@ final class AppUpdateViewsTests: XCTestCase {
 
     /// A stand-in `graft` whose `--list` prints what `list` holds when it
     /// runs, so a test can change an app's config between two reads, as
-    /// Edit… or `graft --set-app-options` in Terminal does; the quick plan
+    /// Edit App… or `graft --set-app-options` in Terminal does; the quick plan
     /// says example has an update.
     private func listFromFile(_ lines: [String]) throws -> (ScriptCLI, URL) {
         let dir = FileManager.default.temporaryDirectory.appending(path: "list_\(UUID().uuidString)")
@@ -1111,7 +1571,7 @@ final class AppUpdateViewsTests: XCTestCase {
         return (cli, list)
     }
 
-    /// Composition (hands-on of 2.3): releasing a hold in Edit… left
+    /// Composition (hands-on of 2.3): releasing a hold in Edit App… left
     /// "Update available" up while the CLI had nothing to do. The window
     /// now reads an app's plan again when the list, read again, changes
     /// that app's config. Not on the first read, which the daily check
@@ -1288,7 +1748,7 @@ final class AppUpdateViewsTests: XCTestCase {
             online: F.app("example", displayName: "Example+", to: "2.0", storeLookupFailed: false),
             down: F.app("example", displayName: "Example+", skipped: CLIContract.Update.lookupFailed, install: false,
                         storeLookupFailed: true),
-            says: "App Store 1.0 → 2.0: couldn't check the App Store now; Update gets it once it answers")
+            says: "App Store 1.0 → 2.0: couldn't reach the App Store; Update downloads it when the App Store responds")
     }
 
     /// 2.4 F1: canister.me couldn't be asked now, and a tweak's last answer
@@ -1301,7 +1761,7 @@ final class AppUpdateViewsTests: XCTestCase {
             down: F.app("example", displayName: "Example+",
                         tweaks: [F.tweak("a.deb", to: nil, unchecked: true, lookupFailed: true, staleIndex: false)],
                         install: false, storeLookupFailed: false, attached: attached),
-            says: "a.deb 1.0 → 1.1 from repo.example.com: couldn't check canister.me now; Update gets it once it answers")
+            says: "a.deb 1.0 → 1.1 from repo.example.com: couldn't reach canister.me; Update downloads it when canister.me responds")
     }
 
     /// The same line since 2.3: a device the update waits for, in the CLI's

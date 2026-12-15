@@ -206,9 +206,9 @@ struct MacSupport: Equatable, Sendable {
     static let needsAppleSiliconDownload = "Needs the Apple silicon download of Graft (Graft.zip)"
     static let needsAppleSiliconDownloadAndMacOS14 =
         "Needs the Apple silicon download of Graft (Graft.zip) and macOS 14 or later"
-    static let intelBuildBanner = "This is the Intel build. On an Apple silicon Mac, download Graft.zip for everything."
+    static let intelBuildBanner = "This is the Intel build. On an Apple silicon Mac, download Graft.zip for all features."
     static let intelBuildBannerBeforeMacOS14 =
-        "This is the Intel build. The Apple silicon download, Graft.zip, does everything, but needs macOS 14 or later."
+        "This is the Intel build. The Apple silicon download, Graft.zip, includes all features but needs macOS 14 or later."
 
     /// Everything available: the Apple silicon download on an Apple silicon
     /// Mac. What a view sees when nothing set `\.macSupport`, as in most tests.

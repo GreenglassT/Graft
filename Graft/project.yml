@@ -35,8 +35,8 @@ targets:
       path: Graft/Info.plist
       properties:
         CFBundleDisplayName: Graft
-        CFBundleShortVersionString: "2.6"
-        CFBundleVersion: "21"
+        CFBundleShortVersionString: "2.7"
+        CFBundleVersion: "22"
         CFBundleIdentifier: $(PRODUCT_BUNDLE_IDENTIFIER)
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
         NSPrincipalClass: NSApplication

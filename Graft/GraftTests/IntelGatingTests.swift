@@ -54,7 +54,7 @@ final class IntelGatingTests: XCTestCase {
                        "Needs the Apple silicon download of Graft (Graft.zip)")
         XCTAssertNil(Self.appleSilicon.unavailableLine)
         XCTAssertEqual(MacSupport.intelBuildBanner,
-                       "This is the Intel build. On an Apple silicon Mac, download Graft.zip for everything.")
+                       "This is the Intel build. On an Apple silicon Mac, download Graft.zip for all features.")
     }
 
     /// Graft.zip needs macOS 14. On macOS 13, an Apple silicon Mac runs the
@@ -65,7 +65,7 @@ final class IntelGatingTests: XCTestCase {
         ventura.macOSMajorVersion = 13
         XCTAssertFalse(ventura.opensAppleSiliconDownload)
         XCTAssertEqual(ventura.intelBuildBannerLine,
-                       "This is the Intel build. The Apple silicon download, Graft.zip, does everything, "
+                       "This is the Intel build. The Apple silicon download, Graft.zip, includes all features "
                            + "but needs macOS 14 or later.")
         XCTAssertEqual(ventura.unavailableLine,
                        "Needs the Apple silicon download of Graft (Graft.zip) and macOS 14 or later")
@@ -106,7 +106,12 @@ final class IntelGatingTests: XCTestCase {
                 updateAvailable: store != cached, error: nil, heldVersion: held
             ),
             isGetting: false, stage: nil, isBlocked: false,
-            onGet: {}, onStop: {}, onRefresh: {}, license: license, appName: "Example"
+            onGet: {}, onStop: {}, versionText: AppStoreSourceRow.storePart(
+                AppStoreVersionRecord(app: "example", bundleId: "com.example.app", storeVersion: store,
+                                      cachedVersion: cached, updateAvailable: store != cached, error: nil,
+                                      heldVersion: held)
+            ),
+            license: license, appName: "Example"
         )
     }
 
@@ -114,18 +119,14 @@ final class IntelGatingTests: XCTestCase {
         try AccessibilityTree.requireServed()
         for support in [Self.intelMac, Self.intelDownloadOnAppleSilicon] {
             let line = try XCTUnwrap(support.unavailableLine)
-            // Get latest, and Get an older version… beside it.
+            // Get latest. Get an older version… and Get again are in ⋯,
+            // whose items wait on the same reason (`AppStoreMoreMenu`).
             var (nodes, text) = try render(row(store: "2.0", cached: "1.0"), support)
-            for name in ["Get latest from App Store", AppStoreSourceRow.olderVersionsButton] {
-                let get = try button(name, in: nodes)
-                XCTAssertEqual(get.enabled, false, name)
-                XCTAssertEqual(get.help, line, name)
-            }
+            let get = try button("Get latest from App Store", in: nodes)
+            XCTAssertEqual(get.enabled, false)
+            XCTAssertEqual(get.help, line)
             XCTAssertTrue(text.contains(line), "the line is on screen, not only in a tooltip: \(text)")
-            XCTAssertTrue(text.contains("App Store 2.0 · you have 1.0 — update available"), "\(text)")
-            // Get Again.
-            (nodes, _) = try render(row(store: "2.0", cached: "2.0"), support)
-            XCTAssertEqual(try button(AppStoreSourceRow.getAgainButton, in: nodes).enabled, false)
+            XCTAssertTrue(text.contains("App Store: 2.0 available"), "\(text)")
             // Get (free).
             let free = AppStoreStore.LicenseNeed(price: 0, formattedPrice: "Free", trackId: 1)
             (nodes, _) = try render(row(store: "2.0", cached: nil, license: free), support)
@@ -139,7 +140,6 @@ final class IntelGatingTests: XCTestCase {
         try AccessibilityTree.requireServed()
         let (nodes, text) = try render(row(store: "2.0", cached: "1.0"), Self.appleSilicon)
         XCTAssertNotEqual(try button("Get latest from App Store", in: nodes).enabled, false)
-        XCTAssertNotEqual(try button(AppStoreSourceRow.olderVersionsButton, in: nodes).enabled, false)
         XCTAssertFalse(text.contains(MacSupport.needsAppleSilicon), "\(text)")
     }
 
@@ -215,10 +215,10 @@ final class IntelGatingTests: XCTestCase {
     /// The Intel download's status: no UnfairPlay in it, and the CLI's
     /// reason. Signed in, so nothing else in the section is waiting.
     static let intelStatus = ##"{"type":"appstore-status","ipatool":{"path":"/i","source":"bundled","present":true,"version":"2.8.0","signed_in":true,"email":"someone@example.invalid","legacy_signin":false,"warning":null},"unfairplay":{"path":"/u","present":false,"version":null,"enrolled":false,"model_dir":"/m"},"setup_commands":["# App Store decryption can't be set up here: this Mac has an Intel processor."]}"##
-    /// Apple silicon, UnfairPlay there and not enrolled yet: Set Up Decryption… to press.
+    /// Apple silicon, UnfairPlay there and not enrolled yet: Set up decryption… to press.
     static let unenrolledStatus = ##"{"type":"appstore-status","ipatool":{"path":"/i","source":"bundled","present":true,"version":"2.8.0","signed_in":true,"email":"someone@example.invalid","legacy_signin":false,"warning":null},"unfairplay":{"path":"/u","present":true,"version":"v0.4.0","enrolled":false,"model_dir":"/m"},"setup_commands":[]}"##
 
-    /// Set Up Decryption… can't be pressed where it needs Apple silicon,
+    /// Set up decryption… can't be pressed where it needs Apple silicon,
     /// whatever else would let it; elsewhere it follows the account's
     /// buttons. Without hosting, so it holds when macOS isn't serving the
     /// accessibility tree and the test below skips.
@@ -254,7 +254,7 @@ final class IntelGatingTests: XCTestCase {
         XCTAssertNil(Self.appleSilicon.appStoreLine)
     }
 
-    /// The card offers Sign Out only for a sign-in status read as there, so
+    /// The card offers Sign out only for a sign-in status read as there, so
     /// nobody's stuck signed in; with no status, no buttons. None on Apple
     /// silicon, where the rows are as they were.
     func test_the_card_offers_sign_out_only_when_signed_in() throws {
@@ -265,7 +265,7 @@ final class IntelGatingTests: XCTestCase {
                        .init(line: try XCTUnwrap(Self.intelMac.appStoreLine), signOut: true))
         XCTAssertEqual(AppStoreSettingsSection.unavailableCard(Self.intelMac, status: signedOut)?.signOut, false)
         XCTAssertEqual(AppStoreSettingsSection.unavailableCard(Self.intelMac, status: nil)?.signOut, false,
-                       "no status read yet: the line, without Sign Out")
+                       "no status read yet: the line, without Sign out")
         XCTAssertNil(AppStoreSettingsSection.unavailableCard(Self.appleSilicon, status: signedIn))
     }
 
@@ -281,8 +281,8 @@ final class IntelGatingTests: XCTestCase {
     }
 
     /// On screen, in Settings › App Store, where it needs Apple silicon: the
-    /// card's line, as text; no rows, no Set Up Decryption…, no Sign In… or
-    /// Sign In Again…, no Terminal block; Sign Out, for the sign-in there.
+    /// card's line, as text; no rows, no Set up decryption…, no Sign in… or
+    /// Sign in again…, no Terminal block; Sign out, for the sign-in there.
     func test_without_apple_silicon_settings_shows_one_card_and_only_sign_out() async throws {
         try AccessibilityTree.requireServed()
         for support in [Self.intelMac, Self.intelDownloadOnAppleSilicon] {
@@ -295,14 +295,14 @@ final class IntelGatingTests: XCTestCase {
                          CLIContract.SettingsLabel.signInAgain] {
                 XCTAssertFalse(shown.contains(gone), "\(support): \(shown)")
             }
-            XCTAssertNotEqual(try button("Sign Out", in: nodes).enabled, false, "\(support)")
+            XCTAssertNotEqual(try button("Sign out", in: nodes).enabled, false, "\(support)")
             XCTAssertFalse(text.contains { $0.contains(AppStoreSettingsSection.notInThisDownload) }, "no rows: \(text)")
             XCTAssertFalse(text.contains { $0.contains("can't be set up here") }, "no Terminal block: \(text)")
         }
     }
 
     /// The control: on Apple silicon, with UnfairPlay and no enrollment,
-    /// Set Up Decryption… can be pressed and no line says otherwise.
+    /// Set up decryption… can be pressed and no line says otherwise.
     func test_set_up_decryption_can_be_pressed_on_apple_silicon() async throws {
         try AccessibilityTree.requireServed()
         let store = try await statusStore(Self.unenrolledStatus)
@@ -313,7 +313,7 @@ final class IntelGatingTests: XCTestCase {
 
     // MARK: - App Store sign-in and the older versions
 
-    /// Sign In… and Sign In Again… can't be pressed where no App Store
+    /// Sign in… and Sign in again… can't be pressed where no App Store
     /// request may run (the Intel build can't run ipatool's emulator),
     /// whatever else would let them; elsewhere they follow the account's
     /// buttons. Without hosting, as `enrollEnabled` is.
@@ -447,18 +447,18 @@ final class IntelGatingTests: XCTestCase {
         let build = try macBuild()
         XCTAssertEqual(
             BuildsView.installItem(for: build, refusal: nil, unavailable: MacSupport.needsAppleSilicon),
-            BuildsView.MenuItem(title: "Install to Mac… (needs a Mac with Apple silicon)", enabled: false)
+            BuildsView.MenuItem(title: "Install on Mac… (needs a Mac with Apple silicon)", enabled: false)
         )
         XCTAssertEqual(
             BuildsView.installItem(for: build, refusal: nil, unavailable: Self.intelDownloadOnAppleSilicon.unavailableLine),
-            BuildsView.MenuItem(title: "Install to Mac… (needs the Apple silicon download of Graft (Graft.zip))",
+            BuildsView.MenuItem(title: "Install on Mac… (needs the Apple silicon download of Graft (Graft.zip))",
                                 enabled: false)
         )
         XCTAssertEqual(BuildsView.installItem(for: build, refusal: nil, unavailable: nil),
-                       BuildsView.MenuItem(title: "Install to Mac…", enabled: true))
+                       BuildsView.MenuItem(title: "Install on Mac…", enabled: true))
     }
 
-    func test_install_to_mac_in_the_cache_is_disabled_and_a_click_does_nothing() throws {
+    func test_install_to_mac_in_the_cache_is_disabled_and_a_click_does_nothing() async throws {
         try AccessibilityTree.requireServed()
         final class Pressed { var installed = 0; var added = 0 }
         for (support, works) in [(Self.intelMac, false), (Self.intelDownloadOnAppleSilicon, false),
@@ -475,14 +475,11 @@ final class IntelGatingTests: XCTestCase {
             addTeardownBlock { takeDown(box) }
             defer { takeDown(box) }
             settle(box, seconds: 0.2)
-            // Left to right: Install to Mac, Add, Delete (`CacheRow.controls`).
-            func centre(_ fromTrailing: Int) -> NSPoint {
-                let step = CacheRow.controlSize + CacheRow.controlSpacing
-                return NSPoint(x: box.size.width - CacheRow.controlSize / 2 - CGFloat(fromTrailing) * step,
-                               y: box.size.height / 2)
-            }
-            click(at: centre(2), in: box.window)
-            click(at: centre(1), in: box.window)
+            // The buttons are named by the Accessibility tree: Install on Mac…
+            // and Add as app are text.
+            let record = try stagedIPARecord()
+            try await CachePaneTests.press("Install \(record.displayName) on Mac…", whenShownIn: box)
+            try await CachePaneTests.press("Add \(record.displayName) as app", whenShownIn: box)
             settle(box, seconds: 0.2)
             XCTAssertEqual(pressed.installed, works ? 1 : 0, "\(support)")
             XCTAssertEqual(pressed.added, 1, "Add stays: \(support)")

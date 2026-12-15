@@ -5,9 +5,9 @@ enum DecryptCardShown: Equatable { case hidden, shown, shownWithOffer }
 
 /// One connected phone, as a place of its own.
 ///
-/// This pane is composition and loading only: the header, the stat strip, your
-/// apps on this phone, the decrypt card, and the installed-app list at the
-/// bottom each own their own body. Keeping this file thin is deliberate.
+/// This pane is composition and loading only: the header, the stat strip, the
+/// apps from Graft, the Dump card, LiveContainer, and the installed-app list at
+/// the bottom each own their own body. Keeping this file thin is deliberate.
 /// `DevicesView`, the pane this replaces, grew every section inline
 /// and reached 861 lines, at which point the card that blanked the whole window
 /// was several screens away from the toolbar it pushed off the top.
@@ -27,7 +27,7 @@ struct DeviceDetailView: View {
     /// switching between two devices doesn't re-run a lockdown query for a
     /// reading taken seconds ago.
     @ObservedObject var deviceInfo: DeviceInfoStore
-    /// The configured app list, for "Your apps on this phone".
+    /// The configured app list, for "Apps from Graft".
     ///
     /// Note what this pane reads off it and what it does not: `apps`, and never
     /// `deliveryStates`. That field is `--list`'s unscoped answer — "delivered
@@ -104,7 +104,8 @@ struct DeviceDetailView: View {
     /// through it: its IPA is already in the cache.
     @PassedThrough var appStore: AppStoreStore
     /// Select the app that already claims a row's bundle id, by config key —
-    /// forwarded to `InstalledAppsSection`'s `onSelectApp`.
+    /// forwarded to `InstalledAppsSection`'s `onSelectApp`, and to
+    /// `DeviceAppsSection`'s, whose rows open their app's page with it.
     ///
     /// Required, not defaulted, unlike `InstalledAppsSection`'s own parameter
     /// of the same name. A `.configured` row already commits to looking
@@ -121,14 +122,25 @@ struct DeviceDetailView: View {
     /// site rather than leaving it to a default declared 500 lines away.
     let onSelectApp: (String) -> Void
     /// Open Set Up LiveContainer for this phone: its LiveContainer section's
-    /// Set Up LiveContainer…. Required for `onSelectApp`'s reason:
-    /// `ContentView` presents the sheet (the app pane's bar opens it too),
-    /// and a button wired to nothing would look alive and do nothing.
-    let onSetUpLiveContainer: () -> Void
+    /// button (Install, Update or Set up LiveContainer…), which it's handed,
+    /// so the sheet says that button's verb. Required for
+    /// `onSelectApp`'s reason: `ContentView` presents the sheet (the app
+    /// pane's bar opens it too), and a button wired to nothing would look
+    /// alive and do nothing.
+    let onSetUpLiveContainer: (DeviceLiveContainerSection.SetUpButton) -> Void
+    /// Where the header's Copy UDID puts the UDID (`DeviceHeader.pasteboard`).
+    /// Required for `onSelectApp`'s reason: `ContentView` passes the one
+    /// `GraftApp` gives it, and a test says nil, or a pasteboard of its own.
+    let pasteboard: NSPasteboard?
     /// Open with JIT's readiness on this device, its Remove and a running
     /// session's Stop (`DeviceJITSection`). Observed (B5). Nil, in a test of
     /// something else, shows no JIT section.
     @ObservedOptionalObject var jit: JITStore?
+    /// Updates for your apps, observed: an app with an update due on this
+    /// device never reads Up to date in Apps from Graft
+    /// (`DeviceAppsSection.updates`). Nil, in a test of something else,
+    /// names no update.
+    @ObservedOptionalObject var appUpdates: AppUpdatesStore?
 
     /// Bundle id → every config key that claims it, in `ConfigStore.apps`'
     /// own order — read by both `DeviceDecryptSection` and
@@ -229,6 +241,10 @@ struct DeviceDetailView: View {
     /// keep in sync at all.
     @State private var addingApp: AddAppSheet.Prefill?
 
+    /// LiveContainer's ⋯ › Remove certificate and IPAs… is asking
+    /// (`DeviceLiveContainerSection.confirmingRemove`).
+    @State private var confirmingLiveContainerRemove = false
+
     /// Whether this window is being looked at, and so whether the vitals poll
     /// below should be running at all.
     ///
@@ -292,8 +308,10 @@ struct DeviceDetailView: View {
         liveContainer: LiveContainerStore,
         appStore: AppStoreStore,
         onSelectApp: @escaping (String) -> Void,
-        onSetUpLiveContainer: @escaping () -> Void,
+        onSetUpLiveContainer: @escaping (DeviceLiveContainerSection.SetUpButton) -> Void,
+        pasteboard: NSPasteboard?,
         jit: JITStore? = nil,
+        appUpdates: AppUpdatesStore? = nil,
         vitalsPollInterval: UInt64 = DeviceDetailView.defaultVitalsPollInterval
     ) {
         self.device = device
@@ -308,8 +326,17 @@ struct DeviceDetailView: View {
         self.appStore = appStore
         self.onSelectApp = onSelectApp
         self.onSetUpLiveContainer = onSetUpLiveContainer
+        self.pasteboard = pasteboard
         self._jit = ObservedOptionalObject(wrappedValue: jit)
+        self._appUpdates = ObservedOptionalObject(wrappedValue: appUpdates)
         self.vitalsPollInterval = vitalsPollInterval
+    }
+
+    /// The apps with an update due on the device `udid`, each with what
+    /// the update is: what Apps from Graft says in place of Up to date
+    /// (`DeviceAppsSection.updates`).
+    static func updates(_ plans: [String: UpdatePlanApp], on udid: String) -> [String: String] {
+        plans.filter { $0.value.hasUpdate(on: udid) }.mapValues { AppUpdateText.indicatorHelp($0) }
     }
 
     var body: some View {
@@ -318,7 +345,17 @@ struct DeviceDetailView: View {
                 device: device,
                 isDefaultTarget: device.isDefault,
                 isRefreshing: store.isLoading,
-                onRefresh: { Task { await refresh() } }
+                onRefresh: {
+                    Task {
+                        await Self.refreshAll(
+                            udid: device.udid, devices: store, deviceInfo: deviceInfo, delivery: delivery,
+                            liveContainerStore: liveContainer
+                        )
+                    }
+                },
+                // Copy UDID: a button too on a paid account.
+                account: config.account,
+                pasteboard: pasteboard
             )
             .padding(.horizontal, Metrics.paneGutter)
             .padding(.vertical, Metrics.sectionGap)
@@ -344,27 +381,37 @@ struct DeviceDetailView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: Metrics.sectionGap) {
-                    DeviceStatStrip(device: device, info: deviceInfo.info[device.udid])
-                    if let isOn = DeviceDeveloperModeRow.shown(
-                        developerMode: deviceInfo.info[device.udid]?.developerMode,
-                        apps: config.apps
-                    ) {
-                        DeviceDeveloperModeRow(isOn: isOn)
-                    }
+                    // The apps this page lists: an Apple TV app is never
+                    // delivered to a phone, so it neither counts toward
+                    // Developer Mode nor opens the JIT section here.
+                    let listed = DeviceAppsSection.listed(config.apps)
+                    DeviceStatStrip(
+                        device: device, info: deviceInfo.info[device.udid],
+                        developerModeMatters: DeviceStatStrip.developerModeMatters(listed)
+                    )
                     DeviceAppsSection(
-                        apps: config.apps,
+                        apps: listed,
                         // Read here rather than inside the section, so the
                         // dependency on this store lands on the pane that owns
                         // the `.task` refreshing it.
                         readout: delivery.readout(for: device.udid),
                         kind: device.kindName,
-                        artwork: artwork
+                        artwork: artwork,
+                        // Each row opens its app's page, as the "In Graft"
+                        // chip below does.
+                        onSelectApp: onSelectApp,
+                        updates: Self.updates(appUpdates?.plans ?? [:], on: device.udid)
                     )
                     // Open with JIT's readiness here (spec §7.4): on iOS 17.4
-                    // or later, with an app configured.
-                    if let jit, !config.apps.isEmpty, let check = jit.check(app: nil, udid: device.udid),
+                    // or later, with an app listed, and only when there's
+                    // something to say (`DeviceJITSection.shows`, D§6.2).
+                    if let jit, !listed.isEmpty, let check = jit.check(app: nil, udid: device.udid),
                        check.reachable,
-                       !check.checks.contains(where: { $0.key == CLIContract.JIT.checkIOS && !$0.ok }) {
+                       !check.checks.contains(where: { $0.key == CLIContract.JIT.checkIOS && !$0.ok }),
+                       DeviceJITSection.shows(
+                           check: check,
+                           sessionHere: jit.session.map { $0.key.udid == device.udid && $0.ending == nil } ?? false
+                       ) {
                         DeviceJITSection(store: jit, device: device, check: check)
                     }
                     // Under the apps, not above them: this is an action on the
@@ -441,6 +488,7 @@ struct DeviceDetailView: View {
                     // from the narrowest question to the broadest one.
                     DeviceLiveContainerSection(
                         device: device, store: liveContainer, account: config.account,
+                        confirmingRemove: $confirmingLiveContainerRemove,
                         onSetUp: onSetUpLiveContainer
                     )
                     InstalledAppsSection(
@@ -452,7 +500,12 @@ struct DeviceDetailView: View {
                         // live. Unkeyed on purpose — there is one dump.
                         dumpingBundleId: deviceApps.decrypting,
                         isDumping: deviceApps.isDumping,
-                        dumpOff: card == .hidden ? Self.dumpOffLine : nil,
+                        // The switch, and only the switch (D§6.2: the lock
+                        // and Dump show only with dumping on): a device that
+                        // appears jailbroken gets the offer and the card, and
+                        // its rows wait for the offer to be taken.
+                        dumpingOn: card == .shown,
+                        cardShown: card != .hidden,
                         onDump: { app in
                             Task {
                                 await deviceApps.decrypt(
@@ -571,9 +624,9 @@ struct DeviceDetailView: View {
         //
         // `onAdded:` is spelled out as a labeled argument rather than a
         // trailing closure, and that is not just style: it does not compile the
-        // other way. `AddAppSheet` has no custom initialiser, so its synthesised
-        // one is `store:appStore:onAdded:prefill:`, in the order its stored
-        // properties are declared — `onAdded` *before* `prefill`. Writing
+        // other way. `AddAppSheet`'s initializer takes
+        // `store:appStore:macSupport:onAdded:prefill:`, in that order —
+        // `onAdded` *before* `prefill`. Writing
         // `AddAppSheet(store: config, appStore: appStore, prefill: prefill) {
         // added in … }` gives the call the argument list
         // `store:appStore:prefill:_:`: the first three are matched to their own
@@ -581,9 +634,10 @@ struct DeviceDetailView: View {
         // re-associates an argument already bound to a later label back onto an
         // earlier, still-unmentioned parameter — so the trailing closure has
         // nothing left to attach to. `SidebarView`'s own `AddAppSheet(store:
-        // store, appStore: appStore) { newName in … }` compiles as a trailing
-        // closure only because it never names `prefill:` at all, so nothing has
-        // been matched past `onAdded` for the closure to be appended after.
+        // store, appStore: appStore, macSupport: mac) { newName in … }`
+        // compiles as a trailing closure only because it never names
+        // `prefill:` at all, so nothing has been matched past `onAdded` for
+        // the closure to be appended after.
         // Confirmed by trying the trailing form here, before `appStore:` joined
         // the list: `swiftc` rejected it with "incorrect argument label in call
         // (have 'store:prefill:_:', expected 'store:onAdded:prefill:')" — and a
@@ -648,10 +702,13 @@ struct DeviceDetailView: View {
         // between two phones. Unkeyed, this would load once and the second
         // phone's strip would show the first one's battery.
         // Open with JIT's readiness on this device, for its JIT section: on
-        // a device change, and once the first app is added (an app added
-        // from this page's own "Add as app" must not wait for a revisit).
-        .task(id: "\(device.udid)|\(config.apps.isEmpty)") {
-            if let jit, !config.apps.isEmpty { await jit.refresh(app: nil, udid: device.udid) }
+        // a device change, and once the first app this page lists is added
+        // (an app added from this page's own "Add as app" must not wait for a
+        // revisit).
+        .task(id: "\(device.udid)|\(DeviceAppsSection.listed(config.apps).isEmpty)") {
+            if let jit, !DeviceAppsSection.listed(config.apps).isEmpty {
+                await jit.refresh(app: nil, udid: device.udid)
+            }
         }
         .task(id: device.udid) {
             // Beside each other, not one after the other. The two are
@@ -666,7 +723,7 @@ struct DeviceDetailView: View {
             // but it is the same defect and the same one-line fix.
             //
             // Neither call throws, so there is no `do`/`catch` here — see
-            // `refresh()` for why the one that does gets its own.
+            // `refreshAll` for why the one that does gets its own.
             async let vitals: Void = deviceInfo.load(udid: device.udid)
             async let states: Void = delivery.load(udid: device.udid)
             // Started alongside the other two rather than awaited after them.
@@ -811,14 +868,11 @@ struct DeviceDetailView: View {
         await deviceApps.checkReadiness(udid: udid)
     }
 
-    static func offerLine(kind: String) -> String { "This \(kind) looks jailbroken." }
+    static func offerLine(kind: String) -> String { "This \(kind) appears to be jailbroken." }
     static let offerButton = "Turn on dumping"
-    /// Where the offer's switch lives, by the section's title: the switch's
-    /// own label is no place in Settings.
+    /// Where the offer's switch lives, by the row's name: the switch's own
+    /// label is no place in Settings.
     static let offerHelp = "Turns on dumping in Settings › \(JailbreakDumpingSection.sectionTitle)"
-    /// What the installed-apps list's Dump says while the card is hidden.
-    static let dumpOffLine = "Dumping is off for this device. Turn it on in Settings › "
-        + "\(JailbreakDumpingSection.sectionTitle)."
 
     /// The pair the vitals poll restarts on.
     ///
@@ -887,57 +941,70 @@ struct DeviceDetailView: View {
     }
 
     /// Every part of what this pane shows, because the header's Refresh is the
-    /// only control on it and "refresh" plainly means all of it: the listing
-    /// (name, iOS version, connection, LiveContainer), the vitals (storage,
-    /// battery) and this phone's delivery states come from three different CLI
-    /// invocations.
+    /// only control on it that re-reads (D§6.2) and "refresh" plainly means all
+    /// of it: the listing (name, iOS version, connection), the vitals
+    /// (storage, battery, Developer Mode), this phone's delivery states and
+    /// its LiveContainer come from four different CLI invocations.
     ///
     /// The delivery states in particular have to be here rather than only on
     /// the pane's `.task`. That task is keyed on the udid, so it fires when the
     /// user *changes* phones and never again — and the states it read go stale
     /// on the ordinary sequence of building an app and coming back to look at
-    /// the phone it was pushed to. Refresh is the one gesture that says "tell
-    /// me again", and a section it left untouched would answer with what was
-    /// true when the pane opened. Same defect `ConfigStore.refreshDeliveryStates`
-    /// exists for, one pane over.
+    /// the phone it was delivered to. Refresh is the one gesture that says
+    /// "tell me again", and a section it left untouched would answer with what
+    /// was true when the pane opened. Same defect
+    /// `ConfigStore.refreshDeliveryStates` exists for, one pane over.
+    /// LiveContainer is here for the same reason: its card has no refresh of
+    /// its own.
     ///
     /// Every load is unconditional rather than skipped when an earlier one
     /// fails. They are independent queries, and the case where the listing
     /// fails is exactly the case where a still-answering phone is worth
-    /// showing. `DeviceInfoStore.load` swallows its own failures by design, and
-    /// `DeviceDeliveryStore.load` records its own.
-    private func refresh() async {
-        // Started together, not one after another. Three independent
-        // subprocesses — a lockdown listing of every phone, a lockdown vitals
-        // read of this one, and a local delivery-log read — and awaited in
-        // sequence they simply added up. Measured against the bench pair with
-        // the Wi-Fi phone selected, medians over repeated runs: **1.8–2.0s
-        // serial against 0.83–0.92s concurrent** (per verb: `--devices` 0.81s,
-        // `--device-info` 0.84s, `--delivery-state` 0.19s). The button now
-        // waits for the slowest query rather than for the sum of all three.
+    /// showing. `DeviceInfoStore.load` swallows its own failures by design,
+    /// and `DeviceDeliveryStore.load` and `LiveContainerStore.load` record
+    /// their own.
+    ///
+    /// A static on the stores it's handed, so a test can run it; the header's
+    /// Refresh calls it inside a `Task`, which is what lets this page hold its
+    /// LiveContainer store as `@PassedThrough` (`ObservableStoresTests`).
+    static func refreshAll(
+        udid: String, devices: DevicesStore, deviceInfo: DeviceInfoStore,
+        delivery: DeviceDeliveryStore, liveContainerStore: LiveContainerStore
+    ) async {
+        // Started together, not one after another. Independent subprocesses
+        // — a lockdown listing of every phone, a lockdown vitals read of this
+        // one, a local delivery-log read and a LiveContainer status read —
+        // and awaited in sequence they simply added up. Measured against the
+        // bench pair with the Wi-Fi phone selected, medians over repeated
+        // runs: **1.8–2.0s serial against 0.83–0.92s concurrent** for the
+        // first three (per verb: `--devices` 0.81s, `--device-info` 0.84s,
+        // `--delivery-state` 0.19s). The button waits for the slowest query
+        // rather than for the sum of all of them.
         //
-        // `try await` in its *own* `do`, with the other two awaited outside it,
+        // `try await` in its *own* `do`, with the others awaited outside it,
         // is the same shape — and the same reason — as `ContentView`'s settings
         // pane: a failure escaping this scope cancels the `async let` siblings
-        // still in flight. `store.load()` is the one that throws, and it throws
-        // exactly when a phone has dropped off the bus, which is the moment the
-        // vitals and delivery states this pane can still show are worth most.
-        // Canceling them to report the listing's failure would trade three
+        // still in flight. `devices.load()` is the one that throws, and it
+        // throws exactly when a phone has dropped off the bus, which is the
+        // moment the readings this pane can still show are worth most.
+        // Canceling them to report the listing's failure would trade the
         // answers for one error.
-        async let listing = store.load()
-        async let vitals: Void = deviceInfo.load(udid: device.udid)
-        async let states: Void = delivery.load(udid: device.udid)
+        async let listing = devices.load()
+        async let vitals: Void = deviceInfo.load(udid: udid)
+        async let states: Void = delivery.load(udid: udid)
+        async let lc: Void = liveContainerStore.load(udid: udid)
 
         do { _ = try await listing }
-        catch { store.lastError = error.localizedDescription }
+        catch { devices.lastError = error.localizedDescription }
         await vitals
         await states
+        await lc
     }
 }
 
 extension DeviceRecord {
-    /// How the device page names this device in a sentence ("Your apps on
-    /// this iPad"): `BuildTarget.deviceKind`'s word, "iPad", "iPhone" or
+    /// How the device page names this device in a sentence ("Reading this
+    /// iPad's delivery log…"): `BuildTarget.deviceKind`'s word, "iPad", "iPhone" or
     /// "iPod touch" when the model says so, else "device". It never
     /// guesses: a page that said "phone" to an iPad is what it replaces. One
     /// of four kinds, never the device's name, so a sentence that carries it

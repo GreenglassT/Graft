@@ -191,7 +191,7 @@ final class AppDetailLayoutTests: XCTestCase {
                     settings: SettingsStore(runner: store.runner),
                     // The bar's Change control. Nothing here observes it; the
                     // pane only needs it to be constructible.
-                    showSettings: {},
+                    showSettings: { _ in },
                     // Never asked: no case here opens Build options.
                     playCover: .inert,
                     jit: jit
@@ -208,12 +208,6 @@ final class AppDetailLayoutTests: XCTestCase {
         _ label: String,
         devices: DevicesStore? = nil,
         expectingTarget: BuildTarget? = nil,
-        /// What the meta strip's delivery-state cell should read. Asserted
-        /// rather than assumed for the same reason `expectingTarget` is: the
-        /// cell's four values are four different widths, and a case named for
-        /// the longest one that silently measured a dash would be measuring
-        /// nothing.
-        expectingDeliveryCell: String? = nil,
         /// Whether the fixture is expected to carry a delivery state at all.
         /// False for the one case that is *about* its absence — where the
         /// anti-vacuity check below has to be inverted, because there the
@@ -284,18 +278,6 @@ final class AppDetailLayoutTests: XCTestCase {
                 s.deliveryStates[app.name],
                 "premise: this case is about an app the CLI said nothing about, and "
                 + "a state reached the store anyway",
-                file: file, line: line
-            )
-        }
-        // The meta strip's first cell. Same anti-vacuity role as the two checks
-        // above, aimed at the one thing on this pane whose value the harness
-        // cannot otherwise be shown to have rendered.
-        if let expectingDeliveryCell {
-            XCTAssertEqual(
-                AppDetailView.deliveryStateValue(s.deliveryStates[app.name]),
-                expectingDeliveryCell,
-                "the delivery-state cell did not read what this case is named for, "
-                + "so what was measured is a different strip",
                 file: file, line: line
             )
         }
@@ -392,6 +374,24 @@ final class AppDetailLayoutTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
         return (host, window)
+    }
+
+    /// "cyan" is the build tool's internal name. A Sideload app's page has no
+    /// Check device, whose tooltip once named it, and nothing on the page says
+    /// it, in its text or its tooltips.
+    func test_no_cyan_in_any_rendered_or_tooltip_text() async throws {
+        let page = try await page(PageFixture(app: Self.appLine("example", tweaks: [], delivery: "sideload")))
+        let nodes = try AccessibilityTree.nodes(in: page.hosted.window)
+        XCTAssertFalse(nodes.contains { $0.role == kAXButtonRole && $0.name == AppStatusRow.checkDeviceLabel },
+                       "no Check device on a Sideload app's page")
+        XCTAssertTrue(nodes.contains { $0.role == kAXButtonRole && $0.name == "Build & Install" },
+                      "premise: the page is on screen")
+        for node in nodes {
+            for text in [node.value as? String, node.help, node.title, node.description].compactMap({ $0 }) {
+                XCTAssertFalse(text.lowercased().contains("cyan"), "\(node.role): \(text)")
+            }
+        }
+        XCTAssertFalse(AppDetailView.checkDeviceHelp(busy: nil).lowercased().contains("cyan"))
     }
 
     /// The ordinary case, so a fix that rescues the long strings by breaking
@@ -666,7 +666,6 @@ final class AppDetailLayoutTests: XCTestCase {
         let target: BuildTarget
         var pick: String? = nil
         var setUp: ((String) -> Void)? = nil
-        var developerModeOff: String? = nil
         var body: some View {
             NavigationSplitView {
                 List { Text("Bravo"); Text("Delta"); Text("Example+") }
@@ -674,7 +673,7 @@ final class AppDetailLayoutTests: XCTestCase {
             } detail: {
                 VStack(alignment: .leading, spacing: 0) {
                     BuildTargetBar(target: target, pick: pick, onSetUpLiveContainer: setUp,
-                                   onChange: {}, developerModeOff: developerModeOff)
+                                   onChange: {})
                     Spacer(minLength: 0)
                 }
             }
@@ -714,33 +713,6 @@ final class AppDetailLayoutTests: XCTestCase {
     }
 
     // MARK: - The header's identity line
-
-    /// The delivery mode is on the header's second line, and the line reports
-    /// which of the two modes this app uses.
-    ///
-    /// Not a layout case: this is the copy, pinned where a test can read it
-    /// without hosting anything — the same arrangement as the meta strip's
-    /// delivery-state value. `DeliveryMode.displayName`'s two spellings are
-    /// already pinned in `BuildTargetBarTests`; what this pins is that the pane
-    /// spends one of this line's three tokens on the mode at all, which it had
-    /// stopped doing everywhere else on the pane. See
-    /// `AppDetailView.identityLine` for the three commits that took it away.
-    func test_the_identity_line_names_the_delivery_mode() async {
-        let live = await store(events: Self.appLine("example"))
-        let sideloaded = await store(events: Self.appLine("example", delivery: "sideload"))
-        guard let lc = live.apps.first, let sl = sideloaded.apps.first else {
-            return XCTFail("fixture produced no app, so nothing was read")
-        }
-        XCTAssertEqual(
-            AppDetailView.identityLine(lc),
-            "LiveContainer · com.example.app · latest"
-        )
-        XCTAssertEqual(
-            AppDetailView.identityLine(sl),
-            "Sideload · com.example.app · latest",
-            "both modes have to reach this line, or it is naming a constant"
-        )
-    }
 
     /// The header at the app's minimum window size, carrying a bundle id long
     /// enough that the line has to truncate.
@@ -783,8 +755,8 @@ final class AppDetailLayoutTests: XCTestCase {
         )
         guard let app = s.apps.first else { return XCTFail("fixture produced no app") }
         XCTAssertTrue(
-            AppDetailView.identityLine(app).hasPrefix("LiveContainer · com.example."),
-            "premise: the long id reached the line under test, ahead of the mode"
+            AppDetailView.identityLine(app).hasPrefix("com.example."),
+            "premise: the long id reached the line under test"
         )
         await assertFits(
             s, "a long identity line in the header",
@@ -792,168 +764,27 @@ final class AppDetailLayoutTests: XCTestCase {
         )
     }
 
-    // MARK: - The delivery-state cell
+    // MARK: - The status line
 
-    /// The meta strip's first cell, carrying a delivery-state value.
-    ///
-    /// Every app starts at the never state's "not yet". What this case
-    /// measures is the pane with that value rendered — the
-    /// `expectingDeliveryCell` assertion is the load-bearing half, since it is
-    /// what proves the fixture reached the cell at all.
-    ///
-    /// It does not measure the value's length, and an earlier version of this
-    /// doc claimed it did ("the axis that catches an oversized one is width").
-    /// `MetaCell`'s value is `lineLimit(1)` with `.truncationMode(.middle)` and
-    /// the four cells are `frame(maxWidth: .infinity)`, so they split the row
-    /// equally whatever is in them: a longer value truncates harder and demands
-    /// nothing. The one length in this strip that *can* change a measurement is
-    /// the label above the value, which wraps rather than truncates — see
-    /// `test_the_longest_meta_label_does_not_wrap_at_the_narrowest_cell`.
-    func test_fits_with_a_delivery_state_in_the_meta_strip() async {
+    /// The status line for the state every app starts in, "Not delivered".
+    func test_fits_with_a_never_delivered_status() async {
         let events = Self.appLine("example")
-            + Self.deliveryLine(summary: "Not sent to a device yet.",
-                                reasons: [], kind: "never")
+            + Self.deliveryLine(summary: "Not sent to a device yet.", reasons: [], kind: "never")
         await assertFits(
-            store(events: events), "a delivery-state value",
-            expectingDeliveryCell: "not yet",
+            store(events: events), "a never-delivered status",
             width: Metrics.windowMinWidth, height: Metrics.windowMinHeight
         )
-    }
-
-    /// **The tight end of the meta strip, which nothing else here reaches.**
-    ///
-    /// `MetaCell`'s label sets font, tracking and case (`labelCaps()`) and no
-    /// `lineLimit`, so unlike everything else on this pane it *wraps* rather
-    /// than truncating. Wrapping makes the cell taller, the strip lives inside
-    /// the pane's `ScrollView`, and the scroll view absorbs height — so no
-    /// `assertFits` case in this file can see it, at any window size. It has to
-    /// be measured directly.
-    ///
-    /// It also cannot be seen at the width the rest of this file measures. The
-    /// harness pins the sidebar to its *ideal* 260, where a cell is 142pt wide.
-    /// The sidebar is draggable to `max: 360` (`ContentView.swift:166`), and
-    /// there a cell is 117pt — so the pane the user can actually produce is
-    /// 25pt tighter than the one every other case measures.
-    ///
-    /// Measured, at 900pt of window with the sidebar at 360: "DELIVERY STATE"
-    /// wants 91pt, a cell wraps below 110pt and does not at 110pt or above, and
-    /// the cell is 117pt. So it does **not** wrap — with about 7pt, call it one
-    /// character, in hand. 2.3.2 renamed that cell "ON DEVICE", which left
-    /// "LAST BUILD" the longest label; it is the one measured now. That margin is the reason this test exists rather
-    /// than a comment saying it is fine: a fifth cell, a longer label, or a
-    /// tracking change would eat it, and nothing else would notice.
-    ///
-    /// Deliberately *not* fixed by adding `lineLimit(1)` to the label. Wrapping
-    /// is the better failure here — a label that wraps to two lines is still
-    /// readable, and one that truncates to "DELIVERY ST…" is not.
-    func test_the_longest_meta_label_does_not_wrap_at_the_narrowest_cell() {
-        let width = Self.narrowestMetaCellWidth()
-        XCTAssertLessThan(
-            width, 142,
-            "premise: this is the sidebar-at-maximum width, which must be tighter than "
-            + "the 142pt a cell gets at the ideal width every other case here measures"
-        )
-        // A one-word label cannot wrap at this width, so it is the height a
-        // non-wrapping cell has — no literal to drift.
-        let unwrapped = Self.fittingHeight(label: "Tweaks", width: width)
-        XCTAssertEqual(
-            Self.fittingHeight(label: Self.longestMetaLabel, width: width), unwrapped,
-            "\(Self.longestMetaLabel.uppercased()) wrapped to a second line in a \(Int(width))pt cell, which is "
-            + "what the strip gets with the sidebar dragged to its maximum. The strip is "
-            + "inside the ScrollView, so the extra line is absorbed and no other test in "
-            + "this file can see it — the row just quietly grows taller than its siblings"
-        )
-        // The premise for the assertion above: this harness can tell the two
-        // apart at all. Without it, a `fittingHeight` that had stopped
-        // responding to its argument would make the case unfalsifiable.
-        XCTAssertGreaterThan(
-            Self.fittingHeight(label: Self.longestMetaLabel, width: 60), unwrapped,
-            "premise: at a width narrow enough to force the wrap, this measurement does "
-            + "report it — otherwise the assertion above proves nothing"
-        )
-    }
-
-    /// The meta strip's longest label: "Last build", since 2.3.2 named the
-    /// first cell "On device".
-    private static let longestMetaLabel = ["On device", "Tweaks", "Profile", "Last build"]
-        .max { $0.count < $1.count } ?? "Last build"
-
-    /// The width one of the meta strip's four cells gets in the tightest pane
-    /// the app can actually be put into: minimum window width, sidebar dragged
-    /// to its maximum.
-    ///
-    /// Read off a real `NavigationSplitView` rather than computed from
-    /// `Metrics`, because the arithmetic would have to guess at the split
-    /// view's own divider and insets — the numbers this returns (117pt at a 360
-    /// sidebar, against 142 at the ideal 260) are 1–2pt off any hand-derived
-    /// figure, and it is the real one that decides whether a label wraps.
-    ///
-    /// The value is captured from inside the `GeometryReader`'s body because
-    /// the settled figure only arrives on the second layout pass; `onAppear`
-    /// fires on the first, and reports the 20pt placeholder.
-    private static func narrowestMetaCellWidth() -> CGFloat {
-        final class Box { var width: CGFloat = 0 }
-        let box = Box()
-        struct Probe: View {
-            let record: (CGFloat) -> Void
-            var body: some View {
-                NavigationSplitView {
-                    // The maximum `ContentView` allows the sidebar to be
-                    // dragged to, pinned so the probe cannot drift back to the
-                    // ideal width the rest of this file measures.
-                    List { Text("Bravo") }.navigationSplitViewColumnWidth(360)
-                } detail: {
-                    VStack(spacing: 0) {
-                        HStack(spacing: Metrics.controlGap) {
-                            MetaCell(label: AppDetailView.deliveryStateLabel, value: "not yet")
-                                .background(GeometryReader { (geo: GeometryProxy) -> Color in
-                                    record(geo.size.width)
-                                    return Color.clear
-                                })
-                            MetaCell(label: "Tweaks", value: "3")
-                            MetaCell(label: "Profile", value: "auto")
-                            MetaCell(label: "Last build", value: "2m ago")
-                        }
-                        .padding(.horizontal, Metrics.paneGutter)
-                        Spacer(minLength: 0)
-                    }
-                }
-            }
-        }
-        let host = NSHostingView(rootView: Probe(record: { box.width = $0 }))
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0,
-                                width: Metrics.windowMinWidth, height: Metrics.windowMinHeight),
-            styleMask: [.titled, .resizable], backing: .buffered, defer: false
-        )
-        window.contentView = host
-        host.frame = NSRect(x: 0, y: 0,
-                            width: Metrics.windowMinWidth, height: Metrics.windowMinHeight)
-        host.layoutSubtreeIfNeeded()
-        window.displayIfNeeded()
-        return box.width
-    }
-
-    /// The height a `MetaCell` wants at a given width — which is 14pt taller
-    /// when its label has wrapped to a second line.
-    private static func fittingHeight(label: String, width: CGFloat) -> CGFloat {
-        let host = NSHostingView(
-            rootView: MetaCell(label: label, value: "not yet").frame(width: width)
-        )
-        host.layoutSubtreeIfNeeded()
-        return host.fittingSize.height
     }
 
     /// An app the CLI said nothing about, which is what an older `graft`
     /// on PATH produces for every app at once.
     ///
-    /// The cell falls back to the em dash the device pane's stat strip uses,
-    /// and the amber card is absent — so this also measures the pane in the
-    /// shape none of the cases above it have, with no delivery state anywhere.
+    /// The status line reads "Status unknown", and the reasons line is
+    /// absent, so this measures the pane with no delivery state anywhere.
     func test_fits_with_no_delivery_state_at_all() async {
         await assertFits(
             store(events: Self.appLine("example")), "no delivery state",
-            expectingDeliveryCell: "—", hasDeliveryState: false,
+            hasDeliveryState: false,
             width: Metrics.windowMinWidth, height: Metrics.windowMinHeight
         )
     }
@@ -990,10 +821,10 @@ final class AppDetailLayoutTests: XCTestCase {
                 section: "Tweaks", author: "example"
             )
         )
-        let rows = AppDetailView.attachedTweaks(s.apps.first?.tweaks ?? [], from: library.tweaks)
+        let rows = TweaksSection.attachedTweaks(s.apps.first?.tweaks ?? [], from: library.tweaks)
         XCTAssertEqual(rows.first?.displayName, "Some Tweak",
                        "premise: the record reached the row, which is what this case measures")
-        XCTAssertEqual(rows.first?.detailLine, "1.7.20 · Tweaks · example",
+        XCTAssertEqual(rows.first?.detailLine, "1.7.20 · example",
                        "premise: the second line this case is named for was rendered")
         await assertFits(
             s, "a described tweak", tweaks: library,
@@ -1032,7 +863,7 @@ final class AppDetailLayoutTests: XCTestCase {
         )
         XCTAssertEqual(library.tweaks.map(\.filename), ["notattached.deb", unparseable],
                        "premise: the library holds the unparseable file and one unattached one")
-        let rows = AppDetailView.attachedTweaks(s.apps.first?.tweaks ?? [], from: library.tweaks)
+        let rows = TweaksSection.attachedTweaks(s.apps.first?.tweaks ?? [], from: library.tweaks)
         XCTAssertEqual(rows.map(\.filename), [unparseable, missing],
                        "premise: both rows survived, and the library's own record is not one")
         XCTAssertEqual(rows.map(\.displayName), [unparseable, missing],
@@ -1060,7 +891,7 @@ final class AppDetailLayoutTests: XCTestCase {
                 + Self.tweakLine(filename: jailed, name: "BTweak", version: "1.1.8",
                                  section: "Tweaks", author: "example")
         )
-        let rows = AppDetailView.attachedTweaks(s.apps.first?.tweaks ?? [], from: library.tweaks)
+        let rows = TweaksSection.attachedTweaks(s.apps.first?.tweaks ?? [], from: library.tweaks)
         XCTAssertEqual(rows.map(\.displayName), ["BTweak", "BTweak"],
                        "premise: the two rows are indistinguishable by headline")
         XCTAssertEqual(rows.compactMap(\.filenameLine), [plain, jailed],
@@ -1090,7 +921,7 @@ final class AppDetailLayoutTests: XCTestCase {
                 author: author
             )
         )
-        let rows = AppDetailView.attachedTweaks(s.apps.first?.tweaks ?? [], from: library.tweaks)
+        let rows = TweaksSection.attachedTweaks(s.apps.first?.tweaks ?? [], from: library.tweaks)
         XCTAssertGreaterThan(rows.first?.detailLine?.count ?? 0, 200,
                              "premise: the detail line under test is actually pathological")
         await assertFits(
@@ -1332,13 +1163,13 @@ extension AppDetailLayoutTests {
     }
 
     func test_a_matched_filename_takes_the_records_name_and_detail() {
-        let rows = AppDetailView.attachedTweaks(
+        let rows = TweaksSection.attachedTweaks(
             ["com.example.sometweak_1.7.20_iphoneos-arm64.deb"],
             from: [Self.record("com.example.sometweak_1.7.20_iphoneos-arm64.deb", name: "Some Tweak",
                                version: "1.7.20", section: "Tweaks", author: "example")]
         )
         XCTAssertEqual(rows.map(\.displayName), ["Some Tweak"])
-        XCTAssertEqual(rows.first?.detailLine, "1.7.20 · Tweaks · example")
+        XCTAssertEqual(rows.first?.detailLine, "1.7.20 · example")
         XCTAssertFalse(rows.first?.isUnnamed ?? true,
                        "a named row is set in the body face, not the filename face")
     }
@@ -1347,7 +1178,7 @@ extension AppDetailLayoutTests {
     /// record at all, and dropping its row would hide a tweak that is attached
     /// — the build will still ship it, and the pane would stop saying so.
     func test_an_unmatched_filename_keeps_its_row_and_falls_back() {
-        let rows = AppDetailView.attachedTweaks(
+        let rows = TweaksSection.attachedTweaks(
             ["mystery.deb"], from: [Self.record("something.else.deb", name: "Something Else")]
         )
         XCTAssertEqual(rows.map(\.filename), ["mystery.deb"],
@@ -1366,7 +1197,7 @@ extension AppDetailLayoutTests {
     /// the one the user (or `--attach-tweak`) chose, and it is also the order
     /// the tweaks are injected in.
     func test_a_library_record_for_an_unattached_file_is_not_a_row() {
-        let rows = AppDetailView.attachedTweaks(
+        let rows = TweaksSection.attachedTweaks(
             ["zzz.deb", "aaa.deb"],
             from: [
                 Self.record("aaa.deb", name: "First"),
@@ -1386,7 +1217,7 @@ extension AppDetailLayoutTests {
     func test_rows_that_share_a_headline_put_their_filenames_on_screen() {
         let plain = "com.example.btweak_1.1.8_iphoneos-arm64.deb"
         let jailed = "com.example.btweak_1.1.8-jailed_iphoneos-arm64.deb"
-        let rows = AppDetailView.attachedTweaks(
+        let rows = TweaksSection.attachedTweaks(
             [plain, jailed],
             from: [Self.record(plain, name: "BTweak", version: "1.1.8"),
                    Self.record(jailed, name: "BTweak", version: "1.1.8")]
@@ -1402,7 +1233,7 @@ extension AppDetailLayoutTests {
     /// The ordinary row keeps its filename in the detach tooltip. Showing it
     /// always would put back the filename line this change removed.
     func test_a_row_with_a_headline_of_its_own_shows_no_filename_line() {
-        let rows = AppDetailView.attachedTweaks(
+        let rows = TweaksSection.attachedTweaks(
             ["com.example.sometweak_1.7.20_iphoneos-arm64.deb", "other.deb"],
             from: [Self.record("com.example.sometweak_1.7.20_iphoneos-arm64.deb", name: "Some Tweak"),
                    Self.record("other.deb", name: "Something Else")]
@@ -1415,7 +1246,7 @@ extension AppDetailLayoutTests {
     /// config.yaml listing one .deb twice, which is hand-editable and reaches
     /// here as two rows with the same fallback headline.
     func test_an_unnamed_row_does_not_print_its_filename_twice() {
-        let rows = AppDetailView.attachedTweaks(["dup.deb", "dup.deb"], from: [])
+        let rows = TweaksSection.attachedTweaks(["dup.deb", "dup.deb"], from: [])
         XCTAssertEqual(rows.map(\.displayName), ["dup.deb", "dup.deb"],
                        "premise: both rows fall back to the same filename headline")
         XCTAssertEqual(rows.compactMap(\.filenameLine), [],
@@ -1431,7 +1262,7 @@ extension AppDetailLayoutTests {
     func test_fits_with_a_pick_for_this_build() {
         assertHostFits(
             BarHarness(
-                target: .thisBuild(name: "iPad Air", mode: "LiveContainer", then: "back to iPhone 15 Pro"),
+                target: .thisBuild(name: "iPad Air", mode: "LiveContainer", then: "iPhone 15 Pro"),
                 pick: "00008030-0000000000000002"
             ),
             "a pick for this build",
@@ -1447,17 +1278,6 @@ extension AppDetailLayoutTests {
                 because: "iPhone 15 Pro, your default, isn't connected"
             )),
             "the fallback",
-            width: Metrics.windowMinWidth, height: Metrics.windowMinHeight
-        )
-    }
-
-    /// Developer Mode off on the build's device (2.4): the sentence with a
-    /// line under it, as the paid offer of Sideload has.
-    func test_fits_with_developer_mode_off() {
-        assertHostFits(
-            BarHarness(target: .device(name: "iPhone 15 Pro", mode: "Sideload"),
-                       developerModeOff: "iPhone 15 Pro"),
-            "Developer Mode off",
             width: Metrics.windowMinWidth, height: Metrics.windowMinHeight
         )
     }
@@ -1507,31 +1327,25 @@ extension AppDetailLayoutTests {
         window.contentView?.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
 
-        // The bar reads its sentence as one element (`children: .combine`),
-        // so the two lines come back joined, and the element is as wide as
-        // the wider of them laid out: a cut line would be cut to it.
+        // The sentence reads as one element (`children: .combine`); the
+        // offer under it is an element of its own, since its line carries
+        // Switch to Sideload on the page. Each is as wide as it's laid out:
+        // a cut line would be cut to it.
         let parts = [BuildTargetBar.liveContainerMissingLine(name: "iPhone 15 Pro"), BuildTargetBar.sideloadOffer]
-        let node = try XCTUnwrap(AccessibilityTree.nodes(in: window).first {
-            $0.role == kAXStaticTextRole && (($0.value as? String)?.contains("LiveContainer isn't on") == true)
-        }, "premise: the bar's sentence is on screen")
-        XCTAssertEqual(node.value as? String, parts.joined(separator: ", "), "the offer is a line of its own")
-        let element = node.element
-        let width = try XCTUnwrap(AccessibilityTree.offMain { () -> Double? in
-            guard let raw = AccessibilityTree.attribute(element, kAXSizeAttribute),
-                  CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
-            var size = CGSize.zero
-            AXValueGetValue(raw as! AXValue, .cgSize, &size)
-            return Double(size.width)
-        } ?? nil, "no width for the sentence")
+        let nodes = try AccessibilityTree.nodes(in: window)
         for part in parts {
+            let node = try XCTUnwrap(nodes.first { $0.role == kAXStaticTextRole && ($0.value as? String) == part },
+                                     "\"\(part)\" isn't a line of its own: premise")
+            let width = try XCTUnwrap(AccessibilityTree.frame(of: node).map { Double($0.width) },
+                                      "no width for \"\(part)\"")
             let needed = (part as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13)]).width
             XCTAssertGreaterThanOrEqual(width + 0.5, Double(needed),
                                         "\"\(part)\" was cut to \(width)pt of \(needed)pt")
         }
     }
 
-    /// The header with Open with JIT beside Edit…, at 1000 pt (spec §10):
-    /// Build & Install, the button and the pills still fit.
+    /// Open with JIT… in the build card's links, at 1000 pt (spec §10):
+    /// Build & Install, the link and the pills still fit.
     func test_fits_with_the_open_with_jit_button_at_1000pt() async throws {
         let udid = JITStoreTests.udid
         let devices = await devicesStore(printing: Self.deviceLine(udid: udid, connection: "USB", isDefault: true)
@@ -1540,16 +1354,16 @@ extension AppDetailLayoutTests {
         let jit = JITStore(runner: cli.runner, hold: TerminationHold(control: InertControl()))
         await jit.refresh(app: "example", udid: udid)
         XCTAssertEqual(JITStore.placement(check: jit.check(app: "example", udid: udid)), .header,
-                       "premise: the check puts the button in the header")
+                       "premise: the check gives the header's placement, so the link shows")
         await assertFits(store(events: Self.appLine("example") + Self.ordinaryDelivery),
                          "the Open with JIT button", devices: devices, jit: jit, width: 1000)
     }
 
-    /// At 1000 pt, Open with JIT beside Edit… takes none of Build & Install's
-    /// width, nor Edit…'s. The fit check above can't see a truncation: each
-    /// button's width is read off the accessibility tree (which skips when
-    /// macOS isn't serving it), against the same pane at 1600 pt, where
-    /// nothing in the header is short.
+    /// At 1000 pt, Open with JIT… takes none of Build & Install's width, nor
+    /// Edit App…'s. The fit check above can't see a truncation: each button's
+    /// width is read off the accessibility tree (which skips when macOS isn't
+    /// serving it), against the same pane at 1600 pt, where nothing is
+    /// short.
     func test_build_and_install_is_whole_beside_open_with_jit_at_1000pt() async throws {
         try AccessibilityTree.requireServed()
         let udid = JITStoreTests.udid
@@ -1559,11 +1373,11 @@ extension AppDetailLayoutTests {
         let jit = JITStore(runner: cli.runner, hold: TerminationHold(control: InertControl()))
         await jit.refresh(app: "example", udid: udid)
         XCTAssertEqual(JITStore.placement(check: jit.check(app: "example", udid: udid)), .header,
-                       "premise: the check puts the button in the header")
+                       "premise: the check gives the header's placement, so the link shows")
         let s = await store(events: Self.appLine("example") + Self.ordinaryDelivery)
         let app = try XCTUnwrap(s.apps.first, "premise: the fixture's app")
         let library = await tweaksStore(loaded: false)
-        let names = ["Build & Install", "Edit…", JITStore.buttonLabel]
+        let names = ["Build & Install", "Edit App…", JITStore.buttonLabel]
 
         func widths(at width: CGFloat) throws -> [String: Double] {
             let (_, window) = hosted(
@@ -1580,23 +1394,16 @@ extension AppDetailLayoutTests {
             var found: [String: Double] = [:]
             for node in try AccessibilityTree.nodes(in: window) where node.role == kAXButtonRole
                 && names.contains(node.name) {
-                let element = node.element
-                found[node.name] = AccessibilityTree.offMain { () -> Double? in
-                    guard let raw = AccessibilityTree.attribute(element, kAXSizeAttribute),
-                          CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
-                    var size = CGSize.zero
-                    AXValueGetValue(raw as! AXValue, .cgSize, &size)
-                    return Double(size.width)
-                } ?? nil
+                found[node.name] = AccessibilityTree.frame(of: node).map { Double($0.width) }
             }
             return found
         }
 
         let whole = try widths(at: 1600)
         let narrow = try widths(at: 1000)
-        XCTAssertEqual(Set(whole.keys), Set(names), "premise: the header's three buttons at 1600 pt")
-        XCTAssertNotNil(narrow[JITStore.buttonLabel], "premise: Open with JIT is in the header at 1000 pt")
-        for name in ["Build & Install", "Edit…"] {
+        XCTAssertEqual(Set(whole.keys), Set(names), "premise: the three buttons at 1600 pt")
+        XCTAssertNotNil(narrow[JITStore.buttonLabel], "premise: Open with JIT is on the page at 1000 pt")
+        for name in ["Build & Install", "Edit App…"] {
             let needed = try XCTUnwrap(whole[name], "no \(name) at 1600 pt")
             let given = try XCTUnwrap(narrow[name], "no \(name) at 1000 pt")
             XCTAssertGreaterThanOrEqual(given + 0.5, needed, "\"\(name)\" was cut to \(given)pt of \(needed)pt")
@@ -1658,5 +1465,640 @@ extension AppDetailLayoutTests {
         XCTAssertEqual(checks().count, 1, "an Apple TV app asked --jit-check about its TV")
         XCTAssertFalse(checks().contains { $0.contains(tv) }, "Open with JIT was asked about an Apple TV")
         _ = windows
+    }
+}
+
+// MARK: - The app page, set 1 (D§6.1): one stand-in CLI, read off the tree
+//
+// Each case hosts the page over one `ScriptCLI` that answers every verb the
+// page runs, and reads what it shows off the accessibility tree: texts,
+// button names and tooltips only. Geometry stays with the fit checks above,
+// which measure the hosting view itself.
+
+extension AppDetailLayoutTests {
+    /// What the stand-in CLI prints, verb by verb. Nil prints nothing.
+    struct PageFixture {
+        /// The `app` event; empty is `example` with nothing attached.
+        var app: String = ""
+        var account: String? = "paid"
+        var delivery: String? = nil
+        var cached: String? = nil
+        var appStoreCheck: String? = nil
+        var builds: String = ""
+        /// `--devices`' events; nil leaves the device list unloaded.
+        var devices: String? = nil
+        /// What a build prints, and its exit status.
+        var build: String = ""
+        var buildExit: Int = 0
+        /// `--update --plan`'s answer; nil runs no update check.
+        var plan: String? = nil
+    }
+
+    struct Page {
+        let hosted: Hosted
+        let config: ConfigStore
+        let cli: ScriptCLI
+    }
+
+    static let iPhoneUDID = "00008030-0000000000000001"
+
+    /// One device event; `developerMode` nil leaves the field out.
+    static func deviceEvent(name: String = "iPhone 15 Pro", udid: String = iPhoneUDID,
+                            isDefault: Bool = true, developerMode: Bool? = nil) -> String {
+        let mode = developerMode.map { #","developer_mode":\#($0)"# } ?? ""
+        return #"{"type":"device","udid":"\#(udid)","name":"\#(name)","model":"iPhone16,1","#
+            + #""ios_version":"26.1","connection_type":"USB","livecontainer_bundle_id":"com.kdt.livecontainer.ABCDE12345","#
+            + #""livecontainer_known":true,"is_default":\#(isDefault)\#(mode)}"#
+    }
+
+    static let devicesEnd = #"{"type":"devices-end","count":1,"failed":0}"#
+
+    /// A build-history row for `example`, stamped `date`.
+    static func buildRow(at date: Date, success: Bool, error: String? = nil) -> String {
+        let stamp = DateHelpers.iso8601.string(from: date)
+        let said = error.map { "\"\($0)\"" } ?? "null"
+        return #"{"type":"build-record","id":7,"timestamp":"\#(stamp)","app":"example","#
+            + #""bundle_id":"com.example.app","version":"1.0","tweaks":[],"ipa_path":null,"#
+            + #""ipa_sha256":null,"log_path":null,"signing_team":null,"udid":null,"#
+            + #""target":"device","success":\#(success),"error":\#(said)}"#
+    }
+
+    /// `printf` lines for the stand-in's script. The fixtures above end in a
+    /// literal `\\n` for `store(events:)`'s single printf; that goes here.
+    static func printing(_ lines: [String?]) -> String {
+        lines.compactMap { $0 }
+            .flatMap { $0.components(separatedBy: "\n") }
+            .map { $0.hasSuffix("\\n") ? String($0.dropLast(2)) : $0 }
+            .filter { !$0.isEmpty }
+            .map { "printf '%s\\n' '\($0)'" }.joined(separator: "; ")
+            // `:` for none: an empty case body is a shell syntax error.
+            .replacingOccurrences(of: "^$", with: ":", options: .regularExpression)
+    }
+
+    /// The page for `example`, over a stand-in CLI that answers from `f`.
+    func page(_ f: PageFixture, size: NSSize = NSSize(width: 1100, height: 1000)) async throws -> Page {
+        try AccessibilityTree.requireServed()
+        let account = f.account.map { #"{"type":"account","account":"\#($0)"}"# }
+        let appEvent = f.app.isEmpty ? Self.appLine("example", tweaks: []) : f.app
+        let cli = try ScriptCLI("""
+            case " $* " in
+              *" --list "*) \(Self.printing([account, appEvent, f.delivery])); exit 0 ;;
+              *" --cached-ipa "*) \(Self.printing([f.cached])); exit 0 ;;
+              *" --appstore-check "*) \(Self.printing([f.appStoreCheck])); exit 0 ;;
+              *" --builds "*) \(Self.printing([f.builds.isEmpty ? nil : f.builds])); exit 0 ;;
+              *" --plan "*) \(Self.printing([f.plan])); exit 0 ;;
+              *" --devices "*) \(Self.printing([f.devices])); exit 0 ;;
+              *" --appstore-status "*|*" --reconcile "*|*" --tweaks "*|*" --settings "*|*" --jit-check "*) exit 0 ;;
+              *" example ") \(f.build.isEmpty ? ":" : f.build); exit \(f.buildExit) ;;
+            esac
+            exit 0
+            """, test: self)
+        let runner = cli.runner
+        let config = ConfigStore(runner: runner, notify: { _ in })
+        config.postNote = { _ in }
+        let apps = try await config.loadApps()
+        let app = try XCTUnwrap(apps.first, "premise: the fixture's app")
+        let devices = DevicesStore(runner: runner)
+        if f.devices != nil { _ = try? await devices.load() }
+        var appUpdates: AppUpdatesStore?
+        if f.plan != nil {
+            let defaults = throwawayDefaults("AppDetailLayoutTests")
+            defaults.set(true, forKey: AppUpdatesStore.Key.check)
+            let store = AppUpdatesStore(runner: runner, config: config, defaults: defaults, now: Date.init,
+                                        hold: TerminationHold(control: InertControl()))
+            await store.checkIfDue()
+            appUpdates = store
+        }
+        let pane = AppDetailView(
+            app: app, runner: runner, store: config, artwork: ArtworkStore(runner: runner),
+            devices: devices, tweaksStore: TweaksStore(runner: runner),
+            staged: StagedIPAStore(runner: runner),
+            appStore: AppStoreStore(runner: runner, shell: NoAdminShell()),
+            liveContainer: LiveContainerStore(runner: runner),
+            settings: SettingsStore(runner: runner), showSettings: { _ in }, playCover: .inert,
+            appUpdates: appUpdates
+        )
+        let box = GraftTests.hosted(pane, size: size)
+        // Awaited, so the page's own tasks (`--cached-ipa`, `--builds`) run.
+        try await Task.sleep(nanoseconds: 800_000_000)
+        settle(box, seconds: 0.2)
+        return Page(hosted: box, config: config, cli: cli)
+    }
+
+    func texts(_ page: Page) throws -> [String] {
+        try AccessibilityTree.texts(in: page.hosted.window)
+    }
+
+    /// `texts`, for a failure's message, which can't throw.
+    func shown(_ page: Page) -> [String] { (try? texts(page)) ?? [] }
+
+    /// `buttonNames`, for a failure's message.
+    func shownButtons(_ page: Page) -> [String] { (try? buttonNames(page)) ?? [] }
+
+    /// Buttons' names, and menus' (⋯ is a menu button).
+    func buttonNames(_ page: Page) throws -> [String] {
+        try AccessibilityTree.nodes(in: page.hosted.window)
+            .filter { [kAXButtonRole, kAXMenuButtonRole].contains($0.role) }.map(\.name)
+    }
+
+    /// Press Build & Install and wait for the build to end.
+    func build(_ page: Page, button: String = "Build & Install") async throws {
+        try clickButton(named: button, in: page.hosted.window)
+        XCTAssertEqual(page.config.buildingApp, "example", "premise: the click started a build")
+        var waited = 0
+        while page.config.buildingApp != nil || waited == 0, waited < 50 {
+            try await Task.sleep(nanoseconds: 100_000_000)
+            waited += 1
+        }
+        try await Task.sleep(nanoseconds: 400_000_000)
+        settle(page.hosted, seconds: 0.2)
+    }
+
+    // MARK: Item 1: the status, said once
+
+    /// One status line in place of the four cells and the Delivery section:
+    /// the delivery state, worded by `AppStatusLine`, with the delivery's
+    /// own time (`pushed_at`).
+    func test_the_status_is_said_once_with_the_deliverys_time() async throws {
+        let delivery = Self.deliveryLine(summary: "Up to date with the last delivery.", reasons: [], kind: "current")
+        let page = try await page(PageFixture(delivery: delivery))
+        let shown = try texts(page)
+        let pushed = try XCTUnwrap(page.config.deliveryStates["example"]?.pushedDate, "premise: pushed_at parsed")
+        let line = AppStatusLine.text(.idle(.current, deliveredAt: pushed), now: Date())
+        XCTAssertTrue(shown.contains(line), "the status line, with the delivery's own time: \(shown)")
+        for gone in ["On device", "Profile", "Last build", "Delivery"] {
+            XCTAssertFalse(shown.contains { $0.caseInsensitiveCompare(gone) == .orderedSame },
+                           "\(gone): the status line says it: \(shown)")
+        }
+        XCTAssertFalse(shown.contains("Up to date with the last delivery."), "said once: \(shown)")
+        let buttons = try buttonNames(page)
+        XCTAssertTrue(buttons.contains("Check device"), "a LiveContainer app's status ends with Check device")
+        XCTAssertFalse(shown.contains { $0.hasPrefix("Profile:") }, "no profile for a LiveContainer app: \(shown)")
+    }
+
+    /// A Sideload app has no Check device (nothing on the device to look
+    /// for), and its status shows the profile it signs with.
+    func test_a_sideload_app_shows_its_profile_and_no_check_device() async throws {
+        let page = try await page(PageFixture(app: Self.appLine("example", tweaks: [], delivery: "sideload")))
+        let buttons = try buttonNames(page)
+        XCTAssertFalse(buttons.contains("Check device"))
+        let onPage = try texts(page)
+        XCTAssertTrue(onPage.contains("Profile: manual"), "\(onPage)")
+        XCTAssertTrue(onPage.contains(DeliveryKind.unknown.statusLabel),
+                      "no delivery state reads Status unknown: \(onPage)")
+    }
+
+    /// Out of date: the status, then the CLI's reasons in orange under it.
+    func test_an_out_of_date_app_says_why_under_the_status() async throws {
+        let delivery = Self.deliveryLine(summary: "Changed since the last delivery.", reasons: ["d-tweak.deb added"])
+        let page = try await page(PageFixture(delivery: delivery))
+        let shown = try texts(page)
+        let pushed = try XCTUnwrap(page.config.deliveryStates["example"]?.pushedDate)
+        XCTAssertTrue(shown.contains(AppStatusLine.text(.idle(.stale, deliveredAt: pushed), now: Date())), "\(shown)")
+        XCTAssertTrue(shown.contains("d-tweak.deb added"), "\(shown)")
+        XCTAssertFalse(shown.contains("Changed since the last delivery."), "the status says it once: \(shown)")
+    }
+
+    /// A failed build's time is the newest history row's, as the Last build
+    /// cell's was, so it survives a relaunch.
+    func test_a_failed_build_is_dated_by_the_newest_history_row() async throws {
+        let when = Date().addingTimeInterval(-3 * 86_400)
+        let page = try await page(PageFixture(builds: Self.buildRow(at: when, success: false, error: "cyan failed")))
+        let shown = try texts(page)
+        XCTAssertTrue(shown.contains(AppStatusLine.text(.failed(at: when), now: Date())), "\(shown)")
+        XCTAssertTrue(shown.contains("cyan failed"), "the error card stays: \(shown)")
+        let buttons = try buttonNames(page)
+        XCTAssertTrue(buttons.contains("Copy error"))
+    }
+
+    /// Build & Install keeps its name after a build, failed or not. The
+    /// status line says how the build went.
+    func test_build_and_install_keeps_its_label_after_a_failure() async throws {
+        let page = try await page(PageFixture(
+            devices: [Self.deviceEvent(), Self.devicesEnd].joined(separator: "\n"),
+            build: Self.printing([
+                #"{"type":"build-start","app":"example","bundle_id":"com.example.app","delivery":"livecontainer"}"#,
+                #"{"type":"build-end","app":"example","ok":false,"stopped":false,"error":"cyan failed","elapsed_seconds":1.0}"#,
+            ]),
+            buildExit: 1
+        ))
+        try await build(page)
+        let names = try buttonNames(page)
+        XCTAssertTrue(names.contains("Build & Install"), "\(names)")
+        XCTAssertFalse(names.contains("Retry"), "\(names)")
+        let onPage = try texts(page)
+        XCTAssertTrue(onPage.contains { $0.hasPrefix("Build failed") }, "\(onPage)")
+    }
+
+    /// After a LiveContainer build: the status says where it went and the
+    /// step left, and its tooltip names the file in Documents.
+    func test_after_a_livecontainer_build_the_status_says_to_import_it() async throws {
+        let pushed = #"{"type":"stage","name":"lc-push","status":"end","bundle_id":"com.kdt.livecontainer.ABCDE12345","size_bytes":7,"others":[],"documents_path":"Documents/example.ipa","dry_run":false,"udid":"00008030-0000000000000001","device_name":"iPhone 15 Pro"}"#
+        let page = try await page(PageFixture(
+            devices: [Self.deviceEvent(), Self.devicesEnd].joined(separator: "\n"),
+            build: Self.printing([
+                #"{"type":"build-start","app":"example","bundle_id":"com.example.app","delivery":"livecontainer"}"#,
+                #"{"type":"stage","name":"lc-push","status":"start","transport":"usb"}"#,
+                pushed,
+                #"{"type":"build-end","app":"example","ok":true,"error":null,"elapsed_seconds":1.0}"#,
+            ])
+        ))
+        try await build(page)
+        let line = AppStatusLine.text(.builtLiveContainer(app: "Example+", device: "iPhone 15 Pro"), now: Date())
+        let nodes = try AccessibilityTree.nodes(in: page.hosted.window)
+        let onPage = shown(page)
+        let node = try XCTUnwrap(nodes.first {
+            $0.role == kAXStaticTextRole && ($0.value as? String) == line
+        }, "the status says where it went: \(onPage)")
+        XCTAssertEqual(node.help, "File: example.ipa in LiveContainer's Documents folder.")
+        let names = try buttonNames(page)
+        XCTAssertTrue(names.contains("Build & Install"), "no Done: \(names)")
+        XCTAssertFalse(names.contains("Done"), "\(names)")
+    }
+
+    /// After a Sideload build: "Delivered to iPhone 15 Pro", the device the
+    /// bar named when the build started.
+    func test_after_a_sideload_build_the_status_names_the_device() async throws {
+        let page = try await page(PageFixture(
+            app: Self.appLine("example", tweaks: [], delivery: "sideload"),
+            devices: [Self.deviceEvent(), Self.devicesEnd].joined(separator: "\n"),
+            build: Self.printing([
+                #"{"type":"build-start","app":"example","bundle_id":"com.example.app","delivery":"sideload"}"#,
+                #"{"type":"stage","name":"install","status":"start"}"#,
+                #"{"type":"stage","name":"install","status":"end"}"#,
+                #"{"type":"build-end","app":"example","ok":true,"error":null,"elapsed_seconds":1.0}"#,
+            ])
+        ))
+        try await build(page)
+        let onPage = try texts(page)
+        XCTAssertTrue(onPage.contains(AppStatusLine.text(.builtSideload(device: "iPhone 15 Pro"), now: Date())),
+                      "\(onPage)")
+    }
+
+    /// Developer Mode off is said once, in the problem card: not also on the
+    /// bar, nor in a cell.
+    func test_developer_mode_off_is_said_once_in_the_problem_card() async throws {
+        let app = Self.appLine("example", tweaks: [], delivery: "sideload")
+            .replacingOccurrences(of: #""compression_level":6}"#, with: #""compression_level":6,"needs_developer_mode":true}"#)
+        let page = try await page(PageFixture(
+            app: app,
+            devices: [Self.deviceEvent(developerMode: false), Self.devicesEnd].joined(separator: "\n")
+        ))
+        let shown = try texts(page)
+        // Selectable text reaches the tree twice; one sentence, once on the
+        // page, is one distinct text.
+        XCTAssertEqual(Set(shown.filter { $0.contains("Developer Mode is off") }),
+                       ["Developer Mode is off on iPhone 15 Pro."], "\(shown)")
+        XCTAssertTrue(shown.contains(BuildNextStep.developerModeTitle), "in the problem card: \(shown)")
+        XCTAssertFalse(shown.contains { $0.contains("turn it on before installing") }, "not on the bar: \(shown)")
+    }
+
+    /// Review focus 1: a long CLI reason wraps under the status line, at the
+    /// app's minimum window, without pushing the header off the top.
+    func test_status_row_wraps_long_cli_reasons_without_losing_the_header() async throws {
+        let reason = "/Users/someone/Library/Application Support/"
+            + String(repeating: "nested/", count: 30) + "payload.deb replaced"
+        let events = Self.appLine("example")
+            + Self.deliveryLine(summary: "Changed since the last delivery.", reasons: [reason])
+        await assertFits(store(events: events), "a pathological reason under the status line",
+                         width: Metrics.windowMinWidth, height: Metrics.windowMinHeight)
+        let page = try await page(
+            PageFixture(delivery: Self.deliveryLine(summary: "Changed since the last delivery.", reasons: [reason])),
+            size: NSSize(width: Metrics.windowMinWidth, height: Metrics.windowMinHeight)
+        )
+        let onPage = try texts(page)
+        XCTAssertTrue(onPage.contains(reason), "the whole reason is on the page, wrapped")
+        let buttons = try buttonNames(page)
+        XCTAssertTrue(buttons.contains("Build & Install"), "the header is still there")
+    }
+}
+
+// MARK: - Items 2–4: the IPA in one line
+
+extension AppDetailLayoutTests {
+    static func cachedLine(version: String = "4.1.0", size: Int = 86_200_000, saves: Bool = true) -> String {
+        #"{"type":"cached-ipa","app":"example","exists":true,"bundle_id":"com.example.app","version":"\#(version)","#
+            + #""filename":"com.example.app_\#(version).ipa","path":"/nonexistent/com.example.app_\#(version).ipa","#
+            + #""size_bytes":\#(size)\#(saves ? #","save_ipa":true"# : "")}"#
+    }
+
+    static let noIPA = #"{"type":"cached-ipa","app":"example","exists":false}"#
+
+    static func storeCheck(store: String?, cached: String?, update: Bool, held: String? = nil) -> String {
+        func quoted(_ s: String?) -> String { s.map { "\"\($0)\"" } ?? "null" }
+        return #"{"type":"appstore-version","app":"example","bundle_id":"com.example.app","#
+            + #""store_version":\#(quoted(store)),"cached_version":\#(quoted(cached)),"#
+            + #""update_available":\#(update),"held_version":\#(quoted(held)),"error":null}"#
+    }
+
+    private func node(_ page: Page, role: String, name: String) throws -> AccessibilityTree.Node? {
+        try AccessibilityTree.nodes(in: page.hosted.window).first {
+            $0.role == role && (role == kAXStaticTextRole ? ($0.value as? String) == name : $0.name == name)
+        }
+    }
+
+    /// The IPA in its card (set 2): the version, then the size and the App
+    /// Store's part under it, with its four buttons and the warning under
+    /// them; the file's name in the tooltip, and no drop box.
+    func test_the_ipa_card_has_the_version_and_replace_export_save_and_more() async throws {
+        let page = try await page(PageFixture(
+            cached: Self.cachedLine(),
+            appStoreCheck: Self.storeCheck(store: "4.1.0", cached: "4.1.0", update: false)
+        ))
+        let line = "86.2 MB · App Store: up to date"
+        let shown = try texts(page)
+        XCTAssertTrue(shown.contains("4.1.0"), "the version: \(shown)")
+        let found = try node(page, role: kAXStaticTextRole, name: line)
+        let text = try XCTUnwrap(found, "under it: \(shown)")
+        XCTAssertTrue(text.help?.contains("com.example.app_4.1.0.ipa") == true, "the file is in its tooltip: \(text.help ?? "")")
+        let names = try buttonNames(page)
+        for button in [IPALine.replaceLabel, AppDetailView.exportLabel, SaveIPA.label, AppStoreMoreMenu.name] {
+            XCTAssertTrue(names.contains(button), "\(button): \(names)")
+        }
+        XCTAssertFalse(shown.contains(IPADropZone.dropHere), "no drop box with an IPA downloaded: \(shown)")
+        XCTAssertFalse(names.contains(AppStoreSourceRow.getLatestButton), "up to date: Get latest is in ⋯")
+        XCTAssertTrue(shown.contains("For your own use. Don't share these files."), "\(shown)")
+        let exportButton = try node(page, role: kAXButtonRole, name: AppDetailView.exportLabel)
+        XCTAssertEqual(exportButton?.help,
+                       "Adds your tweaks and Edit App options, unsigned. Sign it on your device, or install it with TrollStore.")
+        let saveButton = try node(page, role: kAXButtonRole, name: SaveIPA.label)
+        XCTAssertEqual(saveButton?.help,
+                       "The decrypted app as Graft holds it: unsigned, with no tweaks and none of your account data.")
+    }
+
+    /// No IPA: "Drop an IPA here" and Choose IPA…, with Get latest from App
+    /// Store a visible button.
+    func test_with_no_ipa_the_page_offers_the_drop_and_get_latest() async throws {
+        let page = try await page(PageFixture(
+            cached: Self.noIPA,
+            appStoreCheck: Self.storeCheck(store: "3.2.0", cached: nil, update: true)
+        ))
+        let shown = try texts(page)
+        XCTAssertTrue(shown.contains("Drop an IPA here"), "\(shown)")
+        let names = try buttonNames(page)
+        XCTAssertTrue(names.contains("Choose IPA…"), "\(names)")
+        XCTAssertTrue(names.contains("Get latest from App Store"), "nothing downloaded: \(names)")
+        for gone in [IPALine.replaceLabel, AppDetailView.exportLabel, SaveIPA.label] {
+            XCTAssertFalse(names.contains(gone), "\(gone) with no IPA: \(names)")
+        }
+        XCTAssertFalse(shown.contains(IPALine.warning), "no files to warn about: \(shown)")
+    }
+
+    /// ⋯ holds the rarer App Store actions: Get an older version…, Get again
+    /// for the version downloaded, and Check the App Store.
+    func test_more_holds_older_versions_get_again_and_check() {
+        let upToDate = AppStoreVersionRecord(app: "example", bundleId: "com.example.app", storeVersion: "4.1.0",
+                                             cachedVersion: "4.1.0", updateAvailable: false, error: nil)
+        let items = AppStoreSourceRow.moreItems(license: nil, version: upToDate, downloaded: true, updateLine: false)
+        XCTAssertEqual(items.map(\.title), ["Get an older version…", "Get again", "Check the App Store"])
+    }
+
+    /// Get latest from App Store is a visible button with nothing downloaded,
+    /// and with a newer version and no update line; otherwise it's in ⋯.
+    func test_get_latest_is_visible_only_when_nothing_is_downloaded_or_newer_without_an_update_line() {
+        func record(cached: String?, update: Bool) -> AppStoreVersionRecord {
+            AppStoreVersionRecord(app: "example", bundleId: "com.example.app", storeVersion: "4.2.0",
+                                  cachedVersion: cached, updateAvailable: update, error: nil)
+        }
+        func shows(_ r: AppStoreVersionRecord, downloaded: Bool, updateLine: Bool) -> Bool {
+            AppStoreSourceRow.showsGetLatest(license: nil, version: r, downloaded: downloaded, updateLine: updateLine)
+        }
+        XCTAssertTrue(shows(record(cached: nil, update: true), downloaded: false, updateLine: false))
+        XCTAssertTrue(shows(record(cached: nil, update: true), downloaded: false, updateLine: true))
+        XCTAssertTrue(shows(record(cached: "4.1.0", update: true), downloaded: true, updateLine: false))
+        let newer = record(cached: "4.1.0", update: true)
+        XCTAssertFalse(shows(newer, downloaded: true, updateLine: true))
+        XCTAssertTrue(AppStoreSourceRow.moreItems(license: nil, version: newer, downloaded: true, updateLine: true)
+            .contains(.getLatest), "it's in ⋯ instead")
+        XCTAssertEqual(AppStoreSourceRow.storePart(newer), "App Store: 4.2.0 available")
+    }
+
+    /// Review focus 4: a held app whose App Store version is newer has the
+    /// "Held at 1.2.0" chip and "App Store: 4.2.0 available"; Get latest from
+    /// App Store is in ⋯ while the update line shows, and a button when it
+    /// doesn't.
+    func test_a_held_app_with_a_newer_version_keeps_get_latest_in_more_while_the_update_line_shows() async throws {
+        let check = Self.storeCheck(store: "4.2.0", cached: "1.2.0", update: false, held: "1.2.0")
+        let held = AppStoreVersionRecord(app: "example", bundleId: "com.example.app", storeVersion: "4.2.0",
+                                         cachedVersion: "1.2.0", updateAvailable: false, error: nil, heldVersion: "1.2.0")
+        XCTAssertEqual(AppStoreSourceRow.heldChip(held), "Held at 1.2.0")
+        XCTAssertEqual(AppStoreSourceRow.storePart(held), "App Store: 4.2.0 available")
+        XCTAssertTrue(AppStoreSourceRow.moreItems(license: nil, version: held, downloaded: true, updateLine: true)
+            .contains(.getLatest))
+
+        // A tweak update, so the update line shows.
+        let plan = UpdatePlanFixture.planLine([UpdatePlanFixture.app(
+            "example", to: "4.2.0", skipped: "held at 1.2.0",
+            tweaks: [UpdatePlanFixture.tweak("a-tweak.deb", name: "A Tweak")]
+        )])
+        let withLine = try await page(PageFixture(cached: Self.cachedLine(version: "1.2.0"), appStoreCheck: check,
+                                                  plan: plan))
+        let shown = try texts(withLine)
+        XCTAssertTrue(shown.contains { $0.hasPrefix("Update available:") }, "premise: the update line shows: \(shown)")
+        XCTAssertTrue(shown.contains("Held at 1.2.0"), "\(shown)")
+        XCTAssertTrue(shown.contains { $0.hasSuffix("App Store: 4.2.0 available") }, "\(shown)")
+        let withLineButtons = try buttonNames(withLine)
+        XCTAssertFalse(withLineButtons.contains(AppStoreSourceRow.getLatestButton),
+                       "in ⋯ while the update line shows")
+
+        let without = try await page(PageFixture(cached: Self.cachedLine(version: "1.2.0"), appStoreCheck: check))
+        let withoutButtons = try buttonNames(without)
+        XCTAssertTrue(withoutButtons.contains(AppStoreSourceRow.getLatestButton),
+                      "a button with no update line: \(withoutButtons)")
+    }
+
+    /// Review focus 3: an Apple TV app's IPA line has no App Store part and
+    /// no ⋯, Get latest or Build for this Mac; Replace IPA… is there, and the
+    /// line under it says where a newer version comes from.
+    func test_an_apple_tv_app_has_no_app_store_parts_and_keeps_replace_ipa() async throws {
+        let tvApp = #"{"type":"app","name":"example","bundle_id":"com.example.app","#
+            + #""preferred_version":"latest","tweaks":[],"display_name":"Example TV","delivery":"sideload","#
+            + #""platform":"tvos","auto_profile":false,"keep_bundle_id":true,"strip_extensions":false,"#
+            + #""strip_supported_devices":true,"compression_level":6}"#
+        let page = try await page(PageFixture(app: tvApp, cached: Self.cachedLine(version: "1.0")))
+        let shown = try texts(page)
+        XCTAssertTrue(shown.contains("1.0") && shown.contains("86.2 MB"), "no App Store part: \(shown)")
+        XCTAssertFalse(shown.contains { $0.contains("App Store:") }, "\(shown)")
+        XCTAssertTrue(shown.contains("Apple TV apps build from a decrypted IPA. Drop or choose a newer IPA to rebuild."),
+                      "\(shown)")
+        let names = try buttonNames(page)
+        XCTAssertTrue(names.contains(IPALine.replaceLabel), "\(names)")
+        for gone in [AppStoreMoreMenu.name, AppStoreSourceRow.getLatestButton, MacBuildSection.buildLabel] {
+            XCTAssertFalse(names.contains(gone), "\(gone) on an Apple TV app's page: \(names)")
+        }
+    }
+}
+
+// MARK: - Items 5–13: the rest of set 1
+
+extension AppDetailLayoutTests {
+    /// Item 7: the identity line under the name is the bundle ID alone.
+    func test_the_identity_line_is_the_bundle_id() async throws {
+        let live = await store(events: Self.appLine("example"))
+        let sideloaded = await store(events: Self.appLine("example", delivery: "sideload"))
+        let lc = try XCTUnwrap(live.apps.first)
+        let sl = try XCTUnwrap(sideloaded.apps.first)
+        XCTAssertEqual(AppDetailView.identityLine(lc), "com.example.app")
+        XCTAssertEqual(AppDetailView.identityLine(sl), "com.example.app", "no mode, and no \"latest\"")
+    }
+
+    /// Item 9: no device: "No iPhone or iPad connected." and Build without
+    /// installing, which runs one build with Skip install on. Build options'
+    /// switch stays as it was: no skip-install pill appears for the builds
+    /// after it.
+    func test_no_device_offers_build_without_installing_for_one_build() async throws {
+        let page = try await page(PageFixture(
+            devices: #"{"type":"devices-end","count":0,"failed":0}"#,
+            build: Self.printing([
+                #"{"type":"build-start","app":"example","bundle_id":"com.example.app","delivery":"livecontainer"}"#,
+                #"{"type":"build-end","app":"example","ok":true,"error":null,"elapsed_seconds":1.0}"#,
+            ])
+        ))
+        let onPage = try texts(page)
+        XCTAssertTrue(onPage.contains("No iPhone or iPad connected."), "\(onPage)")
+        let buttons = try buttonNames(page)
+        XCTAssertTrue(buttons.contains(NoDeviceLine.buildLabel))
+        try await build(page, button: NoDeviceLine.buildLabel)
+        let builds = page.cli.argv().filter { $0.hasPrefix("\(CLIContract.Flag.json) ") && $0.hasSuffix(" example")
+            && !$0.contains(CLIContract.Flag.builds) }
+        XCTAssertEqual(builds.filter { $0.contains("--skip-install") }.count, 1, "one build with Skip install: \(builds)")
+        // A pill is a button, which the tree names by its text.
+        let pageTexts = shown(page)
+        let pageButtons = shownButtons(page)
+        XCTAssertFalse((pageTexts + pageButtons).contains { $0.contains("skip-install") },
+                       "Build options' switch stayed off: no pill: \(pageButtons)")
+        var options = BuildOptions()
+        XCTAssertTrue(options.installSkipped().skipInstall)
+        XCTAssertFalse(options.skipInstall, "the copy, not the options")
+        options.dryRun = true
+        XCTAssertEqual(options.installSkipped().dryRun, true, "everything else carries over")
+    }
+
+    /// Item 11: devices the CLI couldn't read, beside readable ones, are a
+    /// line on the bar, under the device.
+    func test_devices_the_cli_couldnt_read_are_a_line_on_the_bar() async throws {
+        let error = #"{"type":"device-error","udid":"00008130-001A2B3C0123456D","error":"lockdown query failed: device is passcode locked"}"#
+        let page = try await page(PageFixture(
+            devices: [Self.deviceEvent(), error, #"{"type":"devices-end","count":1,"failed":1}"#]
+                .joined(separator: "\n")
+        ))
+        let onPage = try texts(page)
+        XCTAssertTrue(onPage.contains("1 more connected device couldn't be read."), "\(onPage)")
+        let phone = BuildTarget.device(name: "iPhone 15 Pro", mode: "LiveContainer")
+        XCTAssertNil(BuildTargetBar.moreUnreadableNote(target: phone, devices: [], errors: 1),
+                     "the bar's own sentence counts them when none is readable")
+        XCTAssertNil(BuildTargetBar.moreUnreadableNote(target: .unreadable(count: 1), devices: [], errors: 1))
+    }
+
+    /// Item 11: Build options keeps its three switches; the device is the
+    /// bar's Change, so there's no second picker, count, Refresh or Reset.
+    /// Source-scanned, code only: no test opens the popover.
+    func test_build_options_keeps_the_switches_and_drops_the_device_picker() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Graft/Views/Apps/AppDetailView.swift")
+        let code = try String(contentsOf: file, encoding: .utf8).components(separatedBy: "\n")
+            .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
+        let start = try XCTUnwrap(code.firstIndex { $0.contains("private var buildOptionsPopover: some View {") })
+        let end = try XCTUnwrap(code[(start + 1)...].firstIndex { $0 == "    }" })
+        let popover = code[start...end].joined(separator: "\n")
+        for kept in [#"Toggle("Dry run""#, #"Toggle("Skip install""#, #"Toggle("Skip decryption check""#] {
+            XCTAssertTrue(popover.contains(kept), kept)
+        }
+        for gone in [#"Picker("Device""#, #""Refresh""#, #"Button("Reset")"#, #"" connected""#, "deviceErrors"] {
+            XCTAssertFalse(popover.contains(gone), gone)
+        }
+        XCTAssertFalse(AppDetailView.offersMacBuild(.tvos), "review focus 3: no Build for this Mac for an Apple TV app")
+        XCTAssertTrue(AppDetailView.offersMacBuild(.ios))
+    }
+
+    /// Item 6: with no log this session, one line: "No builds for this app."
+    /// for an app never built; "No builds since Graft opened." with Open in
+    /// Builds for one that was. A build's log, once there is one, is titled
+    /// "Build log".
+    func test_the_build_log_is_one_line_until_this_session_builds() async throws {
+        let never = try await page(PageFixture())
+        let neverTexts = try texts(never)
+        XCTAssertTrue(neverTexts.contains(BuildLogSection.neverBuilt), "\(shown(never))")
+        let neverButtons = try buttonNames(never)
+        XCTAssertFalse(neverButtons.contains(BuildLogSection.openInBuilds))
+        XCTAssertFalse(neverTexts.contains { $0.caseInsensitiveCompare("Build log") == .orderedSame })
+
+        let built = try await page(PageFixture(
+            builds: Self.buildRow(at: Date().addingTimeInterval(-86_400), success: true),
+            build: Self.printing([
+                #"{"type":"build-start","app":"example","bundle_id":"com.example.app","delivery":"livecontainer"}"#,
+                #"{"type":"stage","name":"cyan","status":"start"}"#,
+                #"{"type":"build-end","app":"example","ok":true,"error":null,"elapsed_seconds":1.0}"#,
+            ])
+        ))
+        let builtTexts = try texts(built)
+        XCTAssertTrue(builtTexts.contains("No builds since Graft opened."), "\(shown(built))")
+        let builtButtons = try buttonNames(built)
+        XCTAssertTrue(builtButtons.contains("Open in Builds"))
+        try await build(built)
+        let afterBuild = try texts(built)
+        XCTAssertTrue(afterBuild.contains { $0.caseInsensitiveCompare("Build log") == .orderedSame },
+                      "the section's title: \(shown(built))")
+        XCTAssertFalse(afterBuild.contains("No builds since Graft opened."))
+    }
+
+    /// Item 10: "Tweaks · 2" with Attach…; "No tweaks attached." when empty.
+    func test_the_tweaks_heading_carries_the_count() async throws {
+        let two = try await page(PageFixture(app: Self.appLine("example", tweaks: ["a.deb", "b.deb"])))
+        let twoTexts = try texts(two)
+        XCTAssertTrue(twoTexts.contains { $0.caseInsensitiveCompare("Tweaks · 2") == .orderedSame },
+                      "\(shown(two))")
+        let twoButtons = try buttonNames(two)
+        XCTAssertTrue(twoButtons.contains(TweaksSection.attachLabel))
+        let none = try await page(PageFixture())
+        let noneTexts = try texts(none)
+        XCTAssertTrue(noneTexts.contains("No tweaks attached."), "\(shown(none))")
+        XCTAssertEqual(TweaksSection.title(count: 2), "Tweaks · 2")
+    }
+
+    /// Item 13: the encrypted binaries card's summary and advice, with Get
+    /// latest from App Store in the card.
+    func test_the_encrypted_card_offers_get_latest() async throws {
+        let encrypted = #"{"type":"encrypted-binaries","app":"example","count":1,"binaries":[{"path":"Payload/Example.app/Example","cryptids":[1]}]}"#
+        let page = try await page(PageFixture(
+            cached: Self.cachedLine(),
+            appStoreCheck: Self.storeCheck(store: "4.1.0", cached: "4.1.0", update: false),
+            build: Self.printing([
+                #"{"type":"build-start","app":"example","bundle_id":"com.example.app","delivery":"livecontainer"}"#,
+                encrypted,
+                #"{"type":"build-end","app":"example","ok":true,"error":null,"elapsed_seconds":1.0}"#,
+            ])
+        ))
+        try await build(page)
+        let shown = try texts(page)
+        XCTAssertTrue(shown.contains("1 binary is still encrypted, so Example+ would crash on launch."), "\(shown)")
+        XCTAssertTrue(shown.contains("Use a decrypted IPA: download it from the App Store, or drop one dumped "
+                                     + "from a jailbroken device."), "\(shown)")
+        let buttons = try buttonNames(page)
+        XCTAssertTrue(buttons.contains(AppStoreSourceRow.getLatestButton),
+                      "in the card (the IPA line is up to date): \(shownButtons(page))")
+    }
+
+    /// Item 5: the update line names the devices on its headline, with
+    /// Update…; a device chosen for one build adds that Update doesn't use it.
+    func test_the_update_line_names_the_devices_and_says_update_ignores_a_one_build_pick() async throws {
+        typealias F = UpdatePlanFixture
+        let app = F.app("example", to: "4.2.0", tweaks: [F.tweak("a-tweak.deb", name: "A Tweak")], targets: [
+            F.target("iPhone 15 Pro"), F.target("iPad mini", udid: F.pad),
+        ])
+        let line = try XCTUnwrap(AppUpdateText.paneLine(F.plan(app)))
+        XCTAssertEqual(line.headline, "Update available: App Store 4.2.0 · 1 tweak · iPhone 15 Pro and iPad mini")
+        XCTAssertEqual(line.action?.title, "Update…")
+
+        let page = try await page(PageFixture(plan: F.planLine([app])))
+        let buttons = try buttonNames(page)
+        XCTAssertTrue(buttons.contains("Update…"), "\(shownButtons(page))")
+        let onPage = try texts(page)
+        XCTAssertFalse(onPage.contains(AppUpdateLine.pickNote), "no pick, no note")
+        page.config.pickDevice(F.pad, for: "example", name: "iPad mini")
+        settle(page.hosted, seconds: 0.3)
+        let afterPick = try texts(page)
+        XCTAssertTrue(afterPick.contains("Update doesn't use the device chosen for the next build."),
+                      "\(shown(page))")
     }
 }

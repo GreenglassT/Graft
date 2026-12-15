@@ -128,26 +128,8 @@ struct AddAppSheet: View {
         /// unslugified text would silently write `com_example_social` — not the
         /// string the sheet showed.
         var suggestedName: String {
-            let slug = Self.slugify(displayName)
-            return slug.isEmpty ? Self.slugify(bundleId) : slug
-        }
-
-        private static func slugify(_ text: String) -> String {
-            var slug = ""
-            var lastWasSeparator = false
-            for ch in text.lowercased() {
-                if let ascii = ch.asciiValue,
-                    (0x61...0x7A).contains(ascii) || (0x30...0x39).contains(ascii) {
-                    slug.append(ch)
-                    lastWasSeparator = false
-                } else if !lastWasSeparator {
-                    slug.append("_")
-                    lastWasSeparator = true
-                }
-            }
-            while slug.hasPrefix("_") { slug.removeFirst() }
-            while slug.hasSuffix("_") { slug.removeLast() }
-            return slug
+            let slug = AddAppSheet.slug(displayName)
+            return slug.isEmpty ? AddAppSheet.slug(bundleId) : slug
         }
 
         /// Removed bundle paths marked `"essential"`, by basename and sorted
@@ -174,13 +156,13 @@ struct AddAppSheet: View {
         /// it, not additively:
         ///  1. Nothing stripped: the plain "will use this" line.
         ///  2. Any `"essential"` entry in `importance`: forcing past the
-        ///     refusal that protects an extension this app is arguably *for*
+        ///     refusal that protects an extension that may be *essential* to this app
         ///     is a different thing to have done than losing one no tool
         ///     could reach, so it is named rather than folded into the plain
         ///     count — but naming it does not drop the count. A dump that
         ///     lost 5 extensions, one of them essential, says both facts:
         ///     `Staged, minus 5 app extensions no tool could decrypt —
-        ///     including one this app is arguably for: Tunnel.appex.` When
+        ///     including one that may be essential to this app: Tunnel.appex.` When
         ///     the total is exactly 1 the two counts are the same number, so
         ///     that longer form would read as "minus 1 … including one …";
         ///     the single-extension case collapses to the shorter sentence
@@ -208,12 +190,11 @@ struct AddAppSheet: View {
             if !names.isEmpty {
                 let joined = names.joined(separator: ", ")
                 guard staged.stripped.count > 1 else {
-                    return "Staged, minus an extension this app is arguably for: \(joined)."
+                    return "Staged, minus an extension that may be essential to this app: \(joined)."
                 }
-                let essentialPhrase = names.count == 1 ? "one" : "\(names.count)"
+                let essentialPhrase = names.count == 1 ? "one that may be" : "\(names.count) that may be"
                 return "Staged, minus \(staged.stripped.count) app extensions no tool "
-                    + "could decrypt — including \(essentialPhrase) this app is arguably "
-                    + "for: \(joined)."
+                    + "could decrypt — including \(essentialPhrase) essential to this app: \(joined)."
             }
             let plural = staged.stripped.count != 1
             let noun = plural ? "app extensions" : "app extension"
@@ -235,8 +216,8 @@ struct AddAppSheet: View {
         /// The rule is `stripped.count > essentialNames.count` — not "nothing
         /// essential and nothing lost". A first version of this used the
         /// narrower rule and had a hole it opened itself: the mixed branch
-        /// above names one of five stripped extensions ("including one this
-        /// app is arguably for: Tunnel.appex"), and the narrower rule read
+        /// above names one of five stripped extensions ("including one that
+        /// may be essential to this app: Tunnel.appex"), and the narrower rule read
         /// that as "something was named" and hid all five, the other four
         /// reachable from nowhere. And the `lost` branch names a *capability*
         /// — "Siri and Shortcuts" — never a filename, so it never satisfied
@@ -272,7 +253,7 @@ struct AddAppSheet: View {
             return "This device runs \(installedVersion); the staged dump is \(staged.version)."
         }
 
-        /// What `.onAppear` below prefills `manualDisplayName` with — pulled
+        /// What `.onAppear` below prefills Name (`manualNames`) with — pulled
         /// out as its own pure property, the same treatment `suggestedName`
         /// and `stagedLine` already get, so the guard this exists for
         /// (Finding 4) is something a test can call directly rather than
@@ -293,15 +274,14 @@ struct AddAppSheet: View {
         }
     }
 
-    @State private var mode: Mode = .search
+    @State private var mode: Mode
     /// Each form's delivery picker, nil until it's touched: until then it
     /// shows `seededDelivery`, which follows the account as soon as `--list`
     /// says which it is.
     @State private var urlDelivery: DeliveryMode?
     @State private var appStoreURL: String = ""
-    @State private var manualName: String = ""
+    @State private var manualNames = NameFields()
     @State private var manualBundleId: String = ""
-    @State private var manualDisplayName: String = ""
     @State private var manualDelivery: DeliveryMode?
     @State private var searchTerm: String = ""
     @State private var picked: AppStoreSearchPick?
@@ -314,11 +294,13 @@ struct AddAppSheet: View {
     @State private var isWorking: Bool = false
     @State private var errorMessage: String?
     @State private var fromIPA: FromIPAState = .empty
-    @State private var ipaName: String = ""
-    @State private var ipaDisplayName: String = ""
+    @State private var ipaNames = NameFields()
     @State private var ipaDelivery: DeliveryMode?
     @State private var holdTicked: Bool = true
     @State private var reader = FromIPAReader()
+    /// The mode's content's own height, measured in the scrolling middle;
+    /// nil until it's laid out once.
+    @State private var contentHeight: CGFloat?
     /// The last delivery mode a paid account's add actually used, so the next
     /// one starts where the last one left off; nil until there has been one.
     /// Shared with the unprefilled sheet: it is a fact about this bench (a
@@ -335,10 +317,83 @@ struct AddAppSheet: View {
         account == .paid ? .sideload : .livecontainer
     }
 
-    /// Under the picker: what the two modes do, for someone who has read
-    /// neither word before.
-    static let deliveryExplanation = "LiveContainer: goes into the LiveContainer app. "
-        + "Sideload: installs as a normal app."
+    /// What each delivery option's tooltip says.
+    static let livecontainerHelp = "Runs inside the LiveContainer app."
+    static let sideloadHelp = "Installs as a standalone app. Needs a paid Apple Developer account."
+    /// Under a free Apple ID's greyed Delivery row.
+    static let freeDeliveryReason = "Sideload needs a paid Apple Developer account."
+
+    /// Add App's one Name field and the command name derived from it.
+    ///
+    /// Name is what the sidebar shows, so a name typed there is stored as the
+    /// app's display name. The command name is the app's key in the config and
+    /// what `graft` takes: derived from Name by `slug(_:)`, the slug
+    /// `Prefill.suggestedName` uses, until Edit overrides it.
+    struct NameFields: Equatable {
+        var name = ""
+        /// The command name typed under Edit; nil until edited.
+        var edited: String? = nil
+        /// What a file or a phone's listing said the app is called, with the
+        /// command name that goes with it. An unchanged Name keeps it.
+        var seed: Seed? = nil
+
+        struct Seed: Equatable {
+            let name: String
+            let commandName: String
+        }
+
+        private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+        /// What Add sends where the config key goes: the edit, else a slug of
+        /// Name, else the seed's. Empty (Add stays disabled) with none of them.
+        var commandName: String {
+            if let edited {
+                let typed = edited.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !typed.isEmpty { return typed }
+            }
+            if let seed, trimmedName == seed.name.trimmingCharacters(in: .whitespacesAndNewlines) {
+                return seed.commandName
+            }
+            let slug = AddAppSheet.slug(trimmedName)
+            return slug.isEmpty ? (seed?.commandName ?? "") : slug
+        }
+
+        /// What Add sends as the display name: Name, or none when it is empty.
+        var displayName: String? { trimmedName.isEmpty ? nil : trimmedName }
+
+        static func commandLine(_ commandName: String) -> String { "Command name: \(commandName)" }
+    }
+
+    /// The config key a name makes: lowercase, each run of anything but
+    /// `[a-z0-9]` one `_`, none at either end. `slugify_name` in `config.py`.
+    static func slug(_ text: String) -> String {
+        var slug = ""
+        var lastWasSeparator = false
+        for ch in text.lowercased() {
+            if let ascii = ch.asciiValue,
+                (0x61...0x7A).contains(ascii) || (0x30...0x39).contains(ascii) {
+                slug.append(ch)
+                lastWasSeparator = false
+            } else if !lastWasSeparator {
+                slug.append("_")
+                lastWasSeparator = true
+            }
+        }
+        while slug.hasPrefix("_") { slug.removeFirst() }
+        while slug.hasSuffix("_") { slug.removeLast() }
+        return slug
+    }
+
+    /// A manual add's request: the command name where the config key goes and
+    /// Name where the display name goes.
+    static func manualRequest(
+        names: NameFields, bundleId: String, delivery: DeliveryMode, ipa: URL?
+    ) -> Request {
+        .manual(
+            name: names.commandName, bundleId: bundleId.trimmingCharacters(in: .whitespaces),
+            displayName: names.displayName, delivery: delivery, ipa: ipa
+        )
+    }
 
     /// What an untouched picker shows: the last add's choice, else the
     /// account's default.
@@ -356,6 +411,69 @@ struct AddAppSheet: View {
         requested ?? (unavailable == nil ? defaultMode : .fromIPA)
     }
 
+    /// What the sheet opens on: its mode, and what that mode shows for a
+    /// file or a read's outcome the sheet is given.
+    struct Opening: Equatable {
+        var mode: Mode
+        var fromIPA: FromIPAState = .empty
+        /// The file a CLI too old for `--inspect-ipa` hands to Manual.
+        var stagedIPAURL: URL? = nil
+        var errorMessage: String? = nil
+    }
+
+    /// A prefilled sheet opens on Manual. A file opens on From IPA, reading
+    /// it (`take`), and a read's outcome opens as `apply` shows it. Otherwise
+    /// `openingMode` decides.
+    static func opening(
+        prefill: Prefill?, initialMode: Mode?, initialOutcome: FromIPA.Outcome?, initialFile: URL?,
+        unavailable: String?
+    ) -> Opening {
+        if prefill != nil { return Opening(mode: .manual) }
+        if let initialFile { return Opening(mode: .fromIPA, fromIPA: .reading(initialFile)) }
+        switch initialOutcome {
+        case let .show(state)?: return Opening(mode: .fromIPA, fromIPA: state)
+        case let .manual(url)?: return Opening(mode: .manual, stagedIPAURL: url)
+        case let .failed(message)?: return Opening(mode: .fromIPA, errorMessage: message)
+        case nil: return Opening(mode: openingMode(requested: initialMode, unavailable: unavailable))
+        }
+    }
+
+    /// The sheet's first layout is the form it opens on (`opening`): SwiftUI
+    /// sizes a sheet's window from that layout and doesn't resize it for a
+    /// change `.onAppear` makes, so a form chosen there would be drawn past
+    /// the sheet's edges.
+    ///
+    /// `macSupport` is the `\.macSupport` the sheet is shown under, for
+    /// `openingMode`: an init can't read the environment, so the presenter
+    /// passes its own. The default is what the environment holds when
+    /// nothing sets it. The rest of the sheet reads the environment's.
+    init(
+        store: ConfigStore,
+        appStore: AppStoreStore,
+        macSupport: MacSupport = .appleSilicon,
+        onAdded: ((String) -> Void)? = nil,
+        prefill: Prefill? = nil,
+        initialMode: Mode? = nil,
+        initialOutcome: FromIPA.Outcome? = nil,
+        initialFile: URL? = nil
+    ) {
+        self.store = store
+        self.appStore = appStore
+        self.onAdded = onAdded
+        self.prefill = prefill
+        self.initialMode = initialMode
+        self.initialOutcome = initialOutcome
+        self.initialFile = initialFile
+        let opening = Self.opening(
+            prefill: prefill, initialMode: initialMode, initialOutcome: initialOutcome,
+            initialFile: initialFile, unavailable: macSupport.unavailableLine
+        )
+        _mode = State(initialValue: opening.mode)
+        _fromIPA = State(initialValue: opening.fromIPA)
+        _stagedIPAURL = State(initialValue: opening.stagedIPAURL)
+        _errorMessage = State(initialValue: opening.errorMessage)
+    }
+
     /// The delivery an add actually sends, for both add paths: on a free
     /// Apple ID always LiveContainer, whatever the picker or `lastDeliveryMode`
     /// holds, because the CLI refuses `--delivery sideload` there; otherwise
@@ -370,15 +488,47 @@ struct AddAppSheet: View {
         account.isFree ? .livecontainer : chosen
     }
 
+    /// The most the whole sheet may take, so it fits Graft's window at its
+    /// smallest, `Metrics.windowMinHeight` (560 pt), and so at the 612 a new
+    /// user's opens at: a sheet starts under the window's toolbar, 52 to 66
+    /// points down (measured), and 14 points are left under it, as under
+    /// Remove Graft's Data. 480 pt.
+    static let sheetRoom: CGFloat = Metrics.windowMinHeight - 66 - 14
+
+    /// What the sheet takes around its scrolling middle: the title and the
+    /// tabs with their padding, the divider under them and the footer, 152 pt
+    /// (measured).
+    static let aroundMiddle: CGFloat = 152
+
+    /// What an error banner above the footer may take: its words are four
+    /// lines at most (`ErrorBanner`).
+    static let bannerRoom: CGFloat = 100
+
+    /// The scrolling middle's tallest: the sheet's room less what's around
+    /// the middle, 328 pt, and less the banner's room while one shows, 228.
+    static func middleMaxHeight(withBanner: Bool) -> CGFloat {
+        sheetRoom - aroundMiddle - (withBanner ? bannerRoom : 0)
+    }
+
     var body: some View {
-        // Let the sheet size to content; the previous fixed height clipped
-        // multi-line error banners (e.g. an ITunesError with a `hint:` second
-        // line) right in URL mode where there was no room to grow.
+        // Sized to its content, up to a point: the mode's content scrolls
+        // past `middleMaxHeight`, so the title and the footer stay in the
+        // window. A fixed height clipped multi-line error banners (e.g. an
+        // ITunesError with a `hint:` second line) in URL mode.
         VStack(alignment: .leading, spacing: 0) {
             header
             Divider().background(Palette.line)
-            content
-                .padding(20)
+            // Each mode's content as one view, measured, in the middle.
+            ScrollView {
+                content
+                    .padding(20)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(GeometryReader { geometry in
+                        Color.clear.preference(key: AddAppContentHeight.self, value: geometry.size.height)
+                    })
+            }
+            .frame(height: min(contentHeight ?? .infinity, Self.middleMaxHeight(withBanner: errorMessage != nil)))
+            .onPreferenceChange(AddAppContentHeight.self) { contentHeight = $0 }
             if let errorMessage {
                 ErrorBanner(
                     message: errorMessage,
@@ -397,33 +547,26 @@ struct AddAppSheet: View {
             guard prefill == nil, !isWorking else { return false }
             return FromIPADrop.accept(providers, onFile: take, onSeveral: refuseSeveral)
         }
-        // `@State` initial values are only honoured on first construction, so
-        // an `init`-based fill was the alternative to this. It would have
-        // worked just as well: `dismiss()` sets the presenting item back to
-        // nil, which tears this sheet's content down, so the next
-        // presentation — same `prefill` or a different one — is a fresh
-        // `AddAppSheet`, not a reused one. The one real difference is smaller
-        // than that: `mode` starts `.search`, so a prefilled sheet's first body
-        // evaluation would briefly build the Search form before `.onAppear` runs
-        // and switches it to `.manual` — a one-frame hitch an `init`-based
-        // fill would not have had.
+        // The mode, and what it shows for a file or a read's outcome, come
+        // from `init` (`opening`), so the sheet is sized for the form it
+        // opens on. `@State`'s initial values hold for a view's first
+        // construction only, and each presentation is one: `dismiss()` ends
+        // the presentation, which tears this sheet's content down. What runs
+        // here leaves every height as `init` set it: a fresh search, a
+        // prefill's fields, and the file's read or the read's outcome
+        // (`take`, `apply`), which set again what `init` set and add what
+        // goes with it: the read, the names and the announcement.
         .onAppear {
             // A fresh search each time the sheet opens. The store outlives the
             // sheet (`AppStoreStore.search`), and last time's results aren't
             // this add's.
             appStore.search.reset()
             guard let prefill else {
-                mode = Self.openingMode(requested: initialMode, unavailable: mac.unavailableLine)
-                if let initialOutcome {
-                    mode = .fromIPA
-                    apply(initialOutcome)  // `.manual` moves it on to Manual
-                }
+                if let initialOutcome { apply(initialOutcome) }
                 if let initialFile { take(initialFile) }
                 return
             }
-            mode = .manual
             manualBundleId = prefill.bundleId
-            manualName = prefill.suggestedName
             // This assignment used to be `prefill.displayName` unguarded —
             // "Unknown" (`ipa_inspect.py`'s own sentinel for a plist with
             // neither `CFBundleDisplayName` nor `CFBundleName`) flowed
@@ -432,7 +575,9 @@ struct AddAppSheet: View {
             // Unknown` — silently renaming the built app "Unknown" on the
             // home screen. See `Prefill.prefilledDisplayName`'s own doc for
             // what replaced it and why.
-            manualDisplayName = prefill.prefilledDisplayName
+            manualNames = NameFields(
+                name: prefill.prefilledDisplayName,
+                seed: .init(name: prefill.prefilledDisplayName, commandName: prefill.suggestedName))
         }
         // Kills a search still running when the sheet closes.
         .onDisappear { reader.cancel(); appStore.search.reset() }
@@ -537,17 +682,14 @@ struct AddAppSheet: View {
                 text: $appStoreURL,
                 onSubmit: submit
             )
-            Text("Graft looks the app up on the App Store.")
-                .font(AppFont.monoSmall).foregroundStyle(Palette.textDim)
             deliveryPicker(selection: $urlDelivery)
         }
     }
 
     private var manualForm: some View {
         VStack(alignment: .leading, spacing: 12) {
-            field("Name in Graft", text: $manualName, placeholder: "example")
+            nameFields($manualNames)
             field("Bundle ID", text: $manualBundleId, placeholder: "com.example.app")
-            field("Name in the sidebar (optional)", text: $manualDisplayName, placeholder: "Example")
             if let prefill {
                 // A drop zone here would ask the user to answer a question
                 // the cache already answered — this IPA is already staged, so
@@ -560,7 +702,7 @@ struct AddAppSheet: View {
                 // (`FromIPA.Outcome.manual`): it waits here, and the add
                 // stages it, as Manual did before From IPA.
                 IPADropZone(
-                    title: "Source IPA (optional)",
+                    title: "IPA (optional)",
                     cached: stagedIPAURL.map { url in
                         CachedIPARecord(
                             exists: true,
@@ -617,7 +759,7 @@ struct AddAppSheet: View {
     private func ipaReadForm(_ record: IPAInfoRecord) -> some View {
         let action = FromIPA.action(record, mac: mac, holdTicked: holdTicked)
         let existing = record.configuredAs.map { FromIPA.label(of: $0, in: store.apps) }
-        // The app in two lines, the title beside Choose Another… and the
+        // The app in two lines, the title beside Choose another IPA… and the
         // details under it at the sheet's full width, then the file. Side by
         // side, the file squeezed the details onto three lines and itself to
         // "Example.i…".
@@ -635,12 +777,11 @@ struct AddAppSheet: View {
         }
         if let existing {
             Text(FromIPAText.alreadyInGraft(existing)).font(AppFont.body).foregroundStyle(Palette.text)
-            // Why "Use This IPA for …" is disabled, when it's for the case;
+            // Why "Use this IPA for …" is disabled, when it's for the case;
             // the encrypted reason is `encryptedLines`, just below.
             if let line = FromIPA.caseLine(record, label: existing) { note(line, warn: true) }
         } else {
-            field("Name in Graft", text: $ipaName, placeholder: "example")
-            field("Name in the sidebar", text: $ipaDisplayName, placeholder: "Example")
+            nameFields($ipaNames)
             if record.namedByBundleID { note(FromIPAText.nameFromBundleID) }
             // An Apple TV app is Sideload only (2.6): no LiveContainer choice.
             if !record.isAppleTV { deliveryPicker(selection: $ipaDelivery) }
@@ -649,11 +790,10 @@ struct AddAppSheet: View {
         if action == .addWithoutIPA { note(FromIPAText.withoutIPA) }
         if FromIPA.offersHold(record, mac: mac), let version = record.version, let instead = record.buildsFromInstead {
             VStack(alignment: .leading, spacing: 4) {
-                Toggle(FromIPAText.hold(existing ?? (ipaDisplayName.isEmpty ? (record.displayName ?? "") : ipaDisplayName),
-                                        at: version), isOn: $holdTicked)
+                Toggle(FromIPAText.buildFrom(version, instead: instead), isOn: $holdTicked)
                     .toggleStyle(.checkbox).font(AppFont.body)
                     .fixedSize(horizontal: false, vertical: true)
-                note(FromIPAText.holdNote(existing: existing, instead: instead))
+                note(FromIPAText.whileHeld)
             }
         }
     }
@@ -698,8 +838,9 @@ struct AddAppSheet: View {
             fromIPA = state
             announce(state)
             if case let .read(record, _) = state {
-                ipaName = record.suggestedName ?? ""
-                ipaDisplayName = record.displayName ?? ""
+                ipaNames = NameFields(
+                    name: record.displayName ?? "",
+                    seed: .init(name: record.displayName ?? "", commandName: record.suggestedName ?? ""))
                 holdTicked = true
             }
         case let .manual(url):
@@ -806,11 +947,11 @@ struct AddAppSheet: View {
         result.acquisition == .free && !result.isApplesOwn
     }
 
-    static let getToggleLabel = "Get it from the App Store after adding"
-    static let getNotReady = "To download it from here, set up the App Store in Settings › App Store first."
+    static let getToggleLabel = "Download from the App Store after adding"
+    static let getNotReady = "To download from here, set up the App Store in Settings › App Store first."
     static let getChecking = "Checking the App Store setup…"
-    static let getTimedOut = "Couldn't check the App Store setup in time. Once it's added, "
-        + "Get is on the app's pane."
+    static let getTimedOut = "Couldn't check the App Store setup in time. After adding the app, "
+        + "use Get on its page."
 
     /// The two lines a prefilled add shows in place of the drop zone: what is
     /// staged and what it cost (`Palette.warn` when something was stripped,
@@ -879,48 +1020,65 @@ struct AddAppSheet: View {
         }
     }
 
-    /// On a free Apple ID there is one delivery, so it is said, not offered:
-    /// "Delivery: LiveContainer", with the reason under it. A disabled picker
-    /// put a control a new user couldn't use first in the form. Otherwise the
-    /// picker, with what each mode does under it (`deliveryExplanation`).
+    /// The Delivery row: the picker, with what each option does in its
+    /// tooltip. On a free Apple ID it stays, greyed at LiveContainer, with
+    /// the reason under it (`freeDeliveryReason`).
     @ViewBuilder
     private func deliveryPicker(selection: Binding<DeliveryMode?>) -> some View {
         let account = store.account
-        if account.isFree {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text("Delivery").font(AppFont.bodyMedium).foregroundStyle(Palette.text)
-                    Text(DeliveryMode.livecontainer.displayName)
-                        .font(AppFont.body).foregroundStyle(Palette.text)
+        let seeded = seededDelivery
+        let shown = Binding(
+            get: { Self.delivery(chosen: selection.wrappedValue ?? seeded, account: account) },
+            set: { selection.wrappedValue = $0 }
+        )
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("Delivery").font(AppFont.bodyMedium).foregroundStyle(Palette.text)
+                Picker("", selection: shown) {
+                    // Through `displayName` rather than as literals, because the
+                    // app pane's build-target bar says the same two words in a
+                    // sentence and the two must not drift apart.
+                    Text(DeliveryMode.sideload.displayName).tag(DeliveryMode.sideload)
+                        .help(Self.sideloadHelp)
+                    Text(DeliveryMode.livecontainer.displayName).tag(DeliveryMode.livecontainer)
+                        .help(Self.livecontainerHelp)
                 }
-                Text(PaidOnly.sideload)
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .disabled(account.isFree)
+            }
+            if account.isFree {
+                Text(Self.freeDeliveryReason)
                     .font(AppFont.monoSmall)
                     .foregroundStyle(Palette.textDim)
                     .fixedSize(horizontal: false, vertical: true)
             }
-        } else {
-            let seeded = seededDelivery
-            let shown = Binding(
-                get: { Self.delivery(chosen: selection.wrappedValue ?? seeded, account: account) },
-                set: { selection.wrappedValue = $0 }
-            )
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text("Delivery").font(AppFont.bodyMedium).foregroundStyle(Palette.text)
-                    Picker("", selection: shown) {
-                        // Through `displayName` rather than as literals, because the
-                        // app pane's build-target bar now says the same two words in a
-                        // sentence and the two must not drift apart.
-                        Text(DeliveryMode.sideload.displayName).tag(DeliveryMode.sideload)
-                        Text(DeliveryMode.livecontainer.displayName).tag(DeliveryMode.livecontainer)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
+        }
+        .help("\(Self.livecontainerHelp) \(Self.sideloadHelp)")
+    }
+
+    /// One Name field, with the command name derived from it under it and
+    /// Edit, which reveals a field for the command name.
+    private func nameFields(_ names: Binding<NameFields>) -> some View {
+        let value = names.wrappedValue
+        return VStack(alignment: .leading, spacing: 4) {
+            field("Name", text: names.name, placeholder: "Example")
+            HStack(spacing: 6) {
+                Text(value.commandName.isEmpty ? "Command name" : NameFields.commandLine(value.commandName))
+                    .font(AppFont.monoSmall).foregroundStyle(Palette.textDim)
+                if value.edited == nil {
+                    Button("Edit") { names.wrappedValue.edited = value.commandName }
+                        .buttonStyle(.plain)
+                        .font(AppFont.monoSmall)
+                        .foregroundStyle(Palette.accent)
                 }
-                Text(Self.deliveryExplanation)
-                    .font(AppFont.monoSmall)
-                    .foregroundStyle(Palette.textDim)
-                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if value.edited != nil {
+                TextField("example", text: Binding(
+                    get: { names.wrappedValue.edited ?? "" },
+                    set: { names.wrappedValue.edited = $0 }
+                ))
+                .textFieldStyle(.roundedBorder)
             }
         }
     }
@@ -970,12 +1128,12 @@ struct AddAppSheet: View {
             switch FromIPA.action(record, mac: mac, holdTicked: holdTicked) {
             case .unavailable, .refusedTVOS: return false
             case .useFor: return true
-            case .add, .addWithoutIPA: return !ipaName.trimmingCharacters(in: .whitespaces).isEmpty
+            case .add, .addWithoutIPA: return !ipaNames.commandName.isEmpty
             }
         case .url:
             return !appStoreURL.trimmingCharacters(in: .whitespaces).isEmpty
         case .manual:
-            return !manualName.trimmingCharacters(in: .whitespaces).isEmpty
+            return !manualNames.commandName.isEmpty
                 && !manualBundleId.trimmingCharacters(in: .whitespaces).isEmpty
         }
     }
@@ -1027,11 +1185,9 @@ struct AddAppSheet: View {
             )
         case .fromIPA:
             guard case let .read(record, file) = fromIPA else { return nil }
-            let trimmedDisplay = ipaDisplayName.trimmingCharacters(in: .whitespaces)
             return FromIPA.request(
                 record, file: file, action: FromIPA.action(record, mac: mac, holdTicked: holdTicked),
-                name: ipaName.trimmingCharacters(in: .whitespaces),
-                displayName: trimmedDisplay.isEmpty ? nil : trimmedDisplay,
+                name: ipaNames.commandName, displayName: ipaNames.displayName,
                 delivery: Self.delivery(chosen: ipaDelivery ?? seededDelivery, account: store.account)
             )
         case .url:
@@ -1039,11 +1195,8 @@ struct AddAppSheet: View {
                 appStoreURL, delivery: Self.delivery(chosen: urlDelivery ?? seededDelivery, account: store.account)
             )
         case .manual:
-            let trimmedDisplay = manualDisplayName.trimmingCharacters(in: .whitespaces)
-            return .manual(
-                name: manualName.trimmingCharacters(in: .whitespaces),
-                bundleId: manualBundleId.trimmingCharacters(in: .whitespaces),
-                displayName: trimmedDisplay.isEmpty ? nil : trimmedDisplay,
+            return Self.manualRequest(
+                names: manualNames, bundleId: manualBundleId,
                 delivery: Self.delivery(chosen: manualDelivery ?? seededDelivery, account: store.account),
                 ipa: stagedIPAURL
             )
@@ -1169,4 +1322,10 @@ struct AddAppSheet: View {
             dismiss()
         }
     }
+}
+
+/// Add App's content's own height, from inside its scroll view.
+private struct AddAppContentHeight: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }

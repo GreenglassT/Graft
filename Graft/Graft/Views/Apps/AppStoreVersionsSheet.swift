@@ -35,15 +35,13 @@ struct AppStoreVersionsSheet: View {
     /// ipatool's emulator (`appstore.store_requests_blocker`).
     @Environment(\.macSupport) private var mac
 
-    static let title = "Older Versions"
+    static let title = "Get an older version"
 
-    /// The three limits, plainly, and what a get does to the app.
-    static let limits = "Only apps this Apple ID has. Apple doesn't serve every old version, "
-        + "and some apps refuse to run once they're too old. "
-        + "Getting one holds the app at that version: its builds use it until you press "
-        + "Get latest from App Store."
+    /// The limits, plainly, and what a download does to the app.
+    static let limits = "Only versions Apple still offers this Apple ID. Old versions may not run. "
+        + "Downloading one holds the app at that version until you choose Get latest from App Store."
 
-    static let loadingLine = "Asking the App Store for this app's versions…"
+    static let loadingLine = "Loading versions from the App Store…"
 
     /// Whether the sheet asks the App Store for the list: only where App
     /// Store requests can run (`unavailable` is nil).
@@ -138,6 +136,7 @@ struct AppStoreVersionsSheet: View {
                     .foregroundStyle(Palette.textDim)
                     .lineLimit(2)
                     .truncationMode(.tail)
+                    .help(Self.idHelp(release))
             }
             Spacer()
             switch accessory {
@@ -174,14 +173,14 @@ struct AppStoreVersionsSheet: View {
         HStack(spacing: Metrics.controlGap) {
             if store.phase == .loading, !store.releases.isEmpty {
                 ProgressView().controlSize(.small)
-                Text("Reading versions…").font(AppFont.monoSmall).foregroundStyle(Palette.textDim)
+                Text("Loading versions…").font(AppFont.monoSmall).foregroundStyle(Palette.textDim)
             }
             if case .failed = store.phase {
-                Button("Try Again") { store.retry() }
+                Button("Try again") { store.retry() }
             }
             if store.phase == .loaded, store.nextOffset != nil {
-                Button("Show More") { store.loadMore() }
-                    .help("Read the next versions' numbers and dates")
+                Button("Show more") { store.loadMore() }
+                    .help("Load numbers and dates for more versions")
             }
             Spacer()
             Button("Close") { dismiss() }
@@ -201,9 +200,9 @@ struct AppStoreVersionsSheet: View {
     ) -> String {
         if let version = release.version { return build.map { "\(version) \($0.suffix)" } ?? version }
         switch state {
-        case .reading: return "Reading…"
+        case .reading: return "Loading…"
         case .unavailable: return "Version unknown"
-        case .unread, .ready: return "Not read yet"
+        case .unread, .ready: return "Not loaded"
         }
     }
 
@@ -216,7 +215,12 @@ struct AppStoreVersionsSheet: View {
         return version == held
     }
 
-    /// The date and what is true of this version, then its id.
+    /// The row's tooltip: the id the App Store gives this build.
+    static func idHelp(_ release: AppStoreReleaseRecord) -> String {
+        "App Store version ID \(release.externalId)"
+    }
+
+    /// The date and what is true of this version.
     static func detailLine(
         _ release: AppStoreReleaseRecord, held: String?, heldId: String?,
         state: AppStoreVersionsStore.RowState
@@ -224,14 +228,13 @@ struct AppStoreVersionsSheet: View {
         var parts: [String] = []
         if let date = releaseDate(release.releaseDate) { parts.append(date) }
         if release.newest { parts.append("newest") }
-        if isHeld(release, held: held, heldId: heldId) { parts.append("held: builds use this one") }
-        if release.staged { parts.append("staged") }
+        if isHeld(release, held: held, heldId: heldId) { parts.append("in use") }
+        if release.staged { parts.append("downloaded") }
         switch state {
         case let .unavailable(why): parts.append(why)
-        case .unread: parts.append("Show More reads it")
+        case .unread: parts.append("Click Show more to load")
         case .reading, .ready: break
         }
-        parts.append("id \(release.externalId)")
         return parts.joined(separator: " · ")
     }
 
@@ -272,10 +275,10 @@ struct AppStoreVersionsSheet: View {
     ) -> String {
         let version = release.version ?? "this version"
         if release.staged {
-            return "\(version) is already staged: hold the app at it, without downloading it again"
+            return "\(version) is already downloaded: hold the app at this version without downloading again"
         }
         if isHeld(release, held: held, heldId: heldId) {
-            return "The app is held at \(version), and it isn't staged any more: download, decrypt and "
+            return "The app is held at \(version), but its downloaded copy is missing: download, decrypt and "
                 + "stage it again"
         }
         return "Download, decrypt and stage \(version), and hold the app at it"

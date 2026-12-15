@@ -81,7 +81,7 @@ final class DeliveryStateTests: XCTestCase {
     /// print one — `MetaCell` takes a `String`, not a `String?`.
     ///
     /// This replaces a `test_the_badge_label_names_the_state` that pinned
-    /// `DeliveryKind.badgeLabel`, a `needsAttention ? stateLabel : nil` member
+    /// `DeliveryKind.badgeLabel`, a `needsAttention ? label : nil` member
     /// with no callers left once every mark in the app became a dot driven off
     /// `needsAttention`. Its test was the only thing referring to it, which is
     /// its own verdict; both halves it composed are pinned here and above.
@@ -89,11 +89,25 @@ final class DeliveryStateTests: XCTestCase {
     /// The last assertion is the one that matters most — a label for `current`
     /// is not a badge for it, and the day the wording goes back to being the
     /// decision, every app in the sidebar grows a warning dot.
+    func test_statusLabel_is_one_wording_per_kind() {
+        XCTAssertEqual(DeliveryKind.never.statusLabel, "Not delivered")
+        XCTAssertEqual(DeliveryKind.stale.statusLabel, "Out of date")
+        XCTAssertEqual(DeliveryKind.current.statusLabel, "Up to date")
+        XCTAssertEqual(DeliveryKind.unknown.statusLabel, "Status unknown")
+    }
+
+    func test_pushedDate_parses_the_clis_pushed_at() throws {
+        let line = #"{"type":"delivery-state","app":"example","kind":"stale","summary":"Changed since the last delivery.","reasons":["d-tweak.deb added"],"pushed_at":"2026-05-13T16:20:00+00:00"}"#
+        guard case let .deliveryState(rec) = try BuildEvent.decode(line: line) else {
+            return XCTFail("expected a delivery-state event")
+        }
+        XCTAssertEqual(rec.pushedDate, Date(timeIntervalSince1970: 1_778_689_200))
+        let none = DeliveryStateRecord(app: "a", kind: .never, summary: "", reasons: [], pushedAt: nil)
+        XCTAssertNil(none.pushedDate)
+    }
+
     func test_every_state_has_words_even_the_ones_without_a_badge() {
-        XCTAssertEqual(DeliveryKind.never.stateLabel, "not yet")
-        XCTAssertEqual(DeliveryKind.stale.stateLabel, "out of date")
-        XCTAssertEqual(DeliveryKind.current.stateLabel, "up to date")
-        XCTAssertEqual(DeliveryKind.unknown.stateLabel, "unknown")
+        XCTAssertFalse(DeliveryKind.current.statusLabel.isEmpty)
         XCTAssertFalse(
             DeliveryKind.current.needsAttention,
             "a state having words must not be what earns it a badge"
@@ -420,7 +434,7 @@ final class DeliveryStateTests: XCTestCase {
         XCTAssertEqual(outcome.warnings, [])
         XCTAssertEqual(outcome.checked, ReconcileCheckedRecord(app: "example", udid: "00000000-0000000000000002",
                                                                deviceName: "Example iPad", found: true))
-        XCTAssertEqual(outcome.cleanLine(knownName: nil), "Checked Example iPad — the record still stands.")
+        XCTAssertEqual(outcome.cleanLine(knownName: nil), "Checked Example iPad — the delivery record is correct.")
         XCTAssertEqual(store.deliveryStates["example"]?.kind, .current)
     }
 
@@ -443,12 +457,12 @@ final class DeliveryStateTests: XCTestCase {
         let found = ReconcileCheckedRecord(app: "example", udid: "U", deviceName: "Example iPad", found: true)
         let gone = ReconcileCheckedRecord(app: "example", udid: "U", deviceName: "Example iPad", found: false)
         let unnamed = ReconcileCheckedRecord(app: "example", udid: "U", deviceName: nil, found: true)
-        XCTAssertEqual(line(found), "Checked Example iPad — the record still stands.")
-        XCTAssertEqual(line(gone), "Checked Example iPad — the delivered file isn't there.")
-        XCTAssertEqual(line(found, known: "Spare iPad"), "Checked Example iPad — the record still stands.")
-        XCTAssertEqual(line(unnamed, known: "Spare iPad"), "Checked Spare iPad — the record still stands.")
-        XCTAssertEqual(line(unnamed), "Checked the device — the record still stands.")
-        XCTAssertEqual(line(nil), "Checked — the record still stands.")
+        XCTAssertEqual(line(found), "Checked Example iPad — the delivery record is correct.")
+        XCTAssertEqual(line(gone), "Checked Example iPad — the delivered file is missing.")
+        XCTAssertEqual(line(found, known: "Spare iPad"), "Checked Example iPad — the delivery record is correct.")
+        XCTAssertEqual(line(unnamed, known: "Spare iPad"), "Checked Spare iPad — the delivery record is correct.")
+        XCTAssertEqual(line(unnamed), "Checked the device — the delivery record is correct.")
+        XCTAssertEqual(line(nil), "Checked — the delivery record is correct.")
     }
 
     /// K6(a) / C-NOTICE: a startup notice — written before the verb, about
@@ -719,13 +733,13 @@ final class LiveContainerSentTests: XCTestCase {
 
     private static let pushed = #"{"type":"stage","name":"lc-push","status":"end","bundle_id":"com.kdt.livecontainer.ABCDE12345","size_bytes":7,"others":[],"documents_path":"Documents/example.ipa","dry_run":false,"udid":"00008030-0000000000000002","device_name":"Example iPad"}"#
 
-    func test_a_push_that_went_says_where_and_what_is_left() {
+    func test_a_push_that_went_says_where_and_what_is_left() throws {
         let sent = AppDetailView.liveContainerSent(in: Self.events(pushEnd: Self.pushed))
         XCTAssertEqual(sent, AppDetailView.LiveContainerSent(
             udid: "00008030-0000000000000002", deviceName: "Example iPad", filename: "example.ipa"))
-        XCTAssertEqual(AppDetailView.sentLine(device: "Example iPad", app: "Example"),
-                       "Sent to LiveContainer on Example iPad. Open LiveContainer and import Example to finish.")
-        XCTAssertEqual(AppDetailView.sentFileLine("example.ipa"), "It's example.ipa in LiveContainer's Documents.")
+        XCTAssertEqual(AppDetailView.delivery(in: Self.events(pushEnd: Self.pushed), options: BuildOptions(), device: nil),
+                       .intoLiveContainer(try XCTUnwrap(sent)))
+        XCTAssertEqual(AppStatusRow.fileHelp("example.ipa"), "File: example.ipa in LiveContainer's Documents folder.")
     }
 
     func test_a_dry_run_or_a_sideload_sent_nothing() {
@@ -733,6 +747,14 @@ final class LiveContainerSentTests: XCTestCase {
         XCTAssertNil(AppDetailView.liveContainerSent(in: Self.events(pushEnd: dry)))
         let install = #"{"type":"stage","name":"install","status":"end"}"#
         XCTAssertNil(AppDetailView.liveContainerSent(in: Self.events(pushEnd: install)))
+        XCTAssertNil(AppDetailView.delivery(in: Self.events(pushEnd: dry), options: BuildOptions(), device: nil))
+        // A Sideload install delivered, to the device the bar named; a dry
+        // run's install stage delivered nothing.
+        XCTAssertEqual(AppDetailView.delivery(in: Self.events(pushEnd: install), options: BuildOptions(),
+                                              device: "Example iPad"), .sideload(device: "Example iPad"))
+        var dryRun = BuildOptions()
+        dryRun.dryRun = true
+        XCTAssertNil(AppDetailView.delivery(in: Self.events(pushEnd: install), options: dryRun, device: "Example iPad"))
     }
 
     /// A device Graft has no name for: the pane's own lists name it if they
@@ -745,8 +767,6 @@ final class LiveContainerSentTests: XCTestCase {
         let seen = #"{"type":"device-seen","udid":"00008030-0000000000000002","name":"Example iPad","model":null,"ios_version":null,"is_default":false}"#
         guard case let .deviceSeen(record)? = seen.buildEvents().first else { return XCTFail("fixture") }
         XCTAssertEqual(AppDetailView.sentDeviceName(sent, devices: [], remembered: [record]), "Example iPad")
-        XCTAssertEqual(AppDetailView.sentLine(device: nil, app: "Example"),
-                       "Sent to LiveContainer on your iPhone or iPad. Open LiveContainer and import Example to finish.")
     }
 
     /// Through the pane: Build & Install, a push the CLI reports done, and the
@@ -786,13 +806,14 @@ final class LiveContainerSentTests: XCTestCase {
             artwork: ArtworkStore(runner: sh), devices: DevicesStore(runner: sh),
             tweaksStore: TweaksStore(runner: sh), staged: StagedIPAStore(runner: sh),
             appStore: AppStoreStore(runner: sh, shell: NoAdminShell()), liveContainer: LiveContainerStore(runner: sh),
-            settings: SettingsStore(runner: sh), showSettings: {}, playCover: .inert
+            settings: SettingsStore(runner: sh), showSettings: { _ in }, playCover: .inert
         )
         let box = hosted(view, size: NSSize(width: 1000, height: 1000))
         try await Task.sleep(nanoseconds: 300_000_000)
         settle(box, seconds: 0.2)
-        let line = AppDetailView.sentLine(device: "Example iPad", app: "Example")
-        XCTAssertFalse(try AccessibilityTree.texts(in: box.window).contains(line), "premise: not before a build")
+        let line = AppStatusLine.text(.builtLiveContainer(app: "Example", device: "Example iPad"), now: Date())
+        let beforeBuild = try AccessibilityTree.texts(in: box.window)
+        XCTAssertFalse(beforeBuild.contains(line), "premise: not before a build")
 
         try clickButton(named: "Build & Install", in: box.window)
         XCTAssertEqual(config.buildingApp, "example", "premise: the click started a build")
@@ -805,50 +826,59 @@ final class LiveContainerSentTests: XCTestCase {
         settle(box, seconds: 0.2)
 
         let texts = try AccessibilityTree.texts(in: box.window)
-        XCTAssertTrue(texts.contains(line), "\(texts)")
-        XCTAssertTrue(texts.contains(AppDetailView.sentFileLine("example.ipa")), "\(texts)")
+        XCTAssertTrue(texts.contains(line), "the status line: \(texts)")
+        let node = try XCTUnwrap(AccessibilityTree.nodes(in: box.window).first {
+            $0.role == kAXStaticTextRole && ($0.value as? String) == line
+        })
+        XCTAssertEqual(node.help, AppStatusRow.fileHelp("example.ipa"), "the file, in its tooltip")
     }
 }
 
-/// The app page's main button after a build (2.5 RC hands-on, B3): "Done"
-/// only while the device has what that build sent. An edit saved afterwards
-/// makes the delivery stale, and pressing the button would build again, so it
-/// names that action: Build & Install. Right after a build the delivery
-/// record is the one from before it, until the refresh lands, and that gap
-/// must not read as stale.
+/// The app page's status after a build (2.5 RC hands-on, B3, and D§6.1
+/// item 1): where the build delivered, only while the device has what that
+/// build sent. An edit saved afterwards makes the delivery out of date, and
+/// the status says so. Right after a build the delivery record is the one
+/// from before it, until the refresh lands, and that gap must not read as out
+/// of date. Build & Install keeps its name throughout.
 final class BuildButtonStateTests: XCTestCase {
     private func delivery(_ kind: DeliveryKind) -> DeliveryStateRecord {
         DeliveryStateRecord(app: "example", kind: kind, summary: "", reasons: [], pushedAt: nil)
     }
 
-    private func shown(_ state: BuildState, _ kind: DeliveryKind?, pending: Bool = false) -> BuildState {
-        AppDetailView.headerBuildState(state, delivery: kind.map(delivery), refreshPending: pending)
+    private let built = AppStatusLine.Moment.builtSideload(device: "Example iPhone")
+
+    private func shown(_ kind: DeliveryKind?, pending: Bool = false) -> AppStatusLine.Moment {
+        AppStatusRow.moment(stage: nil, delivered: built, refreshPending: pending, failed: false,
+                            lastBuild: nil, delivery: kind.map(delivery))
     }
 
-    func testAnEditAfterASuccessfulBuildBringsBackBuildAndInstall() {
-        XCTAssertEqual(shown(.ok, .current), .ok)
-        XCTAssertEqual(shown(.ok, .stale), .idle)
+    func testAnEditAfterASuccessfulBuildSaysOutOfDate() {
+        XCTAssertEqual(shown(.current), built)
+        XCTAssertEqual(shown(.stale), .idle(.stale, deliveredAt: nil))
     }
 
-    /// The record from before the build is still stale until the refresh
-    /// after it lands: "Done", not a half-second "Build & Install".
-    func testDoneHoldsWhileTheRefreshAfterTheBuildIsPending() {
-        XCTAssertEqual(shown(.ok, .stale, pending: true), .ok)
+    /// The record from before the build is still out of date until the
+    /// refresh after it lands: where it went, not a half-second "Out of date".
+    func testTheDeliveryHoldsWhileTheRefreshAfterTheBuildIsPending() {
+        XCTAssertEqual(shown(.stale, pending: true), built)
     }
 
-    func testDoneStaysWhenNothingSaysTheDeviceCopyIsOld() {
-        XCTAssertEqual(shown(.ok, nil), .ok)
-        XCTAssertEqual(shown(.ok, .unknown), .ok)
-        XCTAssertEqual(shown(.ok, .never), .ok)
+    func testTheDeliveryStaysWhenNothingSaysTheDeviceCopyIsOld() {
+        XCTAssertEqual(shown(nil), built)
+        XCTAssertEqual(shown(.unknown), built)
+        XCTAssertEqual(shown(.never), built)
     }
 
-    func testOtherStatesAreShownAsTheyAre() {
-        for pending in [false, true] {
-            XCTAssertEqual(shown(.idle, .stale, pending: pending), .idle)
-            XCTAssertEqual(shown(.running(stage: "sign"), .stale, pending: pending), .running(stage: "sign"))
-            XCTAssertEqual(shown(.failed(message: "x"), .stale, pending: pending), .failed(message: "x"))
-            XCTAssertEqual(shown(.cancelled, .stale, pending: pending), .cancelled)
-        }
+    /// A running build, then a failure, then the record: in that order.
+    func testABuildRunningOrFailedSaysSo() {
+        XCTAssertEqual(AppStatusRow.moment(stage: "sign", delivered: built, failed: true, lastBuild: nil,
+                                           delivery: delivery(.current)), .building(stage: "Signing"))
+        XCTAssertEqual(AppStatusRow.moment(stage: nil, updating: true, delivered: nil, failed: false,
+                                           lastBuild: nil, delivery: nil), .building(stage: "Updating"))
+        XCTAssertEqual(AppStatusRow.moment(stage: nil, delivered: nil, failed: true, lastBuild: nil,
+                                           delivery: delivery(.current)), .failed(at: nil))
+        XCTAssertEqual(AppStatusRow.moment(stage: nil, delivered: nil, failed: false, lastBuild: nil,
+                                           delivery: nil), .idle(nil, deliveredAt: nil))
     }
 
     /// The flag goes up where a build finishes well and comes down only after

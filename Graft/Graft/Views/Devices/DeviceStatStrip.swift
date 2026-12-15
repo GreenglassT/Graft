@@ -1,15 +1,16 @@
 import AppKit
 import SwiftUI
 
-/// Four numbers about one phone: storage, battery, LiveContainer, UDID.
+/// Three readings about one phone: storage, battery and Developer Mode
+/// (D§6.2). The UDID is in the header's tooltip, and LiveContainer has its
+/// own card further down.
 ///
 /// **Each cell falls back on its own**, and that is the design decision in this
-/// file rather than an implementation detail. The four values come from three
-/// different places — two lockdown domains (`--device-info`) and the device
-/// listing (`--devices`) — and a locked or half-awake phone routinely answers
-/// one and declines the other. A strip that blanked all four because one came
-/// back nil would be throwing away readings it actually has. So every cell
-/// reads its own datum and renders "—" for its own absence;
+/// file rather than an implementation detail. The values come from two
+/// lockdown domains (`--device-info`), and a locked or half-awake phone
+/// routinely answers one and declines the other. A strip that blanked every
+/// cell because one came back nil would be throwing away readings it actually
+/// has. So every cell reads its own datum and renders "—" for its own absence;
 /// `DeviceStatStripValueTests` pins that per cell.
 ///
 /// The record may also be one `DeviceInfoStore` kept across an unreachable
@@ -18,6 +19,13 @@ import SwiftUI
 /// doc). Nothing here consults `reachable` for that reason — the numbers on the
 /// record are the last ones that were true, and showing them beats a strip that
 /// flickers to dashes and back every few seconds.
+///
+/// **Developer Mode warns only where it matters.** iOS 16 and later run a
+/// development-signed app only with Developer Mode on, and the CLI stops such
+/// a build before it starts when it's off. An ad hoc or enterprise profile
+/// doesn't need it, and nor does a LiveContainer delivery, so "Off" turns
+/// orange, with the way to turn it on under the cells, only when an app this
+/// page lists is signed with a development profile (`developerModeWarns`).
 struct DeviceStatStrip: View {
     let device: DeviceRecord
     /// The last thing `DeviceInfoStore` heard about this phone, or nil when it
@@ -25,33 +33,78 @@ struct DeviceStatStrip: View {
     /// far. Both cases render the same dashes; neither is an error worth
     /// interrupting anyone over.
     let info: DeviceInfoRecord?
+    /// Some app this page lists needs Developer Mode
+    /// (`DeviceStatStrip.developerModeMatters`).
+    var developerModeMatters = false
 
     var body: some View {
-        // `controlGap`, matching `AppDetailView`'s meta strip: these cells sit
-        // directly on the pane background rather than nested inside a card, so
-        // they take the default corner radius and the tighter gutter.
-        HStack(spacing: Metrics.controlGap) {
-            storageCell
-            let battery = Self.batteryValue(
-                percent: info?.batteryPercent, charging: info?.batteryCharging
-            )
-            MetaCell(label: "Battery", value: battery)
-                .frame(minWidth: Self.cellMinWidth(for: battery))
-            MetaCell(
-                label: "LiveContainer",
-                value: Self.liveContainerValue(device.livecontainerBundleId)
-            )
-            // The bundle id, for whoever needs it, off the page (2.4).
-            .help(device.livecontainerBundleId ?? "")
-            MetaCell(label: "UDID", value: device.udid)
+        let warns = Self.developerModeWarns(developerMode: info?.developerMode, matters: developerModeMatters)
+        VStack(alignment: .leading, spacing: Metrics.controlGap) {
+            // `controlGap`, matching the app page's cells: these sit directly
+            // on the page background rather than nested inside a card, so
+            // they take the default corner radius and the tighter gutter.
+            HStack(spacing: Metrics.controlGap) {
+                storageCell
+                let battery = Self.batteryValue(
+                    percent: info?.batteryPercent, charging: info?.batteryCharging
+                )
+                MetaCell(label: "Battery", value: battery)
+                    .frame(minWidth: Self.cellMinWidth(for: battery))
+                MetaCell(
+                    label: "Developer Mode",
+                    value: Self.developerModeValue(info?.developerMode),
+                    valueColor: warns ? Palette.warn : Palette.text
+                )
+            }
+            if warns {
+                // Wraps inside the page's scroll view; never `fixedSize`
+                // (`DeviceDetailLayoutTests`).
+                Text(Self.developerModeOffLine(kind: device.kindName))
+                    .font(AppFont.monoSmall)
+                    .foregroundStyle(Palette.textDim)
+                    .lineLimit(4)
+            }
         }
+    }
+
+    // MARK: - Developer Mode
+
+    /// `On`, `Off`, or the strip's dash: before iOS 16, or no reading.
+    static func developerModeValue(_ on: Bool?) -> String {
+        on.map { $0 ? "On" : "Off" } ?? missing
+    }
+
+    /// Whether an app this page lists is signed with a development profile
+    /// (`needsDeveloperMode`, the CLI's `developer_mode.needed`): only then
+    /// does "Off" stop a build. Nil, a profile the CLI couldn't read, doesn't
+    /// count. Any device, not just the default: a build's device choice or
+    /// `--device` can send a build to any of them.
+    static func developerModeMatters(_ apps: [AppRecord]) -> Bool {
+        apps.contains { $0.needsDeveloperMode == true }
+    }
+
+    /// "Off" in orange, and the line under the cells.
+    static func developerModeWarns(developerMode: Bool?, matters: Bool) -> Bool {
+        developerMode == false && matters
+    }
+
+    /// iOS hides the switch until a development app is installed, and a
+    /// build refused for it has the device show it: the way on when it isn't
+    /// there (`preflight.DEVELOPER_MODE_NOT_LISTED`, word for word).
+    static let notListed = "If it isn't listed, use Build & Install on any app's page once to show it."
+
+    /// D§6.2's line under the cells, for a device whose kind is `kind`
+    /// (`DeviceRecord.kindName`).
+    static func developerModeOffLine(kind: String) -> String {
+        "Turn on Developer Mode in Settings › Privacy & Security › Developer Mode, then restart this \(kind). "
+            + notListed
     }
 
     // MARK: - Storage, with its bar
 
     /// The bar is an `.overlay`, not another row in the cell, and that is
     /// load-bearing: an overlay cannot change the size of what it covers, so
-    /// the storage cell stays exactly as tall as the three beside it and the
+    /// the storage cell stays exactly as tall as the two beside it and the
     /// strip cannot grow a row taller than the pane expects. It is drawn inside
     /// the cell's own `Metrics.innerPadding`, in the blank the padding already
     /// reserves below the value text.
@@ -65,13 +118,11 @@ struct DeviceStatStrip: View {
     /// The width a cell needs to show `value` whole: the text at the cell's
     /// own font, plus its padding on both sides.
     ///
-    /// Claimed by the storage and battery cells only. The four cells used to
-    /// split the strip evenly, which at 900pt with a wide sidebar left ~97pt of
-    /// text in each — and "35.73 GB free of 128 GB" came out "35.73 GB f…f
-    /// 128 GB", the one number on the strip a user reads for its value. The
-    /// LiveContainer bundle id and the UDID give the width back: both are
-    /// longer than any cell at any window size, truncate in the middle, and
-    /// show in full on hover (`MetaCell`'s `.help`).
+    /// Claimed by the storage and battery cells only. Split evenly, four cells
+    /// at 900pt with a wide sidebar left ~97pt of text in each — and "35.73 GB
+    /// free of 128 GB" came out "35.73 GB f…f 128 GB", the one number on the
+    /// strip a user reads for its value. The Developer Mode cell, one short
+    /// word, gives the width back.
     static func cellMinWidth(for value: String) -> CGFloat {
         let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)  // `AppFont.mono`
         let text = (value as NSString).size(withAttributes: [.font: font]).width
@@ -169,24 +220,5 @@ struct DeviceStatStrip: View {
     static func batteryValue(percent: Int?, charging: Bool?) -> String {
         guard let percent else { return missing }
         return charging == true ? "\(percent)% · charging" : "\(percent)%"
-    }
-
-    /// The bundle id, or `not installed`.
-    ///
-    /// **Not a version, because there is no version on the wire.** The record's
-    /// only LiveContainer field is `livecontainer_bundle_id`, which the CLI
-    /// fills from the installed-app scan — `com.kdt.livecontainer.ABCDE12345`,
-    /// where the suffix is the signing team, not a release. Nothing in
-    /// `--devices` or `--device-info` reports what version is installed, so a
-    /// cell claiming to show one would be inventing it. The id is also the
-    /// thing worth having: it is what a build is delivered *into*, and it is
-    /// what tells two LiveContainers on the same phone apart.
-    ///
-    /// nil means the scan looked and found none, not "unknown" — so this says
-    /// so, rather than falling back on the strip's dash.
-    static func liveContainerValue(_ bundleId: String?) -> String {
-        // "Installed", not its bundle id: com.kdt.livecontainer.ABCDE12345
-        // is jargon on the page, and the cell's tooltip carries it (2.4).
-        bundleId == nil ? "not installed" : "Installed"
     }
 }

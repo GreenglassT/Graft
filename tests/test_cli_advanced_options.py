@@ -138,7 +138,7 @@ def test_export_only_fields_save_without_a_warning(temp_config_env: Path) -> Non
     ({"app_version": "1.2.3.4"}, "--app-version must be one to three whole numbers"),
     ({"minimum_ios": "8.0"}, "--minimum-ios must be an iOS version from 9 to 40"),
     ({"info_plist": '{"CFBundleIdentifier": "com.example.other"}'},
-     "--info-plist can't set CFBundleIdentifier: Graft sets this itself: use Keep bundle id."),
+     "--info-plist can't set CFBundleIdentifier: Graft sets this itself: use Keep bundle ID."),
     ({"info_plist": '{"UIRequiresFullScreen": null}'}, "null"),
     ({"info_plist": '{"A": 1, "A": 2}'}, "--info-plist names A twice"),
     ({"info_plist": "[1, 2]"}, "--info-plist must be a JSON object"),
@@ -365,7 +365,7 @@ def test_describe_publishes_the_tables(contract: dict) -> None:
     assert contract["info_plist_other_key_notes"]["livecontainer"].startswith(
         "Graft doesn't know if LiveContainer uses this key.")
     reasons = {r.get("key") or r["prefix"] + "*": r["reason"] for r in contract["info_plist_reserved"]}
-    assert reasons["CFBundleIdentifier"] == "Graft sets this itself: use Keep bundle id."
+    assert reasons["CFBundleIdentifier"] == "Graft sets this itself: use Keep bundle ID."
     assert reasons["LC*"] == "LiveContainer uses keys that start with LC for itself."
 
 

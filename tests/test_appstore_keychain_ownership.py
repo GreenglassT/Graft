@@ -9,7 +9,7 @@ itself. Graft's marker records those by their creation dates
   in config.yaml and later removed), then Graft.app's status;
 - the user's own ipatool revoking and signing in again;
 - the state dir copied onto a Mac whose keychain holds another sign-in;
-- Sign Out, then Sign In;
+- Sign out, then Sign in;
 - the user's own ipatool denied Graft's item.
 
 One fake login keychain (`FakeSecurity(store=)`) is shared by Graft's
@@ -865,8 +865,8 @@ def test_a_get_with_another_ipatool_s_device_item_is_refused_before_ipatool_runs
     assert bundled.dialogs() == []
     assert _deletes(store) == [], "not deleted: that would only make every download fail"
     # Delta audit #8: the sign-in is Graft's, so Settings shows Sign In
-    # Again… and Sign Out, not Sign In…: the hint names the button there.
-    assert _buttons(appstore.status(get_cfg.appstore)) == {SIGN_IN_AGAIN, "Sign Out"}
+    # Sign in again… and Sign out, not Sign in…: the hint names the button there.
+    assert _buttons(appstore.status(get_cfg.appstore)) == {SIGN_IN_AGAIN, "Sign out"}
     assert e.value.hint == f"{ipatool.RENEW_HINT}; signing in replaces it"
     assert _named_buttons(e.value.hint) == {SIGN_IN_AGAIN}
 
@@ -1179,15 +1179,15 @@ SIGN_IN_AGAIN = _swift_enum("SettingsLabel")["signInAgain"]
 def _buttons(status: dict) -> set[str]:
     """The account buttons Settings > App Store shows beside the ipatool row
     for `status`, as AppStoreSettingsSection.accountButtons decides them:
-    none without an ipatool or a verdict, Sign In… for a sign-in Graft's
-    ipatool can't read or none at all, and Sign In Again… with Sign Out
+    none without an ipatool or a verdict, Sign in… for a sign-in Graft's
+    ipatool can't read or none at all, and Sign in again… with Sign out
     while signed in."""
     ipa = status["ipatool"]
     if not ipa["present"]:
         return set()
     if ipa["legacy_signin"]:
         return {SIGN_IN}
-    return {True: {SIGN_IN_AGAIN, "Sign Out"}, False: {SIGN_IN}}.get(ipa["signed_in"], set())
+    return {True: {SIGN_IN_AGAIN, "Sign out"}, False: {SIGN_IN}}.get(ipa["signed_in"], set())
 
 
 def _named_buttons(hint: str | None) -> set[str]:
@@ -1203,7 +1203,7 @@ def _named_buttons(hint: str | None) -> set[str]:
 def test_a_get_whose_sign_in_has_expired_names_the_button_settings_shows(
     get_cfg, cfg, app, bundled: FakeTools, store, error: str,
 ) -> None:
-    """RENEW_HINT names Sign In Again…, which Settings shows only while
+    """RENEW_HINT names Sign in again…, which Settings shows only while
     status reads signed in: so it is right only where that holds, as it does
     for an expired sign-in (`auth info` reads only the keychain)."""
     app(True)
@@ -1217,7 +1217,7 @@ def test_a_get_whose_sign_in_has_expired_names_the_button_settings_shows(
 
 
 def test_the_renew_hint_is_used_only_where_status_reads_signed_in() -> None:
-    """Each place RENEW_HINT (Sign In Again…) is given, and why status reads
+    """Each place RENEW_HINT (Sign in again…) is given, and why status reads
     signed in there: a new one has to be looked at, and added here."""
     import ast
     import inspect

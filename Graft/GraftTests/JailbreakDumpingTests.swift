@@ -7,20 +7,17 @@ import XCTest
 /// the card leads with, and the setup sheet's rows.
 @MainActor
 final class JailbreakDumpingTests: XCTestCase {
-    /// Both point to the switch by the section it's in. They named the
-    /// switch's label as if it were a section, and there is none of that name.
-    func testTheOfferAndTheHiddenCardsDumpNameTheJailbreakSection() {
-        XCTAssertEqual(JailbreakDumpingSection.sectionTitle, "Jailbreak")
-        for line in [DeviceDetailView.offerHelp, DeviceDetailView.dumpOffLine] {
-            XCTAssertTrue(line.contains("Settings › Jailbreak"), line)
-            XCTAssertFalse(line.contains(JailbreakDumpingSection.title), line)
-        }
+    /// The offer points to the switch by the Settings row it's in, never by
+    /// the switch's own label, which is no place in Settings.
+    func testTheOfferNamesTheJailbreakSection() {
+        XCTAssertTrue(DeviceDetailView.offerHelp.contains("Settings › \(JailbreakDumpingSection.sectionTitle)"),
+                      DeviceDetailView.offerHelp)
+        XCTAssertFalse(DeviceDetailView.offerHelp.contains(JailbreakDumpingSection.title), DeviceDetailView.offerHelp)
+        XCTAssertEqual(DeviceDetailView.offerLine(kind: "iPhone"), "This iPhone appears to be jailbroken.")
     }
 
     func testTheSwitchIsOffByDefaultAndRemembered() {
-        let defaults = UserDefaults(suiteName: "JailbreakDumpingTests")!
-        defaults.removePersistentDomain(forName: "JailbreakDumpingTests")
-        defer { defaults.removePersistentDomain(forName: "JailbreakDumpingTests") }
+        let defaults = throwawayDefaults("JailbreakDumpingTests")
         XCTAssertFalse(DumpSetting.isOn(defaults))
         DumpSetting.set(true, defaults)
         XCTAssertTrue(DumpSetting.isOn(defaults))
@@ -258,9 +255,9 @@ final class JailbreakDumpingTests: XCTestCase {
     }
 
     func testTheCardLeadsWithTheCLIsSummary() {
-        XCTAssertEqual(DeviceDecryptSection.headline(summary: "Ready to try with bagbak — unproven against frida-server 17",
+        XCTAssertEqual(DeviceDecryptSection.headline(summary: "Ready to try with bagbak — untested against frida-server 17",
                                                      canDumpFromList: true),
-                       "Ready to try with bagbak — unproven against frida-server 17")
+                       "Ready to try with bagbak — untested against frida-server 17")
         XCTAssertEqual(DeviceDecryptSection.headline(summary: nil, canDumpFromList: true), "Ready")
         XCTAssertEqual(DeviceDecryptSection.headline(summary: nil, canDumpFromList: false), "Not ready")
     }
@@ -286,8 +283,8 @@ final class JailbreakDumpingTests: XCTestCase {
         XCTAssertEqual(button("key_rejected"), .notOffered)
         XCTAssertEqual(button("no_server"), .notOffered)
         XCTAssertEqual(button(nil), .header, "a CLI older than `reason`")
-        XCTAssertEqual(button(nil, ok: true), .header, "logged in: how the password is changed")
-        XCTAssertEqual(DeviceDecryptSection.passwordButton([]), .header, "no answer yet")
+        XCTAssertEqual(button(nil, ok: true), .details, "logged in: how the password is changed (spec §7.8)")
+        XCTAssertEqual(DeviceDecryptSection.passwordButton([]), .details, "no answer yet")
     }
 
     func testARefusedKeysRowOffersNoPassword() {
@@ -378,11 +375,48 @@ final class JailbreakDumpingTests: XCTestCase {
     /// leaves, and the two ways out.
     func testTheFridaRowSaysWhatToDoWhenDpkgFails() {
         let setup = FridaServerSetup(deb: "frida_16.6.6_iphoneos-arm64.deb", sha256: "2049", tested: true, steps: ["x"])
-        let detail = SetupJailbreakDumpingSheet.rows(checks: [], setup: setup).first?.detail ?? ""
-        XCTAssertTrue(detail.contains("apt-mark hold re.frida.server"), detail)
-        XCTAssertTrue(detail.contains("apt-get -f install"), detail)
-        XCTAssertTrue(detail.contains("unheld"), detail)
-        XCTAssertTrue(detail.contains("2049"), "the pinned SHA-256 is named: \(detail)")
+        let row = SetupJailbreakDumpingSheet.rows(checks: [], setup: setup, deviceName: "iPhone XS").first
+        // The line above the commands (spec §7.8): short, and it keeps the
+        // SHA-256 check and the root install.
+        XCTAssertEqual(row?.detail, "Run these in Terminal on this Mac, in order. They check the file's SHA-256, "
+                       + "then install it as root on iPhone XS.")
+        // The recovery sits behind the disclosure "If dpkg -i fails".
+        XCTAssertEqual(row?.recoveryTitle, "If dpkg -i fails")
+        let recovery = row?.recovery ?? ""
+        XCTAssertEqual(recovery, "The old frida-server stays installed and running, but unheld. Fix apt (often "
+                       + "apt-get -f install), then run the last step again, or hold it again with "
+                       + "apt-mark hold re.frida.server.")
+        XCTAssertFalse(row?.detail.contains("apt-mark") ?? true, "the recovery is not in the line")
+        XCTAssertEqual(row?.commands, ["x"])
+        XCTAssertNil(SetupJailbreakDumpingSheet.rows(
+            checks: [.testing(key: "ssh", ok: false, reason: "no_password")], setup: nil).first?.recovery,
+                     "only the frida row has a disclosure")
+    }
+
+    /// Spec §7.8: the sheet's intro, its empty answer and its heading.
+    func testTheSheetsWords() throws {
+        XCTAssertEqual(SetupJailbreakDumpingSheet.title, "Set up jailbreak dumping")
+        XCTAssertEqual(SetupJailbreakDumpingSheet.intro,
+                       "Graft doesn't run these steps. Run them in Terminal, then click Check again.")
+        XCTAssertEqual(SetupJailbreakDumpingSheet.noAnswer, "The check returned no result. Click Check again.")
+        XCTAssertEqual(SetupJailbreakDumpingSheet.notReadyTitle, "No dump tool is ready")
+        let r = try Self.readiness(canDump: false)
+        XCTAssertEqual(SetupJailbreakDumpingSheet.rows(for: r).map(\.title), ["No dump tool is ready"])
+    }
+
+    /// Spec §7.8: the root password sheet's title, body and note.
+    func testTheRootPasswordSheetsWords() {
+        XCTAssertEqual(SSHPasswordSheet.title, "Root password")
+        XCTAssertEqual(SSHPasswordSheet.body(deviceName: "iPhone XS"),
+                       "Graft uses this password to copy apps from iPhone XS over SSH. The stock jailbreak "
+                       + "default is alpine.")
+        XCTAssertEqual(SSHPasswordSheet.note, "Saved in your login keychain for this device only.")
+    }
+
+    func testSettingsCaptionForTheDumpSwitch() {
+        XCTAssertEqual(JailbreakDumpingSection.note,
+                       "Adds Dump an app to device pages. Graft also checks each device for an SSH server, "
+                       + "without logging in.")
     }
 
     /// With no type known (nothing stored to log in with), the root password
@@ -391,9 +425,9 @@ final class JailbreakDumpingTests: XCTestCase {
         let rows = SetupJailbreakDumpingSheet.rows(
             checks: [.testing(key: "ssh", ok: false, reason: "no_password"),
                      .testing(key: "foreground", ok: false, reason: nil),
-                     .testing(key: "frida", ok: false, reason: nil, label: "frida reachable", fix: "start it")],
+                     .testing(key: "frida", ok: false, reason: nil, label: "frida", fix: "start it")],
             setup: nil)
-        XCTAssertEqual(rows.map(\.title), ["Root password", "frida reachable"])
+        XCTAssertEqual(rows.map(\.title), ["Root password", "frida"])
         XCTAssertEqual(rows.last?.detail, "start it")
     }
 
@@ -462,6 +496,19 @@ final class JailbreakDumpingTests: XCTestCase {
                        "frida-server 16.6.6")
         XCTAssertEqual(SetupJailbreakDumpingSheet.fridaTitle(deb: "server.deb"), "frida-server")
     }
+
+    /// The line beside the retry button states what the built app lacks. A
+    /// literal in the view, so the source is the only place to read it.
+    func test_the_retry_button_is_followed_by_the_built_app_line() throws {
+        let file = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Graft/Views/Devices/DeviceDecryptSection.swift")
+        guard let source = try? String(contentsOf: file, encoding: .utf8) else {
+            throw XCTSkip("app sources not found at \(file.path)")
+        }
+        XCTAssertTrue(source.contains(#"Text("The built app won't include them.")"#))
+        XCTAssertFalse(source.contains("the built app will not have them"))
+    }
 }
 
 private typealias Flag = CLIContract.Flag
@@ -516,18 +563,17 @@ final class JailbreakDumpingPageTests: XCTestCase {
         """, test: self)
     }
 
-    /// A suite of this test's own, switch off, removed when it ends: the
-    /// page reads `DumpSetting.key` through `@AppStorage`.
-    private func throwawayDefaults() -> UserDefaults {
-        let name = "JailbreakDumpingPageTests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: name)!
-        addTeardownBlock { UserDefaults(suiteName: name)?.removePersistentDomain(forName: name) }
+    /// A suite of this test's own, the switch off unless `switchOn`, removed
+    /// when it ends: the page reads `DumpSetting.key` through `@AppStorage`.
+    private func throwawayDefaults(switchOn: Bool = false) -> UserDefaults {
+        let defaults = throwawayDefaults("JailbreakDumpingPageTests")
+        if switchOn { DumpSetting.set(true, defaults) }
         return defaults
     }
 
     /// The page, on screen, every store but the dump store's on `/bin/sh`,
     /// which fails each `--json` run at once.
-    private func page(_ deviceApps: DeviceAppsStore) async throws -> Hosted {
+    private func page(_ deviceApps: DeviceAppsStore, switchOn: Bool = false) async throws -> Hosted {
         let sh = CLIRunner(executable: URL(fileURLWithPath: "/bin/sh"))
         let devices = DevicesStore(runner: sh)
         _ = try? await devices.load(argsOverride: ["-c", "printf '\(Self.deviceJSON)'"])
@@ -539,9 +585,9 @@ final class JailbreakDumpingPageTests: XCTestCase {
             deviceApps: deviceApps, staged: StagedIPAStore(runner: sh),
             liveContainer: LiveContainerStore(runner: sh),
             appStore: AppStoreStore(runner: sh, shell: NoAdminShell()),
-            onSelectApp: { _ in }, onSetUpLiveContainer: {}
+            onSelectApp: { _ in }, onSetUpLiveContainer: { _ in }, pasteboard: nil
         )
-        .defaultAppStorage(throwawayDefaults())
+        .defaultAppStorage(throwawayDefaults(switchOn: switchOn))
         let pane = hosted(view, size: NSSize(width: 1100, height: 900))
         settle(pane)
         return pane
@@ -572,12 +618,13 @@ final class JailbreakDumpingPageTests: XCTestCase {
         withExtendedLifetime(pane) {}
     }
 
-    /// The same, on screen: no card, and the list's Dump waits, saying why.
-    func test_with_the_switch_off_a_stock_devices_list_cannot_dump() async throws {
-        try await stockDeviceListCannotDump()
+    /// The same, on screen: no card, and the list draws no lock and no Dump
+    /// (D§6.2: they show only with dumping on).
+    func test_with_the_switch_off_a_stock_devices_list_offers_no_dump() async throws {
+        try await stockDeviceListOffersNoDump()
     }
 
-    private func stockDeviceListCannotDump() async throws {
+    private func stockDeviceListOffersNoDump() async throws {
         try AccessibilityTree.requireServed()
         let cli = try cli(jailbroken: false)
         let apps = DeviceAppsStore(runner: cli.runner)
@@ -589,12 +636,12 @@ final class JailbreakDumpingPageTests: XCTestCase {
         settle(pane, seconds: 1)
         let nodes = try AccessibilityTree.nodes(in: pane.window)
         let texts = nodes.filter { $0.role == kAXStaticTextRole }.compactMap { $0.value as? String }
-        XCTAssertFalse(texts.contains("Decrypt an app"), "the card is on the page: \(texts)")
+        XCTAssertFalse(texts.contains("Dump an app"), "the card is on the page: \(texts)")
+        XCTAssertTrue(texts.contains("Example App"), "premise: the encrypted app's row is listed: \(texts)")
         let buttons = nodes.filter { $0.role == kAXButtonRole }
-        let dump = try XCTUnwrap(buttons.first { $0.name == "Dump" },
-                                 "premise: the row's Dump is on the page: \(buttons.map(\.name))")
-        XCTAssertEqual(dump.enabled, false, "Dump runs on a device nothing asked")
-        XCTAssertEqual(dump.help, DeviceDetailView.dumpOffLine)
+        XCTAssertFalse(buttons.contains { $0.name == "Dump" }, "\(buttons.map(\.name))")
+        XCTAssertFalse(nodes.contains { ($0.help ?? "").hasPrefix("FairPlay-encrypted") },
+                       "the lock: \(nodes.compactMap(\.help))")
         XCTAssertFalse(buttons.contains { $0.name == DeviceDetailView.offerButton })
         XCTAssertEqual(runs(cli, of: Flag.decryptCheck), [])
         withExtendedLifetime(pane) {}
@@ -638,7 +685,52 @@ final class JailbreakDumpingPageTests: XCTestCase {
         XCTAssertTrue(texts.contains(DeviceDetailView.offerLine(kind: "iPhone")), "\(texts)")
         XCTAssertTrue(nodes.contains { $0.role == kAXButtonRole && $0.name == DeviceDetailView.offerButton },
                       "\(nodes.filter { $0.role == kAXButtonRole }.map(\.name))")
-        XCTAssertTrue(texts.contains("Decrypt an app"), "the card: \(texts)")
+        XCTAssertTrue(texts.contains("Dump an app"), "the card: \(texts)")
+        withExtendedLifetime(pane) {}
+    }
+
+    /// The rows' lock and Dump, on a listed encrypted app, as the page draws
+    /// them: whether a "Dump" button and the lock are there.
+    private func rowDump(_ pane: Hosted) throws -> (dump: Bool, lock: Bool, texts: [String]) {
+        let nodes = try AccessibilityTree.nodes(in: pane.window)
+        let texts = nodes.filter { $0.role == kAXStaticTextRole }.compactMap { $0.value as? String }
+        return (nodes.contains { $0.role == kAXButtonRole && $0.name == "Dump" },
+                nodes.contains { ($0.help ?? "").hasPrefix("FairPlay-encrypted") }, texts)
+    }
+
+    /// D§6.2: the lock and Dump show only with dumping on. A device that
+    /// appears jailbroken, with the switch off, gets the offer and the card,
+    /// and its listed apps no lock and no Dump until the switch is on.
+    func test_a_device_that_looks_jailbroken_with_the_switch_off_lists_no_dump() async throws {
+        try AccessibilityTree.requireServed()
+        let cli = try cli(jailbroken: true)
+        let apps = DeviceAppsStore(runner: cli.runner)
+        await apps.load(udid: Self.udid)
+        XCTAssertEqual(apps.apps[Self.udid]?.map(\.bundleId), ["com.example.app"], "premise: an encrypted app is listed")
+        let pane = try await page(apps)
+        await eventually({ apps.sightings[Self.udid]?.jailbroken == true }, timeout: 10,
+                         "the page's own probe found an SSH server")
+        settle(pane, seconds: 1)
+        let row = try rowDump(pane)
+        XCTAssertTrue(row.texts.contains(DeviceDetailView.offerLine(kind: "iPhone")), "premise: the offer: \(row.texts)")
+        XCTAssertTrue(row.texts.contains("Example App"), "premise: the row: \(row.texts)")
+        XCTAssertFalse(row.dump, "Dump on a row with the switch off")
+        XCTAssertFalse(row.lock, "the lock on a row with the switch off")
+        withExtendedLifetime(pane) {}
+    }
+
+    /// The control: with the switch on, the same row has its lock and Dump.
+    func test_with_the_switch_on_a_listed_encrypted_app_has_its_lock_and_dump() async throws {
+        try AccessibilityTree.requireServed()
+        let cli = try cli(jailbroken: true)
+        let apps = DeviceAppsStore(runner: cli.runner)
+        await apps.load(udid: Self.udid)
+        let pane = try await page(apps, switchOn: true)
+        settle(pane, seconds: 1)
+        let row = try rowDump(pane)
+        XCTAssertTrue(row.texts.contains("Example App"), "premise: the row: \(row.texts)")
+        XCTAssertTrue(row.dump, "no Dump with the switch on")
+        XCTAssertTrue(row.lock, "no lock with the switch on")
         withExtendedLifetime(pane) {}
     }
 }

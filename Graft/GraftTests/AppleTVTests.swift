@@ -128,14 +128,51 @@ final class AppleTVTests: XCTestCase {
         XCTAssertTrue(AppleTVDetailView.showsPortalSteps(registered: nil))
         XCTAssertTrue(AppleTVDetailView.showsPortalSteps(registered: false))
         XCTAssertFalse(AppleTVDetailView.showsPortalSteps(registered: true))
-        for steps in [AddAppleTVSheet.portalSteps(hasKey: false), AddAppleTVSheet.portalSteps(hasKey: true)] {
-            XCTAssertTrue(steps.contains("Devices › +"), steps)
-            XCTAssertTrue(steps.contains("tvOS"), steps)
-            XCTAssertTrue(steps.contains("Graft never registers a device"), steps)
-            XCTAssertFalse(steps.lowercased().contains("register this"), steps)
+    }
+
+    /// Spec 7.10: a lead and three numbered steps; with a key, step 2 says
+    /// Graft makes the profile. Graft never registers a device.
+    func test_the_portal_steps_are_a_lead_and_three_numbered_steps() {
+        XCTAssertEqual(AddAppleTVSheet.portalLead,
+                       "Add this Apple TV to your developer account (Graft never registers devices):")
+        let none = AddAppleTVSheet.portalSteps(hasKey: false)
+        XCTAssertEqual(none, [
+            "developer.apple.com › Devices › +: platform tvOS, this UDID.",
+            "Profiles › +: tvOS App Development, your wildcard App ID, your Apple Development certificate, "
+                + "this Apple TV. Generate and download it.",
+            "Choose it in Settings › Apple TV › tvOS profile.",
+        ])
+        let keyed = AddAppleTVSheet.portalSteps(hasKey: true)
+        XCTAssertEqual(keyed.count, 3)
+        XCTAssertEqual(keyed[0], none[0])
+        XCTAssertEqual(keyed[1], "Graft makes the profile with your App Store Connect key.")
+        XCTAssertEqual(keyed[2], none[2])
+        XCTAssertEqual(AddAppleTVSheet.openPortalLabel, "Open developer.apple.com")
+        XCTAssertEqual(AddAppleTVSheet.copyUDIDLabel, "Copy UDID")
+        for text in [AddAppleTVSheet.portalLead] + none + keyed {
+            XCTAssertFalse(text.lowercased().contains("register this"), text)
         }
-        XCTAssertTrue(AddAppleTVSheet.portalSteps(hasKey: false).contains("tvOS App Development profile"))
-        XCTAssertTrue(AddAppleTVSheet.portalSteps(hasKey: true).contains("automatic"))
+    }
+
+    /// Spec 7.10: the Forget words, the note, and the Add Apple TV text.
+    func test_the_forget_and_pairing_words_follow_the_spec() {
+        XCTAssertEqual(AppleTVDetailView.forgetLabel, "Forget this Apple TV…")
+        XCTAssertEqual(AppleTVDetailView.forgetQuestion,
+                       "Graft removes this Mac's pairing with the Apple TV and its saved details. "
+                       + "You can pair it again later.")
+        XCTAssertEqual(AppleTVStore.forgottenTitle("Living Room"), "Living Room forgotten")
+        XCTAssertEqual(AppleTVStore.forgetNote,
+                       "Also remove this Mac on the TV: Settings › Remotes and Devices › Remote App and Devices.")
+        XCTAssertEqual(AddAppleTVSheet.instructions,
+                       "On the Apple TV, open Settings › Remotes and Devices › Remote App and Devices "
+                       + "and leave it open. Keep this Mac on the same network.")
+        XCTAssertEqual(AddAppleTVSheet.pinPrompt(tv: "Living Room"), "Type the PIN shown on Living Room.")
+        XCTAssertEqual(AddAppleTVSheet.registeredLine, "This Apple TV is registered in your developer account.")
+        XCTAssertEqual(AddAppleTVSheet.chooseProfileLabel, "Choose tvOS profile…")
+        XCTAssertEqual(AddAppleTVSheet.tryAgainLabel, "Try again")
+        XCTAssertEqual(DeviceSidebarRow.notReachableHelp,
+                       "Check that the Apple TV is on the same network. An Apple TV in sleep may take a few "
+                       + "seconds to respond.")
     }
 
     func test_the_tv_page_says_whether_the_account_has_it() throws {
@@ -185,13 +222,12 @@ final class AppleTVTests: XCTestCase {
     /// sends someone there, word for word.
     func test_no_tv_paired_points_at_settings_apple_tv_not_at_a_cable() {
         let line = BuildTargetBar.line(for: .noDevice, platform: .tvos)
-        XCTAssertEqual(BuildTargetBar.noTVLine,
-                       "Pair an Apple TV in Settings › Apple TV, or turn on Skip install in Build options.")
+        XCTAssertEqual(BuildTargetBar.noTVLine, "Pair an Apple TV in Settings › Apple TV.")
         XCTAssertEqual(line, BuildTargetBar.noTVLine)
         XCTAssertFalse(line.contains("iPhone"), line)
         XCTAssertEqual(BuildTargetBar.explanation(for: .noDevice, platform: .tvos),
-                       "No Apple TV is paired with this Mac. Pair one in Settings › Apple TV. "
-                           + "To build without installing, turn on Skip install in Build options.")
+                       "No Apple TV is paired with this Mac. Pair one in Settings › Apple TV, or use "
+                           + "Build without installing.")
         XCTAssertEqual(BuildTargetBar.line(for: .noDevice, platform: .ios), BuildTarget.noDeviceLine)
     }
 
@@ -200,11 +236,11 @@ final class AppleTVTests: XCTestCase {
     func test_a_missing_tv_is_paired_again_in_settings_apple_tv() {
         XCTAssertEqual(BuildTargetBar.explanation(for: .overrideMissing(udid: Self.tv, name: "Example TV"),
                                                   platform: .tvos),
-                       "Build & Install is set to Example TV (\(Self.tv)), which isn't paired with this Mac "
-                           + "now, so it waits. Pair it again in Settings › Apple TV, or clear the pick with ✕.")
+                       "Build & Install is set to Example TV (\(Self.tv)), which isn't paired with this Mac, "
+                           + "so it waits. Pair it again in Settings › Apple TV, or clear the selection with ✕.")
         XCTAssertEqual(BuildTargetBar.explanation(for: .defaultMissing(name: "Example TV"), platform: .tvos),
-                       "Settings' default Apple TV, Example TV, isn't paired with this Mac now, and more than "
-                           + "one other Apple TV is, so Graft won't guess which gets the build. Pick one with "
+                       "Settings' default Apple TV, Example TV, isn't paired with this Mac, and more than "
+                           + "one other Apple TV is, so Graft can't choose a target. Choose one with "
                            + "Change, or pair Example TV again in Settings › Apple TV.")
     }
 
@@ -288,7 +324,7 @@ final class AppleTVTests: XCTestCase {
     func test_the_searching_line_names_the_tv_found() {
         XCTAssertEqual(AddAppleTVSheet.searchLine(found: []), AddAppleTVSheet.searchingLine)
         XCTAssertEqual(AddAppleTVSheet.searchLine(found: [AppleTVStore.FoundTV(name: "Living Room", identifier: "P-1")]),
-                       "Found Living Room. Asking it for a PIN…")
+                       "Found Living Room. Requesting a PIN…")
     }
 
     // MARK: what an Apple TV app's pane doesn't offer (review S6)
@@ -296,11 +332,13 @@ final class AppleTVTests: XCTestCase {
     func test_build_for_this_mac_waits_for_an_apple_tv_app_and_export_does_not() {
         let cached = CachedIPARecord(exists: true, app: "example-tv", bundleId: "com.example.tv", version: "1.0",
                                      filename: "com.example.tv_1.0_tvos.ipa", path: "/c/x.ipa", sizeBytes: 1)
-        XCTAssertEqual(AppDetailView.popoverWait(.macBuild, refusal: nil, cached: cached, appStore: true,
-                                                 platform: .tvos),
+        XCTAssertEqual(AppDetailView.popoverWait(.macBuild, refusal: nil, cached: cached,
+                                                 use: AppStoreSourceRow.getLatestButton, platform: .tvos),
                        AppDetailView.tvosNotOnMac)
-        XCTAssertNil(AppDetailView.popoverWait(.export, refusal: nil, cached: cached, appStore: true, platform: .tvos))
-        XCTAssertNil(AppDetailView.popoverWait(.macBuild, refusal: nil, cached: cached, appStore: true, platform: .ios))
+        XCTAssertNil(AppDetailView.popoverWait(.export, refusal: nil, cached: cached, use: AppStoreSourceRow.getLatestButton,
+                                               platform: .tvos))
+        XCTAssertNil(AppDetailView.popoverWait(.macBuild, refusal: nil, cached: cached, use: AppStoreSourceRow.getLatestButton,
+                                               platform: .ios))
     }
 
     func test_attach_is_refused_for_an_apple_tv_app() {
@@ -357,13 +395,27 @@ final class AppleTVTests: XCTestCase {
 
     func test_the_tv_page_s_facts() throws {
         let facts = AppleTVDetailView.facts(of: try device(Self.tvLine))
-        XCTAssertEqual(facts.map(\.label), ["Model", "tvOS", "Developer Mode", "Status", "UDID"])
+        XCTAssertEqual(facts.map(\.label), ["Model", "Developer Mode", "Status", "UDID"], "no tvOS fact")
         XCTAssertEqual(facts.map(\.value),
-                       ["Apple TV 4K (3rd generation)", "27.0", "On", "Not reachable", Self.tv])
+                       ["Apple TV 4K (3rd generation)", "On", "Not reachable", Self.tv])
     }
 
-    /// Spec §2.6: when Graft last reached it, from `last_seen`.
-    func test_the_tv_page_says_when_graft_last_reached_it() throws {
+    /// Spec 7.10: the header subtitle is the tvOS version and Wi-Fi, for a TV
+    /// that answered; one that didn't says no Wi-Fi.
+    func test_the_tv_page_s_subtitle_is_the_tvos_version_and_wi_fi() throws {
+        let reachable = try device(Self.tvLine.replacingOccurrences(of: #""reachable":false"#, with: #""reachable":true"#)
+            .replacingOccurrences(of: #""os_version":"27.0""#, with: #""os_version":"26.1""#))
+        XCTAssertEqual(AppleTVDetailView.subtitle(of: reachable), "tvOS 26.1 · Wi-Fi")
+        let silent = try device(Self.tvLine.replacingOccurrences(of: #""os_version":"27.0""#, with: #""os_version":"26.1""#))
+        XCTAssertEqual(AppleTVDetailView.subtitle(of: silent), "tvOS 26.1")
+        let facts = AppleTVDetailView.facts(of: reachable)
+        XCTAssertEqual(facts.map(\.label), ["Model", "Developer Mode", "UDID"],
+                       "a reachable TV shows no status, no tvOS fact and no last-reached row")
+    }
+
+    /// Spec 7.10: when Graft last reached the TV, from `last_seen`, only
+    /// while the TV isn't reachable.
+    func test_the_tv_page_says_when_graft_last_reached_it_only_while_it_is_not_reachable() throws {
         let seen = try device(Self.tvLine.replacingOccurrences(
             of: #""developer_mode":true}"#, with: #""developer_mode":true,"last_seen":"2026-11-30T21:15:00+00:00"}"#))
         XCTAssertEqual(seen.lastSeen, "2026-11-30T21:15:00+00:00")
@@ -371,6 +423,10 @@ final class AppleTVTests: XCTestCase {
         XCTAssertEqual(row.value, DateHelpers.readable("2026-11-30T21:15:00+00:00"))
         XCTAssertNotEqual(row.value, "2026-11-30T21:15:00+00:00", "a date a person reads")
         XCTAssertNil(try device(Self.tvLine).lastSeen)
+        let reachable = try device(Self.tvLine.replacingOccurrences(of: #""reachable":false"#, with: #""reachable":true"#)
+            .replacingOccurrences(of: #""developer_mode":true}"#,
+                                  with: #""developer_mode":true,"last_seen":"2026-11-30T21:15:00+00:00"}"#))
+        XCTAssertNil(AppleTVDetailView.facts(of: reachable).first { $0.label == "Last reached" })
     }
 
     // MARK: Edit App
@@ -403,14 +459,14 @@ final class AppleTVTests: XCTestCase {
         XCTAssertEqual(AdvancedOptionsSection.iconLock(tv.platform), reason)
         XCTAssertEqual(AdvancedOptionsSection.watchLock(keepBundleId: true, platform: tv.platform), reason)
         XCTAssertEqual(AdvancedOptionsSection.documentsLock(.sideload, platform: tv.platform), reason)
-        XCTAssertEqual(EditAppSheet.stripSupportedDevicesLock(tv.platform), reason)
+        XCTAssertEqual(AdvancedOptionsSection.stripSupportedDevicesLock(tv.platform), reason)
         XCTAssertEqual(EditAppSheet.deliveryLock(app: tv, account: .paid), reason)
         XCTAssertFalse(EditAppSheet.offersLCPin(app: tv, delivery: .livecontainer), "no LiveContainer pin")
 
         XCTAssertNil(AdvancedOptionsSection.iconLock(phone.platform))
         XCTAssertNil(AdvancedOptionsSection.watchLock(keepBundleId: true, platform: phone.platform))
         XCTAssertNil(AdvancedOptionsSection.documentsLock(.sideload, platform: phone.platform))
-        XCTAssertNil(EditAppSheet.stripSupportedDevicesLock(phone.platform))
+        XCTAssertNil(AdvancedOptionsSection.stripSupportedDevicesLock(phone.platform))
         XCTAssertNil(EditAppSheet.deliveryLock(app: phone, account: .paid))
     }
 
@@ -461,20 +517,25 @@ final class AppleTVTests: XCTestCase {
 
     // MARK: settings
 
-    func test_the_settings_draft_carries_the_tv_settings_and_sends_only_what_changed() {
-        let record = SettingsRecord(
-            defaultDeviceUDID: nil, archiveKeep: 2, signingCert: "/c.p12", signingProfile: "/p.mp",
-            signingTeamId: "TEAM1", defaultTVUDID: Self.tv, signingTvosProfile: "/tv.mp"
-        )
-        var draft = SettingsDraft(record)
-        XCTAssertEqual(draft.edited.defaultTVUDID, Self.tv)
-        XCTAssertEqual(draft.edited.signingTvosProfile, "/tv.mp")
-        XCTAssertFalse(draft.hasChanges)
-        draft.edited.signingTvosProfile = "/tv2.mp"
-        XCTAssertEqual(draft.changed(\.signingTvosProfile), "/tv2.mp")
-        XCTAssertNil(draft.changed(\.defaultTVUDID))
-        draft.edited.defaultTVUDID = ""
-        XCTAssertEqual(draft.changed(\.defaultTVUDID), "", "Ask each time unsets it")
+    /// The tvOS profile is typed, so it's the draft's, sent only when it
+    /// differs. The Default Apple TV is a picker that applies at once, so
+    /// it isn't in the draft: its picker shows the saved TV.
+    @MainActor
+    func test_the_draft_carries_the_tvos_profile_and_the_picker_shows_the_saved_tv() async throws {
+        let record = #"{"type":"settings","default_device_udid":null,"archive_keep":2,"signing_cert":"/c.p12","signing_profile":"/p.mp","signing_team_id":"TEAM1","default_tv_udid":"\#(Self.tv)","signing_tvos_profile":"/tv.mp"}"#
+        let store = SettingsStore(runner: CLIRunner(executable: URL(fileURLWithPath: "/bin/sh")))
+        _ = try await store.loadSettings(argsOverride: ["-c", "printf '%s\\n' '\(record)'"])
+        store.reseedDraftIfIdle()
+        XCTAssertEqual(store.shownDefaultTV, Self.tv)
+        XCTAssertEqual(store.draft.edited.signingTvosProfile, "/tv.mp")
+        XCTAssertFalse(store.draft.hasChanges)
+        store.draft.edited.signingTvosProfile = "/tv2.mp"
+        XCTAssertEqual(store.draft.changed(\.signingTvosProfile), "/tv2.mp")
+        XCTAssertEqual(store.draft.changed(\.signingTvosProfile, in: .appleTV), "/tv2.mp")
+        XCTAssertNil(store.draft.changed(\.signingTvosProfile, in: .signing))
+        // Ask each time is "", a value of its own: shown before its write.
+        store.change(.defaultTV(""))
+        XCTAssertEqual(store.shownDefaultTV, "", "Ask each time unsets it")
     }
 
     func test_settings_default_tv_lists_only_apple_tvs() throws {
@@ -482,8 +543,10 @@ final class AppleTVTests: XCTestCase {
         XCTAssertEqual(SettingsView.defaultTVChoices(all).map(\.udid), [Self.tv])
     }
 
+    /// The tvOS profile's Save sends it alone, with its own flag; a Default
+    /// Apple TV pick is its own write, with its own flag, and no Save.
     @MainActor
-    func test_save_sends_the_tv_settings_with_their_own_flags() async throws {
+    func test_the_tv_settings_are_sent_with_their_own_flags() async throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: "tv_settings_\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
@@ -501,17 +564,17 @@ final class AppleTVTests: XCTestCase {
         let store = SettingsStore(runner: CLIRunner(executable: script))
         _ = try await store.loadSettings()
         store.reseedDraftIfIdle()
-        store.draft.edited.defaultTVUDID = Self.tv
         store.draft.edited.signingTvosProfile = "/tv.mp"
 
-        await store.saveDraft()
+        await store.saveDraft(.appleTV)
+        await store.apply(.defaultTV(Self.tv))
 
         XCTAssertNil(store.lastError)
+        XCTAssertNil(store.atOnceFailure[.defaultTV])
         let argv = (try? String(contentsOf: dir.appending(path: "argv.txt"), encoding: .utf8)) ?? ""
-        let save = try XCTUnwrap(argv.split(separator: "\n").first { $0.contains("--set-settings") })
-        XCTAssertTrue(save.contains("--default-tv \(Self.tv)"), String(save))
-        XCTAssertTrue(save.contains("--signing-tvos-profile /tv.mp"), String(save))
-        XCTAssertFalse(save.contains("--signing-profile"), "only what changed")
+        let writes = argv.split(separator: "\n").filter { $0.contains("--set-settings") }.map(String.init)
+        XCTAssertEqual(writes, ["--json --set-settings --signing-tvos-profile /tv.mp",
+                                "--json --set-settings --default-tv \(Self.tv)"], argv)
     }
 
     func test_the_settings_record_reads_the_tv_settings_and_an_older_cli_s_lack_of_them() throws {
@@ -618,14 +681,18 @@ final class AppleTVStoreTests: XCTestCase {
         store.cancelPairing()
     }
 
+    /// The run that finds several TVs is still exiting when the choice can
+    /// come: the stand-in holds it there until the test lets it go, so the
+    /// choice lands before its end every time.
     func test_a_choice_among_several_pairs_by_identifier() async throws {
-        let (runner, dir) = try cli { _ in """
+        let (runner, dir) = try cli { dir in """
             case "$*" in
               *--name*) exit 1 ;;
             esac
             \(Self.line(#"{"type":"appletv-found","name":"Example TV","identifier":"P-1"}"#))
             \(Self.line(#"{"type":"appletv-found","name":"Example TV","identifier":"P-2"}"#))
             \(Self.line(#"{"type":"appletv-pair-failed","kind":"appletv-several","message":"Several"}"#))
+            while [ ! -e '\(dir.path)/go' ]; do sleep 0.02; done
             exit 8
             """ }
         let store = AppleTVStore(runner: runner)
@@ -634,9 +701,13 @@ final class AppleTVStoreTests: XCTestCase {
         guard case let .choosing(tvs) = store.pairing else { return XCTFail("a choice") }
         XCTAssertEqual(tvs.map(\.identifier), ["P-1", "P-2"], "two TVs with one name stay two")
         XCTAssertNotEqual(AppleTVStore.choiceLabel(tvs[0], among: tvs), AppleTVStore.choiceLabel(tvs[1], among: tvs))
+        XCTAssertTrue(store.isPairing, "premise: the run that found them hasn't exited")
         store.startPairing(tv: tvs[1])
+        XCTAssertEqual(store.pairing, .searching, "the choice is taken while that run is still exiting")
+        FileManager.default.createFile(atPath: dir.appending(path: "go").path, contents: nil)
         await eventually { !store.isPairing }
         let runs = read(dir, "argv.txt").split(separator: "\n")
+        XCTAssertEqual(runs.count, 2, "the chosen TV's run starts once the first has exited: \(runs)")
         XCTAssertTrue(runs.last?.hasSuffix("--name P-2") == true, "\(runs)")
     }
 
@@ -768,7 +839,7 @@ final class AppleTVHostedTests: XCTestCase {
         settle(box, seconds: 0.1)
     }
 
-    private func pinPrompt() -> String { "\(Self.name) is showing a PIN. \(AddAppleTVSheet.pinPrompt)" }
+    private func pinPrompt() -> String { AddAppleTVSheet.pinPrompt(tv: Self.name) }
 
     // MARK: the sheet
 
@@ -784,7 +855,7 @@ final class AppleTVHostedTests: XCTestCase {
         try await waitForText(box, AddAppleTVSheet.searchingLine)
         try await waitForButton(box, "Cancel")
         FileManager.default.createFile(atPath: dir.appending(path: "go").path, contents: nil)
-        try await waitForText(box, "Found \(Self.name). Asking it for a PIN…")
+        try await waitForText(box, "Found \(Self.name). Requesting a PIN…")
     }
 
     func test_several_tvs_are_listed_and_the_one_chosen_is_paired_by_identifier() async throws {
@@ -814,7 +885,8 @@ final class AppleTVHostedTests: XCTestCase {
         try await waitForText(box, pinPrompt())
         let field = try pinField(box)
         XCTAssertNotNil(field.currentEditor(), "the PIN field has focus when it shows")
-        let pair = try XCTUnwrap(try AccessibilityTree.nodes(in: box.window).first {
+        let nodes = try AccessibilityTree.nodes(in: box.window)
+        let pair = try XCTUnwrap(nodes.first {
             $0.role == kAXButtonRole && $0.name == "Pair"
         })
         XCTAssertEqual(pair.enabled, false, "no PIN yet")
@@ -822,8 +894,15 @@ final class AppleTVHostedTests: XCTestCase {
         try clickButton(named: "Pair", in: box.window)
         try await waitForText(box, "Paired with \(Self.name).")
         try await waitForText(box, "UDID \(Self.tv)")
-        try await waitForButton(box, "Copy")
-        try await waitForText(box, AddAppleTVSheet.portalSteps(hasKey: false))
+        try await waitForText(box, AddAppleTVSheet.portalLead)
+        for (n, step) in AddAppleTVSheet.portalSteps(hasKey: false).enumerated() {
+            try await waitForText(box, "\(n + 1). \(step)")
+        }
+        try await waitForButton(box, AddAppleTVSheet.copyUDIDLabel)
+        try await waitForButton(box, AddAppleTVSheet.openPortalLabel)
+        try await waitForButton(box, AddAppleTVSheet.chooseProfileLabel)
+        let said = try texts(box)
+        XCTAssertFalse(said.contains { $0.contains("choose it later") }, "no 'also later' line: \(said)")
         try await waitForButton(box, "Close")
         XCTAssertEqual(read(dir, "pin.txt"), Self.pin)
         XCTAssertFalse(read(dir, "argv.txt").contains(Self.pin), "never an argument")
@@ -836,9 +915,9 @@ final class AppleTVHostedTests: XCTestCase {
         try type("111111", into: try pinField(box), in: box)
         try clickButton(named: "Pair", in: box.window)
         try await waitForText(box, Self.refusedLine)
-        try await waitForButton(box, "Try Again")
+        try await waitForButton(box, AddAppleTVSheet.tryAgainLabel)
         try await waitForButton(box, "Close")
-        try clickButton(named: "Try Again", in: box.window)
+        try clickButton(named: AddAppleTVSheet.tryAgainLabel, in: box.window)
         try await waitForText(box, pinPrompt())
         XCTAssertTrue(store.isPairing)
     }
@@ -858,7 +937,8 @@ final class AppleTVHostedTests: XCTestCase {
         XCTAssertFalse(store.isPairing)
         await eventually({ kill(pid, 0) != 0 }, "the pairing's CLI is still running")
         try await waitForButton(box, "Close")
-        XCTAssertNil(try AccessibilityTree.nodes(in: box.window).first { $0.role == kAXTextFieldRole },
+        let nodes = try AccessibilityTree.nodes(in: box.window)
+        XCTAssertNil(nodes.first { $0.role == kAXTextFieldRole },
                      "no PIN field on a closed stdin")
     }
 
@@ -921,13 +1001,34 @@ final class AppleTVHostedTests: XCTestCase {
         try await waitForText(box, DateHelpers.readable("2026-11-30T21:15:00+00:00"))
     }
 
+    /// Spec 7.10: a TV that answered shows "tvOS 26.1 · Wi-Fi" under its
+    /// name, and neither a tvOS fact, a status nor a last-reached row.
+    func test_a_tv_that_answered_shows_its_subtitle_and_no_last_reached() async throws {
+        let (runner, _) = try cli { _ in "exit 0" }
+        let (box, _) = try await page(try device(reachable: true, lastSeen: "2026-11-30T21:15:00+00:00"),
+                                      runner: runner, key: false)
+        try await waitForText(box, "tvOS 27.0 · Wi-Fi")
+        let said = try texts(box)
+        XCTAssertFalse(said.contains("Last reached"), "\(said)")
+        XCTAssertFalse(said.contains("tvOS"), "no tvOS fact: \(said)")
+        XCTAssertFalse(said.contains("Reachable over Wi-Fi"), "\(said)")
+        XCTAssertFalse(said.contains(DeviceSidebarRow.notReachableHelp), "\(said)")
+    }
+
     func test_a_tv_the_account_doesn_t_have_shows_its_udid_and_the_portal_steps_and_no_register() async throws {
         let (runner, dir) = try cli { _ in "exit 0" }
         let (box, _) = try await page(try device(reachable: true, registered: false), runner: runner, key: true)
-        try await waitForText(box, AddAppleTVSheet.portalSteps(hasKey: true))
+        try await waitForText(box, AddAppleTVSheet.portalLead)
+        for (n, step) in AddAppleTVSheet.portalSteps(hasKey: true).enumerated() {
+            try await waitForText(box, "\(n + 1). \(step)")
+        }
         try await waitForText(box, "Not registered")
-        try await waitForButton(box, "Copy UDID")
-        let names = try AccessibilityTree.nodes(in: box.window).map(\.name)
+        try await waitForButton(box, AddAppleTVSheet.copyUDIDLabel)
+        try await waitForButton(box, AddAppleTVSheet.openPortalLabel)
+        let nodes = try AccessibilityTree.nodes(in: box.window)
+        XCTAssertEqual(nodes.filter { $0.role == kAXButtonRole && $0.name == AddAppleTVSheet.copyUDIDLabel }.count, 1,
+                       "Copy UDID sits in step 1 and nowhere else")
+        let names = nodes.map(\.name)
         XCTAssertFalse(names.contains { $0.lowercased().contains("register this") }, "\(names)")
         XCTAssertFalse(read(dir, "argv.txt").contains("register"), "nothing asks to register")
     }
@@ -940,18 +1041,20 @@ final class AppleTVHostedTests: XCTestCase {
         let (box, _) = try await page(record, runner: runner, key: true)
         try await waitForText(box, "Developer Mode is off on this Apple TV. tvOS has no switch for it: "
                               + "pairing the TV with Xcode turns on its developer settings.")
-        XCTAssertFalse(try texts(box).contains { $0.contains("Privacy & Security") })
+        let shown = try texts(box)
+        XCTAssertFalse(shown.contains { $0.contains("Privacy & Security") })
     }
 
     func test_a_tv_the_account_has_shows_no_steps() async throws {
         let (runner, _) = try cli { _ in "exit 0" }
         let (box, _) = try await page(try device(reachable: true, registered: true), runner: runner, key: true)
         try await waitForText(box, "Registered")
-        XCTAssertFalse(try texts(box).contains(AddAppleTVSheet.portalSteps(hasKey: true)))
+        let shown = try texts(box)
+        XCTAssertFalse(shown.contains(AddAppleTVSheet.portalSteps(hasKey: true)))
     }
 
     func test_forget_asks_then_its_note_stays_below_the_pane_while_the_list_reloads() async throws {
-        let note = "To remove this Mac from the Apple TV too, open Settings › Remotes and Devices › Remote App and Devices on the TV."
+        let note = AppleTVStore.forgetNote
         let (runner, dir) = try cli { _ in """
             case "$*" in
               *--forget-device*) \(Self.line(#"{"type":"device-forgotten","udid":"\#(Self.tv)","note":"\#(note)"}"#)) ;;
@@ -966,7 +1069,8 @@ final class AppleTVHostedTests: XCTestCase {
         let ask = try await attachedSheet(box, containing: AppleTVDetailView.forgetQuestion)
         XCTAssertFalse(read(dir, "argv.txt").contains("--forget-device"), "nothing runs before the yes")
         try XCTUnwrap(button("Forget", in: ask)).performClick(nil)
-        try await waitForText(box, AppleTVStore.forgottenTitle(Self.name))
+        try await waitForText(box, "Living Room forgotten")
+        try await waitForText(box, "Also remove this Mac on the TV: Settings › Remotes and Devices › Remote App and Devices.")
         try await waitForText(box, note)
         XCTAssertTrue(read(dir, "argv.txt").contains("--forget-device \(Self.tv)"))
         XCTAssertEqual(reloads, 1, "the list reloads behind the note")
@@ -981,7 +1085,7 @@ final class AppleTVHostedTests: XCTestCase {
     static let fakesignReason = "TrollStore is for iPhone and iPad; it doesn't install Apple TV apps."
 
     /// Edit App for example as a Sideload app of `platform`, with Fakesign
-    /// on in config.yaml, so the Advanced section opens.
+    /// on in config.yaml.
     private func editSheet(platform: String) throws -> Hosted {
         let line = AdvancedOptionsTests.appLine(advanced: ["platform": platform, "export_fakesign": true])
             .replacingOccurrences(of: #""delivery":"livecontainer""#, with: #""delivery":"sideload""#)
@@ -1016,6 +1120,68 @@ final class AppleTVHostedTests: XCTestCase {
         XCTAssertTrue(shown.contains(Self.fakesignReason), "\(shown)")
     }
 
+    /// Review focus 3: every control 2.6 locked for an Apple TV app still
+    /// reads "Not for Apple TV apps" beside its label, in its D§6.4 group;
+    /// Delivery keeps the reason as its tooltip, as in 2.6; and the Source
+    /// group keeps 2.6's rows for tvOS: App Store version, no App Store
+    /// region.
+    func test_an_apple_tv_app_s_locks_read_not_for_apple_tv_apps_in_their_groups() throws {
+        let box = try editSheet(platform: "tvos")
+        let nodes = try AccessibilityTree.nodes(in: box.window)
+        // In order: each group's heading, then its texts.
+        let shown = nodes.compactMap { node -> String? in
+            if node.role == "AXHeading" { return node.name }
+            return node.role == kAXStaticTextRole ? node.value as? String : nil
+        }
+        let headings = ["General", "Source", "Installation", "Modifications", "Export options"]
+        XCTAssertEqual(nodes.filter { $0.role == "AXHeading" }.map(\.name), headings, "\(shown)")
+        func group(of text: String) -> String? {
+            guard let at = shown.firstIndex(of: text) else { return nil }
+            return shown[..<at].last { headings.contains($0) }
+        }
+        for (label, heading) in [("Icon", "General"), ("Remove the Apple Watch app", "Modifications"),
+                                 ("Show its Documents in Files", "Modifications"),
+                                 ("Strip supported devices", "Modifications")] {
+            XCTAssertEqual(group(of: label), heading, label)
+            let at = try XCTUnwrap(shown.firstIndex(of: label), label)
+            XCTAssertEqual(shown.dropFirst(at + 1).first, AdvancedOptionsSection.tvosReason, "\(label): \(shown)")
+        }
+        XCTAssertEqual(group(of: "Minimum tvOS"), "General")
+        XCTAssertEqual(group(of: Self.fakesignReason), "Export options")
+        XCTAssertEqual(group(of: "IPA version"), "Source", "2.6 had the version row for an Apple TV app")
+        XCTAssertFalse(shown.contains("App Store region"), "no App Store region for an Apple TV app (2.6)")
+
+        let delivery = try XCTUnwrap(nodes.first {
+            $0.role == kAXPopUpButtonRole && ($0.value as? String) == DeliveryMode.sideload.displayName
+        }, "the Delivery picker")
+        XCTAssertEqual(delivery.enabled, false)
+        XCTAssertEqual(delivery.help, AdvancedOptionsSection.tvosReason)
+        XCTAssertFalse(nodes.contains { $0.role == kAXPopUpButtonRole && $0.name == "LiveContainer" },
+                       "no LiveContainer picker")
+        let choose = try XCTUnwrap(nodes.first { $0.role == kAXButtonRole && $0.name == AdvancedOptions.chooseIcon })
+        XCTAssertEqual(choose.enabled, false, "Choose… is locked for an Apple TV icon")
+    }
+
+    /// An Apple TV app never comes from the App Store. Its version row is
+    /// the hold that chooses which of its IPAs builds use
+    /// (`ipa_cache.find_in_cache`: "latest" is the highest version staged),
+    /// so it's named for the IPA, and its Source group says nothing of the
+    /// App Store.
+    func test_an_apple_tv_app_s_version_row_names_its_ipa() throws {
+        let box = try editSheet(platform: "tvos")
+        let nodes = try AccessibilityTree.nodes(in: box.window)
+        let source = try XCTUnwrap(nodes.firstIndex { $0.role == "AXHeading" && $0.name == "Source" }, "no Source")
+        let next = try XCTUnwrap(nodes[(source + 1)...].firstIndex { $0.role == "AXHeading" }, "no group after Source")
+        let group = nodes[(source + 1)..<next]
+        let said = group.compactMap { $0.value as? String } + group.map(\.name) + group.compactMap(\.help)
+        XCTAssertFalse(said.contains { $0.contains("App Store") }, "\(said)")
+        let field = try XCTUnwrap(group.first { $0.role == kAXTextFieldRole && $0.name == "IPA version" },
+                                  "\(group.map { "\($0.role) \($0.name)" })")
+        XCTAssertEqual(field.help, "The IPA version builds use, such as 1.2.0. Leave empty to use the newest "
+                       + "version among this app's IPAs.")
+        XCTAssertEqual(AccessibilityTree.placeholder(of: field), "Newest")
+    }
+
     func test_an_iphone_app_s_fakesign_is_its_own() throws {
         let box = try editSheet(platform: "ios")
         let toggle = try fakesign(in: box)
@@ -1028,24 +1194,26 @@ final class AppleTVHostedTests: XCTestCase {
 
 // MARK: - Settings › Apple TV (2.6)
 
-/// Settings › Apple TV, hosted as `ContentView` shows Settings and read off
-/// the accessibility tree: what the section holds, that Signing doesn't hold
-/// the tvOS profile, what a free Apple ID sees there, and that its Save is the
-/// Settings card's.
+/// Settings › Other's Apple TV row, hosted as `ContentView` shows Settings
+/// and read off the accessibility tree: what the row holds, that Account and
+/// signing doesn't hold the tvOS profile, what a free Apple ID sees there, and
+/// that an edit there shows Revert and Save beside Other's title.
 ///
-/// Which section a control is in is read the way `ScreenshotTests.test_settings`
-/// cuts Settings into its sections: by where the section titles sit.
+/// Which part of the page a control is in is read the way
+/// `ScreenshotTests.test_settings` cuts Settings into its groups: by where the
+/// group titles and Other's row labels sit.
 @MainActor
 final class AppleTVSettingsSectionTests: XCTestCase {
     private static let tv = "0000XXXX-XXXXXXXXXXXXXX0A"
     private static let tvName = "Living Room"
     private static let savedProfile = "/profiles/example-tvos.mobileprovision"
     private static let typedProfile = "/profiles/other-tvos.mobileprovision"
-    /// Every title Settings draws, so a section ends where the next one,
-    /// whichever it is, begins.
+    /// Every group title Settings draws, and Other's row labels, so a part
+    /// ends where the next one, whichever it is, begins.
     private static let sectionTitles = [
-        "Preflight", "Settings", "App Store Connect", "App Store", JailbreakDumpingSection.sectionTitle,
-        AppleTVSettingsSection.sectionTitle, "Command-line tool", "Paths", "Updates", "Version",
+        SettingsView.checksTitle, SettingsView.accountTitle, "App Store", SettingsView.buildsTitle, "Updates",
+        SettingsView.otherTitle, AppleTVSettingsSection.sectionTitle, JailbreakDumpingSection.sectionTitle,
+        CommandLineToolSection.rowLabel, SettingsView.foldersLabel,
     ]
 
     final class Presses {
@@ -1058,7 +1226,9 @@ final class AppleTVSettingsSectionTests: XCTestCase {
 
     /// A stand-in graft that logs each run's argv to argv.txt. `--settings`
     /// prints the settings, with the default Apple TV and the tvOS profile
-    /// from files `--set-settings` writes; `--devices` prints the paired TV
+    /// from files `--set-settings` writes; while a file named refuse is in
+    /// the folder, `--set-settings` writes nothing and fails with exit 2 and
+    /// "error: config.yaml is read-only"; `--devices` prints the paired TV
     /// (if `tvPaired`) and counts each listing in scans.txt; anything else
     /// prints nothing.
     private func cli(tvPaired: Bool, defaultTV: String?, profile: String?) throws -> (CLIRunner, URL) {
@@ -1079,6 +1249,10 @@ final class AppleTVSettingsSectionTests: XCTestCase {
         }
         case " $* " in
           *" --set-settings "*)
+            if [ -e "$d/refuse" ]; then
+              printf 'error: config.yaml is read-only\n' >&2
+              exit 2
+            fi
             changed=''; prev=''
             for arg in "$@"; do
               case "$prev" in
@@ -1106,6 +1280,9 @@ final class AppleTVSettingsSectionTests: XCTestCase {
             .split(separator: "\n").map(String.init)
     }
 
+    /// The pane's device list, for `pickAtOnce`.
+    private var paneDevices: DevicesStore?
+
     /// Settings as `ContentView` shows it, over stores that have each read
     /// once, in a window taller than every section together.
     private func pane(
@@ -1118,6 +1295,7 @@ final class AppleTVSettingsSectionTests: XCTestCase {
         settings.reseedDraftIfIdle()
         let devices = DevicesStore(runner: runner)
         _ = try await devices.load()
+        paneDevices = devices
         XCTAssertEqual(devices.devices.map(\.udid), tvPaired ? [Self.tv] : [], "premise: the TVs paired")
         let view = SettingsView(
             store: settings, devicesStore: devices,
@@ -1133,25 +1311,14 @@ final class AppleTVSettingsSectionTests: XCTestCase {
     /// A node's frame on screen, top-left based, as the accessibility tree
     /// places it.
     private func frame(_ node: AccessibilityTree.Node) throws -> CGRect {
-        let element = node.element
-        let frame = AccessibilityTree.offMain { () -> CGRect? in
-            guard let position = AccessibilityTree.attribute(element, kAXPositionAttribute),
-                  let size = AccessibilityTree.attribute(element, kAXSizeAttribute)
-            else { return nil }
-            var origin = CGPoint.zero
-            var extent = CGSize.zero
-            AXValueGetValue(position as! AXValue, .cgPoint, &origin)
-            AXValueGetValue(size as! AXValue, .cgSize, &extent)
-            return CGRect(origin: origin, size: extent)
-        } ?? nil
-        return try XCTUnwrap(frame, "\(node.role) \(node.name) has no frame")
+        let found = AccessibilityTree.frame(of: node)
+        return try XCTUnwrap(found, "\(node.role) \(node.name) has no frame")
     }
 
     /// The stretch of the pane the section titled `title` takes, top to
     /// bottom: from its title to the next section's. Both ends sit half a
-    /// group gap above the titles, so the section's Save and Revert, which
-    /// stand a little taller than its title, are in it, and nothing of the
-    /// section above is.
+    /// group gap above the titles, so a control that stands a little taller
+    /// than its title is in it, and nothing of the section above is.
     private func section(_ title: String, in nodes: [AccessibilityTree.Node]) throws -> Range<CGFloat> {
         let titles: [(title: String, top: CGFloat)] = try nodes.filter { $0.role == kAXStaticTextRole }
             .compactMap { node -> (title: String, top: CGFloat)? in
@@ -1247,14 +1414,15 @@ final class AppleTVSettingsSectionTests: XCTestCase {
     func testSigningHasNoTVOSProfile() async throws {
         let (box, _, _) = try await pane(account: .paid, tvPaired: false, profile: Self.savedProfile)
         let nodes = try AccessibilityTree.nodes(in: box.window)
-        let signing = try section("Settings", in: nodes)
+        let signing = try section(SettingsView.accountTitle, in: nodes)
         let fields = try nodes.filter { $0.role == kAXTextFieldRole }.filter { signing.contains(try frame($0).midY) }
         XCTAssertEqual(Set(fields.compactMap { $0.value as? String }), ["/c.p12", "/p.mobileprovision", "TEAM1"],
-                       "Signing has the certificate, the profile and the Team ID, and no tvOS profile")
+                       "Account and signing has the certificate, the profile and the Team ID, and no tvOS profile")
         XCTAssertEqual(fields.count, 3)
         let label = texts(nodes, "tvOS profile")
         XCTAssertEqual(label.count, 1, "one tvOS profile in Settings")
-        XCTAssertFalse(try label.contains { signing.contains(try frame($0).midY) }, "the tvOS profile is in Signing")
+        XCTAssertFalse(try label.contains { signing.contains(try frame($0).midY) },
+                       "the tvOS profile is in Account and signing")
     }
 
     func testDefaultAppleTVRowLivesInTheAppleTVSection() async throws {
@@ -1264,7 +1432,7 @@ final class AppleTVSettingsSectionTests: XCTestCase {
         XCTAssertEqual(rows.count, 1, "one Default Apple TV row once a TV is paired")
         let row = try XCTUnwrap(rows.first)
         XCTAssertTrue(try node(row, isIn: AppleTVSettingsSection.sectionTitle, nodes))
-        XCTAssertFalse(try node(row, isIn: "Settings", nodes), "the Default Apple TV is in the Settings card")
+        XCTAssertFalse(try node(row, isIn: SettingsView.buildsTitle, nodes), "the Default Apple TV is in Builds")
 
         let (unpaired, _, dir) = try await pane(account: .paid, tvPaired: false)
         let empty = try AccessibilityTree.nodes(in: unpaired.window)
@@ -1275,8 +1443,9 @@ final class AppleTVSettingsSectionTests: XCTestCase {
         XCTAssertFalse(lines(dir, "argv.txt").contains { $0.contains(CLIContract.Flag.pairAppleTV) }, "\(lines(dir, "argv.txt"))")
     }
 
-    /// A free Apple ID can't sign for a TV: the section stays, every control
-    /// in it is disabled with the reason, and what is saved still shows
+    /// A free Apple ID can't sign for a TV: the row stays, every control in
+    /// it is disabled with the reason on its tooltip, the one shared line
+    /// under the account row says why (D§6.3), and what is saved still shows
     /// (Review Focus 1).
     func testAppleTVSectionIsDisabledOnAFreeAppleID() async throws {
         let presses = Presses()
@@ -1285,14 +1454,16 @@ final class AppleTVSettingsSectionTests: XCTestCase {
         let nodes = try AccessibilityTree.nodes(in: box.window)
         let title = AppleTVSettingsSection.sectionTitle
         let area = try section(title, in: nodes)
-        XCTAssertEqual(PaidOnly.appleTV, "Needs a paid Apple Developer account.")
-        let line = try XCTUnwrap(texts(nodes, PaidOnly.appleTV).first, "no free Apple ID line")
-        XCTAssertTrue(try node(line, isIn: title, nodes))
-        let note = try XCTUnwrap(texts(nodes, AppleTVSettingsSection.note).first, "no note")
-        XCTAssertGreaterThan(try frame(line).minY, try frame(note).minY, "the line is under the note")
+        XCTAssertEqual(PaidOnly.settings, "Needs a paid Apple Developer account.")
+        let line = texts(nodes, PaidOnly.settings)
+        XCTAssertEqual(line.count, 1, "one shared line, not one per row")
+        XCTAssertTrue(try node(XCTUnwrap(line.first), isIn: SettingsView.accountTitle, nodes),
+                      "the shared line is under the account row")
+        _ = try XCTUnwrap(texts(nodes, AppleTVSettingsSection.note).first, "no note")
 
         let add = try XCTUnwrap(buttons(nodes, AppleTVSettingsSection.addLabel).first, "Add Apple TV… is hidden")
         XCTAssertEqual(add.enabled, false, "Add Apple TV… is live on a free Apple ID")
+        XCTAssertEqual(add.help, PaidOnly.settings)
         let field = try XCTUnwrap(nodes.first {
             $0.role == kAXTextFieldRole && ($0.value as? String) == Self.savedProfile
         }, "the saved tvOS profile doesn't show")
@@ -1303,73 +1474,152 @@ final class AppleTVSettingsSectionTests: XCTestCase {
         XCTAssertTrue(pickers.allSatisfy { $0.enabled == false }, "the Default Apple TV is live on a free Apple ID")
     }
 
-    /// The section edits the Settings draft, both ways (Review Focus 2): an
-    /// edit in either card lights the Save in both, the Apple TV card's Revert
-    /// undoes both cards' edits, and its Save is the Settings card's, which
-    /// re-reads the device list when the save moved a default.
-    func testATVEditLightsBothSaves() async throws {
-        let (box, settings, dir) = try await pane(account: .paid, tvPaired: true, profile: Self.savedProfile)
-        let tvCard = AppleTVSettingsSection.sectionTitle
-        XCTAssertEqual(lines(dir, "scans.txt").count, 1, "premise: one listing, the pane's own")
-        var nodes = try AccessibilityTree.nodes(in: box.window)
-        XCTAssertEqual(buttons(nodes, "Save").map(\.enabled), [false], "nothing to save: only the Settings card's")
+    /// The Save and Revert lying between `top` and `bottom`, with frames.
+    private func pair(between top: CGFloat, and bottom: CGFloat,
+                      in nodes: [AccessibilityTree.Node]) throws -> [(node: AccessibilityTree.Node, frame: CGRect)] {
+        try nodes.filter { $0.role == kAXButtonRole && ["Save", "Revert"].contains($0.name) }
+            .map { (node: $0, frame: try frame($0)) }
+            .filter { $0.frame.midY > top && $0.frame.midY < bottom }
+    }
 
-        // An edit in the Settings card alone lights the Apple TV card's Save.
-        try type("TEAM2", intoFieldShowing: "TEAM1", in: box)
-        XCTAssertEqual(settings.draft.changed(\.signingTeamId), "TEAM2", "premise: the Settings card's Team ID")
-        XCTAssertNil(settings.draft.changed(\.signingTvosProfile), "premise: nothing in the Apple TV card")
-        nodes = try AccessibilityTree.nodes(in: box.window)
-        XCTAssertEqual(buttons(nodes, "Save").count, 2, "a Settings card edit lights a Save in each card")
-        XCTAssertNotNil(try buttons(nodes, "Save").first { try node($0, isIn: tvCard, nodes) },
-                        "no Save in the Apple TV card for an edit in the Settings card")
+    /// The Save and Revert under the tvOS profile field showing `profile`,
+    /// above Jailbreak dumping.
+    private func profilePair(showing profile: String,
+                             in nodes: [AccessibilityTree.Node]) throws -> [(node: AccessibilityTree.Node, frame: CGRect)] {
+        let field = nodes.first { $0.role == kAXTextFieldRole && ($0.value as? String) == profile }
+        let above = try frame(XCTUnwrap(field, "no tvOS profile field showing \(profile)"))
+        let next = texts(nodes, JailbreakDumpingSection.sectionTitle).first
+        let below = try frame(XCTUnwrap(next, "no Jailbreak dumping row"))
+        return try pair(between: above.maxY - 1, and: below.minY + 1, in: nodes)
+    }
 
-        // One in each card, then the Apple TV card's Revert: both are undone.
-        try type(Self.typedProfile, intoFieldShowing: Self.savedProfile, in: box)
-        XCTAssertEqual(settings.draft.changed(\.signingTvosProfile), Self.typedProfile)
-        _ = box.window.makeFirstResponder(nil)
-        settle(box)
-        nodes = try AccessibilityTree.nodes(in: box.window)
-        XCTAssertEqual(buttons(nodes, "Revert").count, 2, "a Revert in each card")
-        let revert = try XCTUnwrap(try buttons(nodes, "Revert").first { try node($0, isIn: tvCard, nodes) },
-                                   "no Revert in the Apple TV card")
-        try press(revert, in: box)
-        settle(box, seconds: 0.2)
-        XCTAssertFalse(settings.draft.hasChanges, "the Apple TV card's Revert left an edit")
-        XCTAssertEqual(settings.draft.edited.signingTeamId, "TEAM1", "the Settings card's edit isn't undone")
-        XCTAssertEqual(settings.draft.edited.signingTvosProfile, Self.savedProfile, "the tvOS profile isn't undone")
-        nodes = try AccessibilityTree.nodes(in: box.window)
-        XCTAssertEqual(buttons(nodes, "Save").map(\.enabled), [false], "back to nothing to save")
-        XCTAssertEqual(buttons(nodes, "Revert").count, 0)
-        let shown = Set(nodes.filter { $0.role == kAXTextFieldRole }.compactMap { $0.value as? String })
-        XCTAssertTrue(shown.isSuperset(of: ["TEAM1", Self.savedProfile]), "the fields show the saved values: \(shown)")
-
-        try type(Self.typedProfile, intoFieldShowing: Self.savedProfile, in: box)
-        XCTAssertTrue(settings.draft.hasChanges, "the tvOS profile is part of the Settings draft")
-        // Through the draft the Default Apple TV picker is bound to: a save
-        // that moves it re-reads the device list, which a bare saveDraft()
-        // doesn't.
-        settings.draft.edited.defaultTVUDID = Self.tv
-        settle(box)
-        nodes = try AccessibilityTree.nodes(in: box.window)
-        let saves = buttons(nodes, "Save")
-        XCTAssertEqual(saves.count, 2, "a Save in each card")
-        XCTAssertTrue(saves.allSatisfy { $0.enabled != false }, "\(saves.map(\.enabled))")
-        XCTAssertEqual(buttons(nodes, "Revert").count, 2, "a Revert in each card")
-        XCTAssertNotNil(try saves.first { try node($0, isIn: "Settings", nodes) }, "no Save in the Settings card")
-        let save = try XCTUnwrap(try saves.first { try node($0, isIn: tvCard, nodes) }, "no Save in the Apple TV card")
-
-        try press(save, in: box)
+    /// Wait for `condition`, pumping the pane, for up to 5 s.
+    private func eventually(_ box: Hosted, _ condition: () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(5)
-        while lines(dir, "scans.txt").count < 2, Date() < deadline {
+        while !condition(), Date() < deadline {
             try await Task.sleep(nanoseconds: 50_000_000)
             settle(box, seconds: 0.05)
         }
+        settle(box, seconds: 0.1)
+    }
+
+    /// The tvOS profile is Settings' draft (Review Focus 2): its Revert and
+    /// Save sit under it, inside the Apple TV row, and act on it alone. An
+    /// edit in Account and signing lights that group's pair, not this one.
+    /// Save writes the profile once, and scans for no device. The Default
+    /// Apple TV applies at once, with no Save, and re-reads the device list.
+    func testTheTVOSProfilesSaveSitsUnderItAndTheDefaultTVAppliesAtOnce() async throws {
+        let (box, settings, dir) = try await pane(account: .paid, tvPaired: true, profile: Self.savedProfile)
+        let row = AppleTVSettingsSection.sectionTitle
+        XCTAssertEqual(lines(dir, "scans.txt").count, 1, "premise: one listing, the page's own")
+        var nodes = try AccessibilityTree.nodes(in: box.window)
+        let area = try section(row, in: nodes)
+        var found = try profilePair(showing: Self.savedProfile, in: nodes)
+        XCTAssertEqual(found.map { $0.node.name }.sorted(), ["Revert", "Save"], "no pair under the tvOS profile")
+        XCTAssertTrue(found.allSatisfy { area.contains($0.frame.midY) }, "the pair isn't in the Apple TV row")
+        XCTAssertTrue(found.allSatisfy { $0.node.enabled == false }, "nothing to save: \(found.map { $0.node.enabled })")
+
+        // An edit in Account and signing lights its own pair only.
+        try type("TEAM2", intoFieldShowing: "TEAM1", in: box)
+        _ = box.window.makeFirstResponder(nil)
+        settle(box)
+        nodes = try AccessibilityTree.nodes(in: box.window)
+        found = try profilePair(showing: Self.savedProfile, in: nodes)
+        XCTAssertTrue(found.allSatisfy { $0.node.enabled == false }, "Account and signing's edit lit the Apple TV row's pair")
+
+        // This row's edit lights its pair; its Revert puts back the saved
+        // profile and leaves Account and signing's edit.
+        try type(Self.typedProfile, intoFieldShowing: Self.savedProfile, in: box)
+        _ = box.window.makeFirstResponder(nil)
+        settle(box)
+        nodes = try AccessibilityTree.nodes(in: box.window)
+        found = try profilePair(showing: Self.typedProfile, in: nodes)
+        XCTAssertEqual(found.count, 2)
+        XCTAssertTrue(found.allSatisfy { $0.node.enabled != false }, "the edit didn't enable its pair")
+        let revert = try XCTUnwrap(found.first { $0.node.name == "Revert" }?.node)
+        try press(revert, in: box)
+        settle(box, seconds: 0.2)
+        XCTAssertEqual(settings.draft.edited.signingTvosProfile, Self.savedProfile, "the tvOS profile isn't put back")
+        XCTAssertEqual(settings.draft.edited.signingTeamId, "TEAM2", "the row's Revert undid Account and signing's edit")
+
+        // Its Save writes the profile alone, once, and scans for nothing.
+        try type(Self.typedProfile, intoFieldShowing: Self.savedProfile, in: box)
+        _ = box.window.makeFirstResponder(nil)
+        settle(box)
+        nodes = try AccessibilityTree.nodes(in: box.window)
+        found = try profilePair(showing: Self.typedProfile, in: nodes)
+        let save = try XCTUnwrap(found.first { $0.node.name == "Save" }?.node)
+        try press(save, in: box)
+        try await eventually(box) { !settings.isSaving && settings.settings?.signingTvosProfile == Self.typedProfile }
         XCTAssertNil(settings.lastError)
-        XCTAssertEqual(settings.settings?.signingTvosProfile, Self.typedProfile, "saved")
-        XCTAssertEqual(settings.settings?.defaultTVUDID, Self.tv, "saved")
-        XCTAssertEqual(lines(dir, "scans.txt").count, 2,
-                       "the Apple TV card's Save didn't re-read the device list after the default Apple TV moved")
-        XCTAssertFalse(settings.draft.hasChanges)
+        var sent = lines(dir, "argv.txt").filter { $0.contains(CLIContract.Flag.setSettings) }
+        XCTAssertEqual(sent, ["--json --set-settings --signing-tvos-profile \(Self.typedProfile)"],
+                         "the row's Save sent more than its field, or more than once")
+        XCTAssertEqual(lines(dir, "scans.txt").count, 1, "a tvOS profile's Save spent a device scan")
+        XCTAssertEqual(settings.draft.edited.signingTeamId, "TEAM2", "the save's reseed lost Account and signing's edit")
+
+        // The Default Apple TV, through its picker's one real menu: a pick
+        // writes at once and re-reads the list.
+        let tvRow = try section(row, in: try AccessibilityTree.nodes(in: box.window))
+        chooseInPicker(Self.tvName, in: box, test: self, picker: { node in
+            AccessibilityTree.frame(of: node).map { tvRow.contains($0.midY) } ?? false
+        }) {
+            settings.wanted[.defaultTV] != nil || settings.settings?.defaultTVUDID != nil
+        }
+        try await eventually(box) {
+            !settings.isApplying && settings.settings?.defaultTVUDID == Self.tv && lines(dir, "scans.txt").count == 2
+        }
+        sent = lines(dir, "argv.txt").filter { $0.contains(CLIContract.Flag.setSettings) }
+        XCTAssertEqual(sent.last, "--json --set-settings --default-tv \(Self.tv)", "the pick wasn't written by itself")
+        XCTAssertEqual(sent.count, 2, "\(sent)")
+        XCTAssertEqual(lines(dir, "scans.txt").count, 2, "the pick didn't re-read the device list")
+        nodes = try AccessibilityTree.nodes(in: box.window)
+        let pickers = try nodes.filter { $0.role == kAXPopUpButtonRole }.filter { area.contains(try frame($0).midY) }
+        XCTAssertEqual(pickers.map { $0.value as? String }, [Self.tvName], "the picker doesn't show the saved TV")
+    }
+
+    /// A refused Default Apple TV says why under its picker, in Save's words,
+    /// and the picker shows what's saved. No device scan.
+    func testARefusedDefaultAppleTVSaysWhyUnderItsPicker() async throws {
+        let (box, settings, dir) = try await pane(account: .paid, tvPaired: true, profile: Self.savedProfile)
+        try "".write(to: dir.appending(path: "refuse"), atomically: true, encoding: .utf8)
+
+        let devices = try XCTUnwrap(paneDevices, "no device list")
+        pickAtOnce(settings, devices, .defaultTV(Self.tv))
+        settle(box, seconds: 0.2)
+        try await eventually(box) { !settings.isApplying && settings.atOnceFailure[.defaultTV] != nil }
+
+        let words = "config.yaml is read-only"
+        XCTAssertEqual(settings.atOnceFailure[.defaultTV], words, "Save's words for the refusal")
+        let nodes = try AccessibilityTree.nodes(in: box.window)
+        let area = try section(AppleTVSettingsSection.sectionTitle, in: nodes)
+        // One place, once: a selectable text can come up as two nodes over
+        // one another.
+        var said: [(node: AccessibilityTree.Node, frame: CGRect)] = []
+        for node in texts(nodes, words) {
+            let here = try frame(node)
+            if let at = said.firstIndex(where: { $0.frame.intersects(here) }) {
+                if said[at].node.help == nil, node.help != nil { said[at] = (node, here) }
+            } else {
+                said.append((node, here))
+            }
+        }
+        XCTAssertEqual(said.count, 1, "no line says why, or more than one: \(said.map { $0.frame })")
+        let line = try XCTUnwrap(said.first?.node)
+        XCTAssertEqual(line.help, words, "its tooltip is the whole line")
+        let lineFrame = try XCTUnwrap(said.first?.frame)
+        let pickers = try nodes.filter { $0.role == kAXPopUpButtonRole }.filter { area.contains(try frame($0).midY) }
+        let picker = try XCTUnwrap(pickers.first, "no Default Apple TV picker")
+        let pickerFrame = try frame(picker)
+        let profileLabel = try XCTUnwrap(texts(nodes, "tvOS profile").first)
+        let profileFrame = try frame(profileLabel)
+        XCTAssertTrue(area.contains(lineFrame.midY), "the line isn't in the Apple TV row")
+        XCTAssertGreaterThanOrEqual(lineFrame.minY, pickerFrame.maxY - 1, "the line isn't under the picker")
+        XCTAssertLessThanOrEqual(lineFrame.maxY, profileFrame.minY + 1, "the line isn't above the tvOS profile")
+        XCTAssertEqual(picker.value as? String, "Ask each time", "the picker pretends the pick was saved")
+        XCTAssertNil(settings.settings?.defaultTVUDID)
+        XCTAssertNil(settings.lastError, "an alert over the page as well as the line")
+        XCTAssertEqual(lines(dir, "scans.txt").count, 1, "a refused pick spent a device scan")
     }
 }
 
@@ -1380,15 +1630,11 @@ final class AppleTVSettingsSectionTests: XCTestCase {
 /// the dialog's Forget, as a person presses them. Once a listing leaves the TV
 /// out, nothing is selected: the TV is gone, so the pane says "Pick an app, a
 /// device, or a section." and not "That device isn't connected right now."
-/// The offset sidebar seen after Forget in C9 has no known cause; these tests
-/// cover only the selection and the token Forget leaves.
-///
-/// Nothing here measures the sidebar's layout. `clickButton` and
-/// `AccessibilityTree` read the window's tree from a background thread, and in
-/// this process AppKit answers on the calling thread, so the read builds the
-/// list table's row views off the main thread and leaves that table unable to
-/// place its rows. A table measured after such a read describes the read, not
-/// the app (hands-on C9, round 3).
+/// After Forget, the sidebar's rows sit where its list says they belong, and
+/// it scrolls back to its top, with the window's tree read first, as an
+/// assistive app reads it. A drop-off keeps the sidebar's list. The offset
+/// sidebar seen after Forget in C9 came from Forget's note, which asked for
+/// more height than the window has; `BottomNoteWindowLayoutTests` covers that.
 @MainActor
 final class ForgetSelectionTests: XCTestCase {
     static let tv = "0000XXXX-XXXXXXXXXXXXXX0A"
@@ -1480,6 +1726,20 @@ final class ForgetSelectionTests: XCTestCase {
         return (window, appleTV)
     }
 
+    /// The row views on screen that don't sit where the list says their row is.
+    private func misplaced(_ list: NSTableView) -> [String] {
+        (0..<list.numberOfRows).compactMap { row -> String? in
+            guard let view = list.rowView(atRow: row, makeIfNecessary: false) else { return nil }
+            let place = list.rect(ofRow: row)
+            return abs(view.frame.minY - place.minY) < 0.5 ? nil : "row \(row) at \(view.frame.minY), belongs at \(place.minY)"
+        }
+    }
+
+    /// Where row 0's view starts, in points from the window's top; nil when it has none.
+    private func firstRowTop(_ list: NSTableView, in window: NSWindow) -> CGFloat? {
+        list.rowView(atRow: 0, makeIfNecessary: false).map { window.frame.height - $0.convert($0.bounds, to: nil).maxY }
+    }
+
     private func scrollToEnd(_ list: NSTableView) {
         guard let clip = list.enclosingScrollView?.contentView else { return }
         scroll(list, toY: list.frame.height - clip.bounds.height)
@@ -1553,43 +1813,71 @@ final class ForgetSelectionTests: XCTestCase {
         return views(in: sheet.contentView).compactMap { $0 as? NSButton }.first { $0.title == title }
     }
 
-    func test_after_forget_nothing_is_selected_and_the_pane_says_so() async throws {
+    func test_after_forget_nothing_is_selected_and_the_sidebar_s_rows_sit_where_they_belong_and_scroll_to_the_top() async throws {
         let (runner, dir) = try cli()
         let (window, appleTV) = try await host(runner)
+        let table = try XCTUnwrap(sidebar(window))
+        let scrollView = try XCTUnwrap(table.enclosingScrollView)
+        let titleBar = scrollView.contentInsets.top
+        XCTAssertGreaterThan(titleBar, 0, "the list runs under the title bar, as in the app")
+        XCTAssertGreaterThan(table.frame.height, scrollView.contentView.bounds.height,
+                             "the sidebar has to scroll for this to test anything")
         // As in C9: the sidebar scrolled to its end, the TV's row out of sight above.
-        scrollToEnd(try XCTUnwrap(sidebar(window)))
+        scrollToEnd(table)
         await settle(window, 0.5)
 
+        _ = try AccessibilityTree.nodes(in: window)
         try clickButton(named: AppleTVDetailView.forgetLabel, in: window)
         let ask = try await sheet(over: window)
         try XCTUnwrap(button("Forget", in: ask), "the dialog's Forget").performClick(nil)
         await eventually({ self.exists(dir, "forgotten") }, timeout: 10, "--forget-device")
         await eventually({ self.sidebar(window)?.numberOfRows == Self.rowsWithTV - 1 }, timeout: 10, "the TV's row to go")
         await settle(window, 1)
+        // Looked up again: whichever table the window shows after Forget.
+        let list = try XCTUnwrap(sidebar(window))
+
+        // Every row on screen sits where the list says its row is.
+        XCTAssertEqual(misplaced(list), [], "rows left where they were before the TV's row went")
+
+        // And the list scrolls: to its end, then back to the top, where the
+        // first row is drawn right below the title bar. Going down first is
+        // what makes the way back up a test.
+        let clip = try XCTUnwrap(list.enclosingScrollView).contentView
+        scrollToEnd(list)
+        await settle(window, 0.5)
+        XCTAssertGreaterThan(clip.bounds.origin.y, 0, "the list didn't scroll down")
+        scroll(list, toY: -titleBar)
+        await settle(window, 0.5)
+        let top = firstRowTop(list, in: window)
+        XCTAssertNotNil(top, "scrolled to the top, the sidebar has no first row: it can't be scrolled back up")
+        if let top { XCTAssertEqual(top, titleBar, accuracy: 0.5, "the first row starts right below the title bar") }
 
         // The TV's page went with its row: nothing is selected, as after an app is removed.
         let texts = try AccessibilityTree.texts(in: window)
-        XCTAssertFalse(texts.contains("That device isn't connected right now."),
+        XCTAssertFalse(texts.contains("This device isn't connected."),
                        "the selection stayed on the forgotten TV")
-        XCTAssertTrue(texts.contains("Pick an app, a device, or a section."), "\(texts)")
+        XCTAssertTrue(texts.contains("Select an app, device or section."), "\(texts)")
         // And the token is spent: a TV paired again under the same UDID that
         // later drops off a poll keeps its selection.
         XCTAssertNil(appleTV.forgottenUDID, "Forget's token outlived the listing that left the TV out")
     }
 
     /// A TV that a listing leaves out with no Forget (a Wi-Fi drop-off) keeps
-    /// its selection, so its page says it isn't connected. Here the listing is
-    /// the one the page of a TV shown Not reachable asks for.
-    func test_a_tv_gone_from_a_listing_without_forget_keeps_its_selection() async throws {
+    /// its selection, so its page says it isn't connected, and the sidebar
+    /// keeps its list. Here the listing is the one the page of a TV shown Not
+    /// reachable asks for.
+    func test_a_tv_gone_from_a_listing_without_forget_keeps_its_selection_and_its_list() async throws {
         let (runner, dir) = try cli(tvReachable: false)
         touch(dir, "hold")
         let (window, _) = try await host(runner)
         await eventually({ self.exists(dir, "waiting") }, timeout: 10, "the page's listing")
+        let before = try XCTUnwrap(sidebar(window))
         touch(dir, "gone", "go")
         await eventually({ self.sidebar(window)?.numberOfRows == Self.rowsWithTV - 1 }, timeout: 10, "the TV's row to go")
         await settle(window, 1)
+        XCTAssertTrue(sidebar(window) === before, "the sidebar's list was built again for a TV that dropped off")
         let texts = try AccessibilityTree.texts(in: window)
-        XCTAssertTrue(texts.contains("That device isn't connected right now."), "\(texts)")
+        XCTAssertTrue(texts.contains("This device isn't connected."), "\(texts)")
     }
 
     /// Forget's note dismissed before the reload after Forget lands: once the
@@ -1615,9 +1903,9 @@ final class ForgetSelectionTests: XCTestCase {
         await eventually({ self.sidebar(window)?.numberOfRows == Self.rowsWithTV - 1 }, timeout: 10, "the TV's row to go")
         await settle(window, 1)
         let texts = try AccessibilityTree.texts(in: window)
-        XCTAssertFalse(texts.contains("That device isn't connected right now."),
+        XCTAssertFalse(texts.contains("This device isn't connected."),
                        "the selection stayed on the forgotten TV")
-        XCTAssertTrue(texts.contains("Pick an app, a device, or a section."), "\(texts)")
+        XCTAssertTrue(texts.contains("Select an app, device or section."), "\(texts)")
         XCTAssertNil(appleTV.forgottenUDID, "Forget's token outlived the listing that left the TV out")
     }
 }

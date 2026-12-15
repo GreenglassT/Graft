@@ -1,3 +1,4 @@
+import ApplicationServices
 import SwiftUI
 import XCTest
 @testable import Graft
@@ -132,7 +133,7 @@ final class CachePaneTests: XCTestCase {
     ///  - The **count**, on the fixture where a wrong reading is most
     ///    tempting: five stripped extensions of which one is marked
     ///    `essential`. `stagedLine` names that one specially ("including one
-    ///    this app is arguably for"), and a row that took its count from
+    ///    that may be essential to this app"), and a row that took its count from
     ///    `importance` rather than `stripped` would say "minus 1 app
     ///    extension" — a smaller, wronger number that no fixture with an
     ///    empty `importance` can catch.
@@ -175,7 +176,7 @@ final class CachePaneTests: XCTestCase {
         let listing = try twoVersionsOfOneApp()
         XCTAssertEqual(
             CachePaneView.preferredLabel(for: listing[0], among: listing),
-            "BUILD USES THIS"
+            "Used for builds"
         )
     }
 
@@ -268,12 +269,19 @@ final class CachePaneTests: XCTestCase {
     func test_the_two_empty_states_do_not_say_the_same_thing() {
         XCTAssertEqual(
             CachePaneView.message(for: .waiting),
-            "Not read yet — no cache listing has come back."
+            "Not loaded. No IPA listing was received."
         )
         XCTAssertEqual(
             CachePaneView.message(for: .empty),
-            "Nothing staged. Dumping an app from a device puts its IPA here."
+            "No IPAs. IPAs you download, drop or dump appear here."
         )
+    }
+
+    func test_cache_empty_text_names_downloads_drops_and_dumps() {
+        let text = CachePaneView.message(for: .empty) ?? ""
+        for word in ["download", "drop", "dump"] {
+            XCTAssertTrue(text.contains(word), "\(word): \(text)")
+        }
     }
 
     /// A pane with rows shows them; there is no sentence in the way.
@@ -289,11 +297,12 @@ final class CachePaneTests: XCTestCase {
     /// `headerCount(for:)` for why this pane can afford to and that one
     /// cannot.
     func test_the_header_counts_nothing_until_there_is_something_to_count() throws {
-        XCTAssertNil(CachePaneView.headerCount(for: .waiting))
-        XCTAssertNil(CachePaneView.headerCount(for: .empty))
+        XCTAssertEqual(CachePaneView.headerTitle(for: .waiting), "IPAs")
+        XCTAssertEqual(CachePaneView.headerTitle(for: .empty), "IPAs")
         XCTAssertEqual(
-            CachePaneView.headerCount(for: .rows([try stagedIPARecord()])), "1 file"
+            CachePaneView.headerTitle(for: .rows([try stagedIPARecord()])), "IPAs · 1"
         )
+        XCTAssertEqual(SidebarView.IPAsName, "IPAs")
     }
 
     // MARK: - One row per file
@@ -406,20 +415,20 @@ final class CachePaneTests: XCTestCase {
     // where a click anywhere fires everything; the two that must *not* fire
     // are what says the click reached the control it was aimed at.
 
-    /// The center of one of the row's three controls, counted from the
-    /// trailing edge — index 0 is the trailing-most.
-    ///
-    /// Derived from `CacheRow`'s own two geometry constants rather than a
-    /// hand-picked pixel, so a row that changes its control size stays
-    /// targetable. The arithmetic proves nothing on its own; what the cases
-    /// below prove is which callback answers at each of the three points, and
-    /// that is not a constant.
-    private static func controlCentre(_ index: Int, in box: Hosted) -> NSPoint {
-        let step = CacheRow.controlSize + CacheRow.controlSpacing
-        return NSPoint(
-            x: box.size.width - CacheRow.controlSize / 2 - CGFloat(index) * step,
-            y: box.size.height / 2
-        )
+    /// The three controls a row draws: two text buttons and the delete glyph.
+    /// Pressed by the name the Accessibility tree gives each, the way a person
+    /// using VoiceOver or Voice Control does: a text button has no fixed width
+    /// to aim a click at.
+    private enum RowControl {
+        case install, add, delete
+
+        func name(for record: StagedIPARecord) -> String {
+            switch self {
+            case .install: return "Install \(record.displayName) on Mac…"
+            case .add: return "Add \(record.displayName) as app"
+            case .delete: return "Delete \(record.filename)"
+            }
+        }
     }
 
     /// One row, its three callbacks recorded by filename.
@@ -430,8 +439,9 @@ final class CachePaneTests: XCTestCase {
     }
 
     private func pressRow(
-        _ record: StagedIPARecord, at index: Int, width: CGFloat = 500
-    ) -> Pressed {
+        _ record: StagedIPARecord, _ control: RowControl, width: CGFloat = 500
+    ) async throws -> Pressed {
+        try AccessibilityTree.requireServed()
         var pressed = Pressed()
         let row = CacheRow(
             record: record,
@@ -440,36 +450,57 @@ final class CachePaneTests: XCTestCase {
             onDelete: { pressed.deleted.append($0.filename) }
         )
         let box = hosted(row, width: width)
-        click(at: Self.controlCentre(index, in: box), in: box.window)
+        addTeardownBlock { takeDown(box) }
+        try await Self.press(control.name(for: record), whenShownIn: box)
         return pressed
     }
 
-    /// Third from the trailing edge. The order — hand it over, add it, delete
-    /// it — puts the destructive control furthest from the two that are not,
-    /// and this pins the order as much as the wiring: a row that swapped
-    /// Install and Delete passes no case in this section.
-    func test_pressing_install_to_mac_reaches_only_that_rows_install() throws {
+    /// Install is the first of the three, and each press reaches only its own
+    /// callback: a row whose controls all called one closure passes none of
+    /// the cases below.
+    func test_pressing_install_on_mac_reaches_only_that_rows_install() async throws {
         let record = try stagedIPARecord(bundleId: "com.a.two", filename: "com.a.two_9.9.ipa")
-        let pressed = pressRow(record, at: 2)
+        let pressed = try await pressRow(record, .install)
         XCTAssertEqual(pressed.installed, ["com.a.two_9.9.ipa"])
-        XCTAssertEqual(pressed.added, [], "Add sits inboard of Install and must not answer here")
+        XCTAssertEqual(pressed.added, [], "Add sits inboard of Delete and must not answer here")
         XCTAssertEqual(pressed.deleted, [], "nothing destructive may answer the Install control")
     }
 
-    func test_pressing_add_as_app_reaches_only_that_rows_add() throws {
+    func test_pressing_add_as_app_reaches_only_that_rows_add() async throws {
         let record = try stagedIPARecord(bundleId: "com.a.two", filename: "com.a.two_9.9.ipa")
-        let pressed = pressRow(record, at: 1)
+        let pressed = try await pressRow(record, .add)
         XCTAssertEqual(pressed.added, ["com.a.two_9.9.ipa"])
         XCTAssertEqual(pressed.installed, [])
         XCTAssertEqual(pressed.deleted, [], "the delete control is trailing of this one")
     }
 
-    func test_pressing_delete_reaches_only_that_rows_delete() throws {
+    func test_pressing_delete_reaches_only_that_rows_delete() async throws {
         let record = try stagedIPARecord(bundleId: "com.a.two", filename: "com.a.two_9.9.ipa")
-        let pressed = pressRow(record, at: 0)
+        let pressed = try await pressRow(record, .delete)
         XCTAssertEqual(pressed.deleted, ["com.a.two_9.9.ipa"])
         XCTAssertEqual(pressed.installed, [])
         XCTAssertEqual(pressed.added, [])
+    }
+
+    /// Add as app and Install on Mac… are text buttons; Delete stays a glyph.
+    /// The names are what the tree reads, and the visible words are in them.
+    func test_the_row_has_text_buttons_for_install_and_add() async throws {
+        try AccessibilityTree.requireServed()
+        let record = try stagedIPARecord()
+        let box = hosted(CacheRow(record: record, onInstall: { _ in }, onAdd: { _ in }, onDelete: { _ in }),
+                         width: 600)
+        addTeardownBlock { takeDown(box) }
+        settle(box, seconds: 0.3)
+        let buttons = try AccessibilityTree.nodes(in: box.window).filter { $0.role == kAXButtonRole }
+        let byName = Dictionary(buttons.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        // A text button's accessibility label names its row; the words the
+        // person reads are in it.
+        XCTAssertTrue(byName[RowControl.install.name(for: record)] != nil, "\(byName.keys)")
+        XCTAssertTrue(byName[RowControl.add.name(for: record)] != nil, "\(byName.keys)")
+        XCTAssertTrue(RowControl.install.name(for: record).contains("Install"))
+        XCTAssertEqual(CachePaneView.installOnMacLabel, "Install on Mac…")
+        XCTAssertEqual(CachePaneView.addAsAppLabel, "Add as app")
+        XCTAssertNotNil(byName[RowControl.delete.name(for: record)], "Delete stays a glyph")
     }
 
     /// The negative control the three above need to mean anything: a click on
@@ -496,11 +527,13 @@ final class CachePaneTests: XCTestCase {
     /// Each row hands up *its own* record, which every case above would also
     /// pass if the row closed over one fixed value — there is only ever one
     /// row in those windows. Two rows, two records, one control.
-    func test_each_row_hands_up_its_own_record() throws {
+    func test_each_row_hands_up_its_own_record() async throws {
         let first = try stagedIPARecord(bundleId: "com.a.one", filename: "com.a.one_1.0.ipa")
         let second = try stagedIPARecord(bundleId: "com.b.two", filename: "com.b.two_2.0.ipa")
-        XCTAssertEqual(pressRow(first, at: 1).added, ["com.a.one_1.0.ipa"])
-        XCTAssertEqual(pressRow(second, at: 1).added, ["com.b.two_2.0.ipa"])
+        let one = try await pressRow(first, .add)
+        let two = try await pressRow(second, .add)
+        XCTAssertEqual(one.added, ["com.a.one_1.0.ipa"])
+        XCTAssertEqual(two.added, ["com.b.two_2.0.ipa"])
     }
 
     // MARK: - Which presses ask first
@@ -513,8 +546,11 @@ final class CachePaneTests: XCTestCase {
     /// under PlayCover (spec 5d item 4).
     func test_install_to_mac_says_what_to_expect() throws {
         let help = CachePaneView.installHelp(for: try stagedIPARecord())
-        XCTAssertTrue(help.hasPrefix("Install ExamplePlayer on this Mac with PlayCover. "))
-        XCTAssertTrue(help.hasSuffix(PlayCover.expectations))
+        XCTAssertEqual(
+            help,
+            "Installs this IPA on this Mac with PlayCover. Some apps don't run under PlayCover; "
+                + "if one fails, try it without tweaks first."
+        )
     }
 
     func test_a_complete_dump_installs_with_no_prompt() throws {
@@ -579,11 +615,22 @@ final class CachePaneTests: XCTestCase {
         XCTAssertEqual(
             CachePaneView.intent(.delete, for: record),
             .confirm(
-                "com.a.one_1.0.ipa — 128.3 MB. This deletes the file outright; it does "
-                + "not go to the Trash. Getting it back means dumping the app from a "
-                + "device again."
+                "com.a.one_1.0.ipa — 128.3 MB. This deletes the IPA permanently; it "
+                + "doesn't go to the Trash."
             )
         )
+    }
+
+    /// The listing (`StagedIPARecord`) doesn't say where an IPA came from, so
+    /// the alert makes no claim about dumping.
+    func test_cache_delete_says_permanent_without_dump_only_claim() throws {
+        let record = try stagedIPARecord()
+        guard case let .confirm(body) = CachePaneView.intent(.delete, for: record) else {
+            return XCTFail("delete asks first")
+        }
+        XCTAssertTrue(body.contains("deletes the IPA permanently; it doesn't go to the Trash"), body)
+        XCTAssertFalse(body.contains("dumping the app from a device again"), body)
+        XCTAssertFalse(body.contains("dump the app again"), body)
     }
 
     /// The two confirms are told apart by their titles and their verbs, not
@@ -591,7 +638,7 @@ final class CachePaneTests: XCTestCase {
     /// button.
     func test_the_two_confirms_do_not_present_themselves_the_same_way() {
         XCTAssertEqual(CachePaneView.confirmTitle(for: .installToMac), "Install a partial dump?")
-        XCTAssertEqual(CachePaneView.confirmTitle(for: .delete), "Delete this staged IPA?")
+        XCTAssertEqual(CachePaneView.confirmTitle(for: .delete), "Delete this IPA?")
         XCTAssertEqual(CachePaneView.confirmVerb(for: .installToMac), "Install")
         XCTAssertEqual(CachePaneView.confirmVerb(for: .delete), "Delete")
         XCTAssertNil(
@@ -670,21 +717,8 @@ final class CachePaneTests: XCTestCase {
         XCTAssertTrue(store.hasLoaded, "premise: the listing never reached the store")
         settle(box)
 
-        let table = try XCTUnwrap(backingTableView(in: box), "the pane drew no List")
-        let cell = try XCTUnwrap(
-            table.view(atColumn: 0, row: 0, makeIfNecessary: true),
-            "row 0 was never realized, so there is nothing to click"
-        )
-        let frame = cell.convert(cell.bounds, to: nil)
-        let step = CacheRow.controlSize + CacheRow.controlSpacing
-        func centre(_ index: Int) -> NSPoint {
-            NSPoint(
-                x: frame.maxX - CacheRow.controlSize / 2 - CGFloat(index) * step,
-                y: frame.midY
-            )
-        }
-
-        click(at: centre(1), in: box.window)
+        try AccessibilityTree.requireServed()
+        try await Self.press("Add Example as app", whenShownIn: box)
         XCTAssertEqual(
             added, ["com.a.one_21.16.2.ipa"],
             "the positive control: a press on this row's Add must reach the pane's "
@@ -692,7 +726,7 @@ final class CachePaneTests: XCTestCase {
             + "intercepted press from a click that landed nowhere"
         )
 
-        click(at: centre(0), in: box.window)
+        try await Self.press("Delete com.a.one_21.16.2.ipa", whenShownIn: box)
         // **Yield before asserting, or this proves nothing.** Performing a
         // delete is `Task { await onDelete(...) }`, and a `Task` started on the
         // main actor does not run while this method is still on it — so an
@@ -732,12 +766,7 @@ final class CachePaneTests: XCTestCase {
         await store.load(argsOverride: ["-c", "printf '\(Self.twoVersionListing)'"])
         XCTAssertTrue(store.hasLoaded, "premise: the listing never reached the store")
         settle(box)
-        let table = try XCTUnwrap(backingTableView(in: box), "the pane drew no List")
-        let cell = try XCTUnwrap(table.view(atColumn: 0, row: 0, makeIfNecessary: true),
-                                 "row 0 was never realized, so there is nothing to click")
-        let frame = cell.convert(cell.bounds, to: nil)
-        let step = CacheRow.controlSize + CacheRow.controlSpacing
-        click(at: NSPoint(x: frame.maxX - CacheRow.controlSize / 2 - 2 * step, y: frame.midY), in: box.window)
+        try await Self.press("Install Example on Mac…", whenShownIn: box)
 
         try await Self.press("Stop", whenShownIn: box)
         await eventually({ stopped }, "the strip's Stop never reached the install")

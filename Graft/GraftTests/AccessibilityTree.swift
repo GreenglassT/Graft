@@ -6,11 +6,37 @@ import XCTest
 ///
 /// `NSHostingView.accessibilityChildren()` comes back empty in-process, so
 /// asking AppKit sees nothing. The Accessibility API sees it: an
-/// `AXUIElement` for this very process, queried from a *background* thread
-/// while the main thread keeps its run loop turning — the main thread is where
-/// SwiftUI answers, so asking from it would wait on itself. It needs no
-/// Accessibility permission for one's own process (measured with
-/// `AXIsProcessTrusted()` false).
+/// `AXUIElement` for this very process. It needs no Accessibility permission
+/// for one's own process (measured with `AXIsProcessTrusted()` false).
+///
+/// **Every query runs on the main thread, synchronously, as a real assistive
+/// app is answered.** For this process's own pid, `AXUIElementCopyAttributeValue`
+/// calls AppKit's accessibility code directly, on the thread that asks; no
+/// message goes anywhere. Measured 2026-12-08: a view's `accessibilityRole()`,
+/// `accessibilityValue()` and `accessibilityChildren()` ran on the main
+/// thread for a query made there, with no run loop turning, and came back in
+/// milliseconds; asked from a GCD worker, they ran on that worker. Reads from
+/// a background thread run SwiftUI and AppKit off the main thread: 888
+/// "Updating ObservedObject from background threads" warnings in one full
+/// run, the autolayout engine changed off the main thread, and a sidebar
+/// `List` that stopped making row views (2.6's C9, whose first "fix" came
+/// from that). `AccessibilityMainThreadTests` keeps them on the main thread.
+///
+/// `press(_:)` runs the control's action inside the call, on the main
+/// thread, for an AppKit `NSButton` and a SwiftUI `Button` alike (measured),
+/// as a click does. An action that starts a modal session (`runModal`, a
+/// modal `NSAlert`, an open or save panel run modally) would not return
+/// until that session ends, and nothing in a test ends it: don't press one.
+///
+/// A query that doesn't come back can't be timed out from the main thread
+/// it holds, and `AXUIElementSetMessagingTimeout` doesn't reach it: with
+/// 0.5 s set on the element, the application and the system-wide element, a
+/// value that took 2 s to answer came back, successfully, after 2 s. So each
+/// query runs under `watchdog`: past `watchdogLimit` it stops the test host
+/// with a "Fatal error" naming the query. Measured with a value that took
+/// 90 s: xcodebuild listed that test under "Failing tests:", ended the run
+/// as failed and ran the rest in a new host, but its "Executed …" lines
+/// don't count the crash, so read the list.
 ///
 /// Shared by `AccessibilityTests` (every control has a name) and by tests that
 /// need to know a line of text is on screen, which a hosted SwiftUI view offers
@@ -38,7 +64,8 @@ enum AccessibilityTree {
         }
     }
 
-    nonisolated static func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+    /// One attribute of `element`, or nil. Asked only inside `watchdog`.
+    private static func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else {
             return nil
@@ -46,34 +73,59 @@ enum AccessibilityTree {
         return value
     }
 
-    /// Run `body` off the main thread while this one pumps its run loop, for
-    /// at most `timeout` seconds.
+    /// `node`'s frame on screen, as the Accessibility API gives it: top-left
+    /// based, on the primary screen. Nil when it reports no position or size.
+    static func frame(of node: Node) -> CGRect? {
+        watchdog("the frame of \(node.role) \(node.name)") {
+            guard let position = attribute(node.element, kAXPositionAttribute),
+                  let size = attribute(node.element, kAXSizeAttribute),
+                  CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID()
+            else { return nil }
+            var origin = CGPoint.zero
+            var extent = CGSize.zero
+            AXValueGetValue(position as! AXValue, .cgPoint, &origin)
+            AXValueGetValue(size as! AXValue, .cgSize, &extent)
+            return CGRect(origin: origin, size: extent)
+        }
+    }
+
+    /// `node`'s `AXPlaceholderValue`: a text field's placeholder.
+    static func placeholder(of node: Node) -> String? {
+        watchdog("the placeholder of \(node.role) \(node.name)") {
+            attribute(node.element, kAXPlaceholderValueAttribute) as? String
+        }
+    }
+
+    /// The actions `node` offers (`AXPress`, `AXShowMenu`, …).
+    static func actionNames(of node: Node) -> [String] {
+        watchdog("the actions of \(node.role) \(node.name)") {
+            var names: CFArray?
+            guard AXUIElementCopyActionNames(node.element, &names) == .success else { return [] }
+            return (names as? [String]) ?? []
+        }
+    }
+
+    /// How long a query may hold the main thread before `watchdog` stops
+    /// the test host. A window's walk takes milliseconds; the background
+    /// reads this replaced allowed 10 s, and no run needed it.
+    private static let watchdogLimit: TimeInterval = 60
+
+    /// Run `body`, a query, on the main thread, and stop the test host if
+    /// it hasn't come back within `watchdogLimit`.
     ///
-    /// A query that does not come back is a failure, not a skip: macOS not
-    /// serving the tree answers at once (see `nodes(in:)`). The one way this
-    /// has been seen to time out is a starved GCD pool — 64 workers parked
-    /// in window-open animations (see `hosted(_:width:)`) — which hangs every
-    /// subprocess the suite runs too, and is a defect to fix, not a machine
-    /// condition to step around.
-    static func offMain<T: Sendable>(
-        timeout: TimeInterval = 10, _ body: @escaping @Sendable () -> T
-    ) -> T? {
-        let box = OffMainBox<T>()
-        // Handed back under a lock, not by hopping to the main queue: an
-        // async test is itself running *in* a main-queue block, the main queue
-        // does not re-enter, so a hop would wait for this very loop to end.
-        DispatchQueue.global(qos: .userInitiated).async {
-            box.finish(body())
-        }
-        let deadline = Date().addingTimeInterval(timeout)
-        while !box.isDone, Date() < deadline {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
-        }
-        let value = box.result
-        if value == nil {
-            XCTFail("the accessibility query did not come back within \(Int(timeout))s")
-        }
-        return value
+    /// The main thread is the one stuck, so nothing on it can fail the
+    /// test, and the only other end is XCTest's own allowance: 10 minutes,
+    /// and only on a run with `-test-timeouts-enabled`. A GCD worker can't
+    /// unstick the query either, but it can say which query it was and end
+    /// the host.
+    private static func watchdog<T>(_ what: String, _ body: () throws -> T) rethrows -> T {
+        let limit = watchdogLimit
+        let message = "AccessibilityTree: \(what) did not come back within \(Int(limit))s on the main "
+            + "thread: an action that runs a modal session, or a tree that stopped answering"
+        let alarm = DispatchWorkItem { fatalError(message) }
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + limit, execute: alarm)
+        defer { alarm.cancel() }
+        return try body()
     }
 
     /// **Call first in every test that reads the tree, before hosting
@@ -143,8 +195,8 @@ enum AccessibilityTree {
 
     private static var served = ServedMemory.standard
 
-    /// Let the main run loop turn for `seconds`, between asks: the tree is
-    /// answered on the main thread.
+    /// Let the main run loop turn for `seconds`, between asks, so a window
+    /// just ordered in has time to reach the screen.
     private static func pumpRunLoop(_ seconds: TimeInterval) {
         RunLoop.main.run(until: Date().addingTimeInterval(seconds))
     }
@@ -175,28 +227,20 @@ enum AccessibilityTree {
         window.animationBehavior = .none
         window.orderFront(nil)
         defer { window.orderOut(nil) }
-        return (try? Self.element(of: window)) != nil
+        return element(of: window) != nil
     }
 
     /// `window` as the Accessibility API sees it, or nil when it is not in
-    /// the tree; throws only when the query itself never came back.
-    private struct NoAnswer: Error {}
-    private static func element(of window: NSWindow) throws -> AXUIElement? {
+    /// the tree.
+    private static func element(of window: NSWindow) -> AXUIElement? {
         if pretendNotServed { return nil }
         let identifier = "graft-a11y-\(UUID().uuidString)"
         window.setAccessibilityIdentifier(identifier)
-        let pid = getpid()
-        final class Out: @unchecked Sendable { var target: AXUIElement? }
-        guard let out = offMain({ () -> Out in
-            let result = Out()
-            let app = AXUIElementCreateApplication(pid)
-            let windows = (Self.attribute(app, kAXWindowsAttribute) as? [AXUIElement]) ?? []
-            result.target = windows.first {
-                (Self.attribute($0, kAXIdentifierAttribute) as? String) == identifier
-            }
-            return result
-        }) else { throw NoAnswer() }
-        return out.target
+        return watchdog("finding a window in the tree") {
+            let app = AXUIElementCreateApplication(getpid())
+            let windows = (attribute(app, kAXWindowsAttribute) as? [AXUIElement]) ?? []
+            return windows.first { (attribute($0, kAXIdentifierAttribute) as? String) == identifier }
+        }
     }
 
     /// Every element in `window`'s tree, minus the scroll bars AppKit draws.
@@ -228,7 +272,7 @@ enum AccessibilityTree {
     /// that is missing — one not in front, which the tree is not served for
     /// (`SetupTests.frontWindow`).
     static func nodes(in window: NSWindow) throws -> [Node] {
-        guard let target = try Self.element(of: window) else {
+        guard let target = element(of: window) else {
             served.forget()
             try requireServed()
             throw XCTSkip(
@@ -236,60 +280,42 @@ enum AccessibilityTree {
                     + "window — it is not in front"
             )
         }
-        final class Out: @unchecked Sendable {
-            var nodes: [Node] = []
-        }
-        let out = offMain { () -> Out in
-            let result = Out()
-            func walk(_ element: AXUIElement, depth: Int) {
-                guard depth < 60 else { return }
-                let role = Self.attribute(element, kAXRoleAttribute) as? String ?? ""
-                if role == kAXScrollBarRole { return }
-                result.nodes.append(Node(
-                    role: role,
-                    subrole: Self.attribute(element, kAXSubroleAttribute) as? String,
-                    title: Self.attribute(element, kAXTitleAttribute) as? String,
-                    description: Self.attribute(element, kAXDescriptionAttribute) as? String,
-                    value: Self.attribute(element, kAXValueAttribute),
-                    enabled: (Self.attribute(element, kAXEnabledAttribute) as? NSNumber)?.boolValue,
-                    help: Self.attribute(element, kAXHelpAttribute) as? String,
-                    identifier: Self.attribute(element, kAXIdentifierAttribute) as? String,
-                    element: element
-                ))
-                for child in (Self.attribute(element, kAXChildrenAttribute) as? [AXUIElement]) ?? [] {
-                    walk(child, depth: depth + 1)
-                }
+        var nodes: [Node] = []
+        func walk(_ element: AXUIElement, depth: Int) {
+            guard depth < 60 else { return }
+            let role = attribute(element, kAXRoleAttribute) as? String ?? ""
+            if role == kAXScrollBarRole { return }
+            nodes.append(Node(
+                role: role,
+                subrole: attribute(element, kAXSubroleAttribute) as? String,
+                title: attribute(element, kAXTitleAttribute) as? String,
+                description: attribute(element, kAXDescriptionAttribute) as? String,
+                value: attribute(element, kAXValueAttribute),
+                enabled: (attribute(element, kAXEnabledAttribute) as? NSNumber)?.boolValue,
+                help: attribute(element, kAXHelpAttribute) as? String,
+                identifier: attribute(element, kAXIdentifierAttribute) as? String,
+                element: element
+            ))
+            for child in (attribute(element, kAXChildrenAttribute) as? [AXUIElement]) ?? [] {
+                walk(child, depth: depth + 1)
             }
-            walk(target, depth: 0)
-            return result
         }
-        return out?.nodes ?? []
+        watchdog("reading a window's tree") { walk(target, depth: 0) }
+        return nodes
     }
 
+    /// `AXPress` on `node`, on the main thread: the control's action runs
+    /// inside this call, as it would for a click. Never on a control whose
+    /// action runs a modal session (see the type's comment).
     static func press(_ node: Node) {
-        let element = node.element
-        let status = offMain { AXUIElementPerformAction(element, kAXPressAction as CFString).rawValue }
-        XCTAssertEqual(status, AXError.success.rawValue, "AXPress on \(node.role) \(node.name)")
+        let status = watchdog("AXPress on \(node.role) \(node.name)") {
+            AXUIElementPerformAction(node.element, kAXPressAction as CFString)
+        }
+        XCTAssertEqual(status.rawValue, AXError.success.rawValue, "AXPress on \(node.role) \(node.name)")
     }
 
     /// Every static text's value in `window`, for "is this line on screen".
     static func texts(in window: NSWindow) throws -> [String] {
         try nodes(in: window).filter { $0.role == kAXStaticTextRole }.compactMap { $0.value as? String }
     }
-}
-
-/// The answer to an off-main query, handed back across threads.
-private final class OffMainBox<T>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value: T?
-    private var done = false
-
-    func finish(_ result: T) {
-        lock.lock(); defer { lock.unlock() }
-        value = result
-        done = true
-    }
-
-    var isDone: Bool { lock.lock(); defer { lock.unlock() }; return done }
-    var result: T? { lock.lock(); defer { lock.unlock() }; return value }
 }

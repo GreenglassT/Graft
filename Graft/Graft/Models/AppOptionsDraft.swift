@@ -29,9 +29,9 @@ struct AppOptionsDraft: Equatable {
         /// Make the provisioning profile through App Store Connect
         /// (`auto_profile`, C-AUTOPROFILE).
         var autoProfile: Bool
-        /// The App Store the app's lookups ask (`store_country`); nil while
-        /// unset. The picker offers nil only to an app that has none, so an
-        /// edit can set or change it but never send a clear.
+        /// The App Store region the app's lookups use (`store_country`); nil
+        /// while unset. The picker offers nil only to an app that has none,
+        /// so an edit can set or change it but never send a clear.
         var storeCountry: String? = nil
         // The advanced options (spec §6). Each starts at its unset value for
         // a CLI that doesn't report them, so nothing is sent for them.
@@ -44,7 +44,22 @@ struct AppOptionsDraft: Equatable {
         var enableDocuments: Bool = false
         var exportFakesign: Bool = false
         var thin: Bool = false
+
+        /// `preferredVersion` as Edit App's version field holds it (D§6.4):
+        /// App Store version, or IPA version for an Apple TV app. Its
+        /// placeholder is Latest (Newest), so "latest" is an empty field,
+        /// and a field left empty is "latest" again.
+        var appStoreVersion: String {
+            get { preferredVersion == AppOptionsDraft.latest ? "" : preferredVersion }
+            set {
+                preferredVersion = newValue.trimmingCharacters(in: .whitespaces).isEmpty
+                    ? AppOptionsDraft.latest : newValue
+            }
+        }
     }
+
+    /// The CLI's `preferred_version` for "no hold".
+    static let latest = "latest"
 
     /// The icon, as the picker holds it. An enum for `LCPin`'s reason.
     enum IconChoice: Hashable {
@@ -71,8 +86,9 @@ struct AppOptionsDraft: Equatable {
         }
     }
 
-    /// What the app record said when the sheet opened — the write-back
-    /// baseline, fixed for the life of the edit.
+    /// What config.yaml holds: what the app record said when the sheet
+    /// opened, or what a save the sheet stayed open after has just written
+    /// (`afterSaving(_:)`). The write-back baseline.
     let original: Fields
     /// What the user has typed since. Bound directly by the form.
     var edited: Fields
@@ -105,6 +121,23 @@ struct AppOptionsDraft: Equatable {
         edited = original
     }
 
+    /// This draft once `fields` are saved: they're its baseline, so
+    /// `hasChanges`, `problem` and the write compare against what was just
+    /// saved, not against what the sheet opened with. What's typed stays as
+    /// it is, a change made while the save ran included. Edit App stays open
+    /// after a save with warnings, and a change typed after it is the only
+    /// one left to save.
+    func afterSaving(_ fields: Fields) -> AppOptionsDraft {
+        var draft = AppOptionsDraft(baseline: fields)
+        draft.edited = edited
+        return draft
+    }
+
+    private init(baseline: Fields) {
+        original = baseline
+        edited = baseline
+    }
+
     /// Whether anything at all differs — Save's enablement, and the guard on
     /// starting a write at all.
     var hasChanges: Bool { edited != original }
@@ -116,9 +149,9 @@ struct AppOptionsDraft: Equatable {
     /// - The LiveContainer pin, whenever its picker is off the sheet
     ///   (`lcPinShown` false, `EditAppSheet.offersLCPin`): a switch to
     ///   Sideload hides it.
-    /// - `auto_profile`, on a switch to LiveContainer, which locks its toggle
-    ///   (`EditAppSheet.autoProfileLock`). One turned on under Sideload stayed
-    ///   on, grayed, and Save sent `--auto-profile`.
+    /// - `auto_profile`, on a switch to LiveContainer, which hides its toggle
+    ///   (`EditAppSheet.offersAutoProfile`): one turned on under Sideload
+    ///   would otherwise go out on Save as `--auto-profile`, out of sight.
     /// - Minimum iOS and Show its Documents in Files, on a switch to
     ///   LiveContainer, which locks both (`AdvancedOptionsSection`).
     ///
@@ -133,8 +166,8 @@ struct AppOptionsDraft: Equatable {
         }
     }
 
-    /// Keep bundle id off locks Remove the Apple Watch app on (a new id
-    /// always removes it), so an unsaved edit to it is taken back.
+    /// Keep bundle ID off locks Remove the Apple Watch app on (a new bundle
+    /// ID always removes it), so an unsaved edit to it is taken back.
     mutating func revertEditsLockedByBundleId() {
         if !edited.keepBundleId { edited.removeWatchApp = original.removeWatchApp }
     }
@@ -142,21 +175,40 @@ struct AppOptionsDraft: Equatable {
     /// Why Save can't send this edit, or nil: a version or minimum iOS the
     /// CLI would refuse, a key row with a problem (spec §7), or a list past
     /// the CLI's limits (reviewer S5). Save waits on it.
-    var problem: String? {
+    var problem: String? { blockingProblem?.text }
+
+    /// A key list of the form: Info.plist keys, or Export IPA…'s
+    /// entitlements.
+    enum KeyList: Hashable { case infoPlist, exportEntitlements }
+
+    /// Where the form says a problem Save waits on: under Version number,
+    /// under Minimum iOS, under a key row, or under a key list.
+    enum ProblemPlace: Hashable {
+        case version
+        case minimumIOS
+        case row(UUID)
+        case list(KeyList)
+    }
+
+    /// The problem Save waits on (`problem`), and where the form says it.
+    /// The first, in the form's order.
+    var blockingProblem: (place: ProblemPlace, text: String)? {
         if !edited.appVersion.isEmpty, edited.appVersion != original.appVersion,
-           !AdvancedOptions.isVersion(edited.appVersion) { return AdvancedOptions.versionProblem }
+           !AdvancedOptions.isVersion(edited.appVersion) { return (.version, AdvancedOptions.versionProblem) }
         if !edited.minimumIOS.isEmpty, edited.minimumIOS != original.minimumIOS,
-           !AdvancedOptions.isMinimumIOS(edited.minimumIOS) { return AdvancedOptions.minimumIOSProblem }
-        let lists: [(KeyPath<Fields, PlistList>, Bool)] = [(\.infoPlist, true), (\.exportEntitlements, false)]
-        for (field, refusing) in lists {
+           !AdvancedOptions.isMinimumIOS(edited.minimumIOS) { return (.minimumIOS, AdvancedOptions.minimumIOSProblem) }
+        let lists: [(KeyList, KeyPath<Fields, PlistList>, Bool)] = [
+            (.infoPlist, \.infoPlist, true), (.exportEntitlements, \.exportEntitlements, false),
+        ]
+        for (name, field, refusing) in lists {
             // Only a list this edit changed, as for version and minimum iOS:
             // one left as the CLI stored it can't block a Save of something
             // else (a hand edit an older CLI loaded, a value it accepts).
             guard let list = changed(field) else { continue }
             for row in list.rows {
-                if let p = AdvancedOptions.problem(of: row, in: list, refusing: refusing) { return p }
+                if let p = AdvancedOptions.problem(of: row, in: list, refusing: refusing) { return (.row(row.id), p) }
             }
-            if let p = AdvancedOptions.problem(of: list, refusing: refusing) { return p }
+            if let p = AdvancedOptions.problem(of: list, refusing: refusing) { return (.list(name), p) }
         }
         return nil
     }

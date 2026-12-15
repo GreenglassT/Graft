@@ -3,7 +3,7 @@ import SwiftUI
 import XCTest
 @testable import Graft
 
-/// The Source IPA section's App Store line, as text.
+/// The IPA section's App Store line, as text.
 ///
 /// Four answers the line has to keep apart: an update to get, nothing to get,
 /// nothing cached yet, and "couldn't tell" — the last one being the case that
@@ -20,7 +20,8 @@ final class AppStoreSourceRowTests: XCTestCase {
     }
 
     /// B5: the row says why Get waits before the App Store is set up, with
-    /// Open Settings; without Apple silicon its own line says why instead.
+    /// Open App Store settings; without Apple silicon its own line says why
+    /// in its place.
     func test_before_setup_the_row_says_where_to_set_it_up() {
         XCTAssertEqual(AppStoreSourceRow.setUpLine(AppStoreStore.setUpFirst, unavailable: nil),
                        AppStoreStore.setUpFirst)
@@ -29,38 +30,53 @@ final class AppStoreSourceRowTests: XCTestCase {
         XCTAssertEqual(AppStoreStore.setUpFirst, "Set up the App Store in Settings › App Store first.")
     }
 
+    /// The row's button before the App Store is set up names where it goes,
+    /// whole beside the line, and opens Settings there.
+    @MainActor
+    func test_before_setup_the_row_offers_open_app_store_settings() throws {
+        try AccessibilityTree.requireServed()
+        final class Opened { var count = 0 }
+        let opened = Opened()
+        let row = AppStoreSourceRow(version: nil, isGetting: false, stage: nil, isBlocked: false,
+                                    onGet: {}, onStop: {}, setUpReason: AppStoreStore.setUpFirst,
+                                    onOpenSettings: { opened.count += 1 })
+        let box = hosted(row, width: 520)
+        settle(box)
+        let nodes = try AccessibilityTree.nodes(in: box.window)
+        let button = try XCTUnwrap(nodes.first { $0.role == kAXButtonRole && $0.name == "Open App Store settings" },
+                                   "\(nodes.filter { $0.role == kAXButtonRole }.map(\.name))")
+        let shown = try XCTUnwrap(AccessibilityTree.frame(of: button), "no frame")
+        let words = ("Open App Store settings" as NSString)
+            .size(withAttributes: [.font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)]).width
+        XCTAssertGreaterThan(shown.width, words, "the label is cut: the button is \(shown.width) pt, its words \(words)")
+        try clickButton(named: "Open App Store settings", in: box.window)
+        XCTAssertEqual(opened.count, 1)
+    }
+
     func test_not_asked_yet() {
-        XCTAssertEqual(AppStoreSourceRow.versionLine(nil), "Checking the App Store…")
+        XCTAssertEqual(AppStoreSourceRow.storePart(nil), "App Store: checking…")
     }
 
     func test_an_update() {
-        XCTAssertEqual(
-            AppStoreSourceRow.versionLine(record(store: "21.46.3", cached: "21.40.0", update: true)),
-            "App Store 21.46.3 · you have 21.40.0 — update available"
-        )
+        XCTAssertEqual(AppStoreSourceRow.storePart(record(store: "21.46.3", cached: "21.40.0", update: true)),
+                       "App Store: 21.46.3 available")
     }
 
     func test_up_to_date() {
-        XCTAssertEqual(
-            AppStoreSourceRow.versionLine(record(store: "21.46.3", cached: "21.46.3", update: false)),
-            "App Store 21.46.3 · you have 21.46.3 — up to date"
-        )
+        XCTAssertEqual(AppStoreSourceRow.storePart(record(store: "21.46.3", cached: "21.46.3", update: false)),
+                       "App Store: up to date")
     }
 
     func test_nothing_cached() {
-        XCTAssertEqual(
-            AppStoreSourceRow.versionLine(record(store: "21.46.3", cached: nil, update: true)),
-            "App Store 21.46.3 · not downloaded yet"
-        )
+        XCTAssertEqual(AppStoreSourceRow.storePart(record(store: "21.46.3", cached: nil, update: true)),
+                       "App Store: 21.46.3 available")
     }
 
     func test_couldnt_tell_is_not_up_to_date() {
-        XCTAssertEqual(
-            AppStoreSourceRow.versionLine(
-                record(store: nil, cached: "21.40.0", update: false, error: "offline")
-            ),
-            "Couldn't check the App Store: offline"
-        )
+        let failed = record(store: nil, cached: "21.40.0", update: false, error: "offline")
+        XCTAssertEqual(AppStoreSourceRow.storePart(failed), "App Store: couldn't check")
+        XCTAssertEqual(AppStoreSourceRow.storeDetail(failed), "Couldn't check the App Store: offline",
+                       "the reason, in the line's tooltip")
     }
 
     /// The 2.6 hands-on's P1: a manual app whose bundle id no store has read
@@ -73,9 +89,11 @@ final class AppStoreSourceRowTests: XCTestCase {
         }
         XCTAssertEqual(record.notInStore, true)
 
-        XCTAssertEqual(AppStoreSourceRow.versionLine(record), "Not on the App Store")
+        XCTAssertEqual(AppStoreSourceRow.storePart(record), "Not on the App Store")
+        XCTAssertNil(AppStoreSourceRow.storeDetail(record), "nothing failed")
         record.heldVersion = "1.0"
-        XCTAssertEqual(AppStoreSourceRow.versionLine(record), "Held at 1.0 · not on the App Store")
+        XCTAssertEqual(AppStoreSourceRow.storePart(record), "Not on the App Store")
+        XCTAssertEqual(AppStoreSourceRow.heldChip(record), "Held at 1.0")
     }
 
     /// Any other failure, and an older CLI's event without the field, still
@@ -83,10 +101,10 @@ final class AppStoreSourceRowTests: XCTestCase {
     func test_a_check_that_failed_is_still_said_as_one() {
         var failed = record(store: nil, cached: "1.0", update: false, error: "offline")
         failed.notInStore = false
-        XCTAssertEqual(AppStoreSourceRow.versionLine(failed), "Couldn't check the App Store: offline")
+        XCTAssertEqual(AppStoreSourceRow.storeDetail(failed), "Couldn't check the App Store: offline")
         let older = record(store: nil, cached: "1.0", update: false, error: "no app found for x in the US App Store")
         XCTAssertNil(older.notInStore)
-        XCTAssertEqual(AppStoreSourceRow.versionLine(older),
+        XCTAssertEqual(AppStoreSourceRow.storeDetail(older),
                        "Couldn't check the App Store: no app found for x in the US App Store")
     }
 
@@ -155,7 +173,7 @@ final class AppStoreSourceRowTests: XCTestCase {
         var body: some View {
             AppStoreSourceRow(
                 version: nil, isGetting: false, stage: nil, isBlocked: false,
-                onGet: {}, onStop: {}, onRefresh: {},
+                onGet: {}, onStop: {},
                 license: store.licenseNeeded["example"],
                 isClaiming: store.isClaiming("example"),
                 isCheckingClaim: store.checkingClaim.contains("example"),
@@ -270,50 +288,109 @@ final class AppStoreSourceRowTests: XCTestCase {
                        "confirmed: the claim runs, once, for the Apple ID it named")
     }
 
-    // MARK: Get Again asks first
+    // MARK: Get again asks first
 
     @MainActor
-    private final class Gets {
-        var latest = 0
-        var again = 0
+    private final class Asking: ObservableObject {
+        @Published var on = false
     }
 
-    /// Get Again downloads the whole app again, which is what the owner's
-    /// hotspot paid for once already, so one click only asks. Nothing is got
-    /// until the alert's own Get Again, and Cancel gets nothing.
+    /// ⋯ as the IPA line has it, its gets wired to a store over a stand-in
+    /// `graft` that logs each run, and Get again's question bound to a value
+    /// the test can read and raise.
+    @MainActor
+    private struct MoreHarness: View {
+        @ObservedObject var asking: Asking
+        @ObservedObject var store: AppStoreStore
+        var body: some View {
+            AppStoreMoreMenu(
+                items: [.olderVersions, .getAgain, .checkAppStore], appName: "Example", storeVersion: "21.46.3",
+                onGetLatest: { _ = store.startGet(app: "example") },
+                onGetAgain: { _ = store.startGet(app: "example", again: true) },
+                confirmingGetAgain: $asking.on
+            )
+        }
+    }
+
+    /// Get again's menu item asks; it doesn't get.
+    func test_get_again_in_more_asks_rather_than_gets() {
+        let upToDate = record(store: "21.46.3", cached: "21.46.3", update: false)
+        XCTAssertEqual(AppStoreSourceRow.primaryAction(license: nil, version: upToDate), .getAgain)
+        XCTAssertTrue(AppStoreSourceRow.moreItems(license: nil, version: upToDate, downloaded: true, updateLine: false)
+            .contains(.getAgain))
+        XCTAssertEqual(AppStoreSourceRow.getAgainButton, "Get again")
+    }
+
+    @MainActor
+    private func allViews(in view: NSView?) -> [NSView] {
+        guard let view else { return [] }
+        return [view] + view.subviews.flatMap { allViews(in: $0) }
+    }
+
+    /// Choose `title` in the window's one SwiftUI `Menu`, as a click does:
+    /// SwiftUI fills the menu's `NSMenu` as it opens, so this asks for the
+    /// same fill, then performs the item, which runs the item's own Button
+    /// (`BuildsViewTests.choose`).
+    @MainActor
+    private func choose(_ title: String, in window: NSWindow) throws {
+        let popups = allViews(in: window.contentView).compactMap { $0 as? NSPopUpButton }
+        XCTAssertEqual(popups.count, 1, "one menu in the window")
+        let popup = try XCTUnwrap(popups.first, "no menu in the window")
+        let menu = try XCTUnwrap(popup.menu)
+        let fill = NSSelectorFromString("popUpButtonCell:willShowMenu:")
+        let coordinator = try XCTUnwrap(menu.delegate as AnyObject?, "the menu has no SwiftUI coordinator")
+        guard coordinator.responds(to: fill) else {
+            return XCTFail("SwiftUI doesn't fill a Menu through \(fill): this test needs another way in")
+        }
+        _ = coordinator.perform(fill, with: popup.cell, with: menu)
+        let index = try XCTUnwrap(menu.items.firstIndex { $0.title == title }, "no \(title) in \(menu.items.map(\.title))")
+        menu.performActionForItem(at: index)
+    }
+
+    /// Get again downloads the whole app again, which is what the owner's
+    /// hotspot paid for once already, so it asks first (D§6.1 item 4).
+    /// Choosing it in ⋯ puts the question up and runs nothing; Cancel runs
+    /// nothing; only the alert's own Get again runs the get, once.
     @MainActor
     func test_get_again_asks_first_and_gets_again_only_once_confirmed() async throws {
         try AccessibilityTree.requireServed()
-        let gets = Gets()
-        let row = AppStoreSourceRow(
-            version: record(store: "21.46.3", cached: "21.46.3", update: false),
-            isGetting: false, stage: nil, isBlocked: false,
-            onGet: { gets.latest += 1 }, onStop: {}, onRefresh: {},
-            onGetAgain: { gets.again += 1 },
-            appName: "Example"
-        )
-        let box = hosted(row, width: 560)
+        let cli = try ScriptCLI("exit 0", test: self)
+        let store = AppStoreStore(runner: cli.runner, shell: NoAdminShell())
+        func gets() -> [String] { cli.argv().filter { $0.contains(CLIContract.Flag.appstoreGet) } }
+        let asking = Asking()
+        let box = hosted(MoreHarness(asking: asking, store: store), width: 560)
         settle(box)
+        let nodes = try AccessibilityTree.nodes(in: box.window)
+        XCTAssertNotNil(nodes.first { $0.name == AppStoreMoreMenu.name },
+                        "⋯ is named for VoiceOver")
 
-        try clickButton(named: AppStoreSourceRow.getAgainButton, in: box.window)
-        let sheet = try XCTUnwrap(confirmation(over: box.window), "Get Again shows the confirmation")
+        try choose(AppStoreSourceRow.getAgainButton, in: box.window)
+        XCTAssertFalse(store.isGetting("example"), "choosing Get again started a get")
+        settle(box)
+        // Long enough for a get started by the choice to have run.
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertEqual(gets(), [], "choosing Get again ran a get before the question was answered")
+        XCTAssertTrue(asking.on, "choosing Get again didn't put its question up")
+        let sheet = try XCTUnwrap(confirmation(over: box.window), "Get again shows the confirmation")
         let texts = views(in: sheet.contentView).compactMap { ($0 as? NSTextField)?.stringValue }
         let words = AppStoreSourceRow.getAgainConfirmation(app: "Example", version: "21.46.3")
         XCTAssertTrue(texts.contains(words.title), "\(texts)")
         XCTAssertTrue(texts.contains(words.message), "\(texts)")
-        XCTAssertEqual(gets.again, 0, "one click only asks")
 
         try XCTUnwrap(button("Cancel", in: sheet)).performClick(nil)
         waitUntilGone(sheet, from: box.window)
         settle(box)
-        XCTAssertEqual(gets.again, 0, "Cancel gets nothing")
+        XCTAssertFalse(asking.on)
+        XCTAssertEqual(gets(), [], "Cancel ran a get")
 
-        try clickButton(named: AppStoreSourceRow.getAgainButton, in: box.window)
+        asking.on = true
+        settle(box)
         let again = try XCTUnwrap(confirmation(over: box.window), "asked again")
         try XCTUnwrap(button(AppStoreSourceRow.getAgainButton, in: again)).performClick(nil)
         waitUntilGone(again, from: box.window)
-        settle(box)
-        XCTAssertEqual(gets.again, 1, "confirmed: Get Again runs, once")
-        XCTAssertEqual(gets.latest, 0, "and never the plain get")
+        await eventually { !gets().isEmpty }
+        XCTAssertEqual(gets(), [AppStoreStore.getArgs(app: "example", again: true).joined(separator: " ")],
+                       "confirmed: Get again runs, once, and never the plain get")
+        await eventually { !store.isBusy("example") }
     }
 }

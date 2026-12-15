@@ -296,6 +296,15 @@ struct UpdatePlanApp: Decodable, Equatable, Identifiable {
     var showsUpdateChip: Bool {
         isActionable || (keepsBuildChange && targets.contains { $0.connected == true && $0.blockedReason == nil })
     }
+    /// Whether the update the pane's line names (`hasUpdate`) is due on the
+    /// device `udid`: every device the app is on, for a new build or one a
+    /// tweak's confirmation waits on; otherwise a device that installs,
+    /// waits or is blocked. That device's page then never says the app is
+    /// Up to date (`DeviceAppsSection`).
+    func hasUpdate(on udid: String) -> Bool {
+        guard hasUpdate, let target = targets.first(where: { $0.udid == udid }) else { return false }
+        return changesBuild || needsConfirmation || target.install || !target.isReady
+    }
 }
 
 extension UpdatePlanApp {

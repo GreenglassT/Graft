@@ -148,11 +148,7 @@ final class DeviceDetailAddWiringTests: XCTestCase {
     /// test_clicking_add_on_a_prefilled_sheet_sends_the_staged_name_and_bundle_id`'s
     /// own, reused rather than re-invented.
     func test_onAdded_hands_back_the_CLIs_settled_name_not_the_locally_suggested_one() async throws {
-        let suiteName = "DeviceDetailAddWiringTests.\(UUID().uuidString)"
-        guard let testDefaults = UserDefaults(suiteName: suiteName) else {
-            return XCTFail("could not create an isolated UserDefaults suite for this render")
-        }
-        defer { testDefaults.removePersistentDomain(forName: suiteName) }
+        let testDefaults = throwawayDefaults("DeviceDetailAddWiringTests")
 
         let dir = NSTemporaryDirectory()
         let capturePath = dir + "device_detail_add_wiring_captured_\(UUID().uuidString).txt"

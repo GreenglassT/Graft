@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct TweaksView: View {
     @ObservedObject var store: TweaksStore
@@ -18,8 +19,15 @@ struct TweaksView: View {
     /// Named by the empty state, which used to say `~/.config/graft/tweaks/`
     /// whatever the config's own `tweaks_dir` or `XDG_CONFIG_HOME` said.
     var tweaksDir: String? = nil
+    /// Show in Finder: the app opens the folder, a test records the call. A
+    /// default that does nothing, so a test that forgets to pass one opens no
+    /// Finder window.
+    var showFolder: (URL) -> Void = { _ in }
+    /// Add tweak file…: the files the person chooses, from an open panel in
+    /// the app and from a test's stand-in; a default that chooses none.
+    var chooseFiles: @MainActor () -> [URL] = { [] }
     @State private var query: String = ""
-    @State private var orphansOnly: Bool = false
+    @State private var unusedOnly: Bool = false
     @State private var pendingDelete: TweakRecord?
     /// A tweak whose update isn't verified, waiting for the person's OK.
     @State private var pendingTrust: TweakRecord?
@@ -51,12 +59,16 @@ struct TweaksView: View {
     private var tweaks: [TweakRecord] { store.tweaks }
 
     private var filtered: [TweakRecord] {
+        Self.filter(tweaks, query: query, unusedOnly: unusedOnly)
+    }
+
+    /// The rows the filter and the Unused only switch leave.
+    static func filter(_ tweaks: [TweakRecord], query: String, unusedOnly: Bool) -> [TweakRecord] {
         tweaks.filter { record in
-            if orphansOnly && !record.usedBy.isEmpty { return false }
+            if unusedOnly && !record.usedBy.isEmpty { return false }
             if query.isEmpty { return true }
-            // Every string the row puts on screen is searchable. Matching only
-            // the filename meant typing a tweak's actual name — the thing now
-            // rendered largest in the row — found nothing.
+            // Every string the row puts on screen is searchable, and so is the
+            // section, which the row leaves out.
             return [record.filename, record.name, record.version,
                     record.section, record.author]
                 .compactMap { $0 }
@@ -125,6 +137,12 @@ struct TweaksView: View {
         }
         .background(Palette.bg)
         .navigationTitle("Tweaks")
+        // Files dropped on the pane go into the tweaks folder as Add tweak
+        // file… does.
+        .dropDestination(for: URL.self) { urls, _ in
+            Task { await addFiles(urls) }
+            return true
+        }
         .alert(
             "Still attached",
             isPresented: $blockedDelete.isPresent(),
@@ -148,7 +166,7 @@ struct TweaksView: View {
             Text(Self.trustMessage(store.update(for: tweak)))
         }
         .alert(
-            "Move this tweak to the Trash?",
+            Self.trashTitle,
             isPresented: $pendingDelete.isPresent(),
             presenting: pendingDelete
         ) { tweak in
@@ -156,7 +174,7 @@ struct TweaksView: View {
             Button("Move to Trash", role: .destructive) { Task { await delete(tweak) } }
         } message: { tweak in
             if tweak.usedBy.isEmpty {
-                Text("\(tweak.filename) — you can recover it from the Trash, but it won't have a Put Back option.")
+                Text(Self.trashMessage(tweak))
             } else {
                 Text("\(tweak.filename) is attached to \(tweak.usedBy.joined(separator: ", ")). Deleting will be refused until you detach it.")
             }
@@ -164,8 +182,19 @@ struct TweaksView: View {
     }
 
     /// What VoiceOver calls the pane's glyph-only buttons.
-    static let reloadLabel = "Reload tweaks"
-    static let checkUpdatesLabel = "Check for tweak updates"
+    /// The icon is Refresh (⌘R); its name says what is refreshed, which also
+    /// keeps it apart from the glyph's own name.
+    static let reloadLabel = "Refresh tweaks"
+    static let checkUpdatesLabel = "Check for updates"
+    static let addFileLabel = "Add tweak file…"
+    static let showFolderLabel = "Show in Finder"
+    static let unusedOnlyLabel = "Unused only"
+    static let trashTitle = "Move this tweak to the Trash?"
+    /// `--delete-tweak` moves a file to the Trash, which restores it by hand:
+    /// Put Back has no record of where it came from.
+    static func trashMessage(_ tweak: TweakRecord) -> String {
+        "\(tweak.filename) can be restored from the Trash, but not with Put Back."
+    }
     static func updateLabel(_ tweak: TweakRecord) -> String { "Update \(tweak.displayName)" }
 
     /// An update whose source isn't verified (2.3.1 A1): its Update asks
@@ -195,42 +224,80 @@ struct TweaksView: View {
     static let filterHelp = "Filter by name, version, section, author or filename"
 
     private func toolbar(_ rows: [TweakRecord]) -> some View {
-        HStack {
-            // Short, so it isn't cut off where the pane is narrowest; what it
-            // matches is its tooltip.
-            SearchField(placeholder: Self.filterPlaceholder, text: $query)
-                .help(Self.filterHelp)
-            Toggle("Orphans only", isOn: $orphansOnly)
-                .toggleStyle(.switch)
-                .font(AppFont.body)
-                // The switch style leaves the switch itself unnamed.
-                .accessibilityLabel("Orphans only")
-            Spacer()
-            Text("\(rows.count) of \(tweaks.count)")
-                .font(AppFont.monoSmall)
-                .foregroundStyle(Palette.textDim)
-            updatesControl
-            // The section reloads on entry, but the list can still go stale
-            // while it's open — an attach done in another window, or the user
-            // editing config.yaml by hand. `usedBy` decides what the delete
-            // confirmation says, so give them a way to re-read it on demand.
-            Button {
-                Task { await reload() }
-            } label: {
-                if reloading {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Symbols.refresh.image
-                }
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                // Short, so it isn't cut off where the pane is narrowest; what it
+                // matches is its tooltip.
+                SearchField(placeholder: Self.filterPlaceholder, text: $query)
+                    .help(Self.filterHelp)
+                Toggle(Self.unusedOnlyLabel, isOn: $unusedOnly)
+                    .toggleStyle(.switch)
+                    .font(AppFont.body)
+                    // The switch style leaves the switch itself unnamed.
+                    .accessibilityLabel(Self.unusedOnlyLabel)
+                Spacer()
+                Text("\(rows.count) of \(tweaks.count)")
+                    .font(AppFont.monoSmall)
+                    .foregroundStyle(Palette.textDim)
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(Palette.textDim)
-            .frame(width: 22, height: 22)
-            .contentShape(Rectangle())
-            .disabled(reloading)
-            .keyboardShortcut("r", modifiers: .command)
-            .help("Reload tweaks from disk")
-            .accessibilityLabel(Self.reloadLabel)
+            HStack {
+                Button(Self.addFileLabel) { Task { await addFiles(chooseFiles()) } }
+                    .controlSize(.small)
+                    .help("Copy .deb or .dylib files into the tweaks folder")
+                Button(Self.showFolderLabel) {
+                    if let tweaksDir, !tweaksDir.isEmpty {
+                        showFolder(URL(fileURLWithPath: tweaksDir, isDirectory: true))
+                    }
+                }
+                .controlSize(.small)
+                .disabled(tweaksDir?.isEmpty ?? true)
+                Spacer()
+                updatesControl
+                // The section reloads on entry, but the list can still go stale
+                // while it's open — an attach done in another window, or the user
+                // editing config.yaml by hand. `usedBy` decides what the delete
+                // confirmation says, so give them a way to re-read it on demand.
+                Button {
+                    Task { await reload() }
+                } label: {
+                    if reloading {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Symbols.refresh.image
+                    }
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Palette.textDim)
+                .frame(width: 22, height: 22)
+                .contentShape(Rectangle())
+                .disabled(reloading)
+                .keyboardShortcut("r", modifiers: .command)
+                .help("Refresh the list from the tweaks folder (⌘R)")
+                .accessibilityLabel(Self.reloadLabel)
+            }
+        }
+    }
+
+    /// The open panel Add tweak file… shows: .deb and .dylib files, several
+    /// at a time. Not run by any test.
+    @MainActor
+    static func chooseFilesWithPanel() -> [URL] {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.allowedContentTypes = ["deb", "dylib"].compactMap { UTType(filenameExtension: $0) }
+        panel.message = "Choose .deb or .dylib files to add to the tweaks folder."
+        return panel.runModal() == .OK ? panel.urls : []
+    }
+
+    /// Add the files `urls` names, or say why not.
+    private func addFiles(_ urls: [URL]) async {
+        guard !urls.isEmpty else { return }
+        store.lastError = nil
+        do {
+            try await store.addFiles(urls)
+        } catch {
+            store.lastError = error.localizedDescription
         }
     }
 
@@ -265,19 +332,17 @@ struct TweaksView: View {
             Task { await store.checkForUpdates() }
         } label: {
             if store.isCheckingUpdates {
-                ProgressView().controlSize(.small)
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text(Self.checkUpdatesLabel)
+                }
             } else {
-                Symbols.checkUpdates.image
+                Text(Self.checkUpdatesLabel)
             }
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(Palette.textDim)
-        .frame(width: 22, height: 22)
-        .contentShape(Rectangle())
+        .controlSize(.small)
         .disabled(store.isCheckingUpdates)
-        .help("Check canister and your repos for newer versions")
-        // Its glyph's name is "Arrow Up Circle", which VoiceOver read.
-        .accessibilityLabel(Self.checkUpdatesLabel)
+        .help("Check Canister and added repos for newer versions")
     }
 
     /// The row line for a lookup the CLI could not make (`tweak-update`'s
@@ -322,12 +387,12 @@ struct TweaksView: View {
         if let error = result.error {
             // A swap that got partway: the download landed and some apps were
             // re-pointed. Saying which is the only way out of it.
-            parts = ["Updated \(tweak.displayName), but not everywhere: \(error)"]
+            parts = ["Updated \(tweak.displayName) with errors: \(error)"]
         }
         if let apps = result.apps, !apps.isEmpty {
             // The whole reason this is worth a sentence: the .deb on disk is
             // new, and every built .ipa containing the old one is now stale.
-            parts.append("— rebuild \(apps.joined(separator: ", ")) to pick it up")
+            parts.append("— rebuild \(apps.joined(separator: ", ")) to apply it")
         }
         updateNotice = parts.joined(separator: " ")
     }
@@ -345,7 +410,7 @@ struct TweaksView: View {
             LazyVStack(alignment: .leading, spacing: Metrics.rowGap) {
                 if rows.isEmpty {
                     Text(Self.emptyText(
-                        libraryIsEmpty: tweaks.isEmpty, orphansOnly: orphansOnly, tweaksDir: tweaksDir
+                        libraryIsEmpty: tweaks.isEmpty, unusedOnly: unusedOnly, tweaksDir: tweaksDir
                     ))
                         .font(AppFont.body)
                         .foregroundStyle(Palette.textDim)
@@ -465,7 +530,7 @@ struct TweaksView: View {
                 .font(AppFont.monoSmall)
                 .foregroundStyle(Palette.textDim)
                 if tweak.usedBy.isEmpty {
-                    Text("Orphan — not attached to any app")
+                    Text(Self.unusedLine)
                         .font(AppFont.monoSmall)
                         .foregroundStyle(Palette.textDim)
                 } else {
@@ -545,12 +610,14 @@ struct TweaksView: View {
     /// What the list says when it has no rows. The folder is the CLI's, never
     /// a default this app guesses at; before it is known the sentence names
     /// no path rather than a wrong one.
-    static func emptyText(libraryIsEmpty: Bool, orphansOnly: Bool, tweaksDir: String?) -> String {
+    static let unusedLine = "Not attached to any app"
+
+    static func emptyText(libraryIsEmpty: Bool, unusedOnly: Bool, tweaksDir: String?) -> String {
         if libraryIsEmpty {
-            guard let tweaksDir, !tweaksDir.isEmpty else { return "No tweaks in your tweaks folder yet." }
+            guard let tweaksDir, !tweaksDir.isEmpty else { return "No tweaks in your tweaks folder." }
             return "No tweaks in \(tweaksDir)."
         }
-        if orphansOnly { return "No orphan tweaks — every file is attached to at least one app." }
+        if unusedOnly { return "Every tweak is attached to an app." }
         return "No tweaks match the filter."
     }
 

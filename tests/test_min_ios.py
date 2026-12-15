@@ -207,7 +207,7 @@ def test_every_stop_gives_every_way_out_and_terminal_names_commands(
         min_ios.refuse_if_below(_cfg(tmp_path, app), app, _ipa(tmp_path / "a.ipa", own), UDID,
                                 device="Example iPad")
     hint, cli = exc.value.hint, exc.value.cli_hint
-    assert "lower Minimum iOS in Edit App › Advanced" in hint and "may not run" in hint
+    assert "lower Minimum iOS in Edit App › General" in hint and "may not run" in hint
     assert "update the device to iOS 17.0 or later" in hint
     assert "Get an older version… on the app's page" in hint
     assert "--" not in hint and "cyan:" not in hint, "no Terminal words in the app's banner"

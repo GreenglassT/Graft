@@ -350,11 +350,9 @@ FREE_SETUP_STEPS = (
     "LiveContainer+SideStore build, which uses one app slot for both.",
     # iOS 26 made this the step nothing works without, and iloader skips it
     # although its README says otherwise: every app LiveContainer opens fails
-    # its first launch until it is done.
-    "In LiveContainer, open Settings and tap Import Certificate from SideStore, so "
-    "it can sign the apps you import. iloader doesn't do this for you, and on iOS 26 "
-    "every app fails its first launch with \"JITLess mode is required since iOS 26\" "
-    "until it's done.",
+    # its first launch ("JITLess mode is required since iOS 26") until it is done.
+    "In LiveContainer: Settings › Import Certificate from SideStore. iloader doesn't do this "
+    "step. On iOS 26 and later, apps won't open until the certificate is imported.",
     "Add an app: `graft --add-app <App Store URL>`, then run `graft --check`.",
 )
 #: The steps that happen on the device, without the last one (Graft's own).
@@ -382,7 +380,7 @@ FREE_ALTERNATIVE = "With a free Apple ID, use delivery: livecontainer"
 #: Where the Mac app sets up and changes the account, for every hint that
 #: sends someone to `graft --init`: the app has no Terminal to run it in.
 #: (`\u203a` is the right-pointing angle quote the app's own panes use.)
-APP_ACCOUNT_SETTINGS = "Settings \u203a Account in Graft.app"
+APP_ACCOUNT_SETTINGS = "Settings \u203a Account and signing in Graft.app"
 
 
 def paid_upgrade(

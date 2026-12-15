@@ -33,13 +33,15 @@ enum AppUpdateText {
     /// The one mark a sidebar row carries (never both).
     enum Indicator: Equatable {
         /// "Update": the plan has something Update can do now, a stale
-        /// delivery included (that is the Install Update case), on a device
+        /// delivery included (that is the offered Build & Install case), on a device
         /// that's there (`isActionable`).
         case update
-        /// Today's delivery dot: for a stale delivery when no plan has been
-        /// read. An app not sent to a device yet has no mark (2.3.2): Update
-        /// leaves it to Build & Install, which its pane says.
-        case deliveryDot
+        /// "Out of date": a stale delivery, when no plan has been read or
+        /// the plan has no update. A chip like Update's, which wins when
+        /// both apply: an update rebuilds and delivers. An app not sent to a
+        /// device yet has no mark (2.3.2): Update leaves it to Build &
+        /// Install, which its pane says.
+        case outOfDate
     }
 
     /// The sidebar row's chip (2.4), in place of a bare arrow
@@ -61,22 +63,39 @@ enum AppUpdateText {
             // devices that are gone). The pane says what waits.
             if plan.hasUpdate { return nil }
         }
-        if let delivery, delivery.kind.needsAttention { return .deliveryDot }
+        if let delivery, delivery.kind.needsAttention { return .outOfDate }
         return nil
     }
 
     /// The mark's tooltip: what the update is, and on which devices it
-    /// installs.
+    /// installs (the pane line's headline).
     static func indicatorHelp(_ plan: UpdatePlanApp?) -> String {
-        guard let plan, let headline = paneLine(plan)?.headline else { return badgeLabel }
-        return ([headline] + [installsOn(plan)].compactMap { $0 }).joined(separator: "\n")
+        paneLine(plan)?.headline ?? badgeLabel
     }
 
-    /// "Installs on iPhone 15 Pro and iPad mini": where a new build goes.
-    /// Nil when only installs are due, which the headline names already.
+    /// The chip is a button: it shows the app's page, and opens its update
+    /// when the page's Update… would. What VoiceOver says for it, by the
+    /// name the sidebar shows: "Update Example+…".
+    static func chipLabel(app: String) -> String { "Update \(app)…" }
+
+    /// The chip's tooltip: what the update is (`indicatorHelp`), then what a
+    /// click does.
+    static func chipHelp(_ plan: UpdatePlanApp?) -> String {
+        "\(indicatorHelp(plan)). \(chipAction)"
+    }
+
+    /// The chip's tooltip's last sentence: what a click always does. The
+    /// page's update line shows the update in every state the chip shows
+    /// (`UpdatePlanApp.showsUpdateChip` keeps `hasUpdate`), and Update…
+    /// opens it only while it doesn't wait (`AppDetailView.updateOpens`).
+    static let chipAction = "Click to see the update."
+
+    /// "iPhone 15 Pro and iPad mini": where a new build goes, the headline's
+    /// last part (D§6.1 item 5). Nil when only installs are due, which the
+    /// headline names already.
     static func installsOn(_ plan: UpdatePlanApp) -> String? {
         guard plan.changesBuild, !plan.installTargets.isEmpty else { return nil }
-        return "Installs on " + devices(plan.installTargets)
+        return devices(plan.installTargets)
     }
 
     /// The devices' names, as a list.
@@ -87,31 +106,27 @@ enum AppUpdateText {
     // MARK: The app pane
 
     struct PaneLine: Equatable {
-        /// "Update available: App Store 2026.47.0 · 1 tweak"; nil when there
-        /// is only a note to make.
+        /// "Update available: App Store 2026.47.0 · 1 tweak · iPhone 15 Pro
+        /// and iPad mini" (D§6.1 item 5); nil when there is only a note to
+        /// make.
         let headline: String?
         /// A newer App Store version this Mac can't get, or was refused; a
         /// device that isn't ready; what a quick plan remembers.
         let notes: [String]
         let action: Action?
-        /// "Installs on iPhone 15 Pro and iPad mini": where a new build goes
-        /// (spec §11.3). Nil when only installs are due: the headline names
-        /// those devices.
-        var installsOn: String? = nil
         /// Each device the update waits for, as it isn't connected, with
         /// its Stop updating.
         var waiting: [Waiting] = []
         /// The installs offered for the person to press, never run by
-        /// Update (spec §11.1): one Install Update per device it's offered
-        /// on, each a Build & Install to that device.
+        /// Update (spec §11.1): one Build & Install per device it's offered
+        /// on, to that device.
         var offered: [Offered] = []
         /// A note says to set up the App Store (B5): the line offers Open
-        /// Settings.
+        /// App Store settings.
         var opensSettings = false
 
         enum Action: Equatable {
-            /// Update & Install, Update Tweaks & Install or Install Update:
-            /// the confirmation, then `graft --update`.
+            /// Update…: the confirmation, then `graft --update`.
             case button(String)
 
             var title: String {
@@ -127,8 +142,10 @@ enum AppUpdateText {
         struct Offered: Equatable, Identifiable {
             let udid: String
             let deviceName: String?
-            /// "Install Update", or with several, "Install Update on iPad
-            /// mini".
+            /// "Build & Install on iPad mini" (`offeredName`): named for its
+            /// device even when it's the only one offered, so it's never taken
+            /// for the page's own Build & Install (D§5.3 retires "Install
+            /// Update"). The button's title and what VoiceOver hears.
             let title: String
             /// What it does (`offeredHelp`).
             let help: String
@@ -155,13 +172,14 @@ enum AppUpdateText {
     /// "This Mac can't" (the re-verify's nit). `mac` nil reads as an Intel Mac.
     static func intelNote(version: String, mac: MacSupport? = nil) -> String {
         guard let mac, mac.isIntelBuildOnAppleSilicon else {
-            return "The App Store has \(version). This Mac can't download it: drop a newer decrypted IPA on Source IPA."
+            return "The App Store has \(version). This Mac can't download it: drop a newer decrypted IPA on the IPA "
+                + "section."
         }
         return mac.opensAppleSiliconDownload
             ? "The App Store has \(version). Graft's Intel download can't get it: use Graft.zip, or drop a "
-                + "newer decrypted IPA on Source IPA."
+                + "newer decrypted IPA on the IPA section."
             : "The App Store has \(version). Graft's Intel download can't get it: drop a newer decrypted IPA "
-                + "on Source IPA."
+                + "on the IPA section."
     }
 
     /// The pane's words for a plan that won't get until the App Store is set
@@ -198,9 +216,8 @@ enum AppUpdateText {
         notes += carriedLines(plan)
         // A deliberate Re-install of an older build, or an install that
         // couldn't be found on the device (spec §11.1): no badge, and its own
-        // line, with an Install Update per device it's offered on, each a
-        // Build & Install to that device. With several devices, it says
-        // which.
+        // line, with a Build & Install per device it's offered on, to that
+        // device. With several devices, it says which.
         if plan.manualInstall, !plan.hasUpdate, let offered = offeredInstalls(plan) {
             return PaneLine(headline: offered.headline, notes: offered.notes + notes, action: nil,
                             offered: offered.buttons, opensSettings: opensSettings)
@@ -231,6 +248,9 @@ enum AppUpdateText {
         if parts.isEmpty {
             let due = [plan.installTargets, plan.waitingTargets, plan.blockedTargets].first { !$0.isEmpty } ?? []
             parts.append("the latest build isn't on \(due.isEmpty ? "the device" : devices(due)) yet")
+        } else if let installsOn = installsOn(plan) {
+            // Where a new build goes (spec §11.3), on the same line.
+            parts.append(installsOn)
         }
         let name = title ?? plan.displayName ?? plan.app
         let waiting = plan.waitingTargets.map { target in
@@ -244,14 +264,13 @@ enum AppUpdateText {
         let offersUpdate = !plan.installTargets.isEmpty || !plan.blockedTargets.isEmpty || plan.needsConfirmation
             || plan.showsUpdateChip
         return PaneLine(headline: "Update available: " + parts.joined(separator: " · "), notes: notes,
-                        action: offersUpdate ? .button(buttonTitle(plan)) : nil,
-                        installsOn: installsOn(plan), waiting: waiting, opensSettings: opensSettings)
+                        action: offersUpdate ? .button(buttonTitle) : nil,
+                        waiting: waiting, opensSettings: opensSettings)
     }
 
     /// The offered installs: each reason, once, with the devices it's about
     /// when the app is on several (the first is the headline, the rest
-    /// notes), and a button per device, named for it when there are
-    /// several.
+    /// notes), and a button per device, named for it.
     private static func offeredInstalls(_ plan: UpdatePlanApp)
         -> (headline: String, notes: [String], buttons: [PaneLine.Offered])? {
         let targets = plan.targets.filter(\.manualInstall)
@@ -268,18 +287,24 @@ enum AppUpdateText {
         guard let headline = lines.first else { return nil }
         let buttons = targets.map { target in
             PaneLine.Offered(udid: target.udid, deviceName: target.deviceName,
-                             title: targets.count > 1 ? "Install Update on \(target.deviceName ?? "the device")"
-                                 : "Install Update",
+                             title: offeredName(device: target.deviceName),
                              help: offeredHelp(device: target.deviceName))
         }
         return (headline, Array(lines.dropFirst()), buttons)
     }
 
+    /// An offered install's name with its device: "Build & Install on iPad
+    /// mini". Its button's title, so it isn't taken for the page's own Build
+    /// & Install.
+    static func offeredName(device: String?) -> String {
+        "Build & Install on \(device ?? "the device")"
+    }
+
     /// An offered install's tooltip: a Build & Install to its device, which
-    /// it picks for that build (spec §11.1, §11.5).
+    /// it chooses for that build (spec §11.1, §11.5).
     static func offeredHelp(device: String?) -> String {
-        let picks = device.map { "Graft picks \($0)" } ?? "Graft picks it"
-        return "Build & Install on \(device ?? "the device"): \(picks) for that build. "
+        let chooses = device.map { "Graft chooses \($0)" } ?? "Graft chooses it"
+        return "Build & Install on \(device ?? "the device"): \(chooses) for that build. "
             + "Update doesn't install it on its own."
     }
 
@@ -299,8 +324,8 @@ enum AppUpdateText {
     static func buttonHelp(_ plan: UpdatePlanApp) -> String {
         let due = plan.installTargets.isEmpty ? plan.blockedTargets : plan.installTargets
         let via = !due.isEmpty && due.allSatisfy(\.deliversToLiveContainer) ? " via LiveContainer" : ""
-        return "Installs on \(due.isEmpty ? "each device" : devices(due))\(via): each device it's on that needs it. "
-            + "The device picked for the next Build & Install doesn't apply to Update."
+        return "Installs on \(due.isEmpty ? "each device" : devices(due))\(via): each device that has the app and needs the update. "
+            + "The device chosen for the next Build & Install doesn't apply to Update."
     }
 
     /// `text` with its first letter capitalized, for a reason the CLI words
@@ -309,11 +334,9 @@ enum AppUpdateText {
         text.prefix(1).uppercased() + text.dropFirst()
     }
 
-    static func buttonTitle(_ plan: UpdatePlanApp) -> String {
-        if plan.getsFromStore { return "Update & Install" }
-        if !plan.tweakUpdates.isEmpty || plan.needsConfirmation { return "Update Tweaks & Install" }
-        return "Install Update"
-    }
+    /// The pane line's button (D§5.3): Update… opens the confirmation,
+    /// whatever the update holds.
+    static let buttonTitle = "Update…"
 
     // MARK: Update All
 
@@ -324,16 +347,11 @@ enum AppUpdateText {
         order.filter { plans[$0]?.isActionable == true }
     }
 
-    static func updateAllTitle(count: Int) -> String { "Update All (\(count))" }
+    static func updateAllTitle(count: Int) -> String { "Update all (\(count))" }
 
     // MARK: The confirmation
 
     static let checking = "Checking each app and its devices…"
-
-    /// What a LiveContainer install leaves for the person to do.
-    static func importNote(device: String?) -> String {
-        "You'll import it in LiveContainer on \(device ?? "the device")"
-    }
 
     struct ConfirmRow: Equatable, Identifiable {
         let app: String
@@ -419,8 +437,8 @@ enum AppUpdateText {
         var id: String { udid }
 
         enum Status: Equatable {
-            /// It installs here, with LiveContainer's import note.
-            case installs(importNote: String?)
+            /// It installs here; a LiveContainer install says so on its line.
+            case installs
             /// It isn't connected: the CLI's sentence, and Stop updating.
             case waiting(String, stopTitle: String)
             /// It's connected but not ready: why.
@@ -436,7 +454,7 @@ enum AppUpdateText {
         }
     }
 
-    /// What an App Store get says: "App Store 1.0 → 2.0".
+    /// What an App Store download says: "App Store 1.0 → 2.0".
     static func storeChange(_ app: UpdatePlanApp, to: String) -> String {
         "App Store \(app.store.from ?? "nothing staged") → \(to)"
     }
@@ -447,12 +465,12 @@ enum AppUpdateText {
     static func carriedLines(_ app: UpdatePlanApp) -> [String] {
         var lines: [String] = []
         if app.carriedStore, app.getsFromStore, let to = app.store.to {
-            lines.append("\(storeChange(app, to: to)): couldn't check the App Store now; Update gets it once it answers")
+            lines.append("\(storeChange(app, to: to)): couldn't reach the App Store; Update downloads it when the App Store responds")
         }
         for tweak in app.tweaks where app.carriedTweaks.contains(tweak.filename) && !tweak.unchecked && tweak.to != nil {
             // One that waits for the person's OK waits for canister.me first.
-            let then = tweak.confirmed ? "Update gets it once it answers" : "you can confirm it once it answers"
-            lines.append("\(tweakLine(tweak)): couldn't check canister.me now; \(then)")
+            let then = tweak.confirmed ? "Update downloads it when canister.me responds" : "confirm it when canister.me responds"
+            lines.append("\(tweakLine(tweak)): couldn't reach canister.me; \(then)")
         }
         return lines
     }
@@ -515,9 +533,9 @@ enum AppUpdateText {
             } else if let blocked = target.blockedReason {
                 status = .blocked(blocked)
             } else {
-                status = .installs(importNote: target.deliversToLiveContainer ? importNote(device: target.deviceName) : nil)
+                status = .installs
             }
-            let via = target.deliversToLiveContainer ? " via LiveContainer" : ""
+            let via = target.deliversToLiveContainer ? " · import in LiveContainer" : ""
             let line = "\(title) → \(target.deviceName ?? "the device")\(via)"
             return TargetLine(udid: target.udid, line: line, status: status, note: target.readinessNote)
         }
@@ -545,7 +563,7 @@ enum AppUpdateText {
 
     /// The confirmation when its full plan finds nothing to update (Try
     /// Again after it was fixed meanwhile, say).
-    static let nothingLeft = "Nothing left to update"
+    static let nothingLeft = "No updates remaining"
     static let done = "Done"
 
     /// Update, Update 3 Apps, or Done when nothing can run.
@@ -553,7 +571,7 @@ enum AppUpdateText {
         switch count {
         case 0: return done
         case 1: return "Update"
-        default: return "Update \(count) Apps"
+        default: return "Update \(count) apps"
         }
     }
 
@@ -563,7 +581,7 @@ enum AppUpdateText {
         switch phase {
         case .waiting: return "Waiting"
         case .updatingTweaks: return "Updating tweaks"
-        case let .getting(version): return version.map { "Getting \($0)" } ?? "Getting from the App Store"
+        case let .getting(version): return version.map { "Downloading \($0)" } ?? "Downloading from the App Store"
         case .building: return "Building"
         case .installing: return "Installing"
         case .done: return "Done"
@@ -571,7 +589,7 @@ enum AppUpdateText {
         case .notStarted: return "Not started"
         case .stopped: return "Stopped"
         case .unfinished: return "Didn't finish"
-        case let .blocked(reason): return "Can't install yet: \(reason)"
+        case let .blocked(reason): return "Can't install: \(reason)"
         case let .skipped(sentence): return sentence
         }
     }
@@ -608,7 +626,7 @@ enum AppUpdateText {
             default: return step
             }
         }
-        return words.isEmpty ? nil : "Left to do: \(list(words))."
+        return words.isEmpty ? nil : "Remaining: \(list(words))."
     }
 
     /// An app's line once its update has ended. `blocked`: the plan's reason
@@ -621,7 +639,7 @@ enum AppUpdateText {
         }
         if let blocked { return phaseText(.blocked(blocked)) }
         let why: String? = end.stopped || end.error == CLIContract.Update.notStarted ? nil : end.error
-        // A sentence of its own before "Left to do", whatever the CLI ended it with.
+        // A sentence of its own before "Remaining", whatever the CLI ended it with.
         let said = why.map { $0.hasSuffix(".") ? $0 : $0 + "." }
         return [said, leftText(end.left)].compactMap { $0 }.joined(separator: " ")
     }
@@ -700,9 +718,27 @@ enum AppUpdateText {
             start = "→ " + doing(step, detailAfterColon: true)
             skipped = "  \(skippedStep(step.step)) skipped"
         }
+        let key = "\(step.app ?? "")|\(step.step)|\(step.udid ?? "")"
         switch step.status {
         case CLIContract.Update.statusStart:
-            return [LogLine(kind: .arrow, text: start)]
+            return [LogLine(kind: .arrow, text: start, step: key, detail: step.detail)]
+        case CLIContract.Update.statusEnd:
+            // An end that succeeded turns its → line into ✓ in place, and one
+            // that carries an error turns it into a failure line that keeps
+            // the error (`UpdateLog.flush`, which decides: a download's end
+            // names the version it staged, which is no error). The text here
+            // stands for an end with no → line before it.
+            let failed = step.detail.flatMap { $0.isEmpty ? nil : $0 }
+            // A device that isn't connected waits, as the sheet's rows say:
+            // its install's end, or a build's end with none connected.
+            if let sentence = failed,
+               step.waiting || (step.step == CLIContract.Update.stepBuild && sentence == CLIContract.Update.noneConnected) {
+                let who = step.app.map { "\(title ?? $0): " } ?? ""
+                return [LogLine(kind: .dim, text: "  \(who)\(sentence)", step: key, detail: sentence, waiting: true)]
+            }
+            let named = step.app.map { "\(title ?? $0): \(skippedStep(step.step))\(device)" } ?? skippedStep(step.step)
+            return [LogLine(kind: failed == nil ? .ok : .warn, text: failed.map { "✗ \(named): \($0)" } ?? "✓" + start.dropFirst(),
+                            step: key, detail: step.detail, failure: failed)]
         case CLIContract.Update.statusSkipped:
             return [LogLine(kind: .dim, text: skipped + (step.detail.map { ": \($0)" } ?? ""))]
         default:
@@ -711,14 +747,14 @@ enum AppUpdateText {
     }
 
     /// A step starting, in plain words, with its detail where it reads:
-    /// "Getting 2.0 from the App Store", "Building for Example iPhone",
+    /// "Downloading 2.0 from the App Store", "Building for Example iPhone",
     /// "Updating tweaks: 1 tweak". A step this copy doesn't know keeps its
     /// own name.
     private static func doing(_ step: UpdateStepRecord, detailAfterColon: Bool = false) -> String {
         let detail = step.detail.flatMap { $0.isEmpty ? nil : $0 }
         switch step.step {
         case CLIContract.Update.stepGet:
-            return detail.map { "Getting \($0) from the App Store" } ?? "Getting it from the App Store"
+            return detail.map { "Downloading \($0) from the App Store" } ?? "Downloading from the App Store"
         case CLIContract.Update.stepBuild:
             // The build's detail is the device it builds for first; an
             // install names its own.
@@ -736,7 +772,7 @@ enum AppUpdateText {
     /// date".
     private static func skippedStep(_ step: String) -> String {
         switch step {
-        case CLIContract.Update.stepGet: return "App Store get"
+        case CLIContract.Update.stepGet: return "App Store download"
         case CLIContract.Update.stepBuild: return "Build"
         case CLIContract.Update.stepInstall: return "Install"
         case CLIContract.Update.stepTweaks: return "Tweak updates"

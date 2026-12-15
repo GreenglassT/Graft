@@ -39,7 +39,7 @@ final class SettingsStoreTests: XCTestCase {
         XCTAssertEqual([store.okCount, store.failCount, store.waitingCount], [1, 1, 2])
 
         try await store.rerun()
-        XCTAssertEqual(said, ["Preflight: 1 OK, 1 Fail, 2 Waiting."])
+        XCTAssertEqual(said, ["Checks: 1 OK, 1 Fail, 2 Waiting."])
     }
 
     /// Whole-diff review, app-1: Preflight's Re-run, pressed, asks the login
@@ -318,9 +318,9 @@ extension SettingsStoreTests {
         XCTAssertNil(result.fresh)
     }
 
-    /// Revert's entire job. It renders only when there are changes, so routing
-    /// it through `reseedDraftIfIdle` — which does nothing unless there are
-    /// none — left the button dead: clicking it did exactly nothing, silently.
+    /// The full reset discards what `reseedDraftIfIdle` keeps: every pending
+    /// edit. Routing a discard through `reseedDraftIfIdle`, which does nothing
+    /// while there are edits, would discard nothing, silently.
     @MainActor
     func test_reverting_discards_a_pending_edit() async throws {
         let store = try await seeded()
@@ -331,6 +331,58 @@ extension SettingsStoreTests {
 
         XCTAssertFalse(store.draft.hasChanges, "Revert left the edit in place")
         XCTAssertEqual(store.draft.edited.signingTeamId, "TEAM1")
+    }
+
+    /// Revert beside one group puts back that group's fields only (D§6.3):
+    /// an edit in another group is still there.
+    @MainActor
+    func test_reverting_one_group_leaves_another_groups_edit() async throws {
+        let store = try await seeded()
+        store.draft.edited.signingTeamId = "TYPED"
+        store.draft.edited.signingTvosProfile = "/tv.mp"
+
+        store.revertDraft(.signing)
+
+        XCTAssertEqual(store.draft.edited.signingTeamId, "TEAM1", "Revert left the edit in place")
+        XCTAssertFalse(store.draft.hasChanges(in: .signing))
+        XCTAssertEqual(store.draft.edited.signingTvosProfile, "/tv.mp",
+                       "Account and signing's Revert undid the Apple TV row's edit")
+        XCTAssertTrue(store.draft.hasChanges(in: .appleTV))
+    }
+
+    /// Save beside one group sends that group's edits and no other's, and the
+    /// other group's edit is still in the draft once the save has reseeded
+    /// it from what the CLI reported.
+    @MainActor
+    func test_saving_one_group_sends_only_its_edits_and_keeps_another_groups() async throws {
+        let cli = try ScriptCLI(#"""
+        case " $* " in
+          *" --set-settings "*)
+            printf '%s\n' '{"type":"settings-updated","changed":["signing_team_id"]}' '{"type":"settings","default_device_udid":null,"archive_keep":2,"signing_cert":"/c.p12","signing_profile":"/p.mp","signing_team_id":"TEAM9"}' ;;
+          *" --settings "*)
+            printf '%s\n' '{"type":"settings","default_device_udid":null,"archive_keep":2,"signing_cert":"/c.p12","signing_profile":"/p.mp","signing_team_id":"TEAM1"}' ;;
+          *" --check "*)
+            printf '%s\n' '{"type":"preflight-end","ok_count":0,"fail_count":0}' ;;
+        esac
+        exit 0
+        """#, test: self)
+        let store = SettingsStore(runner: cli.runner)
+        _ = try await store.loadSettings()
+        store.reseedDraftIfIdle()
+        store.draft.edited.signingTeamId = "TEAM9"
+        store.draft.edited.signingTvosProfile = "/tv.mp"
+
+        await store.saveDraft(.signing)
+
+        let save = try XCTUnwrap(cli.argv().first { $0.contains("--set-settings") }, "\(cli.argv())")
+        XCTAssertEqual(save, "--json --set-settings --signing-team-id TEAM9", "only Account and signing's edit")
+        XCTAssertNil(store.lastError)
+        XCTAssertEqual(store.settings?.signingTeamId, "TEAM9", "premise: the save landed")
+        XCTAssertEqual(store.draft.original.signingTeamId, "TEAM9", "the draft is reseeded from the save")
+        XCTAssertFalse(store.draft.hasChanges(in: .signing))
+        XCTAssertEqual(store.draft.edited.signingTvosProfile, "/tv.mp",
+                       "the Apple TV row's unsaved edit was lost to the reseed")
+        XCTAssertTrue(store.draft.hasChanges(in: .appleTV), "the Apple TV row's Save went with the other group's")
     }
 
     /// And the background path keeps its opposite guarantee: a re-read landing
@@ -355,9 +407,10 @@ extension SettingsStoreTests {
         let store = try await seeded()
         store.draft.edited.signingTeamId = "TEAM9"
 
-        await store.saveDraft()
+        await store.saveDraft(.signing)
 
-        XCTAssertNotNil(store.lastError, "a rejected save looked like not clicking Save")
+        XCTAssertNotNil(store.saveFailure[.signing], "a rejected save looked like not clicking Save")
+        XCTAssertNil(store.lastError, "a Save's refusal raised the alert, not the line under its pair")
         XCTAssertEqual(
             store.draft.edited.signingTeamId, "TEAM9",
             "the rejected edit was thrown away, so there is nothing left to correct"
@@ -398,13 +451,15 @@ extension SettingsStoreTests {
         ))
         store.draft.edited.signingTeamId = "TEAM9"
 
-        await store.saveDraft()
+        await store.saveDraft(.signing)
 
         XCTAssertEqual(
             store.draft.edited.signingTeamId, "TEAM9",
             "the re-read failed and reverted fields whose write had already landed"
         )
-        XCTAssertNotNil(store.lastError, "the stale re-read was not mentioned at all")
+        let said = try XCTUnwrap(store.saveFailure[.signing], "the stale re-read was not mentioned at all")
+        XCTAssertTrue(said.hasPrefix(SettingsStore.savedButUnreadPrefix), said)
+        XCTAssertNil(store.lastError)
     }
 
     /// Nothing to save must not spawn anything, and must not clear the error
@@ -414,7 +469,7 @@ extension SettingsStoreTests {
         let store = try await seeded()
         store.lastError = "left from earlier"
 
-        await store.saveDraft()
+        await store.saveDraft(.signing)
 
         XCTAssertEqual(store.lastError, "left from earlier")
     }
@@ -473,19 +528,22 @@ final class SettingsDefaultDeviceRescanTests: XCTestCase {
         let dir = NSTemporaryDirectory()
         let statePath = dir + "tb_default_device_\(id)"
         let teamPath = dir + "tb_team_id_\(id)"
+        let keepPath = dir + "tb_keep_\(id)"
         let counterPath = dir + "tb_device_scans_\(id)"
         let scriptPath = dir + "tb_stub_\(id).sh"
         try Self.phoneA.write(toFile: statePath, atomically: true, encoding: .utf8)
         try "TEAM1".write(toFile: teamPath, atomically: true, encoding: .utf8)
+        try "2".write(toFile: keepPath, atomically: true, encoding: .utf8)
         let script = """
         #!/bin/sh
         state='\(statePath)'
         team='\(teamPath)'
+        keep='\(keepPath)'
         counter='\(counterPath)'
         emit_settings() {
-          printf '{"type":"settings","default_device_udid":"%s","archive_keep":2,\
+          printf '{"type":"settings","default_device_udid":"%s","archive_keep":%s,\
         "signing_cert":"/c.p12","signing_profile":"/p.mp","signing_team_id":"%s"}\\n' \
-        "$(cat "$state")" "$(cat "$team")"
+        "$(cat "$state")" "$(cat "$keep")" "$(cat "$team")"
         }
         emit_device() {
           if [ "$1" = "$(cat "$state")" ]; then flag=true; else flag=false; fi
@@ -507,6 +565,10 @@ final class SettingsDefaultDeviceRescanTests: XCTestCase {
                 --signing-team-id)
                   printf '%s' "$arg" > "$team"
                   changed="$changed\\"signing_team_id\\","
+                  ;;
+                --archive-keep)
+                  printf '%s' "$arg" > "$keep"
+                  changed="$changed\\"archive_keep\\","
                   ;;
               esac
               prev="$arg"
@@ -531,7 +593,7 @@ final class SettingsDefaultDeviceRescanTests: XCTestCase {
             [.posixPermissions: 0o755], ofItemAtPath: scriptPath
         )
         addTeardownBlock {
-            for path in [statePath, teamPath, counterPath, scriptPath] {
+            for path in [statePath, teamPath, keepPath, counterPath, scriptPath] {
                 try? FileManager.default.removeItem(atPath: path)
             }
         }
@@ -565,31 +627,29 @@ final class SettingsDefaultDeviceRescanTests: XCTestCase {
         )
     }
 
-    /// Pick a different phone, save, and the surfaces that name the default
-    /// device must be naming the new one.
-    func test_saving_a_new_default_device_re_reads_the_device_list() async throws {
+    /// Pick a different phone, and the surfaces that name the default device
+    /// must be naming the new one: the pick is written at once, with no Save.
+    func test_picking_a_new_default_device_re_reads_the_device_list() async throws {
         let cli = try stubCLI()
         let (view, settings, devices) = try await pane(cli)
 
         XCTAssertEqual(
             BuildTargetBar.target(devices: devices.devices, delivery: .livecontainer),
             .device(name: "iPhone A", mode: "LiveContainer"),
-            "premise: before the save, the bar names the phone the first scan marked"
+            "premise: before the pick, the bar names the phone the first scan marked"
         )
-        settings.draft.edited.defaultDeviceUDID = Self.phoneB
-        XCTAssertTrue(settings.draft.hasChanges, "premise: there is something to save")
 
-        await view.saveAndRescanIfDefaultDeviceMoved()
+        await view.apply(.defaultDevice(Self.phoneB))
 
         XCTAssertEqual(
             settings.settings?.defaultDeviceUDID, Self.phoneB,
-            "premise: the save itself landed, so what follows is about the device list"
+            "premise: the write itself landed, so what follows is about the device list"
         )
         XCTAssertEqual(
             BuildTargetBar.target(devices: devices.devices, delivery: .livecontainer),
             .device(name: "iPhone B", mode: "LiveContainer"),
-            "the app pane's build-target bar is still reading the pre-save listing — "
-            + "which is the loop this pane's own Change button walks the user into"
+            "the app pane's build-target bar is still reading the listing from before the "
+            + "pick — which is the loop this pane's own Change button walks the user into"
         )
         XCTAssertEqual(
             devices.devices.first(where: \.isDefault)?.name, "iPhone B",
@@ -598,34 +658,42 @@ final class SettingsDefaultDeviceRescanTests: XCTestCase {
         )
         XCTAssertEqual(
             cli.deviceScans(), 2,
-            "one listing for the pane's own load and one for the save; more than that "
+            "one listing for the pane's own load and one for the pick; more than that "
             + "is a rescan running twice"
         )
     }
 
-    /// And the gate: a save that leaves the default alone must not pay for a
-    /// listing. `--devices` is a lockdown handshake per phone, ~1s, and every
-    /// other field on this pane is a path or a number that no device knows
-    /// anything about.
-    func test_a_save_that_leaves_the_default_alone_does_not_rescan() async throws {
+    /// And the gate: a write that leaves the defaults alone must not pay for
+    /// a listing. `--devices` is a lockdown handshake per phone, ~1s, and
+    /// Archived builds kept is a number no device knows anything about.
+    func test_a_write_that_leaves_the_default_alone_does_not_rescan() async throws {
         let cli = try stubCLI()
         let (view, settings, _) = try await pane(cli)
         XCTAssertEqual(cli.deviceScans(), 1, "premise: the pane's own listing has run")
 
-        settings.draft.edited.signingTeamId = "TEAM9"
-        XCTAssertTrue(settings.draft.hasChanges, "premise: there is something to save")
-
-        await view.saveAndRescanIfDefaultDeviceMoved()
+        await view.apply(.archiveKeep(5))
 
         XCTAssertEqual(
-            settings.settings?.signingTeamId, "TEAM9",
-            "premise: the save landed, so a scan that did not happen is a decision "
-            + "rather than a save that never ran"
+            settings.settings?.archiveKeep, 5,
+            "premise: the write landed, so a scan that did not happen is a decision "
+            + "rather than a write that never ran"
         )
         XCTAssertEqual(
             cli.deviceScans(), 1,
-            "editing a signing field spent a device scan on a fact no device reports"
+            "stepping Archived builds kept spent a device scan on a fact no device reports"
         )
+    }
+
+    /// A typed field's Save never moves a default, so it never scans.
+    func test_a_typed_save_does_not_rescan() async throws {
+        let cli = try stubCLI()
+        let (_, settings, _) = try await pane(cli)
+        settings.draft.edited.signingTeamId = "TEAM9"
+
+        await settings.saveDraft(.signing)
+
+        XCTAssertEqual(settings.settings?.signingTeamId, "TEAM9", "premise: the save landed")
+        XCTAssertEqual(cli.deviceScans(), 1, "a Team ID's Save spent a device scan")
     }
 }
 
@@ -668,7 +736,8 @@ extension SettingsStoreTests {
         XCTAssertEqual(status, .unknown(AppStoreConnectSection.parseErrorLine))
         guard case let .unknown(sentence) = status else { return XCTFail() }
         XCTAssertFalse(sentence.contains("Update"), sentence)
-        XCTAssertFalse(AppStoreConnectSection.offersForm(status), "nothing can be saved to it")
+        XCTAssertFalse(AppStoreConnectSection.offersForm(status, editing: true, account: .paid),
+                       "nothing can be saved to it")
     }
 
     @MainActor
@@ -739,7 +808,7 @@ extension SettingsStoreTests {
 
         XCTAssertEqual(store.portalResult, .connected(devices: 4, warnings: [warning]))
         let line = try XCTUnwrap(AppStoreConnectSection.resultLine(store.portalResult))
-        XCTAssertEqual(line.text, "✓ Connected. App Store Connect sees 4 iOS devices.\nwarning: " + warning)
+        XCTAssertEqual(line.text, "✓ Connected. 4 iOS devices in App Store Connect.\nwarning: " + warning)
         XCTAssertEqual(line.tone, .warning)
         XCTAssertEqual(
             AppStoreConnectSection.resultLine(.connected(devices: 4))?.tone, .success,
@@ -841,7 +910,7 @@ extension SettingsStoreTests {
         XCTAssertEqual(SettingsView.versionLine(app: "1.2", cli: nil, hasSettings: false),
                        "Graft 1.2 · command-line tool: shown once Graft has read your settings")
         XCTAssertEqual(SettingsView.versionLine(app: "1.2", cli: nil, hasSettings: true),
-                       "Graft 1.2 · command-line tool: this version doesn't say which it is")
+                       "Graft 1.2 · command-line tool: version not reported")
         XCTAssertEqual(SettingsView.versionLine(app: nil, cli: "1.1.0", hasSettings: true),
                        "command-line tool 1.1.0")
     }
@@ -952,5 +1021,806 @@ extension SettingsStoreTests {
 
         XCTAssertTrue(store.isBusy, "Re-run is live over a save that ends with its own scan")
         await save.value
+    }
+}
+
+// MARK: - Settings that apply at once
+
+/// A stand-in graft that keeps what each `--set-settings` writes, one file
+/// per setting, and answers `--settings` from those files: what a later read
+/// of config.yaml would say. Every run's argv goes to argv.txt. While `hold`
+/// is on, a write waits before it writes; while `refuse` is on, a write fails
+/// with exit 2 and "error: config.yaml is read-only" on stderr, writing
+/// nothing; while `holdChecks` is on, `--check` waits before it answers.
+/// While `checksReportDefaultDevice` is on, `--check` answers one row,
+/// "default device", whose detail is the default device it read as it
+/// started. Each write's and each check's process id goes to writepids.txt
+/// and checkpids.txt. `--devices` lists iPhone 15 Pro, iPad mini and the Apple
+/// TV Living Room, counting each listing in scans.txt. Nothing reaches a
+/// real config: the script is the only `graft` these stores run.
+struct SettingsStandIn {
+    static let phone = "0000XXXX-XXXXXXXXXXXXXX01"
+    static let pad = "0000XXXX-XXXXXXXXXXXXXX02"
+    static let tv = "0000XXXX-XXXXXXXXXXXXXX0A"
+    static let refusal = "config.yaml is read-only"
+    static let cert = "/signing/dev.p12"
+    static let profile = "/signing/dev.mobileprovision"
+    static let team = "ABCDE12345"
+    static let tvosProfile = "/profiles/example-tvos.mobileprovision"
+
+    let runner: CLIRunner
+    let dir: URL
+
+    /// `keep` is the saved Archived builds kept, nil for one the CLI can't
+    /// read; `device` and `tv` the saved defaults, nil for Ask each time.
+    init(test: XCTestCase, device: String? = nil, keep: Int? = 3, tv: String? = nil) throws {
+        dir = FileManager.default.temporaryDirectory.appending(path: "settings_at_once_\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let made = dir
+        test.addTeardownBlock { try? FileManager.default.removeItem(at: made) }
+        func json(_ value: String?) -> String { value.map { "\"\($0)\"" } ?? "null" }
+        let values = [
+            "device": json(device), "keep": keep.map(String.init) ?? "null",
+            "cert": json(Self.cert), "profile": json(Self.profile), "team": json(Self.team),
+            "tv": json(tv), "tvprofile": json(Self.tvosProfile),
+        ]
+        for (name, value) in values {
+            try value.write(to: dir.appending(path: name), atomically: true, encoding: .utf8)
+        }
+        let phone = #"{"type":"device","udid":"\#(Self.phone)","name":"iPhone 15 Pro","model":"iPhone16,1","ios_version":"26.1","connection_type":"USB","device_class":"iphone","reachable":true,"developer_mode":true}"#
+        let pad = #"{"type":"device","udid":"\#(Self.pad)","name":"iPad mini","model":"iPad14,1","ios_version":"27.0","connection_type":"USB","device_class":"ipad","reachable":true,"developer_mode":true}"#
+        let tvLine = #"{"type":"device","udid":"\#(Self.tv)","name":"Living Room","model":"AppleTV14,1","ios_version":null,"os_version":"27.0","connection_type":"Network","device_class":"appletv","reachable":true,"developer_mode":true}"#
+        let script = dir.appending(path: "graft.sh")
+        try #"""
+        #!/bin/sh
+        d='\#(dir.path)'
+        printf '%s\n' "$*" >> "$d/argv.txt"
+        settings() {
+          printf '{"type":"settings","default_device_udid":%s,"archive_keep":%s,"signing_cert":%s,"signing_profile":%s,"signing_team_id":%s,"default_tv_udid":%s,"signing_tvos_profile":%s}\n' \
+            "$(cat "$d/device")" "$(cat "$d/keep")" "$(cat "$d/cert")" "$(cat "$d/profile")" \
+            "$(cat "$d/team")" "$(cat "$d/tv")" "$(cat "$d/tvprofile")"
+        }
+        case " $* " in
+          *" --set-settings "*)
+            printf '%s\n' "$$" >> "$d/writepids.txt"
+            while [ -e "$d/hold" ]; do sleep 0.05; done
+            if [ -e "$d/refuse" ]; then
+              printf 'error: %s\n' "$(cat "$d/refuse")" >&2
+              exit 2
+            fi
+            changed=''; prev=''
+            for arg in "$@"; do
+              key=''
+              case "$prev" in
+                --default-device) key=device; field=default_device_udid ;;
+                --archive-keep) key=keep; field=archive_keep ;;
+                --signing-cert) key=cert; field=signing_cert ;;
+                --signing-profile) key=profile; field=signing_profile ;;
+                --signing-team-id) key=team; field=signing_team_id ;;
+                --default-tv) key=tv; field=default_tv_udid ;;
+                --signing-tvos-profile) key=tvprofile; field=signing_tvos_profile ;;
+              esac
+              if [ -n "$key" ]; then
+                if [ "$key" = keep ]; then printf '%s' "$arg" > "$d/$key"
+                elif [ -z "$arg" ]; then printf 'null' > "$d/$key"
+                else printf '"%s"' "$arg" > "$d/$key"; fi
+                changed="$changed\"$field\","
+              fi
+              prev="$arg"
+            done
+            printf '{"type":"settings-updated","changed":[%s]}\n' "${changed%,}"
+            settings ;;
+          *" --settings "*) settings ;;
+          *" --check "*)
+            printf '%s\n' "$$" >> "$d/checkpids.txt"
+            device=$(cat "$d/device")
+            while [ -e "$d/checkhold" ]; do sleep 0.05; done
+            if [ -e "$d/checkrows" ]; then
+              printf '{"type":"preflight-check","name":"default device","ok":true,"detail":%s}\n' "$device"
+            fi ;;
+          *" --devices "*)
+            printf 'scan\n' >> "$d/scans.txt"
+            printf '%s\n' '\#(phone)' '\#(pad)' '\#(tvLine)' '{"type":"devices-end","count":3,"failed":0}' ;;
+        esac
+        exit 0
+        """#.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        runner = CLIRunner(executable: script)
+    }
+
+    private func lines(_ name: String) -> [String] {
+        ((try? String(contentsOf: dir.appending(path: name), encoding: .utf8)) ?? "")
+            .split(separator: "\n", omittingEmptySubsequences: false).map(String.init).filter { !$0.isEmpty }
+    }
+
+    /// Every run's argv, oldest first.
+    func argv() -> [String] { lines("argv.txt") }
+
+    /// The `--set-settings` runs' argv, oldest first, each logged as its run
+    /// starts (a held write is in it).
+    func writes() -> [String] { argv().filter { $0.contains(CLIContract.Flag.setSettings) } }
+
+    /// How many `--devices` listings have run.
+    var scans: Int { lines("scans.txt").count }
+
+    private func flag(_ name: String, _ on: Bool, _ contents: String = "") {
+        let url = dir.appending(path: name)
+        if on {
+            try? contents.write(to: url, atomically: true, encoding: .utf8)
+        } else {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    /// Writes wait while this is on.
+    func hold(_ on: Bool) { flag("hold", on) }
+
+    /// Writes fail while this is on.
+    func refuse(_ on: Bool) { flag("refuse", on, Self.refusal) }
+
+    /// `--check` waits while this is on.
+    func holdChecks(_ on: Bool) { flag("checkhold", on) }
+
+    /// `--check` answers its "default device" row while this is on.
+    func checksReportDefaultDevice(_ on: Bool) { flag("checkrows", on) }
+
+    /// The "default device" row's name.
+    static let deviceRow = "default device"
+
+    /// The `--check` runs' argv, oldest first, each logged as it starts.
+    func checks() -> [String] { argv().filter { $0.contains(CLIContract.Flag.check) } }
+
+    /// The `--set-settings` runs' process ids, oldest first.
+    func writePIDs() -> [pid_t] { lines("writepids.txt").compactMap { pid_t($0) } }
+
+    /// The `--check` runs' process ids, oldest first.
+    func checkPIDs() -> [pid_t] { lines("checkpids.txt").compactMap { pid_t($0) } }
+
+    /// Whether the process `pid` still runs: signal 0 sends nothing, and
+    /// only asks.
+    static func runs(_ pid: pid_t) -> Bool { kill(pid, 0) == 0 }
+
+    /// What a fresh `--settings` reads: what's on "disk".
+    @MainActor
+    func reread() async throws -> SettingsRecord? {
+        try await SettingsStore(runner: runner).loadSettings()
+    }
+}
+
+/// Default device, Archived builds kept and Default Apple TV write the
+/// moment they change (D§6.3), through the call their Save made, with no
+/// Save; a failure says so in Save's words and the control shows what's
+/// saved; a newer value lands after an older one in flight, never under it.
+@MainActor
+final class SettingsAtOnceTests: XCTestCase {
+    typealias AtOnce = SettingsStore.AtOnce
+
+    /// Each setting: a value to write, the argv Save sent for it, and how a
+    /// read reports it.
+    private static let cases: [(value: AtOnce, argv: String, read: (SettingsRecord?) -> AtOnce?)] = [
+        (.defaultDevice(SettingsStandIn.pad),
+         "--json --set-settings --default-device \(SettingsStandIn.pad)",
+         { $0.map { .defaultDevice($0.defaultDeviceUDID ?? "") } }),
+        (.archiveKeep(5), "--json --set-settings --archive-keep 5",
+         { $0?.archiveKeep.map(AtOnce.archiveKeep) }),
+        (.defaultTV(SettingsStandIn.tv),
+         "--json --set-settings --default-tv \(SettingsStandIn.tv)",
+         { $0.map { .defaultTV($0.defaultTVUDID ?? "") } }),
+    ]
+
+    /// Whether a task's call has come back.
+    private final class Returned: @unchecked Sendable {
+        var yes = false
+    }
+
+    private func store(_ cli: SettingsStandIn) async throws -> SettingsStore {
+        let store = SettingsStore(runner: cli.runner)
+        store.announce = { _ in }
+        _ = try await store.loadSettings()
+        store.reseedDraftIfIdle()
+        return store
+    }
+
+    /// Wait, off the main actor's back, until `condition` holds or 5 s pass.
+    private func eventually(_ condition: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(5)
+        while !condition(), Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+    }
+
+    /// The flags `updateSettings` sends are the CLI's own: the argv below
+    /// spells them out.
+    func test_the_flags_are_the_contracts() {
+        XCTAssertEqual(CLIContract.Flag.defaultDevice, "--default-device")
+        XCTAssertEqual(CLIContract.Flag.archiveKeep, "--archive-keep")
+        XCTAssertEqual(CLIContract.Flag.defaultTV, "--default-tv")
+    }
+
+    func test_each_setting_is_written_at_once_by_the_call_its_save_made() async throws {
+        for (value, argv, read) in Self.cases {
+            let cli = try SettingsStandIn(test: self)
+            let store = try await store(cli)
+
+            await store.apply(value)
+
+            XCTAssertEqual(cli.writes(), [argv], "\(value): one write, the one Save sent, with no Save")
+            XCTAssertEqual(read(store.settings), value, "\(value): the store reads the write back")
+            XCTAssertEqual(store.shown(value.key), value, "\(value): the control shows it")
+            XCTAssertNil(store.wanted[value.key], "\(value): nothing left to write")
+            XCTAssertNil(store.atOnceFailure[value.key])
+            let saved = try await cli.reread()
+            XCTAssertEqual(read(saved), value, "\(value): a fresh read has it: it's saved")
+            // As Save did: the checks run once the write has landed.
+            let all = cli.argv()
+            let write = all.firstIndex(of: argv) ?? .max
+            XCTAssertTrue(all.indices.contains { $0 > write && all[$0].contains(CLIContract.Flag.check) },
+                          "\(value): no checks after the write: \(all)")
+            XCTAssertFalse(store.isApplying)
+        }
+    }
+
+    /// Ask each time is a value of its own: "" writes the default away.
+    func test_ask_each_time_is_written_as_no_default() async throws {
+        let cli = try SettingsStandIn(test: self, device: SettingsStandIn.pad, tv: SettingsStandIn.tv)
+        let store = try await store(cli)
+        XCTAssertEqual(store.shownDefaultDevice, SettingsStandIn.pad, "premise: a default is saved")
+
+        await store.apply(.defaultDevice(""))
+        await store.apply(.defaultTV(""))
+
+        XCTAssertEqual(cli.writes(), ["--json --set-settings --default-device ", "--json --set-settings --default-tv "])
+        let saved = try await cli.reread()
+        XCTAssertNil(saved?.defaultDeviceUDID)
+        XCTAssertNil(saved?.defaultTVUDID)
+        XCTAssertEqual(store.shownDefaultDevice, "")
+        XCTAssertEqual(store.shownDefaultTV, "")
+    }
+
+    /// Choosing what's saved writes nothing, and runs no checks.
+    func test_the_saved_value_writes_nothing() async throws {
+        let cli = try SettingsStandIn(test: self, device: SettingsStandIn.pad)
+        let store = try await store(cli)
+        let before = cli.argv().count
+
+        await store.apply(.archiveKeep(3))
+        await store.apply(.defaultDevice(SettingsStandIn.pad))
+
+        XCTAssertEqual(cli.argv().count, before, "\(cli.argv())")
+        XCTAssertTrue(store.wanted.isEmpty)
+    }
+
+    /// A refused write says why in the words Save's failure used, and the
+    /// control goes back to the saved value: it doesn't pretend the change
+    /// landed. The next change clears the line.
+    func test_a_refused_write_says_what_save_said_and_shows_the_saved_value() async throws {
+        for (value, _, read) in Self.cases {
+            let cli = try SettingsStandIn(test: self)
+            let store = try await store(cli)
+            let before = store.shown(value.key)
+            cli.refuse(true)
+            // Save's words for the same refusal, from a typed field's Save.
+            store.draft.edited.signingTeamId = "TEAM9"
+            await store.saveDraft(.signing)
+            let saveSaid = try XCTUnwrap(store.saveFailure[.signing], "premise: Save reports the refusal")
+            XCTAssertNil(store.lastError, "a Save's refusal raised the alert")
+            store.revertDraft(.signing)
+
+            await store.apply(value)
+
+            XCTAssertEqual(store.atOnceFailure[value.key], saveSaid, "\(value)")
+            XCTAssertEqual(saveSaid, SettingsStandIn.refusal, "the CLI's own words")
+            XCTAssertNil(store.lastError, "\(value): an alert over the page as well as the line")
+            XCTAssertEqual(store.shown(value.key), before, "\(value): the control kept a value that isn't saved")
+            XCTAssertNil(store.wanted[value.key])
+            let saved = try await cli.reread()
+            XCTAssertEqual(read(saved), before, "\(value): premise: nothing was written")
+
+            cli.refuse(false)
+            store.change(before)
+            XCTAssertNil(store.atOnceFailure[value.key], "\(value): the next change keeps the old failure")
+        }
+    }
+
+    /// The stand-in holds the first write. A newer value, chosen while it
+    /// runs, shows at once and is written after it: the newer value is what's
+    /// saved, never the older.
+    func test_a_newer_value_supersedes_one_in_flight() async throws {
+        let newer: [AtOnce] = [.defaultDevice(SettingsStandIn.phone), .archiveKeep(9), .defaultTV("")]
+        for ((older, olderArgv, read), newer) in zip(Self.cases, newer) {
+            let cli = try SettingsStandIn(test: self)
+            let store = try await store(cli)
+            cli.hold(true)
+            let first = Task { await store.apply(older) }
+            try await eventually { cli.writes().count == 1 }
+            XCTAssertEqual(cli.writes(), [olderArgv], "\(older): premise: the first write is held")
+
+            // As the control does: change, then write. While a write runs,
+            // the write call returns at once, and the running one writes the
+            // newer value after its own. In a task, so a write call that
+            // waited would fail here rather than hold the test.
+            store.change(newer)
+            let returned = Returned()
+            let second = Task {
+                await store.writeWanted()
+                returned.yes = true
+            }
+            try await eventually { returned.yes }
+
+            XCTAssertTrue(returned.yes, "\(older): the write call waited behind the held write")
+            XCTAssertEqual(store.shown(newer.key), newer, "\(older): the control doesn't show the newer value")
+            XCTAssertTrue(store.isApplying, "\(older): premise: the first write is still held")
+            XCTAssertEqual(cli.writes().count, 1, "\(older): a second write ran beside the held one")
+            cli.hold(false)
+            await first.value
+            await second.value
+
+            XCTAssertEqual(cli.writes().count, 2, "\(older): \(cli.writes())")
+            XCTAssertEqual(cli.writes().first, olderArgv)
+            XCTAssertEqual(read(store.settings), newer, "\(older): the older value is what the store has")
+            XCTAssertEqual(store.shown(newer.key), newer)
+            let saved = try await cli.reread()
+            XCTAssertEqual(read(saved), newer, "\(older): the older value is what's saved")
+            XCTAssertNil(store.atOnceFailure[newer.key])
+        }
+    }
+
+    /// Steps that come while a write is held are written once, at the last.
+    /// Going back to the saved value while a write runs writes it back.
+    func test_steps_during_a_write_land_their_last_value() async throws {
+        let cli = try SettingsStandIn(test: self)
+        let store = try await store(cli)
+        cli.hold(true)
+        let first = Task { await store.apply(.archiveKeep(4)) }
+        try await eventually { cli.writes().count == 1 }
+        for keep in [5, 6, 7] { store.change(.archiveKeep(keep)) }
+        XCTAssertEqual(store.shownArchiveKeep, 7)
+        cli.hold(false)
+        await first.value
+        XCTAssertEqual(cli.writes(), ["--json --set-settings --archive-keep 4", "--json --set-settings --archive-keep 7"])
+        let saved = try await cli.reread()
+        XCTAssertEqual(saved?.archiveKeep, 7)
+
+        cli.hold(true)
+        let again = Task { await store.apply(.archiveKeep(8)) }
+        try await eventually { cli.writes().count == 3 }
+        store.change(.archiveKeep(7))
+        cli.hold(false)
+        await again.value
+        XCTAssertEqual(cli.writes().suffix(2), ["--json --set-settings --archive-keep 8",
+                                                "--json --set-settings --archive-keep 7"])
+        let back = try await cli.reread()
+        XCTAssertEqual(back?.archiveKeep, 7, "the step back to the saved value didn't land")
+    }
+
+    /// An Archived builds kept the CLI can't read shows the default, and a
+    /// step replaces it.
+    func test_an_unreadable_count_shows_the_default_and_a_step_replaces_it() async throws {
+        let cli = try SettingsStandIn(test: self, keep: nil)
+        let store = try await store(cli)
+        XCTAssertEqual(store.shownArchiveKeep, SettingsStore.defaultArchiveKeep)
+        XCTAssertFalse(store.draft.hasChanges, "nothing pending in the draft")
+
+        await store.apply(.archiveKeep(SettingsStore.defaultArchiveKeep + 1))
+
+        let saved = try await cli.reread()
+        XCTAssertEqual(saved?.archiveKeep, SettingsStore.defaultArchiveKeep + 1)
+    }
+
+    /// A step made while the checks that end a write run is written then and
+    /// there, through the stepper's own binding, and the checks run again
+    /// once it lands, so their rows end on it. The checks are held until
+    /// after the step has landed: a `--check` that never answered would
+    /// hold nothing unwritten.
+    func test_a_step_while_the_checks_run_is_written() async throws {
+        let cli = try SettingsStandIn(test: self)
+        let store = try await store(cli)
+        let devices = DevicesStore(runner: cli.runner)
+        devices.announce = { _ in }
+        _ = try await devices.load()
+        let keep = SettingsView.appliedAtOnce(store, devices, shown: { store.shownArchiveKeep },
+                                              as: { .archiveKeep($0) })
+        cli.holdChecks(true)
+        addTeardownBlock { cli.holdChecks(false) }
+
+        keep.wrappedValue = 4
+        try await eventually { cli.checks().count == 1 }
+        XCTAssertEqual(cli.writes(), ["--json --set-settings --archive-keep 4"], "premise: the first step's write")
+        XCTAssertEqual(cli.checks().count, 1, "premise: its checks are running")
+        keep.wrappedValue = 5
+        try await eventually { cli.writes().count == 2 }
+
+        XCTAssertEqual(cli.writes(), ["--json --set-settings --archive-keep 4", "--json --set-settings --archive-keep 5"],
+                       "the step made while the checks ran wasn't written")
+        let saved = try await cli.reread()
+        XCTAssertEqual(saved?.archiveKeep, 5, "the stepper shows 5 and config.yaml doesn't have it")
+        XCTAssertEqual(store.shownArchiveKeep, 5)
+        cli.holdChecks(false)
+        try await eventually { !store.isRunning && cli.checks().count >= 2 }
+        let all = cli.argv()
+        let lastWrite = all.lastIndex { $0.contains(CLIContract.Flag.setSettings) } ?? .max
+        XCTAssertTrue(all.indices.contains { $0 > lastWrite && all[$0].contains(CLIContract.Flag.check) },
+                      "no checks after the last write: \(all)")
+        XCTAssertTrue(store.wanted.isEmpty, "\(store.wanted)")
+    }
+
+    /// A Default device pick made while a step's checks run is written then
+    /// and there, through the picker's own binding, and the device list is
+    /// read again for it.
+    func test_a_pick_while_the_checks_run_is_written_and_rescans() async throws {
+        let cli = try SettingsStandIn(test: self)
+        let store = try await store(cli)
+        let devices = DevicesStore(runner: cli.runner)
+        devices.announce = { _ in }
+        _ = try await devices.load()
+        XCTAssertEqual(cli.scans, 1, "premise: one listing")
+        let keep = SettingsView.appliedAtOnce(store, devices, shown: { store.shownArchiveKeep },
+                                              as: { .archiveKeep($0) })
+        let device = SettingsView.appliedAtOnce(store, devices, shown: { store.shownDefaultDevice },
+                                                as: { .defaultDevice($0) })
+        cli.holdChecks(true)
+        addTeardownBlock { cli.holdChecks(false) }
+
+        keep.wrappedValue = 4
+        try await eventually { cli.checks().count == 1 }
+        device.wrappedValue = SettingsStandIn.pad
+        try await eventually { cli.writes().count == 2 && cli.scans == 2 }
+
+        XCTAssertEqual(cli.writes().last, "--json --set-settings --default-device \(SettingsStandIn.pad)",
+                       "the pick made while the checks ran wasn't written")
+        let saved = try await cli.reread()
+        XCTAssertEqual(saved?.defaultDeviceUDID, SettingsStandIn.pad)
+        XCTAssertEqual(cli.scans, 2, "the device list wasn't read again for the new default")
+        cli.holdChecks(false)
+        try await eventually { !store.isRunning && cli.checks().count >= 2 }
+        XCTAssertEqual(store.shownDefaultDevice, SettingsStandIn.pad)
+        XCTAssertTrue(store.wanted.isEmpty, "\(store.wanted)")
+    }
+
+    /// A `--check` that never answers holds no change unwritten: with the
+    /// first write's checks held for the whole test, each later change of
+    /// each setting is still written, and a fresh read has them all.
+    func test_a_check_that_never_answers_holds_no_change_unwritten() async throws {
+        let cli = try SettingsStandIn(test: self)
+        let store = try await store(cli)
+        cli.holdChecks(true)
+        addTeardownBlock { cli.holdChecks(false) }
+        let first = Task { await store.apply(.archiveKeep(4)) }
+        try await eventually { cli.checks().count == 1 }
+
+        for value in [AtOnce.archiveKeep(6), .defaultDevice(SettingsStandIn.pad), .defaultTV(SettingsStandIn.tv)] {
+            store.change(value)
+            let next = Task { await store.writeWanted() }
+            try await eventually { store.wanted[value.key] == nil }
+            XCTAssertNil(store.wanted[value.key], "\(value) is shown and not written")
+            next.cancel()
+        }
+
+        let saved = try await cli.reread()
+        XCTAssertEqual(saved?.archiveKeep, 6)
+        XCTAssertEqual(saved?.defaultDeviceUDID, SettingsStandIn.pad)
+        XCTAssertEqual(saved?.defaultTVUDID, SettingsStandIn.tv)
+        XCTAssertEqual(cli.writes().count, 4, "\(cli.writes())")
+        cli.holdChecks(false)
+        await first.value
+    }
+
+    // MARK: The time limit
+
+    /// The limit in these tests, and the line a write stopped at it shows.
+    private static let shortLimit: Duration = .seconds(1)
+    private static let stoppedLine = "The save ran past 1 second, so Graft stopped it."
+
+    /// The line's words, at the real limit and at a test's.
+    func test_a_stopped_write_says_it_ran_past_its_time_limit() {
+        XCTAssertEqual(SettingsStore(runner: accountTestShell).timeLimit, .seconds(30))
+        XCTAssertEqual(SettingsStore.timedOutLine(.seconds(30)), "The save ran past 30 seconds, so Graft stopped it.")
+        XCTAssertEqual(SettingsStore.timedOutLine(Self.shortLimit), Self.stoppedLine)
+        XCTAssertEqual(SettingsStore.TimedOut(limit: .seconds(30)).localizedDescription,
+                       SettingsStore.timedOutLine(.seconds(30)))
+    }
+
+    /// A Default device pick, Archived builds kept step or Default Apple TV
+    /// pick whose write never answers is stopped at the limit: its CLI is
+    /// gone, the line under its control says so, the control shows what's
+    /// saved, and the write queued behind it, a typed Save here, then runs
+    /// and lands.
+    func test_a_held_write_is_stopped_at_the_time_limit_and_the_next_write_lands() async throws {
+        for (value, _, read) in Self.cases {
+            let cli = try SettingsStandIn(test: self)
+            let store = try await store(cli)
+            store.timeLimit = Self.shortLimit
+            let before = store.shown(value.key)
+            cli.hold(true)
+            addTeardownBlock { cli.hold(false) }
+            let started = Date()
+            let first = Task { await store.apply(value) }
+            try await eventually { cli.writes().count == 1 }
+            let pid = try XCTUnwrap(cli.writePIDs().first, "\(value): premise: the held write's process")
+            store.draft.edited.signingTeamId = "TEAM9"
+            let save = Task { await store.saveDraft(.signing) }
+
+            try await eventually { store.atOnceFailure[value.key] != nil }
+            let waited = Date().timeIntervalSince(started)
+            XCTAssertEqual(store.atOnceFailure[value.key], Self.stoppedLine, "\(value): the line under its control")
+            XCTAssertGreaterThanOrEqual(waited, 0.9, "\(value): stopped before its limit")
+            XCTAssertLessThan(waited, 4, "\(value): stopped \(waited) s into a 1 s limit")
+            XCTAssertFalse(SettingsStandIn.runs(pid), "\(value): the held write's CLI still runs")
+            XCTAssertEqual(store.shown(value.key), before, "\(value): the control kept a value that isn't saved")
+            XCTAssertNil(store.lastError, "\(value): an alert as well as the line")
+            try await eventually { cli.writes().count == 2 }
+            XCTAssertEqual(cli.writes().count, 2, "\(value): the Save behind it never started: \(cli.writes())")
+            cli.hold(false)
+            await save.value
+            await first.value
+
+            XCTAssertNil(store.saveFailure[.signing], "\(value): the Save behind it failed")
+            let saved = try await cli.reread()
+            XCTAssertEqual(saved?.signingTeamId, "TEAM9", "\(value): the Save behind it didn't land")
+            XCTAssertEqual(read(saved), before, "\(value): premise: the stopped write wrote nothing")
+        }
+    }
+
+    /// A typed Save whose write never answers is stopped at the limit: its
+    /// CLI is gone, the line under its pair says so, the fields keep what
+    /// was typed, and a pick queued behind it then lands.
+    func test_a_held_save_is_stopped_at_the_time_limit_and_the_next_write_lands() async throws {
+        let cli = try SettingsStandIn(test: self)
+        let store = try await store(cli)
+        store.timeLimit = Self.shortLimit
+        cli.hold(true)
+        addTeardownBlock { cli.hold(false) }
+        store.draft.edited.signingTeamId = "TEAM9"
+        let started = Date()
+        let save = Task { await store.saveDraft(.signing) }
+        try await eventually { cli.writes().count == 1 }
+        let pid = try XCTUnwrap(cli.writePIDs().first, "premise: the held write's process")
+        store.change(.defaultDevice(SettingsStandIn.pad))
+        let pick = Task { await store.writeWanted() }
+
+        try await eventually { store.saveFailure[.signing] != nil }
+        let waited = Date().timeIntervalSince(started)
+        XCTAssertEqual(store.saveFailure[.signing], Self.stoppedLine, "the line under its pair")
+        XCTAssertGreaterThanOrEqual(waited, 0.9, "stopped before its limit")
+        XCTAssertLessThan(waited, 4, "stopped \(waited) s into a 1 s limit")
+        XCTAssertFalse(SettingsStandIn.runs(pid), "the held Save's CLI still runs")
+        XCTAssertEqual(store.draft.edited.signingTeamId, "TEAM9", "the draft wasn't kept")
+        XCTAssertNil(store.lastError, "an alert as well as the line")
+        try await eventually { cli.writes().count == 2 }
+        XCTAssertEqual(cli.writes().count, 2, "the pick behind it never started: \(cli.writes())")
+        cli.hold(false)
+        await pick.value
+        await save.value
+
+        let saved = try await cli.reread()
+        XCTAssertEqual(saved?.defaultDeviceUDID, SettingsStandIn.pad, "the pick behind it didn't land")
+        XCTAssertEqual(saved?.signingTeamId, SettingsStandIn.team, "premise: the stopped Save wrote nothing")
+        XCTAssertNil(store.atOnceFailure[.defaultDevice])
+    }
+
+    /// A `--check` that never answers, ending a Default device pick's
+    /// write, is stopped at the limit and fails as those checks do, with no
+    /// alert: its CLI is gone and the checks aren't running. The pick's own
+    /// call then returns and reads the device list again for the new
+    /// default, and the next write runs its own checks, which never answer
+    /// either and are stopped the same way.
+    func test_a_held_check_is_stopped_at_the_time_limit_and_the_next_write_gets_its_checks() async throws {
+        let cli = try SettingsStandIn(test: self)
+        let store = try await store(cli)
+        store.timeLimit = Self.shortLimit
+        let devices = DevicesStore(runner: cli.runner)
+        devices.announce = { _ in }
+        _ = try await devices.load()
+        XCTAssertEqual(cli.scans, 1, "premise: one listing")
+        cli.holdChecks(true)
+        addTeardownBlock { cli.holdChecks(false) }
+        let returned = Returned()
+        let started = Date()
+        store.change(.defaultDevice(SettingsStandIn.pad))
+        let pick = Task {
+            await SettingsView.writeAndRescanIfDefaultMoved(store, devices)
+            returned.yes = true
+        }
+        try await eventually { cli.checks().count == 1 }
+        let pid = try XCTUnwrap(cli.checkPIDs().first, "premise: the held check's process")
+
+        try await eventually { returned.yes }
+        let waited = Date().timeIntervalSince(started)
+        XCTAssertTrue(returned.yes, "the pick's call is still held by its checks")
+        XCTAssertGreaterThanOrEqual(waited, 0.9, "stopped before its limit")
+        XCTAssertLessThan(waited, 4, "stopped \(waited) s into a 1 s limit")
+        XCTAssertFalse(store.isRunning, "the checks still run")
+        XCTAssertFalse(SettingsStandIn.runs(pid), "the held check's CLI still runs")
+        XCTAssertEqual(cli.scans, 2, "the pick's own rescan never ran")
+        XCTAssertNil(store.lastError, "a stopped check raised the alert")
+
+        await store.apply(.archiveKeep(5))
+        XCTAssertEqual(cli.writes().last, "--json --set-settings --archive-keep 5", "premise: the next write")
+        XCTAssertEqual(cli.checks().count, 2, "the next write's checks didn't run: \(cli.argv())")
+        XCTAssertFalse(store.isRunning, "the next write's checks still run")
+        cli.holdChecks(false)
+        await pick.value
+    }
+
+    /// Steps made while a write's checks run are each written then and
+    /// there, and the checks run once more after the last: twice in all for
+    /// four steps, never once per step.
+    func test_fast_steps_run_the_checks_once_after_the_last_write_not_after_each() async throws {
+        let cli = try SettingsStandIn(test: self)
+        let store = try await store(cli)
+        let devices = DevicesStore(runner: cli.runner)
+        devices.announce = { _ in }
+        _ = try await devices.load()
+        let keep = SettingsView.appliedAtOnce(store, devices, shown: { store.shownArchiveKeep },
+                                              as: { .archiveKeep($0) })
+        cli.holdChecks(true)
+        addTeardownBlock { cli.holdChecks(false) }
+
+        keep.wrappedValue = 4
+        try await eventually { cli.checks().count == 1 }
+        for step in 5...7 {
+            keep.wrappedValue = step
+            try await eventually { cli.writes().count == step - 3 }
+        }
+        XCTAssertEqual(cli.writes().count, 4, "premise: each step written: \(cli.writes())")
+        XCTAssertEqual(cli.checks().count, 1, "a step ran the checks beside the held ones: \(cli.argv())")
+        cli.holdChecks(false)
+        try await eventually { !store.isRunning && cli.checks().count >= 2 }
+        try await Task.sleep(nanoseconds: 500_000_000)
+
+        XCTAssertEqual(cli.checks().count, 2, "the checks ran \(cli.checks().count) times for four steps")
+        let all = cli.argv()
+        let lastWrite = all.lastIndex { $0.contains(CLIContract.Flag.setSettings) } ?? .max
+        XCTAssertTrue(all.indices.contains { $0 > lastWrite && all[$0].contains(CLIContract.Flag.check) },
+                      "no checks after the last write: \(all)")
+        let saved = try await cli.reread()
+        XCTAssertEqual(saved?.archiveKeep, 7)
+    }
+
+    // MARK: A write during any check
+
+    /// A write that lands while any check runs gets its checks: Check
+    /// again's, a typed Save's, or the launch check's, held here. Released,
+    /// the checks run exactly once more, after that one ends, and the rows
+    /// show the write: the default device it saved, which the held run read
+    /// before it.
+    func test_a_write_that_lands_during_any_check_gets_its_checks_once_more() async throws {
+        let starters: [(name: String, start: @MainActor (SettingsStore) async -> Void)] = [
+            ("Check again", { try? await $0.rerun() }),
+            ("a typed Save's checks", { store in
+                store.draft.edited.signingTeamId = "TEAM9"
+                await store.saveDraft(.signing)
+            }),
+            ("the launch check", { try? await $0.runChecks() }),
+        ]
+        for (name, start) in starters {
+            let cli = try SettingsStandIn(test: self)
+            cli.checksReportDefaultDevice(true)
+            let store = try await store(cli)
+            cli.holdChecks(true)
+            addTeardownBlock { cli.holdChecks(false) }
+            let first = Task { await start(store) }
+            try await eventually { cli.checks().count == 1 }
+            XCTAssertTrue(store.isRunning, "\(name): premise: its checks are held")
+
+            await store.apply(.defaultDevice(SettingsStandIn.pad))
+            XCTAssertEqual(cli.writes().last, "--json --set-settings --default-device \(SettingsStandIn.pad)",
+                           "\(name): premise: the write landed")
+            XCTAssertEqual(cli.checks().count, 1, "\(name): premise: the write's own checks waited on the held ones")
+            cli.holdChecks(false)
+            await first.value
+            try await Task.sleep(nanoseconds: 300_000_000)
+
+            XCTAssertEqual(cli.checks().count, 2, "\(name): the checks didn't run exactly once more: \(cli.argv())")
+            let all = cli.argv()
+            let write = all.lastIndex { $0.contains(CLIContract.Flag.setSettings) } ?? .max
+            XCTAssertTrue(all.indices.contains { $0 > write && all[$0].contains(CLIContract.Flag.check) },
+                          "\(name): no checks after the write: \(all)")
+            let row = store.checks.first { $0.name == SettingsStandIn.deviceRow }
+            XCTAssertEqual(row?.detail, SettingsStandIn.pad, "\(name): the rows don't show the write")
+            XCTAssertFalse(store.isRunning, "\(name)")
+        }
+    }
+
+    /// A setting saved by another path, Make … the default, clears its
+    /// failure line.
+    func test_a_save_by_another_path_clears_the_failure_line() async throws {
+        let cli = try SettingsStandIn(test: self)
+        let store = try await store(cli)
+        cli.refuse(true)
+        await store.apply(.defaultDevice(SettingsStandIn.pad))
+        await store.apply(.defaultTV(SettingsStandIn.tv))
+        XCTAssertNotNil(store.atOnceFailure[.defaultDevice], "premise: the pick was refused")
+        XCTAssertNotNil(store.atOnceFailure[.defaultTV], "premise: the pick was refused")
+        cli.refuse(false)
+
+        try await store.makeDefaultDevice(SettingsStandIn.pad)
+        try await store.makeDefaultTV(SettingsStandIn.tv)
+
+        XCTAssertNil(store.atOnceFailure[.defaultDevice], "the line outlived Make … the default")
+        XCTAssertNil(store.atOnceFailure[.defaultTV], "the line outlived Make … the default")
+        XCTAssertEqual(store.shownDefaultDevice, SettingsStandIn.pad)
+    }
+
+    /// A refused typed Save says why for its own group, in the CLI's words,
+    /// with no alert, and keeps the draft. The group's next edit, Revert or
+    /// Save clears it; another group's line stays.
+    func test_a_refused_save_says_why_for_its_group_until_the_next_edit_revert_or_save() async throws {
+        let cli = try SettingsStandIn(test: self)
+        let store = try await store(cli)
+        cli.refuse(true)
+        store.draft.edited.signingTeamId = "TEAM9"
+        store.draft.edited.signingTvosProfile = "/profiles/other-tvos.mobileprovision"
+        await store.saveDraft(.signing)
+        await store.saveDraft(.appleTV)
+
+        XCTAssertEqual(store.saveFailure[.signing], SettingsStandIn.refusal)
+        XCTAssertEqual(store.saveFailure[.appleTV], SettingsStandIn.refusal)
+        XCTAssertNil(store.lastError, "a Save's refusal raised the alert")
+        XCTAssertEqual(store.draft.edited.signingTeamId, "TEAM9", "the draft wasn't kept")
+        XCTAssertTrue(store.draft.hasChanges(in: .signing), "Save isn't enabled to try again")
+
+        store.draft.edited.signingTeamId = "TEAM8"
+        XCTAssertNil(store.saveFailure[.signing], "an edit kept the line")
+        XCTAssertEqual(store.saveFailure[.appleTV], SettingsStandIn.refusal, "another group's edit cleared its line")
+        store.revertDraft(.appleTV)
+        XCTAssertNil(store.saveFailure[.appleTV], "Revert kept the line")
+
+        await store.saveDraft(.signing)
+        XCTAssertNotNil(store.saveFailure[.signing], "premise: refused again")
+        cli.refuse(false)
+        await store.saveDraft(.signing)
+        XCTAssertNil(store.saveFailure[.signing], "a Save that landed kept the line")
+        let saved = try await cli.reread()
+        XCTAssertEqual(saved?.signingTeamId, "TEAM8")
+    }
+
+    /// A write that lands from a CLI too old to answer with the settings,
+    /// whose read back then fails, says so as Save does, under the control.
+    func test_a_write_whose_read_back_fails_says_it_was_saved() async throws {
+        let state = FileManager.default.temporaryDirectory.appending(path: "at_once_reread_\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: state) }
+        let settings = #"{"type":"settings","default_device_udid":null,"archive_keep":3,"signing_cert":"/c.p12","signing_profile":"/p.mp","signing_team_id":"TEAM1"}"#
+        let cli = try ScriptCLI("""
+            case " $* " in
+              *" --set-settings "*) printf '%s\\n' '{"type":"settings-updated","changed":["archive_keep"]}' ;;
+              *" --settings "*)
+                [ -e '\(state.path)/read' ] && exit 1
+                : > '\(state.path)/read'
+                printf '%s\\n' '\(settings)' ;;
+            esac
+            exit 0
+            """, test: self)
+        let store = SettingsStore(runner: cli.runner)
+        _ = try await store.loadSettings()
+
+        await store.apply(.archiveKeep(5))
+
+        let said = try XCTUnwrap(store.atOnceFailure[.archiveKeep], "the failed read back said nothing")
+        XCTAssertTrue(said.hasPrefix(SettingsStore.savedButUnreadPrefix), said)
+        XCTAssertEqual(SettingsStore.savedButUnreadPrefix, "Saved, but couldn't re-read your settings: ")
+        XCTAssertNil(store.wanted[.archiveKeep])
+    }
+
+    /// Every `--set-settings` runs on its own, in the order asked: a typed
+    /// field's Save waits for a held write of the stepper, then runs.
+    func test_writes_run_one_at_a_time_in_order() async throws {
+        let cli = try SettingsStandIn(test: self)
+        let store = try await store(cli)
+        cli.hold(true)
+        let step = Task { await store.apply(.archiveKeep(4)) }
+        try await eventually { cli.writes().count == 1 }
+        store.draft.edited.signingTeamId = "TEAM9"
+        let save = Task { await store.saveDraft(.signing) }
+        try await Task.sleep(nanoseconds: 400_000_000)
+        XCTAssertEqual(cli.writes().count, 1, "the Save's write started beside the held one: \(cli.writes())")
+        cli.hold(false)
+        await step.value
+        await save.value
+        XCTAssertEqual(cli.writes(), ["--json --set-settings --archive-keep 4",
+                                      "--json --set-settings --signing-team-id TEAM9"])
+        XCTAssertEqual(store.settings?.archiveKeep, 4)
+        XCTAssertEqual(store.settings?.signingTeamId, "TEAM9")
     }
 }

@@ -381,13 +381,14 @@ final class BuildEventTests: XCTestCase {
     /// The cause is always the same one thing, and the fix is a control this
     /// app actually has. Both have to be in the copy.
     func test_encrypted_advice_says_where_to_get_a_decrypted_ipa() {
-        let advice = encryptedRecord().advice
-        // The two ways the app itself can produce one. "App Store" alone
-        // would prove nothing: the opening sentence names it either way.
-        XCTAssertTrue(advice.contains("Get one from the App Store and decrypt it on this Mac"), advice)
-        XCTAssertTrue(advice.contains("dump it from a jailbroken device"), advice)
-        XCTAssertTrue(advice.contains("Source IPA"), advice)
-        XCTAssertFalse(advice.lowercased().contains("cryptid"), advice)
+        let record = encryptedRecord()
+        // D§6.1 item 13, word for word: the two ways to a decrypted IPA. The
+        // page's card has Get latest from App Store beside it.
+        XCTAssertEqual(record.advice, "Use a decrypted IPA: download it from the App Store, or drop one "
+                       + "dumped from a jailbroken device.")
+        XCTAssertEqual(record.summary(appName: "Photos"), "\(record.count) \(record.count == 1 ? "binary is" : "binaries are") "
+                       + "still encrypted, so Photos would crash on launch.")
+        XCTAssertFalse(record.advice.lowercased().contains("cryptid"), record.advice)
     }
 
     func test_encrypted_path_line_names_every_binary() {
@@ -400,7 +401,7 @@ final class BuildEventTests: XCTestCase {
     func test_encrypted_path_line_is_nil_when_no_binary_is_named() {
         XCTAssertNil(encryptedRecord(count: 2, paths: []).pathLine)
         XCTAssertEqual(encryptedRecord(count: 2, paths: []).logLine,
-                       "✗ 2 binaries are still encrypted — example will crash on launch")
+                       "✗ 2 binaries are still encrypted, so example would crash on launch")
     }
 
     func test_encrypted_log_line_carries_the_paths() {

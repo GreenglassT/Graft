@@ -157,7 +157,7 @@ final class AppStoreStore: ObservableObject {
     @Published private(set) var lastHoldChange: Completion?
 
     /// What the last finished get or drop staged, per app — the line the app
-    /// pane shows under the Source IPA section until the next action.
+    /// page shows under the IPA section until the next action.
     ///
     /// The pane used to return to exactly the state it was in before a drop,
     /// so one that worked looked like one that did nothing. Cleared when the
@@ -221,8 +221,8 @@ final class AppStoreStore: ObservableObject {
             switch source {
             case .appStore where chosen:
                 return alreadyStaged
-                    ? "✓ Already have \(version): nothing downloaded. Builds use it until you get the latest."
-                    : "✓ Staged \(version) from the App Store. Builds use it until you get the latest."
+                    ? "✓ \(version) is already downloaded. Builds use it until you choose Get latest from App Store."
+                    : "✓ Staged \(version) from the App Store. Builds use it until you choose Get latest from App Store."
             case .appStore:
                 return alreadyStaged
                     ? "✓ Already have \(version), the App Store's current version: nothing downloaded"
@@ -273,7 +273,7 @@ final class AppStoreStore: ObservableObject {
 
     // MARK: Account actions against gets (the review's critic)
 
-    static let getRunningReason = "Wait for the App Store get to finish, or stop it, first."
+    static let getRunningReason = "Wait for the App Store download to finish, or stop it, first."
     static let accountBusyReason = "Wait for the App Store sign-in, sign-out or setup in Settings to finish."
 
     /// Why Sign In, Sign Out and Set Up Decryption must wait: a get or Get
@@ -613,7 +613,7 @@ final class AppStoreStore: ObservableObject {
         return (
             "Get \(app) for free?",
             "Graft adds \(app) to \(whose)'s purchases, at no cost, as Get in the App Store would. "
-                + "That's permanent: it stays in the purchase history. Then Graft downloads it."
+                + "This is permanent: the app stays in the purchase history. Then Graft downloads it."
         )
     }
 
@@ -991,11 +991,11 @@ final class AppStoreStore: ObservableObject {
     static func busyRefusal(_ busy: Activity) -> String {
         switch busy {
         case .getting:
-            return "Not staged: an App Store get is running for this app. "
-                + "Wait for it, or press Stop, then drop the IPA again."
+            return "Not staged: an App Store download is running for this app. "
+                + "Wait for it, or click Stop, then drop the IPA again."
         case .claiming:
-            return "Not staged: Graft is getting this app for your Apple ID (Get (free)). "
-                + "Wait for it, or press Stop, then drop the IPA again."
+            return "Not staged: Graft is adding this app to your Apple ID's purchases (Get (free)). "
+                + "Wait for it, or click Stop, then drop the IPA again."
         case .providing:
             return "Not staged: another IPA is still being staged for this app."
         }

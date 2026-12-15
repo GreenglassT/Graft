@@ -5,12 +5,17 @@ other files in folders of its own.
 
 Settings holds what most people change: the default device, how many archives
 to keep, the signing files on a paid account, the App Store Connect key, the
-App Store sign-in, and the paths Graft uses. **Change** on an app's bar picks
-another device for the next Build & Install only (see
+App Store sign-in, and the paths Graft uses. **Default device**, **Archived
+builds kept** and **Default Apple TV** apply as soon as you change them. The
+signing files, the Team ID and the tvOS profile are typed, so they wait for
+**Save**, right under them, and **Revert** puts back what's saved. **Change**
+on an app's build card chooses another device for the next Build & Install
+only (see
 [Which device a build goes to](building-and-delivery.md#which-device-a-build-goes-to)).
-Each app's Edit sheet holds its options. Everything is stored in
-`~/.config/graft/config.yaml` (`$XDG_CONFIG_HOME/graft` if set), which you can
-also edit by hand. A configured app looks like this:
+Each app's Edit sheet, from **Edit App…** on its page (⌘E), holds its
+options. Everything is stored in `~/.config/graft/config.yaml`
+(`$XDG_CONFIG_HOME/graft` if set), which you can also edit by hand. A
+configured app looks like this:
 
 ```yaml
 signing:                                # paid only; leave it out for a free Apple ID
@@ -38,11 +43,11 @@ apps:
       - some-tweak.deb                  # files in tweaks_dir
     cyan:
       display_name: Example
-      keep_bundle_id: true              # some apps tie sign-in to their original bundle id
+      keep_bundle_id: true              # some apps tie sign-in to their original bundle ID
       strip_extensions: false
       strip_supported_devices: true
       compression_level: 6
-      # Advanced (Edit App › Advanced), each absent until set:
+      # Edit App's General, Modifications and Export options, each absent until set:
       # app_version: "99.0"
       # minimum_ios: "15.0"
       # icon: example-1a2b3c4d.png       # Graft's copy, in ~/.local/share/graft/icons
@@ -72,24 +77,28 @@ indentation) are an error naming them, not a free config.
   moves until you change one.
 - **Switch to a free Apple ID…** removes the `signing:` section and keeps
   everything else. Apps with no delivery mode then go into LiveContainer. One
-  set to Sideload stays set, and won't build until you switch it to
-  LiveContainer.
-- **Replace certificate and profile…** swaps in a new pair, its Keychain
+  set to Sideload stays set, and a free Apple ID can't build it: the result
+  lists those apps, and **Switch all to LiveContainer** (**Switch to
+  LiveContainer** for one), the filled button until none is left, switches
+  the iPhone and iPad apps among them, after asking. An Apple TV app is
+  Sideload only.
+- **Replace certificate and profile…** swaps in a new pair, its keychain
   password and the `signing:` section, keeps everything else, and puts the old
   ones back if any step fails. When the new pair belongs to another team, the
-  old team's Keychain password is removed.
+  old team's keychain password is removed.
 - The paid setup checks that the `.p12` opens with its password and that the
   profile lists its certificate and hasn't expired. It copies both files into
   the config folder (0600, never through a link).
 
-**Bundle id.** Some apps tie sign-in to their original bundle id;
-`keep_bundle_id: true` (the default) preserves it. With `keep_bundle_id: false`
-cyan renames it (to `new_bundle_id`, or the original plus `.plus`) in both
-delivery modes, LiveContainer included. Renaming the bundle id also removes any
-Apple Watch app, which can't install under a new id.
+**Bundle ID.** Some apps tie sign-in to their original bundle ID;
+`keep_bundle_id: true` (the default, Keep bundle ID in Edit App) preserves
+it. With `keep_bundle_id: false` cyan renames it (to `new_bundle_id`, or the
+original plus `.plus`) in both delivery modes, LiveContainer included.
+Renaming the bundle ID also removes any Apple Watch app, which can't install
+under a new ID.
 
-**Advanced options.** Edit App's Advanced section (see
-[Advanced options](building-and-delivery.md#advanced-options)) writes these
+**Advanced options.** Edit App's options (see
+[Advanced options](building-and-delivery.md#advanced-options)) write these
 into the app's `cyan:` block. Quote a version (`"1.10"`), or YAML reads `1.10`
 as the number 1.1. A value Graft can't use (a refused Info.plist key, a
 minimum iOS below 9) is ignored with a warning, not an error.
@@ -98,11 +107,12 @@ minimum iOS below 9) is ignored with a warning, not an error.
 automatically" in an app's Edit sheet (`auto_profile: true`) has Graft create
 and cache a profile for the app through the App Store Connect API;
 `profile: <path>` points one app at a specific profile. Both apply to sideload
-builds only, and the option is locked on a LiveContainer app, which uses no
-profile.
+builds only, and Edit App shows the option only when Delivery is Sideload:
+a LiveContainer app uses no profile.
 - Make an API key at
   [App Store Connect](https://appstoreconnect.apple.com/access/integrations/api),
-  then give it to Graft in Settings › App Store Connect. Graft checks the key
+  then give it to Graft with **Add key…** on Settings › Account and signing ›
+  App Store Connect key. Graft checks the key
   by listing your devices, and only then copies the `.p8` beside
   `config.yaml`.
 - Setting a key replaces only the key and its devices. A `profile_cache_dir`
@@ -146,7 +156,7 @@ keep the config in a dotfiles repository and symlink it, add
 ```
 
 These four `graft` directories are owner-only (0700): Graft creates them that
-way and tightens them on every run if they aren't. Staged IPAs, archived
+way and tightens them on every run if they aren't. IPAs, archived
 builds, build logs and the `.p12` and profile the setup copies are written
 0600. Graft changes nothing outside these directories, and leaves alone a
 `graft` that is a symlink you made. The one exception is updating itself: it

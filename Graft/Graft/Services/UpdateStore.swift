@@ -226,8 +226,8 @@ final class UpdateStore: ObservableObject, QuitHandover {
 
             var title: String {
                 switch self {
-                case .update: return "Update"
-                case .tryAgain: return "Try Again"
+                case .update: return UpdateNotice.updateTitle
+                case .tryAgain: return UpdateNotice.tryAgainTitle
                 case .restartToUpdate: return "Restart to Update"
                 }
             }
@@ -239,8 +239,16 @@ final class UpdateStore: ObservableObject, QuitHandover {
         let action: Action?
         /// The release Open Release Page opens; nil for no such button.
         let release: UpdateCheckRecord?
-        /// The cancel button: Later beside an offer, OK otherwise.
+        /// The last button: Later beside an offer, OK otherwise. It's the
+        /// cancel button, which Escape presses, unless OK is alone on the
+        /// alert (`okIsDefault`): then it's the default button, which Return
+        /// presses.
         let cancel: String
+
+        /// OK alone, with nothing to update to and no page to open: the
+        /// default button, which Return presses. Beside another button, OK
+        /// or Later is the cancel button, which Escape presses.
+        var okIsDefault: Bool { action == nil && release == nil }
     }
 
     /// Where updating is.
@@ -303,8 +311,8 @@ final class UpdateStore: ObservableObject, QuitHandover {
     /// old version. It names the download for this Mac
     /// (`MacSupport.manualDownload`).
     static func installDidNotTake(_ support: MacSupport) -> String {
-        "Graft couldn't replace itself, so it's still the version "
-            + "you had. Download the new version from the release page (\(support.manualDownload)) "
+        "Graft couldn't install the update; the current version remains. "
+            + "Download the new version from the release page (\(support.manualDownload)) "
             + "and replace Graft.app in Applications. The update "
             + "log is in ~/Library/Logs/Graft/update.log."
     }
@@ -1101,7 +1109,7 @@ final class UpdateStore: ObservableObject, QuitHandover {
                     title: "Graft \(version) is available",
                     message: "\(have) Graft has started downloading it in the background, and checks that "
                         + "it's Graft, signed by its developer and notarized by Apple, before it installs it. "
-                        + "The banner at the bottom of the window shows how it's going.",
+                        + "The banner at the bottom of the window shows its progress.",
                     action: nil, release: record, cancel: "OK"
                 )
             case let .ready(installsOnQuit)?:
@@ -1111,7 +1119,7 @@ final class UpdateStore: ObservableObject, QuitHandover {
                         ? "\(have) Graft \(version) is downloaded and checked, and installs when you quit Graft. "
                             + "Restart to Update installs it now."
                         : "\(have) Graft \(version) is downloaded and checked. Restart to Update quits Graft, "
-                            + "puts it in place of this one, and opens it.",
+                            + "replaces this copy with Graft \(version), and reopens it.",
                     action: .restartToUpdate, release: record, cancel: "Later"
                 )
             case .installing?:
@@ -1119,7 +1127,7 @@ final class UpdateStore: ObservableObject, QuitHandover {
                                   action: nil, release: nil, cancel: "OK")
             case .finishing?:
                 return CheckAlert(title: "Finishing the install of Graft \(version)…",
-                                  message: "Graft says how it went once the install ends.",
+                                  message: "Graft reports the result when the install finishes.",
                                   action: nil, release: nil, cancel: "OK")
             case .reopenToFinish?:
                 return CheckAlert(title: "Graft \(version) is installed", message: "Quit and reopen Graft to finish.",

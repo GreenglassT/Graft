@@ -73,6 +73,11 @@ final class WindowLayoutTests: XCTestCase {
         let layout = laidOutForMeasurement(
             ContentView(store: store, selection: selection, adminShell: NoAdminShell()), width: width, height: height
         )
+        // Taken down when the test ends, as `hosted`'s windows are. Not
+        // ordered in here, but the Settings pane's alert (this store has no
+        // settings to read) brings the window in front, and it stayed there,
+        // alert and all, past its test.
+        HostedWindows.track(layout.window)
         let host = layout.root
         let window = layout.window
 
@@ -176,6 +181,38 @@ final class WindowLayoutTests: XCTestCase {
             + "unreachable: \(overflow.view)",
             file: file, line: line
         )
+    }
+
+    /// The window's own words: statements and instructions, sentence case.
+    func test_the_window_states_things_and_names_its_buttons() {
+        XCTAssertEqual(ContentView.nothingSelected, "Select an app, device or section.")
+        XCTAssertEqual(ContentView.noApps, "No apps. Click + at the top of the sidebar to add one.")
+        XCTAssertEqual(ContentView.missingApp, "This app isn't in Graft.")
+        XCTAssertEqual(ContentView.missingDevice, "This device isn't connected.")
+        XCTAssertEqual(MissingToolsNotice.text(count: 2), "2 tools missing")
+        XCTAssertEqual(UpdateNotice.updateTitle, "Update Graft")
+        XCTAssertEqual(UpdateNotice.restartTitle, "Restart to Update")
+        XCTAssertEqual(UpdateNotice.tryAgainTitle, "Try again")
+        XCTAssertEqual(UpdateNotice.buttonTitle, "Release page")
+        XCTAssertEqual(AppUpdateText.updateAllTitle(count: 2), "Update all (2)")
+    }
+
+    /// An error alert names the action when the call site knows it.
+    func test_an_error_alert_names_the_action() {
+        let app = UpdatePlanFixture.appRecord("example", displayName: "Photos")
+        XCTAssertEqual(SidebarView.removeFailedTitle(for: app), "Couldn't remove Photos")
+        XCTAssertEqual(SidebarView.failureTitle(action: "Couldn't remove Photos"), "Couldn't remove Photos")
+        XCTAssertEqual(SidebarView.failureTitle(action: nil), "The operation couldn't be completed.")
+    }
+
+    /// A stale action doesn't title a later, different error.
+    func test_a_stale_action_does_not_title_a_different_error() {
+        let failed = (action: "Couldn't remove Photos", message: "photos failed")
+        XCTAssertEqual(SidebarView.alertTitle(failed: failed, showing: "photos failed"), "Couldn't remove Photos")
+        XCTAssertEqual(SidebarView.alertTitle(failed: failed, showing: "another view's error"),
+                       "The operation couldn't be completed.")
+        XCTAssertEqual(SidebarView.alertTitle(failed: failed, showing: nil), "The operation couldn't be completed.")
+        XCTAssertEqual(SidebarView.alertTitle(failed: nil, showing: "x"), "The operation couldn't be completed.")
     }
 
     /// The size the window actually ships at, read from the same constants
@@ -292,7 +329,7 @@ final class WindowLayoutTests: XCTestCase {
         (.tweaks, "Tweaks"),
         (.canister, "Canister"),
         (.repos, "Repos"),
-        (.cache, "Cache"),
+        (.cache, "IPAs"),
         (.builds, "Builds"),
         (.settings, "Settings"),
     ]

@@ -2,21 +2,18 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Edit App's Advanced section (spec §6): the options Graft applies to the
-/// app on every build, App Store updates included. A disclosure group below
-/// Compression level, open when any is set, so a saved change is never out
-/// of sight. A control the delivery in the picker doesn't use is locked,
-/// with its reason under it; the value stays in config.yaml.
+/// Edit App's Modifications and Export options groups (D§6.4): the changes
+/// Graft makes to the app on every build, App Store updates included, and
+/// what Export IPA… adds. Nothing is folded away. A control the delivery in
+/// the picker doesn't use, or an Apple TV app can't, is locked with a short
+/// tag beside it and the reason as its tooltip; the value stays in
+/// config.yaml.
 struct AdvancedOptionsSection: View {
     @Binding var draft: AppOptionsDraft
     let app: AppRecord
-    /// The staged IPA's version, for Version's placeholder; nil when none is staged.
-    let stagedVersion: String?
-    /// The app's own icon (`ArtworkStore`), shown while none is chosen.
-    let appIcon: NSImage?
-    @Binding var expanded: Bool
-    @State private var choosingIcon = false
-    @State private var preview = IconPreviewCache()
+    /// Where Edit App shows `FixBeforeLine`: the key row or key list whose
+    /// problem Save waits on, or nil.
+    var blockedAt: AppOptionsDraft.ProblemPlace? = nil
 
     private var delivery: DeliveryMode { draft.edited.delivery }
 
@@ -30,16 +27,16 @@ struct AdvancedOptionsSection: View {
         AdvancedOptions.applies(.enableDocuments, to: delivery) ? nil : AdvancedOptions.documentsLock
     }
 
-    /// Why Remove the Apple Watch app is locked on, or nil: a new bundle id
+    /// Why Remove the Apple Watch app is locked on, or nil: a new bundle ID
     /// always removes it.
     static func watchLock(keepBundleId: Bool) -> String? {
         keepBundleId ? nil : AdvancedOptions.removeWatchLock
     }
 
     /// Why a field an Apple TV app can't use is locked (2.6), or nil for an
-    /// iPhone and iPad app: the icon, the Apple Watch app and Files. The CLI
-    /// refuses them too (`app_options.TVOS_LOCKED`, `--describe`'s
-    /// `tvos_locked_fields`).
+    /// iPhone and iPad app: the icon, the Apple Watch app, Files and
+    /// supported devices. The CLI refuses them too (`app_options.TVOS_LOCKED`,
+    /// `--describe`'s `tvos_locked_fields`).
     static func tvosLock(_ platform: AppPlatform) -> String? {
         platform == .tvos ? tvosReason : nil
     }
@@ -65,81 +62,186 @@ struct AdvancedOptionsSection: View {
     static func watchLock(keepBundleId: Bool, platform: AppPlatform) -> String? {
         tvosLock(platform) ?? watchLock(keepBundleId: keepBundleId)
     }
+    /// Strip supported devices' lock: UISupportedDevices is an iOS key (2.6).
+    static func stripSupportedDevicesLock(_ platform: AppPlatform) -> String? { tvosLock(platform) }
 
-    private var tvosLock: String? { Self.iconLock(app.platform) }
+    /// The tag beside a locked control (D§6.4): each lock's short form. The
+    /// lock itself is the control's tooltip.
+    static func tag(forLock lock: String?) -> String? {
+        lock.flatMap { tags[$0] }
+    }
+
+    private static let tags: [String: String] = [
+        AdvancedOptions.minimumIOSLock: AdvancedOptions.noEffectInLiveContainer,
+        AdvancedOptions.documentsLock: AdvancedOptions.documentsTag,
+        AdvancedOptions.removeWatchLock: AdvancedOptions.removeWatchTag,
+        tvosReason: tvosReason,
+    ]
+
+    private var tvosLock: String? { Self.tvosLock(app.platform) }
     private var fakesignLock: String? { Self.fakesignLock(app.platform) }
-    private var minimumIOSLock: String? { Self.minimumIOSLock(delivery) }
     private var documentsLock: String? { Self.documentsLock(delivery, platform: app.platform) }
     private var watchLock: String? {
         Self.watchLock(keepBundleId: draft.edited.keepBundleId, platform: app.platform)
     }
+    private var stripSupportedDevicesLock: String? { Self.stripSupportedDevicesLock(app.platform) }
 
     var body: some View {
-        DisclosureGroup(AdvancedOptions.sectionTitle, isExpanded: $expanded) {
-            VStack(alignment: .leading, spacing: 10) {
-                labeled {
-                    TextField(AdvancedOptions.versionLabel, text: $draft.edited.appVersion,
-                              prompt: Text(AdvancedOptions.versionPlaceholder(staged: stagedVersion)))
-                        .accessibilityLabel(AdvancedOptions.versionLabel)
-                } note: {
-                    let bad = !draft.edited.appVersion.isEmpty && !AdvancedOptions.isVersion(draft.edited.appVersion)
-                    noteText(bad ? AdvancedOptions.versionProblem : AdvancedOptions.versionHelp, warn: bad)
+        Section(AdvancedOptions.modificationsHeader) {
+            // Only for a CLI that reports the advanced options: an older one
+            // has no flags to send for them (`reportsLCPin`'s rule).
+            if app.reportsAdvancedOptions {
+                // Locked on while Keep bundle ID is off: a new bundle ID
+                // always removes it. Locked off for an Apple TV app. The
+                // value stays in config.yaml.
+                Toggle(isOn: watchLock == nil ? $draft.edited.removeWatchApp : .constant(tvosLock == nil)) {
+                    optionLabel(AdvancedOptions.removeWatchLabel, lock: watchLock)
                 }
-                labeled {
-                    TextField(AdvancedOptions.minimumOSLabel(app.platform), text: $draft.edited.minimumIOS)
-                        .accessibilityLabel(AdvancedOptions.minimumOSLabel(app.platform))
-                        .paidOnly(minimumIOSLock)
-                } note: {
-                    let bad = !draft.edited.minimumIOS.isEmpty
-                        && !AdvancedOptions.isMinimumIOS(draft.edited.minimumIOS)
-                    if let minimumIOSLock {
-                        noteText(minimumIOSLock)
-                    } else {
-                        noteText(bad ? AdvancedOptions.minimumIOSProblem : AdvancedOptions.minimumOSHelp(app.platform),
-                                 warn: bad)
-                    }
+                .accessibilityLabel(AdvancedOptions.removeWatchLabel)
+                .paidOnly(watchLock)
+                // Off for an Apple TV app, as Remove the Apple Watch app
+                // is: it never applies there (an app adopted as tvOS keeps
+                // its iPhone options). LiveContainer's lock shows the saved
+                // value, which applies again on Sideload.
+                Toggle(isOn: tvosLock == nil ? $draft.edited.enableDocuments : .constant(false)) {
+                    optionLabel(AdvancedOptions.documentsLabel, lock: documentsLock)
                 }
-                iconRow
-                labeled {
-                    Toggle(AdvancedOptions.removeWatchLabel,
-                           isOn: watchLock == nil ? $draft.edited.removeWatchApp
-                                 : .constant(tvosLock == nil))
-                        .accessibilityLabel(AdvancedOptions.removeWatchLabel)
-                        .paidOnly(watchLock)
-                } note: {
-                    if let watchLock { noteText(watchLock) }
-                }
-                labeled {
-                    // Off for an Apple TV app, as Remove the Apple Watch app
-                    // is: it never applies there (an app adopted as tvOS
-                    // keeps its iPhone options). LiveContainer's lock shows
-                    // the saved value, which applies again on Sideload.
-                    Toggle(AdvancedOptions.documentsLabel,
-                           isOn: tvosLock == nil ? $draft.edited.enableDocuments : .constant(false))
-                        .accessibilityLabel(AdvancedOptions.documentsLabel)
-                        .paidOnly(documentsLock)
-                } note: {
-                    noteText(documentsLock ?? AdvancedOptions.documentsHelp)
-                }
-                labeled {
-                    Toggle(AdvancedOptions.thinLabel, isOn: $draft.edited.thin)
-                        .accessibilityLabel(AdvancedOptions.thinLabel)
-                } note: {
-                    noteText(AdvancedOptions.thinHelp)
-                }
-                PlistKeyListEditor(title: AdvancedOptions.infoPlistLabel, help: AdvancedOptions.infoPlistHelp,
-                                   list: $draft.edited.infoPlist, refusing: true, delivery: delivery,
-                                   addLabel: AdvancedOptions.addKey)
-                exportGroup
-                if delivery == .sideload { noteText(AdvancedOptions.sideloadEntitlements) }
+                .accessibilityLabel(AdvancedOptions.documentsLabel)
+                .help(documentsLock ?? AdvancedOptions.documentsHelp)
+                .disabled(documentsLock != nil)
+                Toggle(AdvancedOptions.thinLabel, isOn: $draft.edited.thin)
+                    .accessibilityLabel(AdvancedOptions.thinLabel)
+                    .help(AdvancedOptions.thinHelp)
             }
-            .padding(.top, 6)
+            Toggle(AdvancedOptions.stripExtensionsLabel, isOn: $draft.edited.stripExtensions)
+                .accessibilityLabel(AdvancedOptions.stripExtensionsLabel)
+                .help(AdvancedOptions.stripExtensionsHelp)
+            // UISupportedDevices is an iOS key (2.6), so an Apple TV app's
+            // is locked off with its tag, whatever config.yaml says (2.6
+            // hands-on F4). The value stays in config.yaml.
+            Toggle(isOn: stripSupportedDevicesLock == nil
+                   ? $draft.edited.stripSupportedDevices : .constant(false)) {
+                optionLabel(AdvancedOptions.stripSupportedDevicesLabel, lock: stripSupportedDevicesLock)
+            }
+            .accessibilityLabel(AdvancedOptions.stripSupportedDevicesLabel)
+            .help(stripSupportedDevicesLock ?? AdvancedOptions.stripSupportedDevicesHelp)
+            .disabled(stripSupportedDevicesLock != nil)
+            Stepper(AdvancedOptions.compressionLabel(draft.edited.compressionLevel),
+                    value: $draft.edited.compressionLevel, in: 0...9)
+                .help(AdvancedOptions.compressionHelp)
+            if app.reportsAdvancedOptions {
+                PlistKeyListEditor(title: AdvancedOptions.infoPlistLabel, help: AdvancedOptions.infoPlistHelp,
+                                   note: AdvancedOptions.infoPlistWarning, list: $draft.edited.infoPlist,
+                                   refusing: true, delivery: delivery, addLabel: AdvancedOptions.addKey,
+                                   keyList: .infoPlist, blockedAt: blockedAt)
+            }
         }
-        .fileImporter(isPresented: $choosingIcon, allowedContentTypes: [.png, .jpeg],
-                      allowsMultipleSelection: false) { result in
-            guard case let .success(urls) = result, let url = urls.first else { return }
-            draft.edited.icon = .file(url)
+        if app.reportsAdvancedOptions {
+            Section {
+                // Locked off for an Apple TV app, with its reason; the value
+                // stays in config.yaml, and the CLI leaves it out of the
+                // export (2.6 hands-on P2).
+                Toggle(isOn: fakesignLock == nil ? $draft.edited.exportFakesign : .constant(false)) {
+                    Text(AdvancedOptions.fakesignLabel)
+                    if let fakesignLock { noteText(fakesignLock) }
+                }
+                .accessibilityLabel(AdvancedOptions.fakesignLabel)
+                .paidOnly(fakesignLock)
+                PlistKeyListEditor(title: AdvancedOptions.entitlementsLabel, help: nil,
+                                   list: $draft.edited.exportEntitlements, refusing: false, delivery: delivery,
+                                   addLabel: AdvancedOptions.addEntitlement,
+                                   keyList: .exportEntitlements, blockedAt: blockedAt)
+                if delivery == .sideload { noteText(AdvancedOptions.sideloadEntitlements) }
+            } header: {
+                Text(AdvancedOptions.exportHeader)
+                    .help(AdvancedOptions.exportHelp)
+            }
         }
+    }
+
+    /// A row's label, with its lock's tag under it when it has one.
+    private func optionLabel(_ title: String, lock: String?) -> some View {
+        OptionLabel(title: title, tag: Self.tag(forLock: lock))
+    }
+
+    private func noteText(_ text: String) -> some View {
+        Text(text)
+            .font(AppFont.monoSmall)
+            .foregroundStyle(Palette.textDim)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// A row's label in Edit App, with a short tag under it when the row has
+/// one (D§6.4). Under rather than beside: the sheet is 460 points wide, and
+/// beside a text field the label and its tag had no room.
+struct OptionLabel: View {
+    let title: String
+    let tag: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+            // On one line: a chip that wraps reads as two words.
+            if let tag { TagChip(label: tag).fixedSize() }
+        }
+    }
+}
+
+/// Edit App's General group's option rows (D§6.4): Icon, Version number and
+/// Minimum iOS, below Name. For a CLI that reports the advanced options.
+struct GeneralOptionRows: View {
+    @Binding var draft: AppOptionsDraft
+    let app: AppRecord
+    /// The staged IPA's version, for Version number's placeholder; nil when
+    /// none is staged.
+    let stagedVersion: String?
+    /// The app's own icon (`ArtworkStore`), shown while none is chosen.
+    let appIcon: NSImage?
+    /// Where Edit App shows `FixBeforeLine`: Version number or Minimum iOS,
+    /// when its problem is the one Save waits on, or nil.
+    var blockedAt: AppOptionsDraft.ProblemPlace? = nil
+    @State private var choosingIcon = false
+    @State private var preview = IconPreviewCache()
+
+    private var delivery: DeliveryMode { draft.edited.delivery }
+    private var iconLock: String? { AdvancedOptionsSection.iconLock(app.platform) }
+    private var minimumIOSLock: String? { AdvancedOptionsSection.minimumIOSLock(delivery) }
+
+    var body: some View {
+        iconRow
+            .fileImporter(isPresented: $choosingIcon, allowedContentTypes: [.png, .jpeg],
+                          allowsMultipleSelection: false) { result in
+                guard case let .success(urls) = result, let url = urls.first else { return }
+                draft.edited.icon = .file(url)
+            }
+        let badVersion = !draft.edited.appVersion.isEmpty && !AdvancedOptions.isVersion(draft.edited.appVersion)
+        TextField(text: $draft.edited.appVersion,
+                  prompt: Text(AdvancedOptions.versionPlaceholder(staged: stagedVersion))) {
+            Text(AdvancedOptions.versionLabel)
+            if badVersion { warningText(AdvancedOptions.versionProblem) }
+            if badVersion, blockedAt == .version { FixBeforeLine() }
+        }
+        .accessibilityLabel(AdvancedOptions.versionLabel)
+        .help(AdvancedOptions.versionHelp)
+        minimumRow
+    }
+
+    /// Minimum iOS: tagged and locked in LiveContainer, which doesn't check
+    /// it; on Sideload, the crash warning (D§11), or the problem Save waits on.
+    private var minimumRow: some View {
+        let label = AdvancedOptions.minimumOSLabel(app.platform)
+        let bad = !draft.edited.minimumIOS.isEmpty && !AdvancedOptions.isMinimumIOS(draft.edited.minimumIOS)
+        return TextField(text: $draft.edited.minimumIOS) {
+            OptionLabel(title: label, tag: AdvancedOptionsSection.tag(forLock: minimumIOSLock))
+            if minimumIOSLock == nil {
+                warningText(bad ? AdvancedOptions.minimumIOSProblem : AdvancedOptions.minimumOSWarning(app.platform))
+                if bad, blockedAt == .minimumIOS { FixBeforeLine() }
+            }
+        }
+        .accessibilityLabel(label)
+        .help(minimumIOSLock ?? AdvancedOptions.minimumOSHelp(app.platform))
+        .disabled(minimumIOSLock != nil)
     }
 
     /// Whether the icon row offers Remove: a chosen image, or Graft's copy
@@ -160,62 +262,37 @@ struct AdvancedOptionsSection: View {
         }
     }
 
+    /// An Apple TV icon is a layered image stack, which Edit App doesn't
+    /// make (2.6): Choose… is locked, with the tag.
     private var iconRow: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        LabeledContent {
             HStack(spacing: 10) {
-                Text(AdvancedOptions.iconLabel)
-                Spacer()
                 AppIcon(name: app.shownName, size: 32, image: iconImage)
                     .accessibilityHidden(true)
                 Button(AdvancedOptions.chooseIcon) { choosingIcon = true }
-                    .disabled(tvosLock != nil)
+                    .paidOnly(iconLock)
                 if Self.offersRemoveIcon(draft.edited.icon, saved: app.icon) {
                     // Back to config's own when there was none, so nothing is sent.
                     Button(AdvancedOptions.removeIcon) { draft.edited.icon = app.icon == nil ? .keep : .remove }
                 }
             }
-            // An Apple TV icon is a layered image stack, which Edit App doesn't make (2.6).
-            noteText(tvosLock ?? AdvancedOptions.iconHelp)
+        } label: {
+            OptionLabel(title: AdvancedOptions.iconLabel, tag: AdvancedOptionsSection.tag(forLock: iconLock))
+                .help(iconLock ?? AdvancedOptions.iconHelp)
         }
     }
 
-    private var exportGroup: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(AdvancedOptions.exportHeader).font(AppFont.bodyMedium)
-            noteText(AdvancedOptions.exportNote)
-            labeled {
-                // Locked off for an Apple TV app, with its reason; the value
-                // stays in config.yaml, and the CLI leaves it out of the
-                // export (2.6 hands-on P2).
-                Toggle(AdvancedOptions.fakesignLabel,
-                       isOn: fakesignLock == nil ? $draft.edited.exportFakesign : .constant(false))
-                    .accessibilityLabel(AdvancedOptions.fakesignLabel)
-                    .paidOnly(fakesignLock)
-            } note: {
-                if let fakesignLock { noteText(fakesignLock) }
-            }
-            PlistKeyListEditor(title: AdvancedOptions.entitlementsLabel, help: nil,
-                               list: $draft.edited.exportEntitlements, refusing: false, delivery: delivery,
-                               addLabel: AdvancedOptions.addEntitlement)
-        }
-    }
-
-    private func labeled<Control: View, Note: View>(
-        @ViewBuilder _ control: () -> Control, @ViewBuilder note: () -> Note
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 2) { control(); note() }
-    }
-
-    private func noteText(_ text: String, warn: Bool = false) -> some View {
+    /// A warning or a problem under a row's label.
+    private func warningText(_ text: String) -> some View {
         Text(text)
             .font(AppFont.monoSmall)
-            .foregroundStyle(warn ? Palette.warn : Palette.textDim)
+            .foregroundStyle(Palette.warn)
             .fixedSize(horizontal: false, vertical: true)
     }
 }
 
 /// The icon preview's image, read once per file (the release review's
-/// finding 10): the section's body runs on every keystroke in the sheet, and a
+/// finding 10): the rows' body runs on every keystroke in the sheet, and a
 /// chosen file can be 20 MB and 4096 px.
 final class IconPreviewCache {
     private let load: (URL) -> NSImage?

@@ -18,10 +18,38 @@ final class AppDetailMacBuildTests: XCTestCase {
         let staged = CachedIPARecord(exists: true, app: "example", bundleId: "com.example.app", version: "1.0",
                                      filename: "com.example.app_1.0.ipa", path: "/x.ipa", sizeBytes: 1)
 
-        XCTAssertEqual(AppDetailView.missingIPA(missing),
-                       "Add a decrypted IPA first: drop one on Source IPA below, or use Get latest from App Store.")
-        XCTAssertNil(AppDetailView.missingIPA(staged))
-        XCTAssertNil(AppDetailView.missingIPA(nil), "not read yet is no answer")
+        XCTAssertEqual(AppDetailView.missingIPA(missing, use: AppStoreSourceRow.getLatestButton),
+                       "Add a decrypted IPA first: drop one on the IPA section below, or use Get latest from App Store.")
+        XCTAssertNil(AppDetailView.missingIPA(staged, use: AppStoreSourceRow.getLatestButton))
+        XCTAssertNil(AppDetailView.missingIPA(nil, use: AppStoreSourceRow.getLatestButton), "not read yet is no answer")
+    }
+
+    /// The wait names the button the App Store row shows, from the row's own
+    /// choice (`AppStoreSourceRow.getButton`): Get latest from App Store, or
+    /// Get (free) for a free app the Apple ID doesn't have yet. For a paid
+    /// app it doesn't have (Open in App Store), only the drop: Graft never
+    /// buys, and that button says the rest.
+    func test_the_ipa_wait_names_the_button_the_app_store_row_shows() {
+        let missing = CachedIPARecord(exists: false, app: "example", bundleId: "", version: "", filename: "",
+                                      path: "", sizeBytes: 0)
+        let free = AppStoreStore.LicenseNeed(price: 0, formattedPrice: "Free", trackId: 1)
+        let paid = AppStoreStore.LicenseNeed(price: 2.99, formattedPrice: "$2.99", trackId: 1)
+        func button(_ license: AppStoreStore.LicenseNeed?) -> AppStoreSourceRow.GetButton? {
+            AppStoreSourceRow.getButton(license: license, version: nil, showsGetLatest: true)
+        }
+        XCTAssertEqual(button(nil), .getLatest)
+        XCTAssertEqual(button(free), .getFree)
+        XCTAssertEqual(button(paid), .openInStore)
+        XCTAssertNil(AppStoreSourceRow.getButton(license: nil, version: nil, showsGetLatest: false),
+                     "Get latest in ⋯: no button on the row")
+        XCTAssertEqual(AppDetailView.missingIPA(missing, use: button(nil)?.namedByIPAWait),
+                       "Add a decrypted IPA first: drop one on the IPA section below, or use Get latest from App Store.")
+        XCTAssertEqual(AppDetailView.missingIPA(missing, use: button(free)?.namedByIPAWait),
+                       "Add a decrypted IPA first: drop one on the IPA section below, or use Get (free).")
+        XCTAssertEqual(AppDetailView.missingIPA(missing, use: button(paid)?.namedByIPAWait),
+                       "Add a decrypted IPA first: drop one on the IPA section below.")
+        XCTAssertEqual([AppStoreSourceRow.GetButton.getLatest, .getFree, .openInStore].map(\.label),
+                       ["Get latest from App Store", "Get (free)", "Open in App Store"])
     }
 
     /// Where no App Store get can run (an Intel Mac, or the Intel download),
@@ -30,8 +58,8 @@ final class AppDetailMacBuildTests: XCTestCase {
         let missing = CachedIPARecord(exists: false, app: "example", bundleId: "", version: "", filename: "",
                                       path: "", sizeBytes: 0)
 
-        XCTAssertEqual(AppDetailView.missingIPA(missing, appStore: false),
-                       "Add a decrypted IPA first: drop one on Source IPA below.")
+        XCTAssertEqual(AppDetailView.missingIPA(missing, use: nil),
+                       "Add a decrypted IPA first: drop one on the IPA section below.")
     }
 
     /// The re-verify of B3: Build for this Mac and Export IPA… ran with no
@@ -44,17 +72,20 @@ final class AppDetailMacBuildTests: XCTestCase {
         let staged = CachedIPARecord(exists: true, app: "example", bundleId: "com.example.app", version: "1.0",
                                      filename: "com.example.app_1.0.ipa", path: "/x.ipa", sizeBytes: 1)
         let refused = "Sideload needs a paid Apple Developer account."
-        let words = AppDetailView.missingIPA(missing)
+        let latest = AppStoreSourceRow.getLatestButton
+        let words = AppDetailView.missingIPA(missing, use: latest)
 
-        XCTAssertEqual(AppDetailView.popoverWait(.macBuild, refusal: nil, cached: missing, appStore: true), words)
-        XCTAssertEqual(AppDetailView.popoverWait(.export, refusal: nil, cached: missing, appStore: true), words)
-        XCTAssertEqual(AppDetailView.popoverWait(.macBuild, refusal: refused, cached: staged, appStore: true), refused)
-        XCTAssertNil(AppDetailView.popoverWait(.export, refusal: refused, cached: staged, appStore: true),
+        XCTAssertEqual(AppDetailView.popoverWait(.macBuild, refusal: nil, cached: missing, use: latest), words)
+        XCTAssertEqual(AppDetailView.popoverWait(.export, refusal: nil, cached: missing, use: latest), words)
+        XCTAssertEqual(AppDetailView.popoverWait(.macBuild, refusal: refused, cached: staged, use: latest), refused)
+        XCTAssertNil(AppDetailView.popoverWait(.export, refusal: refused, cached: staged, use: latest),
                      "an export signs nothing: a sideload app on a free Apple ID can still have one")
-        XCTAssertNil(AppDetailView.popoverWait(.macBuild, refusal: nil, cached: nil, appStore: true),
+        XCTAssertNil(AppDetailView.popoverWait(.macBuild, refusal: nil, cached: nil, use: latest),
                      "not read yet is no answer")
-        XCTAssertEqual(AppDetailView.popoverWait(.export, refusal: nil, cached: missing, appStore: false),
-                       AppDetailView.missingIPA(missing, appStore: false))
+        XCTAssertEqual(AppDetailView.popoverWait(.export, refusal: nil, cached: missing, use: nil),
+                       AppDetailView.missingIPA(missing, use: nil))
+        XCTAssertEqual(AppDetailView.popoverWait(.macBuild, refusal: nil, cached: missing, use: "Get (free)"),
+                       AppDetailView.missingIPA(missing, use: "Get (free)"))
     }
 
 
@@ -135,8 +166,8 @@ final class AppDetailMacBuildTests: XCTestCase {
         )
         XCTAssertEqual(
             lines.last?.text,
-            "The build is fine and x.ipa is kept — Install to Mac on its row in "
-            + "Builds is the retry.",
+            "The build succeeded and x.ipa is saved. To retry, choose Install on Mac… on its row "
+            + "in Builds.",
             "a user who reads this as a failed build rebuilds for nothing"
         )
     }
@@ -219,8 +250,8 @@ final class AppDetailMacBuildTests: XCTestCase {
         XCTAssertFalse(store.cancelConsequence.contains("PlayCover"))
         XCTAssertEqual(
             ConfigStore.waitingConsequence,
-            "PlayCover keeps the build and goes on installing it. Graft only stops waiting, "
-                + "so it won't say when the install is done."
+            "PlayCover keeps the build and continues installing it. Graft only stops waiting, "
+                + "and won't report when the install finishes."
         )
     }
 
@@ -231,13 +262,18 @@ final class AppDetailMacBuildTests: XCTestCase {
             PlayCover.expectations,
             "Not every iPhone or iPad app runs under PlayCover, even without tweaks: some open to "
                 + "a blank window, can't open their data, or have buttons that don't respond. If an "
-                + "app doesn't work, try it without tweaks first (Install to Mac… on its IPA in the "
-                + "Cache pane); if that fails too, PlayCover can't run that app."
+                + "app doesn't work, try it without tweaks first (Install on Mac… on its row in "
+                + "IPAs); if that fails too, PlayCover can't run that app."
         )
     }
 
+    /// D§7.18's tooltip says what to expect of any app under PlayCover, in
+    /// short; `PlayCover.expectations` is the long form the README and wiki
+    /// pin.
     func test_build_for_this_mac_says_what_to_expect() {
-        XCTAssertTrue(AppDetailView.macBuildHelp.hasSuffix(PlayCover.expectations))
+        XCTAssertTrue(AppDetailView.macBuildHelp.contains("Some apps don't run under PlayCover"),
+                      AppDetailView.macBuildHelp)
+        XCTAssertTrue(AppDetailView.macBuildHelp.contains("try it without tweaks"), AppDetailView.macBuildHelp)
     }
 
     func test_the_readme_says_the_same() throws {
@@ -252,7 +288,9 @@ final class AppDetailMacBuildTests: XCTestCase {
     func test_a_build_with_no_archive_says_so_rather_than_going_quiet() {
         let lines = AppDetailView.Handoff.noArchive.logLines
         XCTAssertEqual(lines.map(\.kind), [.warn])
-        XCTAssertEqual(lines.count, 1)
+        XCTAssertEqual(lines.map(\.text), [
+            "The build finished, but Graft recorded no Mac archive to hand over. Check the Builds page.",
+        ], "a page, not a pane (D§5.3)")
     }
 
     // MARK: - Fixture

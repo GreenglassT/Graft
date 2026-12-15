@@ -5,9 +5,10 @@ there you attach them to an app.
 
 1. Find tweaks under **Canister** or in your **Repos**.
 2. Download them into **Tweaks**.
-3. Press **Attach…** on the app's pane.
+3. Click **Attach…** beside Tweaks on the app's page.
 
-A `.deb` or `.dylib` you already have goes into the tweaks folder too.
+A `.deb` or `.dylib` you already have goes in too: **Add tweak file…** in
+Tweaks, or drop it on the list.
 
 ## Canister, Repos and Tweaks
 
@@ -16,10 +17,16 @@ A `.deb` or `.dylib` you already have goes into the tweaks folder too.
   the repository the result names.
 - **Repos** adds APT repositories and lists their packages. Free repositories
   only; repos that need a login or payment aren't supported.
-- **Tweaks** lists your library (`~/.config/graft/tweaks/`), checks it for
-  newer published versions when you ask, and updates a tweak, re-pointing the
-  apps that use it. Deleting one an app still uses asks first, and offers
-  Detach and Delete. Deleted tweaks go to the Trash.
+- After a download, Canister and Repos say which tweak it was and where to
+  attach it: "Downloaded example-tweak. Attach it from an app's page." The
+  line's tooltip names the file and its size.
+- **Tweaks** lists your library (`~/.config/graft/tweaks/`), with the apps
+  each tweak is attached to, or "Not attached to any app"; **Unused only**
+  shows just those. **Check for updates** checks it for newer published
+  versions, and **Update** on a tweak updates it, re-pointing the apps that
+  use it. **Show in Finder** opens the tweaks folder, and Refresh (⌘R) reads
+  it again. Deleting one an app still uses asks first, and offers **Detach
+  and Delete**. Deleted tweaks go to the Trash.
 - Graft names each download itself, `<package id>_<version>.deb` (with its
   architecture when the .deb names one). It keeps a download only if it's a
   .deb of the package and version it asked for, and never replaces a different
@@ -31,13 +38,13 @@ A `.deb` or `.dylib` you already have goes into the tweaks folder too.
   isn't on record, the source doesn't use HTTPS, or it lists no checksum)
   says why on the tweak's row, and **Update** asks before it downloads it.
 
-Updating an app (**Update & Install** on its pane, or `graft --update`) also
+Updating an app (**Update…** on its page, or `graft --update`) also
 updates every tweak it uses that has a newer build from where it came from,
 once for all the apps that share it. While an update of an app runs, the **Update** button in Tweaks for
 the tweaks that app uses waits until it's done. See
 [Updating your apps](building-and-delivery.md#updating-your-apps).
 
-![The Tweaks pane listing three example tweaks with their file names and sizes.](img/tweaks-pane.png "The Tweaks pane, listing the library.")
+![The Tweaks page: Filter tweaks, Unused only, Add tweak file…, Show in Finder, Check for updates and Refresh, then three example tweaks with their versions, file names and sizes, two attached to Photos and one Not attached to any app.](img/tweaks-pane.png "The Tweaks page, listing the library.")
 
 ## Shared libraries
 

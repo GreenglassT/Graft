@@ -67,8 +67,6 @@ final class LastBuildLogTests: XCTestCase {
         XCTAssertTrue(logged.contains { $0.contains("Developer Mode is off on Example iPhone") }, "\(logged)")
         XCTAssertTrue(refused.stoppedAtNextStep, "Builds and its log show it neutral")
         XCTAssertFalse(failure.stoppedAtNextStep, "any other failure stays red there")
-        XCTAssertEqual(AppDetailView.lastBuildSummary(refused), "needs Developer Mode", "not \"failed\"")
-        XCTAssertTrue(AppDetailView.lastBuildSummary(failure).hasPrefix("failed "))
     }
 
     /// The red card after a Developer Mode stop (release review of 2.3.2):
@@ -122,21 +120,22 @@ final class LastBuildLogTests: XCTestCase {
     }
 
     func test_an_app_never_built_says_so() {
-        XCTAssertEqual(AppDetailView.emptyLogMessage(lastBuild: nil), "No build yet for this app.")
+        XCTAssertEqual(BuildLogSection.emptyMessage(lastBuild: nil), "No builds for this app.")
     }
 
-    func test_a_terminal_build_says_its_log_was_not_saved() throws {
-        XCTAssertEqual(
-            AppDetailView.emptyLogMessage(lastBuild: try record(logPath: nil)),
-            "The last build ran from Terminal, so its log wasn't saved. Builds started here keep theirs."
-        )
+    /// With a build on record and none this session, one line and Open in
+    /// Builds (D§6.1 item 6), whether that build saved a log or not: its row
+    /// in Builds says how it went either way.
+    func test_a_terminal_build_points_at_builds_too() throws {
+        XCTAssertEqual(BuildLogSection.emptyMessage(lastBuild: try record(logPath: nil)),
+                       "No builds since Graft opened.")
     }
 
-    /// The pane puts that sentence in the panel, for the record its own
+    /// The page puts that line in place of the panel, for the record its own
     /// `--builds` read came back with. Read off the window's accessibility
     /// tree, which skips when macOS is not serving it (see `AccessibilityTree`).
     @MainActor
-    func test_the_app_pane_shows_the_terminal_sentence_for_a_logless_build() async throws {
+    func test_the_app_pane_shows_one_line_for_a_build_before_this_session() async throws {
         try AccessibilityTree.requireServed()
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("graft-lastlog-\(UUID().uuidString)")
@@ -168,7 +167,7 @@ final class LastBuildLogTests: XCTestCase {
             devices: DevicesStore(runner: sh), tweaksStore: TweaksStore(runner: sh),
             staged: StagedIPAStore(runner: sh), appStore: AppStoreStore(runner: sh, shell: NoAdminShell()),
             liveContainer: LiveContainerStore(runner: sh),
-            settings: SettingsStore(runner: sh), showSettings: {}, playCover: .inert
+            settings: SettingsStore(runner: sh), showSettings: { _ in }, playCover: .inert
         )
         let hosted = hosted(pane, size: NSSize(width: 900, height: 1200))
         // Awaited, not pumped: the pane's `.task` reads `--builds` and resumes
@@ -178,21 +177,18 @@ final class LastBuildLogTests: XCTestCase {
         settle(hosted, seconds: 0.2)
 
         let shown = try AccessibilityTree.texts(in: hosted.window)
-        XCTAssertTrue(
-            shown.contains(AppDetailView.emptyLogMessage(lastBuild: try record(logPath: nil))),
-            "\(shown)"
-        )
-        XCTAssertFalse(shown.contains("No build yet for this app."))
+        XCTAssertTrue(shown.contains(BuildLogSection.notThisSession), "\(shown)")
+        XCTAssertFalse(shown.contains("No builds for this app."))
     }
 
     /// A build with a saved log is not "no build" either: its log is one
     /// click away, in Builds.
     func test_a_build_with_a_saved_log_points_at_it() throws {
-        let message = AppDetailView.emptyLogMessage(
+        let message = BuildLogSection.emptyMessage(
             lastBuild: try record(logPath: "/x/state/graft/logs/a.jsonl")
         )
-        XCTAssertNotEqual(message, "No build yet for this app.")
-        XCTAssertTrue(message.contains("Builds"), message)
+        XCTAssertEqual(message, "No builds since Graft opened.")
+        XCTAssertEqual(BuildLogSection.openInBuilds, "Open in Builds")
     }
 }
 
@@ -296,7 +292,7 @@ final class StoppedBuildPaneTests: XCTestCase {
             tweaksStore: TweaksStore(runner: sh), staged: StagedIPAStore(runner: sh),
             appStore: AppStoreStore(runner: sh, shell: NoAdminShell()), liveContainer: LiveContainerStore(runner: sh),
             settings: SettingsStore(runner: sh),
-            showSettings: {},
+            showSettings: { _ in },
             playCover: .inert
         )
         let box = hosted(view, size: NSSize(width: 1000, height: 1000))
@@ -321,24 +317,12 @@ final class StoppedBuildPaneTests: XCTestCase {
         return try AccessibilityTree.nodes(in: box.window)
     }
 
-    /// The value under "Last build", read off the tree. The meta strip's four
-    /// labels come out first and its four values after them, in the same
-    /// order, so the value is as far past the labels as the label is into them.
-    private func lastBuildCell(_ nodes: [AccessibilityTree.Node]) -> String? {
-        let texts = nodes.filter { $0.role == kAXStaticTextRole }.compactMap { $0.value as? String }
-        let labels = [AppDetailView.deliveryStateLabel.uppercased(), "TWEAKS", "PROFILE", "LAST BUILD"]
-        guard let first = texts.firstIndex(where: { $0.uppercased() == labels[0] }),
-              first + 2 * labels.count <= texts.count,
-              texts[first..<first + labels.count].map({ $0.uppercased() }) == labels
-        else { return nil }
-        return texts[first + labels.count + 3]
-    }
-
     /// A real Stop cancels the build's Task, and the pane then re-read the
     /// newest history row inside that canceled Task: `runOnce` killed its own
-    /// child at once, the read came back nil, and "Last build" went from
-    /// "just now" to "—" over a history the stop had not touched. Seen on a
-    /// real Stop from the app.
+    /// child at once, the read came back nil, and the page forgot a history
+    /// the stop had not touched. Seen on a real Stop from the app. With a
+    /// failed row on record, the status line says when it failed before the
+    /// stop and after it, and the card calls it an earlier build's.
     func test_a_real_stop_keeps_the_last_build_it_did_not_replace() async throws {
         try AccessibilityTree.requireServed()
         let dir = FileManager.default.temporaryDirectory
@@ -350,7 +334,7 @@ final class StoppedBuildPaneTests: XCTestCase {
         #!/bin/sh
         case " $* " in
           *" --builds "*)
-            printf '%s\\n' '{"type":"build-record","id":7,"timestamp":"2026-08-18T12:00:00Z","app":"example","bundle_id":"com.example.app","version":"1.0","tweaks":[],"ipa_path":null,"ipa_sha256":null,"signing_team":null,"udid":null,"target":"device","success":true,"error":null}'
+            printf '%s\\n' '{"type":"build-record","id":7,"timestamp":"2026-08-18T12:00:00Z","app":"example","bundle_id":"com.example.app","version":"1.0","tweaks":[],"ipa_path":null,"ipa_sha256":null,"signing_team":null,"udid":null,"target":"device","success":false,"error":"cyan failed"}'
             exit 0 ;;
         esac
         trap 'printf "%s\\n" "{\\"type\\":\\"build-end\\",\\"app\\":\\"example\\",\\"ok\\":false,\\"stopped\\":true,\\"error\\":null,\\"elapsed_seconds\\":1.0}"; exit 143' TERM
@@ -372,7 +356,7 @@ final class StoppedBuildPaneTests: XCTestCase {
             tweaksStore: TweaksStore(runner: sh), staged: StagedIPAStore(runner: sh),
             appStore: AppStoreStore(runner: sh, shell: NoAdminShell()), liveContainer: LiveContainerStore(runner: sh),
             settings: SettingsStore(runner: sh),
-            showSettings: {},
+            showSettings: { _ in },
             playCover: .inert
         )
         let probe = try await CLIRunner(executable: cli).runOnce(
@@ -380,18 +364,19 @@ final class StoppedBuildPaneTests: XCTestCase {
         let decoded = probe.stdout.buildEvents()
         XCTAssertEqual(decoded.count, 1, "premise: the fake's history decodes: stdout=\(probe.stdout) stderr=\(probe.stderr) exit=\(probe.exitCode)")
         let box = hosted(view, size: NSSize(width: 1000, height: 1000))
+        let failed = try XCTUnwrap(DateHelpers.parseISO8601("2026-08-18T12:00:00Z"))
+        func status() throws -> String? {
+            try AccessibilityTree.texts(in: box.window).first { $0.hasPrefix("Build failed") }
+        }
         var before: String?
-        var lastTexts: [String] = []
         for _ in 0..<20 {
             try await Task.sleep(nanoseconds: 200_000_000)
             settle(box, seconds: 0.05)
-            let nodes = try AccessibilityTree.nodes(in: box.window)
-            before = lastBuildCell(nodes)
-            lastTexts = nodes.filter { $0.role == kAXStaticTextRole }.compactMap { $0.value as? String }
-            if let before, before != "—" { break }
+            before = try status()
+            if before != nil { break }
         }
-        XCTAssertNotEqual(before, "—", "premise: the history row was read: \(lastTexts)")
-        XCTAssertNotNil(before, "premise: the Last build cell is on screen")
+        XCTAssertEqual(before, AppStatusLine.text(.failed(at: failed), now: Date()),
+                       "premise: the history row was read: \((try? AccessibilityTree.texts(in: box.window)) ?? [])")
 
         try clickButton(named: "Build & Install", in: box.window)
         XCTAssertEqual(config.buildingApp, "example", "premise: the click started a build")
@@ -406,8 +391,11 @@ final class StoppedBuildPaneTests: XCTestCase {
         try await Task.sleep(nanoseconds: 800_000_000)
         settle(box, seconds: 0.2)
 
-        let after = lastBuildCell(try AccessibilityTree.nodes(in: box.window))
-        XCTAssertEqual(after, before)
+        let after = try status()
+        XCTAssertEqual(after, before, "the stop kept the row it didn't replace")
+        let onPage = try AccessibilityTree.texts(in: box.window)
+        XCTAssertTrue(onPage.contains("An earlier build failed"),
+                      "\((try? AccessibilityTree.texts(in: box.window)) ?? [])")
     }
 
     func test_a_build_the_cli_reports_stopped_is_not_a_failure() async throws {
@@ -558,7 +546,7 @@ final class DeveloperModeStepPaneTests: XCTestCase {
             tweaksStore: TweaksStore(runner: sh), staged: StagedIPAStore(runner: sh),
             appStore: AppStoreStore(runner: sh, shell: NoAdminShell()), liveContainer: LiveContainerStore(runner: sh),
             settings: SettingsStore(runner: sh),
-            showSettings: {},
+            showSettings: { _ in },
             playCover: .inert
         )
         let box = hosted(view, size: NSSize(width: 1000, height: 1000))

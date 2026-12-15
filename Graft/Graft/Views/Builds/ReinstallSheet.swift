@@ -38,7 +38,7 @@ struct ReinstallSheet: View {
                 .frame(minHeight: 260)
             HStack {
                 Spacer()
-                Button(closeLabel) { onClose() }
+                Button(Self.closeLabel(for: state)) { onClose() }
                     .keyboardShortcut(.cancelAction)
                     .disabled(isRunning)
             }
@@ -60,7 +60,7 @@ struct ReinstallSheet: View {
             // `BuildLogView` for why that is the right key here.
             AppIcon(name: build.app, size: 36, image: artwork.image(for: build.bundleId))
             VStack(alignment: .leading, spacing: 2) {
-                Text("Re-install \(BuildsView.appName(for: build, apps: config.apps))")
+                Text(Self.title(appName: BuildsView.appName(for: build, apps: config.apps)))
                     .font(AppFont.bodyMedium)
                     .foregroundStyle(Palette.text)
                 Text("\(build.bundleId) · \(build.version)")
@@ -77,10 +77,10 @@ struct ReinstallSheet: View {
         switch state {
         case .idle:
             EmptyView()
-        case .running(let stage):
+        case .running:
             HStack(spacing: 6) {
                 ProgressView().controlSize(.small)
-                Text(StageName.plain(stage)).font(AppFont.label).labelCaps()
+                Text(Self.runningLabel).font(AppFont.label).labelCaps()
             }
             .foregroundStyle(Palette.textMuted)
         case .ok:
@@ -114,11 +114,16 @@ struct ReinstallSheet: View {
         return false
     }
 
-    private var closeLabel: String {
+    /// The header pill while the run is going. The close button, disabled
+    /// until it ends, keeps its own name (`closeLabel(for:)`).
+    static let runningLabel = "Running…"
+
+    static func title(appName: String) -> String { "Reinstall \(appName)" }
+
+    static func closeLabel(for state: BuildState) -> String {
         switch state {
-        case .running: return "Running…"
         case .ok: return "Done"
-        case .idle, .failed, .cancelled: return "Close"
+        case .running, .idle, .failed, .cancelled: return "Close"
         }
     }
 
@@ -261,6 +266,6 @@ struct ReinstallSheet: View {
         // is nil most often — the app removed from config.yaml is this sheet's
         // commonest failure after an unplugged phone — which is why
         // `buildLogLabel` exists rather than a `?? "sideload"` per panel.
-        logLines += BuildLogView.lines(for: event, startVerb: "re-install")
+        logLines += BuildLogView.lines(for: event, startVerb: "reinstall")
     }
 }

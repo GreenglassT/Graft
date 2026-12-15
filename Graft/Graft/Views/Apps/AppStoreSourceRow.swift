@@ -1,29 +1,34 @@
 import SwiftUI
 
-/// The Source IPA section's App Store line: what the store has against what is
-/// cached, and **Get latest from App Store**, or **Get Again** when that
-/// version is the one already staged.
+/// The App Store's part of the IPA section (D§6.1 items 2 and 4).
 ///
-/// The get runs in the CLI — ipatool downloads, UnfairPlay decrypts, the
-/// result is staged like a drop — so this row only shows where it has got to
-/// (Downloading… / Decrypting… / Staging…). A failure reaches the pane's
-/// existing `ErrorBanner` with the CLI's hint; a get the Apple ID has no
-/// license for shows Get (free) or Open in App Store instead.
+/// Three pieces, placed by `IPALine`:
 ///
-/// Get latest fetches the App Store's *latest* version. A get of the version
-/// already staged downloads nothing and says so (`appstore-already-staged`);
-/// Get Again, behind a confirmation, downloads it anyway.
+///  - **The words** on the IPA line: "App Store: up to date", "App Store:
+///    4.2.0 available" (`storePart`), and a "Held at 1.2.0" chip by the version
+///    for a held app (`heldChip`).
+///  - **⋯** (`AppStoreMoreMenu`): Get an older version…, Get again (asks
+///    first) and Check the App Store, the rarer actions; and Get latest from
+///    App Store whenever it isn't a visible button.
+///  - **This row**, under the line, for what a person does or waits on here:
+///    Get latest from App Store when nothing is downloaded, or when the App
+///    Store has a newer version and no update line says so
+///    (`showsGetLatest`); Get (free) or Open in App Store for an Apple ID
+///    without the app; a get or a claim in progress, with Stop; and why a get
+///    can't run here. While Build & Install waits for an IPA, Get latest or
+///    Get (free) is filled, as the page's main button (`filled`); Open in App
+///    Store never is.
 ///
-/// **Get an older version…** opens `AppStoreVersionsSheet`, where a version
-/// the App Store still serves can be picked. Getting one holds the app at it
-/// (its `preferred_version`): the line then says "Held at 1.2.0 · newest
-/// 1.4.0", never "update available", and Get latest lets go.
+/// The get runs in the CLI: ipatool downloads, UnfairPlay decrypts, and the
+/// result is staged like a drop. A failure reaches the page's `ErrorBanner`
+/// with the CLI's hint.
+///
+/// **Get an older version…** opens `AppStoreVersionsSheet`. Getting one holds
+/// the app at it (its `preferred_version`): the line then shows the chip,
+/// never "update available" as an update, and Get latest lets go.
 ///
 /// **Without Apple silicon** (`MacSupport.unavailableLine`) every get is
-/// disabled, not hidden: a get downloads an encrypted IPA, and only an Apple
-/// silicon Mac, with the download that carries UnfairPlay, decrypts one. The
-/// row says why on a line of its own, and the store's version line still
-/// shows, since adding an app by name works anywhere.
+/// disabled, not hidden, and the row says why on a line of its own.
 struct AppStoreSourceRow: View {
     let version: AppStoreVersionRecord?
     let isGetting: Bool
@@ -35,11 +40,15 @@ struct AppStoreSourceRow: View {
     /// Cancels the running get; the CLI then deletes its encrypted download
     /// on the SIGTERM this sends (`appstore._stop_cleans_up`).
     let onStop: () -> Void
-    /// Asks the App Store again now. The pane reuses an answer for ten
-    /// minutes rather than asking on every click (`AppStoreStore.checkVersion`).
-    let onRefresh: () -> Void
-    /// Get Again's confirmation, answered: the get with `--again`.
-    var onGetAgain: () -> Void = {}
+    /// Get latest from App Store shows here (`showsGetLatest`); otherwise it's
+    /// in ⋯.
+    var showsGetLatest = true
+    /// The row's button that is the page's filled one: Get latest from App
+    /// Store or Get (free), while the app has no IPA and Build & Install
+    /// waits for one (`AppDetailView.filledButton`). Nil fills none.
+    var filled: GetButton? = nil
+    /// "App Store: 3.2.0", for the row with no IPA line above it to say it.
+    var versionText: String? = nil
     /// From `AppStoreStore.licenseNeeded`: the button to show instead of Get latest.
     var license: AppStoreStore.LicenseNeed? = nil
     var isClaiming = false
@@ -63,37 +72,32 @@ struct AppStoreSourceRow: View {
     var claimBlockedReason: String? = nil
     /// Why Get latest can't run now (`AppStoreStore.getBlockedReason`).
     var getBlockedReason: String? = nil
-    /// Get an older version… pressed: the pane opens the sheet.
-    var onOlderVersions: () -> Void = {}
     /// Why no get can run until the App Store is set up
-    /// (`AppStoreStore.setUpReason`), which the row says with Open Settings.
+    /// (`AppStoreStore.setUpReason`), which the row says with Open App Store
+    /// settings.
     var setUpReason: String? = nil
-    /// Open Settings, for that line.
+    /// Open App Store settings, for that line.
     var onOpenSettings: () -> Void = {}
 
-    /// Get Again's confirmation is up.
-    @State private var confirmingGetAgain = false
     /// Whether this copy can get from the App Store here (`MacSupport`).
     @Environment(\.macSupport) private var mac
 
     enum PrimaryAction: Equatable { case getLatest, getAgain, claimFree, openInStore }
 
-    /// A license refusal decides first. Otherwise Get Again where the line
+    /// A license refusal decides first. Otherwise Get again where the line
     /// says up to date with the very version Get latest would fetch: the
     /// store's version is the cached one. A store version nobody could check
     /// is never "again", and nor is a newer copy staged than the store has.
     ///
     /// The line's own versions decide, never what the last get said. With a
     /// version pin the cached version is the pinned one, so a get of the
-    /// store's version, staged beside it, says "Already have" and the row
+    /// store's version, staged beside it, says "Already have" and the page
     /// still offers Get latest. An answer kept from that get could outlive
-    /// the file it was about (deleted in the Cache pane), and Get Again's
-    /// question would then call a missing file staged.
+    /// the file it was about (deleted in IPAs), and Get again's question
+    /// would then call a missing file downloaded.
     ///
     /// A held app is always Get latest: that is how the hold is let go, and
-    /// it downloads nothing when the latest is staged already. Get Again
-    /// there would download the held version's newest twin again for
-    /// nothing, and leave the user wondering how to stop holding.
+    /// it downloads nothing when the latest is downloaded already.
     static func primaryAction(
         license: AppStoreStore.LicenseNeed?, version: AppStoreVersionRecord? = nil
     ) -> PrimaryAction {
@@ -103,74 +107,172 @@ struct AppStoreSourceRow: View {
         return store == version?.cachedVersion ? .getAgain : .getLatest
     }
 
-    static let getAgainButton = "Get Again"
+    /// Whether the App Store has something newer than builds use: an update,
+    /// or for a held app a newer version (or a newer build of the held
+    /// number).
+    static func storeIsNewer(_ record: AppStoreVersionRecord?) -> Bool {
+        guard let record, let store = record.storeVersion else { return false }
+        if record.updateAvailable { return true }
+        guard let held = record.heldVersion else { return false }
+        if store != held { return true }
+        return record.heldBuild.map { $0.number < $0.count } ?? false
+    }
 
-    /// What Get Again asks first: it downloads the whole app again.
+    /// Whether Get latest from App Store is a visible button (D§6.1 item 4):
+    /// when nothing is downloaded, and when the App Store has a newer version
+    /// and no update line is showing. Otherwise it's in ⋯.
+    static func showsGetLatest(
+        license: AppStoreStore.LicenseNeed?, version: AppStoreVersionRecord?,
+        downloaded: Bool, updateLine: Bool
+    ) -> Bool {
+        guard primaryAction(license: license, version: version) == .getLatest else { return false }
+        if !downloaded { return true }
+        return storeIsNewer(version) && !updateLine
+    }
+
+    /// A button this row shows for getting the app: Get latest from App
+    /// Store, Get (free) or Open in App Store.
+    enum GetButton: Equatable {
+        case getLatest, getFree, openInStore
+
+        var label: String {
+            switch self {
+            case .getLatest: return AppStoreSourceRow.getLatestButton
+            case .getFree: return AppStoreSourceRow.getFreeButton
+            case .openInStore: return AppStoreSourceRow.openInStoreButton
+            }
+        }
+
+        /// The label a wait for a missing IPA names (`AppDetailView.missingIPA`,
+        /// the status line, the popover's waits): Get latest from App Store or
+        /// Get (free). Never Open in App Store: Graft never buys, and that
+        /// button says the rest.
+        var namedByIPAWait: String? { self == .openInStore ? nil : label }
+    }
+
+    /// The button the row shows for getting the app, or nil for none: Get
+    /// latest from App Store where it's a visible button (`showsGetLatest`),
+    /// Get (free) or Open in App Store for an Apple ID without the app
+    /// (`primaryAction`). What the row draws, and what the page's wait for a
+    /// missing IPA names, from this one answer.
+    static func getButton(
+        license: AppStoreStore.LicenseNeed?, version: AppStoreVersionRecord?, showsGetLatest: Bool
+    ) -> GetButton? {
+        switch primaryAction(license: license, version: version) {
+        case .getLatest: return showsGetLatest ? .getLatest : nil
+        case .getAgain: return nil
+        case .claimFree: return .getFree
+        case .openInStore: return .openInStore
+        }
+    }
+
+    /// What ⋯ holds, in order.
+    enum MoreItem: Equatable {
+        case getLatest, olderVersions, getAgain, checkAppStore
+
+        var title: String {
+            switch self {
+            case .getLatest: return AppStoreSourceRow.getLatestButton
+            case .olderVersions: return AppStoreSourceRow.olderVersionsButton
+            case .getAgain: return AppStoreSourceRow.getAgainButton
+            case .checkAppStore: return AppStoreSourceRow.checkAppStoreButton
+            }
+        }
+
+        /// The item's tooltip (tone §2 #142).
+        func help(held: String?) -> String {
+            switch self {
+            case .getLatest: return AppStoreSourceRow.getLatestHelp(held: held)
+            case .olderVersions: return "Choose and download a version the App Store still offers this Apple ID"
+            case .getAgain: return "Download and decrypt the App Store's current version again"
+            case .checkAppStore: return "Ask the App Store for its current version again"
+            }
+        }
+    }
+
+    /// ⋯'s items: Get latest from App Store when it isn't a visible button,
+    /// Get an older version… while the Apple ID has the app, Get again for
+    /// the version already downloaded, and Check the App Store.
+    static func moreItems(
+        license: AppStoreStore.LicenseNeed?, version: AppStoreVersionRecord?,
+        downloaded: Bool, updateLine: Bool
+    ) -> [MoreItem] {
+        var items: [MoreItem] = []
+        let primary = primaryAction(license: license, version: version)
+        if primary == .getLatest,
+           !showsGetLatest(license: license, version: version, downloaded: downloaded, updateLine: updateLine) {
+            items.append(.getLatest)
+        }
+        if license == nil { items.append(.olderVersions) }
+        if primary == .getAgain { items.append(.getAgain) }
+        items.append(.checkAppStore)
+        return items
+    }
+
+    static let getLatestButton = "Get latest from App Store"
+    static let getFreeButton = "Get (free)"
+    static let openInStoreButton = "Open in App Store"
+    /// Get latest from App Store or Get (free), filled (`filled`): a value,
+    /// so a test can say which.
+    static let filledStyle = BorderedProminentButtonStyle()
+    static let getAgainButton = "Get again"
+    static let olderVersionsButton = "Get an older version…"
+    static let checkAppStoreButton = "Check the App Store"
+
+    /// What Get again asks first: it downloads the whole app again.
     static func getAgainConfirmation(app: String, version: String?) -> (title: String, message: String) {
         let which = version ?? "This version"
         return (
             "Download \(app) again?",
-            "\(which) is already staged, and it's the App Store's current version. "
-                + "Getting it again downloads the whole app, decrypts it and replaces the staged copy."
+            "\(which) is already downloaded, and it's the App Store's current version. "
+                + "Get again downloads the whole app, decrypts it and replaces the downloaded copy."
         )
     }
 
-    static let olderVersionsButton = "Get an older version…"
-
     /// What Get latest's help says: what it does, and that it lets go of a hold.
     static func getLatestHelp(held: String?) -> String {
-        guard let held else { return "Download, decrypt and stage the App Store's latest version" }
-        return "Download, decrypt and stage the App Store's latest version, and stop holding this app at \(held)"
+        guard let held else { return "Download and decrypt the App Store's latest version" }
+        return "Download and decrypt the App Store's latest version, and stop holding this app at \(held)"
     }
 
-    /// The line for an app the App Store has no app for (`notInStore`).
-    static let notOnAppStore = "Not on the App Store"
-
-    static func versionLine(_ record: AppStoreVersionRecord?) -> String {
-        guard let record else { return "Checking the App Store…" }
-        if let held = record.heldVersion { return heldLine(held, record) }
+    /// The App Store's part of the IPA line: "App Store: up to date", "App
+    /// Store: 4.2.0 available", while it's asked "App Store: checking…", and
+    /// "App Store: couldn't check" (the reason is in `storeDetail`).
+    static func storePart(_ record: AppStoreVersionRecord?) -> String {
+        guard let record else { return "App Store: checking…" }
         guard let store = record.storeVersion else {
-            if record.notInStore == true { return notOnAppStore }
-            return "Couldn't check the App Store: \(record.error ?? "no answer")"
+            return record.notInStore == true ? notOnAppStore : "App Store: couldn't check"
         }
-        guard let cached = record.cachedVersion else {
-            return "App Store \(store) · not downloaded yet"
+        if let held = record.heldVersion, store == held, let build = record.heldBuild, build.number < build.count {
+            let newest = AppStoreVersionsStore.DuplicateBuild(version: store, number: build.count, count: build.count)
+            return "App Store: \(store) \(newest.suffix) available"
         }
-        return record.updateAvailable
-            ? "App Store \(store) · you have \(cached) — update available"
-            : "App Store \(store) · you have \(cached) — up to date"
+        if storeIsNewer(record) || record.cachedVersion == nil {
+            return "App Store: \(store) available"
+        }
+        return "App Store: up to date"
     }
 
-    /// The line for a held app: the version its builds use, and the newest
-    /// the App Store has. "(not staged)" when the held version's IPA isn't in
-    /// the cache any more (deleted in the Cache pane): a build would stop.
-    ///
-    /// A hold by build whose number the App Store has more than once says
-    /// which build, in the Older Versions sheet's words
-    /// (`DuplicateBuild.suffix`): "Held at 2026.42.0 (build 1 of 2)". When the
-    /// App Store's current version is that same number, its newest build is
-    /// the last one, which build 1 isn't, so the line says so rather than
-    /// "the App Store's newest".
-    static func heldLine(_ held: String, _ record: AppStoreVersionRecord) -> String {
+    /// The line's tooltip, beyond the file: why the check couldn't say.
+    static func storeDetail(_ record: AppStoreVersionRecord?) -> String? {
+        guard let record, record.storeVersion == nil, record.notInStore != true else { return nil }
+        return "Couldn't check the App Store: \(record.error ?? "no answer")"
+    }
+
+    /// The chip by a held app's version: "Held at 1.2.0", with the build
+    /// when the App Store has more than one of that number, and "(not
+    /// downloaded)" when the held version's IPA is gone (a build would stop).
+    static func heldChip(_ record: AppStoreVersionRecord?) -> String? {
+        guard let record, let held = record.heldVersion else { return nil }
         let build = record.heldBuild.map {
             " " + AppStoreVersionsStore.DuplicateBuild(version: held, number: $0.number, count: $0.count).suffix
         } ?? ""
-        let staged = record.cachedVersion == held ? "" : " (not staged)"
-        let shown = "\(held)\(build)\(staged)"
-        guard let store = record.storeVersion else {
-            if record.notInStore == true { return "Held at \(shown) · not on the App Store" }
-            return "Held at \(shown) · couldn't check the App Store: \(record.error ?? "no answer")"
-        }
-        if store == held, let heldBuild = record.heldBuild, heldBuild.number < heldBuild.count {
-            let newest = AppStoreVersionsStore.DuplicateBuild(
-                version: store, number: heldBuild.count, count: heldBuild.count
-            )
-            return "Held at \(shown) · newest \(store) \(newest.suffix)"
-        }
-        return store == held
-            ? "Held at \(shown) · the App Store's newest"
-            : "Held at \(shown) · newest \(store)"
+        let missing = record.cachedVersion == held ? "" : " (not downloaded)"
+        return "Held at \(held)\(build)\(missing)"
     }
+
+    /// The part for an app the App Store has no app for (`notInStore`).
+    static let notOnAppStore = "Not on the App Store"
 
     /// Whether Get an older version… is offered: not while a get or claim
     /// runs, and not while the Apple ID lacks the app (Get (free) or Open in
@@ -189,9 +291,19 @@ struct AppStoreSourceRow: View {
         unavailable ?? running
     }
 
+    /// The line the row shows before the App Store is set up (B5), with Open
+    /// App Store settings, or nil. Without Apple silicon its own line says why instead.
+    static func setUpLine(_ reason: String?, unavailable: String?) -> String? {
+        unavailable == nil ? reason : nil
+    }
+
+    static let claimingLine = "Adding to this Apple ID's purchases…"
+
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            row
+            if hasRow {
+                row
+            }
             if let line = mac.unavailableLine {
                 Text(line)
                     .font(AppFont.monoSmall)
@@ -206,89 +318,9 @@ struct AppStoreSourceRow: View {
                         .font(AppFont.monoSmall)
                         .foregroundStyle(Palette.textDim)
                         .fixedSize(horizontal: false, vertical: true)
-                    Button("Open Settings", action: onOpenSettings)
+                    Button(SettingsRow.appStoreGroup.openLabel, action: onOpenSettings)
                         .controlSize(.small)
-                }
-            }
-        }
-    }
-
-    /// The line the row shows before the App Store is set up (B5), with Open
-    /// Settings, or nil. Without Apple silicon its own line says why instead.
-    static func setUpLine(_ reason: String?, unavailable: String?) -> String? {
-        unavailable == nil ? reason : nil
-    }
-
-    private var getBlocked: String? {
-        Self.blockedReason(unavailable: mac.unavailableLine, running: getBlockedReason)
-    }
-
-    private var claimBlocked: String? {
-        Self.blockedReason(unavailable: mac.unavailableLine, running: claimBlockedReason)
-    }
-
-    private var row: some View {
-        HStack(spacing: Metrics.controlGap) {
-            if !isGetting, version?.heldVersion != nil {
-                // The line beside it says which version; the pin is drawing.
-                Symbols.held.image(size: 10)
-                    .foregroundStyle(Palette.textDim)
-                    .accessibilityHidden(true)
-            }
-            // One line, truncated: a long `error` must not widen the pane
-            // (see `AppDetailLayoutTests` on what unbounded text does here).
-            Text(isGetting ? Self.progressLabel(stage) : Self.versionLine(version))
-                .font(AppFont.monoSmall)
-                .foregroundStyle(
-                    !isGetting && version?.updateAvailable == true ? Palette.accent : Palette.textDim
-                )
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .help(Self.versionLine(version))
-            if !isGetting {
-                Button(action: onRefresh) { Symbols.refresh.image }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(Palette.accent)
-                    .help("Check the App Store again")
-                    // Named for what it does: the glyph alone reads "Refresh",
-                    // and there are two refreshes on this pane.
-                    .accessibilityLabel("Check the App Store again")
-            }
-            Spacer(minLength: Metrics.controlGap)
-            if isGetting {
-                ProgressView().controlSize(.small)
-                Button("Stop", action: onStop)
-            } else if isClaiming {
-                ProgressView().controlSize(.small)
-                Text("Getting it for this Apple ID…").font(AppFont.monoSmall).foregroundStyle(Palette.textDim)
-                // The same Stop as a get's: the CLI is SIGTERMed.
-                Button("Stop", action: onStop)
-            } else {
-                if Self.offersOlderVersions(license: license, isGetting: isGetting, isClaiming: isClaiming) {
-                    Button(Self.olderVersionsButton, action: onOlderVersions)
-                        .disabled(isBlocked || getBlocked != nil)
-                        .help(getBlocked ?? "Pick a version the App Store still has for this Apple ID, and get that one")
-                }
-                switch Self.primaryAction(license: license, version: version) {
-                case .getLatest:
-                    Button("Get latest from App Store", action: onGet)
-                        .disabled(isBlocked || getBlocked != nil)
-                        .help(getBlocked ?? Self.getLatestHelp(held: version?.heldVersion))
-                case .getAgain:
-                    getAgain
-                case .claimFree:
-                    if isCheckingClaim {
-                        ProgressView().controlSize(.small)
-                        Text(AppStoreStore.checkingClaimLine)
-                            .font(AppFont.monoSmall)
-                            .foregroundStyle(Palette.textDim)
-                    } else {
-                        Button("Get (free)", action: onCheckClaim)
-                            .disabled(isBlocked || claimBlocked != nil)
-                            .help(claimBlocked ?? "Add it to this Apple ID's purchases, at no cost, then get it")
-                    }
-                case .openInStore:
-                    Button("Open in App Store", action: onOpenInStore)
+                        .fixedSize()
                 }
             }
         }
@@ -310,18 +342,159 @@ struct AppStoreSourceRow: View {
         }
     }
 
-    /// Get Again, asking first. Its own alert, on the button rather than
-    /// beside the claim's on the row, so the two never share a view.
-    private var getAgain: some View {
-        let words = Self.getAgainConfirmation(app: appName, version: version?.storeVersion)
-        return Button(Self.getAgainButton) { confirmingGetAgain = true }
-            .disabled(isBlocked || getBlocked != nil)
-            .help(getBlocked ?? "Download, decrypt and stage the App Store's current version again, though it's already staged")
-            .alert(words.title, isPresented: $confirmingGetAgain) {
-                Button("Cancel", role: .cancel) {}
-                Button(Self.getAgainButton) { onGetAgain() }
-            } message: {
-                Text(words.message)
+    private var getBlocked: String? {
+        Self.blockedReason(unavailable: mac.unavailableLine, running: getBlockedReason)
+    }
+
+    private var claimBlocked: String? {
+        Self.blockedReason(unavailable: mac.unavailableLine, running: claimBlockedReason)
+    }
+
+    /// Whether the row has anything to say: a get or a claim running, an
+    /// action to offer, or the version to name.
+    private var hasRow: Bool {
+        isGetting || isClaiming || versionText != nil || shownButton != nil
+    }
+
+    /// The button the row shows for getting the app (`getButton`).
+    private var shownButton: GetButton? {
+        Self.getButton(license: license, version: version, showsGetLatest: showsGetLatest)
+    }
+
+    private var row: some View {
+        HStack(spacing: Metrics.controlGap) {
+            if isGetting {
+                Text(Self.progressLabel(stage))
+                    .font(AppFont.monoSmall)
+                    .foregroundStyle(Palette.textDim)
+                    .lineLimit(1)
+            } else if let versionText {
+                // One line, truncated: a long `error` must not widen the pane
+                // (see `AppDetailLayoutTests` on what unbounded text does here).
+                Text(versionText)
+                    .font(AppFont.monoSmall)
+                    .foregroundStyle(Palette.textDim)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             }
+            Spacer(minLength: Metrics.controlGap)
+            if isGetting {
+                ProgressView().controlSize(.small)
+                Button("Stop", action: onStop)
+            } else if isClaiming {
+                ProgressView().controlSize(.small)
+                Text(Self.claimingLine).font(AppFont.monoSmall).foregroundStyle(Palette.textDim)
+                // The same Stop as a get's: the CLI is SIGTERMed.
+                Button("Stop", action: onStop)
+            } else {
+                switch shownButton {
+                case .getLatest?:
+                    getLatest
+                case .getFree?:
+                    if isCheckingClaim {
+                        ProgressView().controlSize(.small)
+                        Text(AppStoreStore.checkingClaimLine)
+                            .font(AppFont.monoSmall)
+                            .foregroundStyle(Palette.textDim)
+                    } else {
+                        getFree
+                    }
+                case .openInStore?:
+                    Button(Self.openInStoreButton, action: onOpenInStore)
+                case nil:
+                    EmptyView()
+                }
+            }
+        }
+    }
+
+    /// Get latest from App Store, filled while it's the way to the IPA Build
+    /// & Install waits for, and the default bordered button otherwise.
+    @ViewBuilder
+    private var getLatest: some View {
+        let button = Button(Self.getLatestButton, action: onGet)
+            .disabled(isBlocked || getBlocked != nil)
+            .help(getBlocked ?? Self.getLatestHelp(held: version?.heldVersion))
+        if filled == .getLatest {
+            button.buttonStyle(Self.filledStyle)
+        } else {
+            button
+        }
+    }
+
+    /// Get (free), filled while it's the way to the IPA Build & Install waits
+    /// for, as Get latest is, and the default bordered button otherwise.
+    @ViewBuilder
+    private var getFree: some View {
+        let button = Button(Self.getFreeButton, action: onCheckClaim)
+            .disabled(isBlocked || claimBlocked != nil)
+            .help(claimBlocked ?? "Add this app to the Apple ID's purchases at no cost, then download it")
+        if filled == .getFree {
+            button.buttonStyle(Self.filledStyle)
+        } else {
+            button
+        }
+    }
+}
+
+/// ⋯ on the IPA line (D§6.1 item 4): the App Store's rarer actions, and Get
+/// latest from App Store when it isn't a visible button. Get again asks
+/// first, as it always has: it downloads the whole app again.
+struct AppStoreMoreMenu: View {
+    let items: [AppStoreSourceRow.MoreItem]
+    /// A get, a claim, a drop or a build owns the file: nothing here runs.
+    var isDisabled = false
+    /// Why a get waits (this Mac, or what's running); Check the App Store doesn't wait.
+    var getBlocked: String? = nil
+    var appName = ""
+    /// The App Store's current version, for Get again's question.
+    var storeVersion: String? = nil
+    /// The version the app is held at, for Get latest's tooltip.
+    var held: String? = nil
+    var onGetLatest: () -> Void = {}
+    var onOlderVersions: () -> Void = {}
+    var onGetAgain: () -> Void = {}
+    var onCheck: () -> Void = {}
+
+    /// Get again's question is up. Bound, so a test can put it up.
+    @Binding var confirmingGetAgain: Bool
+
+    static let name = "More App Store actions"
+
+    var body: some View {
+        let words = AppStoreSourceRow.getAgainConfirmation(app: appName, version: storeVersion)
+        Menu {
+            ForEach(items, id: \.title) { item in
+                Button(item.title) { press(item) }
+                    .disabled(item != .checkAppStore && getBlocked != nil)
+                    .help(item == .checkAppStore ? item.help(held: held) : getBlocked ?? item.help(held: held))
+            }
+        } label: {
+            // A Label, not the glyph with `.accessibilityLabel`: a Menu's
+            // name comes from its label (`BuildsView`).
+            Label { Text(Self.name) } icon: { Symbols.rowMenu.image }
+                .labelStyle(.iconOnly)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .disabled(isDisabled)
+        .help(Self.name)
+        .alert(words.title, isPresented: $confirmingGetAgain) {
+            Button("Cancel", role: .cancel) {}
+            Button(AppStoreSourceRow.getAgainButton) { onGetAgain() }
+        } message: {
+            Text(words.message)
+        }
+    }
+
+    private func press(_ item: AppStoreSourceRow.MoreItem) {
+        switch item {
+        case .getLatest: onGetLatest()
+        case .olderVersions: onOlderVersions()
+        // Asks first.
+        case .getAgain: confirmingGetAgain = true
+        case .checkAppStore: onCheck()
+        }
     }
 }

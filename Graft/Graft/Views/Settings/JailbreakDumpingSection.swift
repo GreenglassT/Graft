@@ -1,25 +1,24 @@
 import SwiftUI
 
-/// Settings › Jailbreak: the switch that puts the Decrypt card on every
-/// device's page (spec 2.4 §3.1). Off by default. With it off, the card still
-/// shows for a device that looks jailbroken, with an offer to turn this on.
+/// Settings › Other's Jailbreak dumping row: the switch that puts the Dump
+/// card on every device's page (spec 2.4 §3.1). Off by default. With it off,
+/// the card still shows for a device that appears to be jailbroken, with an
+/// offer to turn this on.
 struct JailbreakDumpingSection: View {
     @AppStorage(DumpSetting.key) private var on = false
 
-    /// The section's own title: what anything pointing here names
-    /// ("Settings › Jailbreak").
-    static let sectionTitle = "Jailbreak"
+    /// The row's name: what anything pointing here names ("Settings ›
+    /// Jailbreak dumping").
+    static let sectionTitle = "Jailbreak dumping"
     static let title = "Dump apps from a jailbroken device"
     /// Says what the check that runs with the switch off costs: an SSH banner
     /// read, with no login (`--jailbreak-probe`).
-    static let note = "Shows the Decrypt card on a device's page. It also appears on its own for a "
-        + "device that looks jailbroken: Graft checks whether an SSH server answers on it when it "
-        + "connects and when you open its page, with no login."
+    static let note = "Adds Dump an app to device pages. Graft also checks each device for an SSH server, "
+        + "without logging in."
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SectionTitle(text: Self.sectionTitle)
-            VStack(alignment: .leading, spacing: Metrics.rowGap) {
+        settingRow(Self.sectionTitle) {
+            VStack(alignment: .leading, spacing: 4) {
                 Toggle(Self.title, isOn: $on)
                     .font(AppFont.body)
                 Text(Self.note)
@@ -27,9 +26,6 @@ struct JailbreakDumpingSection: View {
                     .foregroundStyle(Palette.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.horizontal, Metrics.cardPadding).padding(.vertical, Metrics.innerPadding)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .cardStyle()
         }
     }
 }

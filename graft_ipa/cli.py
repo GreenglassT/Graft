@@ -147,6 +147,7 @@ from .installer import (
     earlier_build_hint,
     install,
     installed_copy_hint,
+    locked_on_wifi,
     refused_identifiers,
     resolve_target,
     select_device,
@@ -1422,6 +1423,7 @@ def _reship(
             # default, which is not the one the build went to.
             **_lc_target(cfg, app_cfg, log=BuildLog(log_path), udid=udid),
             dry_run=False,
+            state_dir=cfg.state_dir,
         )
         if emitter:
             # C-DRYRUN: where it went, and that it really went.
@@ -2947,7 +2949,13 @@ def _reconcile_device(
         # A row from before deliveries recorded their device: unmatchable.
         return None
     try:
-        udid, _transport = select_device(want)
+        # Through `_find`, as a build asks: a phone locked on Wi-Fi, which
+        # usbmux lists by its service name, is found by its UDID.
+        udid, _transport = select_device(want, state_dir=state_dir)
+        if state_dir is not None and locked_on_wifi(udid, state_dir):
+            _warn(emitter, f"no device checked for {app_name}: {label(want)} is locked: "
+                           "unlock it to check.")
+            return None
     except GraftError as exc:
         # `_warn`, like every other warning in this module: stdout is where
         # the JSON events go, so prose can only reach a machine consumer as
@@ -9683,7 +9691,7 @@ def _check_export_destination(
                 f"there's no folder at {dest.parent} to {_WRITE_WORDS[verb][0]} into",
                 hint="create it first, or choose another folder",
             ), "bad-destination")
-        for folder, holds in ((cfg.cache_dir, "staged IPAs"), (cfg.built_dir, "archived builds")):
+        for folder, holds in ((cfg.cache_dir, "IPAs"), (cfg.built_dir, "archived builds")):
             if _inside(dest.parent, folder):
                 raise _export_failure(ConfigError(
                     f"{dest} is in Graft's own folder for {holds} ({folder})",
@@ -10550,6 +10558,7 @@ def _build_one(
                         inner_filename=f"{app_name}.ipa",
                         **_lc_target(cfg, app_cfg, log=log, udid=report.udid),
                         dry_run=dry_run,
+                        state_dir=cfg.state_dir,
                     )
                     if dry_run:
                         what = ("the IPA" if lc_result.size_bytes is None

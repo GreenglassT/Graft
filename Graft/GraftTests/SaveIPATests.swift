@@ -109,19 +109,17 @@ final class SaveIPATests: XCTestCase {
         )
     }
 
-    func test_the_line_under_says_how_export_and_save_differ() {
-        XCTAssertEqual(
-            SaveIPA.differs,
-            "Export IPA… adds your tweaks and Edit App options, ready to sign on your device. "
-                + "Save IPA… is the app as Graft holds it: no tweaks, none of your account data. "
-                + "Both are for your own use: don't share them."
-        )
+    /// Under the buttons, the warning, in eight words; what each file holds
+    /// is in its button's tooltip (D§6.1 item 3).
+    func test_the_line_under_warns_not_to_share_the_files() {
+        XCTAssertEqual(IPALine.warning, "For your own use. Don't share these files.")
         XCTAssertEqual(SaveIPA.savedLine("Example 21.16.2.ipa"), "Saved Example 21.16.2.ipa")
         XCTAssertEqual(SaveIPA.label, "Save IPA…")
     }
 
     func test_the_tooltip_and_the_panel_say_what_the_file_is() {
-        XCTAssertEqual(SaveIPA.help, "Save the IPA builds use, as Graft holds it: decrypted, unsigned, no tweaks.")
+        XCTAssertEqual(SaveIPA.help,
+                       "The decrypted app as Graft holds it: unsigned, with no tweaks and none of your account data.")
         XCTAssertEqual(
             SaveIPA.panelMessage, "The decrypted app as Graft holds it: unsigned, no tweaks. For your own use."
         )
@@ -132,7 +130,7 @@ final class SaveIPATests: XCTestCase {
     /// `ipa-saved`'s `source` is the staged file's path. So what Save IPA…
     /// says is what the file is, never where it came from.
     func test_its_words_name_no_source() {
-        for text in [SaveIPA.help, SaveIPA.differs, SaveIPA.panelMessage] {
+        for text in [SaveIPA.help, IPALine.warning, SaveIPA.panelMessage] {
             for claim in ["App Store", "downloaded", "as it came"] {
                 XCTAssertFalse(text.localizedCaseInsensitiveContains(claim), "\"\(text)\" says \"\(claim)\"")
             }
@@ -163,7 +161,7 @@ final class SaveIPATests: XCTestCase {
         )
 
         let inCache = try XCTUnwrap(SaveIPA.refusal(for: cache.appendingPathComponent("Example.ipa"), paths: paths))
-        XCTAssertTrue(inCache.contains("Graft's own folder for staged IPAs"), inCache)
+        XCTAssertTrue(inCache.contains("Graft's own folder for IPAs"), inCache)
         let inBuilt = try XCTUnwrap(SaveIPA.refusal(for: built.appendingPathComponent("Example.ipa"), paths: paths))
         XCTAssertTrue(inBuilt.contains("Graft's own folder for archived builds"), inBuilt)
         XCTAssertNil(SaveIPA.refusal(for: mine.appendingPathComponent("Example.ipa"), paths: paths))
@@ -276,6 +274,27 @@ final class SaveIPATests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: out.path), [])
     }
 
+    /// A save the CLI ended without reporting where it wrote (tone §2 #131):
+    /// nothing is placed, and the error says so in those words.
+    func test_a_save_that_reports_no_file_says_so_and_saves_nothing() async throws {
+        let dir = try scratch("unreported")
+        let out = dir.appendingPathComponent("Out", isDirectory: true)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        let cli = try ScriptCLI("exit 0", test: self)
+        let config = ConfigStore(runner: cli.runner, notify: { _ in })
+        let destination = out.appendingPathComponent("Example.ipa")
+
+        do {
+            _ = try await config.saveIPA(appName: "example", to: destination, replacing: false)
+            XCTFail("a save that reported nothing was taken as saved")
+        } catch {
+            XCTAssertEqual(error.localizedDescription,
+                           "Saving finished but didn't report where it wrote the IPA, so nothing was saved as "
+                               + "\(destination.path).")
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: out.path), [])
+    }
+
     /// What the CLI says about the folder it was given is said in Save
     /// IPA…'s words, not Export IPA…'s (review of 2.5.1).
     func test_the_stores_errors_name_the_saves_temporary_folder() async throws {
@@ -373,9 +392,7 @@ final class SaveIPATests: XCTestCase {
                 return out.appendingPathComponent(name)
             }
         )
-        let suite = "graft-save-ipa-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        let defaults = throwawayDefaults("graft-save-ipa")
         let runner = cli.runner
         let pane = AppDetailView(
             app: app, runner: runner, store: config, artwork: ArtworkStore(runner: runner),
@@ -383,19 +400,19 @@ final class SaveIPATests: XCTestCase {
             staged: StagedIPAStore(runner: runner),
             appStore: AppStoreStore(runner: runner, shell: NoAdminShell()),
             liveContainer: LiveContainerStore(runner: runner),
-            settings: SettingsStore(runner: runner), showSettings: {}, playCover: .inert,
+            settings: SettingsStore(runner: runner), showSettings: { _ in }, playCover: .inert,
             files: files
         )
         .defaultAppStorage(defaults)
         let hosted = hosted(pane, size: NSSize(width: 900, height: 1000))
         // The page has read the staged IPA once it has asked `--cached-ipa`
-        // and the "IPA:" line names the answer ("none yet" is also what it
-        // says before it asks).
-        let named = isStaged ? "com.example.app_1.0.ipa" : "none yet"
+        // and the IPA card shows the version on its own, or the drop target
+        // shows (which is also what it shows before it asks).
+        let named = isStaged ? "1.0" : IPADropZone.dropHere
         let deadline = Date().addingTimeInterval(5)
         func read() throws -> Bool {
             guard cli.argv().contains(where: { $0.contains(CLIContract.Flag.cachedIPA) }) else { return false }
-            return try AccessibilityTree.texts(in: hosted.window).contains(named)
+            return try AccessibilityTree.texts(in: hosted.window).contains { isStaged ? $0 == named : $0.hasPrefix(named) }
         }
         while !(try read()) {
             guard Date() < deadline else {
@@ -443,8 +460,9 @@ final class SaveIPATests: XCTestCase {
         let shown = try buttons(page)
         XCTAssertTrue(shown.contains(SaveIPA.label), "\(shown)")
         XCTAssertTrue(shown.contains(AppDetailView.exportLabel), "Export IPA… is on the page: \(shown)")
-        XCTAssertTrue(try AccessibilityTree.texts(in: page.hosted.window).contains(SaveIPA.differs),
-                      "the line under says how the two differ")
+        let onPage = try AccessibilityTree.texts(in: page.hosted.window)
+        XCTAssertTrue(onPage.contains(IPALine.warning),
+                      "the warning under the buttons")
 
         try clickButton(named: SaveIPA.label, in: page.hosted.window)
         try await waitToShow(SaveIPA.savedLine("Example 1.0.ipa"), on: page)
@@ -455,13 +473,13 @@ final class SaveIPATests: XCTestCase {
         XCTAssertEqual(asked.folder?.lastPathComponent, "Desktop", "the first panel opens on the Desktop")
         // The file builds use, byte for byte, where the panel said.
         XCTAssertEqual(try Data(contentsOf: page.destination), page.stagedBytes)
-        // The next panel opens where this one saved, and the line saying how
-        // the two differ stays.
+        // The next panel opens where this one saved, and the warning stays.
         XCTAssertEqual(
             page.defaults.string(forKey: SaveIPA.folderKey),
             page.destination.deletingLastPathComponent().path
         )
-        XCTAssertTrue(try AccessibilityTree.texts(in: page.hosted.window).contains(SaveIPA.differs))
+        let afterSave = try AccessibilityTree.texts(in: page.hosted.window)
+        XCTAssertTrue(afterSave.contains(IPALine.warning))
 
         // Show in Finder shows the saved file, not the staged one.
         try clickButton(named: AppDetailView.showInFinderLabel, in: page.hosted.window)
@@ -482,62 +500,25 @@ final class SaveIPATests: XCTestCase {
 
     // MARK: - Where it sits
 
-    /// An element's frame, from the accessibility tree: top-left based on
-    /// the primary screen, as `clickButton` reads it.
-    private static func frame(of node: AccessibilityTree.Node) -> CGRect? {
-        let element = node.element
-        return AccessibilityTree.offMain { () -> CGRect? in
-            guard let position = AccessibilityTree.attribute(element, kAXPositionAttribute),
-                  let size = AccessibilityTree.attribute(element, kAXSizeAttribute)
-            else { return nil }
-            var origin = CGPoint.zero
-            var extent = CGSize.zero
-            AXValueGetValue(position as! AXValue, .cgPoint, &origin)
-            AXValueGetValue(size as! AXValue, .cgSize, &extent)
-            return CGRect(origin: origin, size: extent)
-        } ?? nil
-    }
-
-    /// Export IPA… and Save IPA… are the first things to press once an IPA
-    /// is staged, so they have Get Again's weight: the same button style at
-    /// the same size, so the same height, with Save IPA… ending in the
-    /// right-hand column Get Again ends in and Export IPA… left of it. Both
-    /// sit on the IPA line, beside the file, above the App Store row.
-    func test_export_and_save_have_get_agains_weight_on_the_ipa_line() async throws {
+    /// Replace IPA…, Export IPA… and Save IPA… sit on the IPA line, one
+    /// button style at one size, in that order, with ⋯ after them (D§3:
+    /// Export IPA… and Save IPA… stay on the IPA line, the same size).
+    func test_replace_export_and_save_are_one_size_on_the_ipa_line() async throws {
         let page = try await page()
-        let deadline = Date().addingTimeInterval(5)
-        var shown = try buttons(page)
-        while !shown.contains(AppStoreSourceRow.getAgainButton) {
-            guard Date() < deadline else { return XCTFail("never offered Get Again: \(shown)") }
-            try await Task.sleep(nanoseconds: 100_000_000)
-            settle(page.hosted, seconds: 0.05)
-            shown = try buttons(page)
-        }
         let nodes = try AccessibilityTree.nodes(in: page.hosted.window)
-        func frame(_ name: String, role: String = kAXButtonRole) throws -> CGRect {
-            let node = try XCTUnwrap(nodes.first {
-                $0.role == role && (role == kAXStaticTextRole ? ($0.value as? String) == name : $0.name == name)
-            }, "no \(name) on the page")
-            return try XCTUnwrap(Self.frame(of: node), "\(name) has no frame")
+        func frame(_ name: String) throws -> CGRect {
+            let node = try XCTUnwrap(nodes.first { $0.role == kAXButtonRole && $0.name == name }, "no \(name) on the page")
+            return try XCTUnwrap(AccessibilityTree.frame(of: node), "\(name) has no frame")
         }
-        let save = try frame(SaveIPA.label)
+        let replace = try frame(IPALine.replaceLabel)
         let export = try frame(AppDetailView.exportLabel)
-        let again = try frame(AppStoreSourceRow.getAgainButton)
-        let file = try frame("com.example.app_1.0.ipa", role: kAXStaticTextRole)
-
-        XCTAssertEqual(export.height, again.height, accuracy: 0.5,
-                       "Export IPA… is \(export.height)pt tall and Get Again \(again.height)pt: not the same size")
+        let save = try frame(SaveIPA.label)
+        XCTAssertEqual(export.height, replace.height, accuracy: 0.5, "Export IPA… and Replace IPA… differ in size")
+        XCTAssertEqual(save.height, export.height, accuracy: 0.5, "Save IPA… and Export IPA… differ in size")
+        XCTAssertLessThanOrEqual(replace.maxX, export.minX, "Replace IPA… sits left of Export IPA…")
         XCTAssertLessThanOrEqual(export.maxX, save.minX, "Export IPA… sits left of Save IPA…")
-        XCTAssertEqual(export.midY, file.midY, accuracy: export.height / 2,
-                       "Export IPA… is on the IPA line, beside the file")
-
-        XCTAssertEqual(save.height, again.height, accuracy: 0.5,
-                       "Save IPA… is \(save.height)pt tall and Get Again \(again.height)pt: not the same size")
-        XCTAssertEqual(save.maxX, again.maxX, accuracy: 0.5,
-                       "Save IPA… ends at x \(save.maxX) and Get Again at \(again.maxX): not the same column")
-        XCTAssertLessThan(save.maxY, again.minY, "Save IPA… sits above the App Store row")
-        XCTAssertEqual(save.midY, file.midY, accuracy: save.height / 2,
-                       "Save IPA… is on the IPA line, beside the file it saves")
+        XCTAssertEqual(export.midY, save.midY, accuracy: 1, "one line")
+        XCTAssertEqual(replace.midY, save.midY, accuracy: 1, "one line")
     }
 
     func test_an_older_cli_hides_the_button() async throws {
@@ -545,7 +526,9 @@ final class SaveIPATests: XCTestCase {
         let shown = try buttons(page)
         XCTAssertFalse(shown.contains(SaveIPA.label), "\(shown)")
         XCTAssertTrue(shown.contains(AppDetailView.exportLabel), "a staged file still exports: \(shown)")
-        XCTAssertFalse(try AccessibilityTree.texts(in: page.hosted.window).contains(SaveIPA.differs))
+        let onPage = try AccessibilityTree.texts(in: page.hosted.window)
+        XCTAssertTrue(onPage.contains(IPALine.warning),
+                      "Export IPA… still writes a file")
     }
 
     func test_with_nothing_staged_there_is_no_button() async throws {
@@ -553,7 +536,8 @@ final class SaveIPATests: XCTestCase {
         let shown = try buttons(page)
         XCTAssertFalse(shown.contains(SaveIPA.label), "\(shown)")
         XCTAssertFalse(shown.contains(AppDetailView.exportLabel), "\(shown)")
-        XCTAssertFalse(try AccessibilityTree.texts(in: page.hosted.window).contains(SaveIPA.differs))
+        let onPage = try AccessibilityTree.texts(in: page.hosted.window)
+        XCTAssertFalse(onPage.contains(IPALine.warning))
     }
 
     func test_the_encrypted_refusal_is_shown_on_the_page() async throws {
@@ -563,9 +547,8 @@ final class SaveIPATests: XCTestCase {
         try await waitToShow(Self.encrypted, on: page)
 
         XCTAssertFalse(FileManager.default.fileExists(atPath: page.destination.path))
-        XCTAssertFalse(
-            try AccessibilityTree.texts(in: page.hosted.window).contains { $0.hasPrefix("Saved ") }
-        )
+        let onPage = try AccessibilityTree.texts(in: page.hosted.window)
+        XCTAssertFalse(onPage.contains { $0.hasPrefix("Saved ") })
         // Nothing was saved, so the next panel doesn't open there (review
         // of 2.5.1).
         XCTAssertNil(page.defaults.string(forKey: SaveIPA.folderKey))
@@ -634,8 +617,9 @@ final class SaveIPATests: XCTestCase {
         try clickButton(named: SaveIPA.label, in: page.hosted.window)
         try await waitToShow("the save failed", on: page)
 
-        XCTAssertFalse(try savedText(page).contains(Self.notChecked))
-        XCTAssertFalse(try savedText(page).contains { $0.hasPrefix("Saved ") })
+        let saved = try savedText(page)
+        XCTAssertFalse(saved.contains(Self.notChecked))
+        XCTAssertFalse(saved.contains { $0.hasPrefix("Saved ") })
     }
 
     // MARK: - Export IPA… on the IPA line, not in Build options
@@ -664,7 +648,7 @@ final class SaveIPATests: XCTestCase {
             XCTAssertFalse(popover.contains(export), "Build options offers Export IPA… (\(export))")
         }
         let ipaLine = try body(of: "private var ipaSection: some View {")
-        XCTAssertTrue(ipaLine.contains("onExport: cachedIPA?.exists == true ? { chooseExportDestination() } : nil"),
+        XCTAssertTrue(ipaLine.contains("onExport: downloaded ? { chooseExportDestination() } : nil"),
                       "Export IPA… isn't on the IPA line for a staged file")
     }
 
@@ -688,14 +672,16 @@ final class SaveIPATests: XCTestCase {
     /// for one, whatever config.yaml's Fakesign says.
     func test_an_apple_tv_app_s_export_ipa_says_unsigned_with_fakesign_on() async throws {
         let page = try await page(advanced: Self.fakesignOn("tvos"))
-        XCTAssertEqual(try help(of: AppDetailView.exportLabel, on: page), AppDetailView.exportHelp)
+        let shownHelp = try help(of: AppDetailView.exportLabel, on: page)
+        XCTAssertEqual(shownHelp, AppDetailView.exportHelp)
     }
 
     /// The premise of the one above: an iPhone app's Fakesign reaches
     /// Export IPA…'s help.
     func test_an_iphone_app_s_export_ipa_says_fakesigned_with_fakesign_on() async throws {
         let page = try await page(advanced: Self.fakesignOn("ios"))
-        XCTAssertEqual(try help(of: AppDetailView.exportLabel, on: page),
+        let shownHelp = try help(of: AppDetailView.exportLabel, on: page)
+        XCTAssertEqual(shownHelp,
                        AppDetailView.exportHelp(fakesigned: true, withEntitlements: false))
     }
 
@@ -703,15 +689,17 @@ final class SaveIPATests: XCTestCase {
     /// for an IPA doesn't name it.
     func test_an_apple_tv_app_s_missing_ipa_wait_never_names_the_app_store() async throws {
         let page = try await page(staged: false, advanced: ["platform": "tvos", "delivery": "sideload"])
-        XCTAssertEqual(try help(of: "Build & Install", on: page),
-                       "Add a decrypted IPA first: drop one on Source IPA below.")
+        let shownHelp = try help(of: "Build & Install", on: page)
+        XCTAssertEqual(shownHelp,
+                       "Add a decrypted IPA first: drop one on the IPA section below.")
     }
 
     /// The premise of the one above: an iPhone app's wait names it.
     func test_an_iphone_app_s_missing_ipa_wait_names_the_app_store() async throws {
         let page = try await page(staged: false, advanced: ["platform": "ios", "delivery": "sideload"])
-        XCTAssertEqual(try help(of: "Build & Install", on: page),
-                       "Add a decrypted IPA first: drop one on Source IPA below, or use Get latest from App Store.")
+        let shownHelp = try help(of: "Build & Install", on: page)
+        XCTAssertEqual(shownHelp,
+                       "Add a decrypted IPA first: drop one on the IPA section below, or use Get latest from App Store.")
     }
 
     // MARK: - One save at a time, and a line that stays true (review of 2.5.1)

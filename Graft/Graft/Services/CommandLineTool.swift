@@ -64,7 +64,7 @@ enum CommandLineTool {
                 return "Another graft is at \(path). Replace it to use this app's."
             case let .blocked(path):
                 return "\(path) is a folder, or something else that isn't a file. "
-                    + "Graft won't delete it. Move it out of the way, then try again."
+                    + "Graft won't delete it. Move it elsewhere, then try again."
             }
         }
     }

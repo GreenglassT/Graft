@@ -463,7 +463,7 @@ final class ScreenshotTests: XCTestCase {
         try await wikiShot(Self.newUser.opening("clips"), "getting-started-main.png")
     }
 
-    /// Getting an IPA: an app with no IPA yet, so Source IPA offers the drop
+    /// Getting an IPA: an app with no IPA yet, so the IPA section offers the drop
     /// area, Choose IPA… and the App Store's two gets.
     func test_wiki_ipa_drop() async throws {
         try await wikiShot(Self.newUser.opening("forum"), "ipa-drop.png")
@@ -475,8 +475,8 @@ final class ScreenshotTests: XCTestCase {
         try await wikiShot(Self.newUser.opening("photos"), "app-ready.png")
     }
 
-    /// Getting an IPA: an app with its IPA staged, so the IPA line under
-    /// Source IPA has Save IPA…, with the first-time note under it.
+    /// Getting an IPA: an app with its IPA staged, so the IPA line in the
+    /// IPA section has Save IPA…, with the first-time note under it.
     func test_wiki_ipa_save() async throws {
         try await wikiShot(Self.saving, "ipa-save.png")
     }
@@ -536,11 +536,13 @@ final class ScreenshotTests: XCTestCase {
         try await waitFor("the update's end") { !store.isUpdating }
     }
 
-    /// The device bar with its Change menu open, over Photos' pane: both
-    /// devices, the default checked, then Open Settings. The menu opens where
-    /// macOS opens a pull-down, its left edge on the button's, so it hangs
-    /// past the window's right edge; what's past the window is transparent.
-    /// The homepage's is the window's right end, with the whole menu.
+    /// The device line with its Change menu open, over Photos' pane: both
+    /// devices, the default checked, then Open default device settings. The
+    /// menu opens where macOS opens a pull-down, its left edge on the
+    /// button's, under Change beside the device's name; wherever it would
+    /// hang past the window, the picture is transparent. The homepage's is
+    /// the open menu whole, with Change and the end of the device line it
+    /// hangs from.
     func test_wiki_device_bar_change() async throws {
         let out = try Self.outputDirectory()
         let fixture = Self.delivered
@@ -555,13 +557,12 @@ final class ScreenshotTests: XCTestCase {
         try write(Self.cropped(open, to: NSRect(x: pane.minX, y: pane.minY, width: right - pane.minX,
                                                 height: menuRect.maxY + 24 - pane.minY), background: nil),
                   "device-bar-change.png", to: out)
-        // 6 pt left of where the menu's 24 pt margin puts it, so the pane's
-        // Edit… shows whole, its E's stem too (at 2 and 4 pt, only its arms
-        // and half the stem): the three "Beyond" crops share one size, and
-        // the menu's shadow still ends inside it.
-        let left = right - 6 - Self.beyondSize.width
-        let top = Self.quietTop(in: open, xs: left...(pane.maxX - 4), preferred: pane.minY + 4, reach: 4,
-                                height: Self.beyondSize.height)
+        // The menu's 24 pt margin on its right, so its shadow ends inside
+        // the crop; the three "Beyond" crops share one size, which leaves
+        // the start of the device line outside it. Never left of the pane.
+        let left = max(pane.minX, menuRect.maxX + 24 - Self.beyondSize.width)
+        let top = Self.quietTop(in: open, xs: left...(left + Self.beyondSize.width - 4), preferred: pane.minY + 4,
+                                reach: 4, height: Self.beyondSize.height)
         try write(Self.cropped(open, to: NSRect(x: left, y: top, width: Self.beyondSize.width,
                                                 height: Self.beyondSize.height), background: nil),
                   "home-beyond-change.png", to: out)
@@ -651,7 +652,7 @@ final class ScreenshotTests: XCTestCase {
         devices.announce = { _ in }
         _ = try await devices.load()
         let card = AppleTVSettingsSection(store: settings, devicesStore: devices, account: .paid,
-                                          onAddAppleTV: {}, save: {})
+                                          onAddAppleTV: {})
             .padding(Metrics.paneGutter)
             .background(Palette.bg)
             .modifier(AppChrome(defaults: defaults))
@@ -677,9 +678,9 @@ final class ScreenshotTests: XCTestCase {
 
     /// Settings with the Apple TV section in view, on a paid account and on a
     /// free one (opt-in pictures for review, not for the wiki): Living Room
-    /// paired and a tvOS profile chosen in both. Free: the section is greyed
-    /// out under "Needs a paid Apple Developer account.", the saved values
-    /// still shown.
+    /// paired and a tvOS profile chosen in both. Free: the row is greyed out,
+    /// "Needs a paid Apple Developer account." under the account row, the
+    /// saved values still shown.
     func test_settings_apple_tv_paid_and_free() async throws {
         let out = try Self.outputDirectory()
         for (account, name) in [(AccountMode.paid, "settings-apple-tv-paid.png"),
@@ -719,7 +720,7 @@ final class ScreenshotTests: XCTestCase {
                 $0.role == kAXButtonRole && $0.name == AppleTVSettingsSection.addLabel
             }, "no Add Apple TV…")
             let reason = nodes.contains {
-                (($0.value as? String) ?? "") == PaidOnly.appleTV
+                (($0.value as? String) ?? "") == PaidOnly.settings
             }
             XCTAssertTrue(nodes.contains { $0.role == kAXTextFieldRole && ($0.value as? String) == Self.tvosProfile },
                           "no tvOS profile shown (\(account))")
@@ -729,14 +730,14 @@ final class ScreenshotTests: XCTestCase {
                 XCTAssertFalse(reason, "paid: the paid-account line shows")
             case .free:
                 XCTAssertTrue(button.enabled == false, "free: Add Apple TV… is enabled")
-                XCTAssertTrue(reason, "free: no \"\(PaidOnly.appleTV)\" line")
+                XCTAssertTrue(reason, "free: no \"\(PaidOnly.settings)\" line")
             }
         }
     }
 
     /// Get an older version…'s sheet, with Photos held at 1.2.0, the older of
     /// two builds of that number: "1.2.0 (build 1 of 2)", held and staged.
-    /// Then Photos' pane, where the Source IPA section's App Store line says
+    /// Then Photos' page, where the IPA section's App Store line says
     /// it in words: "Held at 1.2.0 (build 1 of 2) · newest 1.4.0". The
     /// homepage's "beyond" strip has the sheet's rows, 1.4.0 to 1.0.0, the
     /// two builds of 1.2.0 in the middle.
@@ -773,7 +774,9 @@ final class ScreenshotTests: XCTestCase {
             return try Self.axFrame(node, in: session.window)
         }
         func text(_ node: AccessibilityTree.Node) -> String { (node.value as? String) ?? node.name }
-        let title = try frame("Source IPA") { text($0).caseInsensitiveCompare("Source IPA") == .orderedSame }
+        let title = try frame("the IPA section's title") {
+            text($0).caseInsensitiveCompare(AppDetailView.ipaTitle) == .orderedSame
+        }
         let line = try frame("the held line") { text($0).hasPrefix("Held at 1.2.0") }
         let pane = try Self.paneRect(of: session.window)
         let picture = try Self.picture(ofWindow: session.window)
@@ -1093,12 +1096,13 @@ final class ScreenshotTests: XCTestCase {
         try write(Self.picture(ofSheet: window), "decrypt-card-dumped.png", to: out)
     }
 
-    /// Settings, whole, drawn in a window as tall as it is: Preflight with an
-    /// iPad that isn't in the profile and has Developer Mode off (Waiting),
-    /// the App Store row for a sign-in another ipatool made, Jailbreak, and
-    /// Apple TV with no TV paired. Then the first three sections on their
-    /// own, cut at the section titles the accessibility tree places:
-    /// Jailbreak's ends where Apple TV's begins.
+    /// Settings, whole, drawn in a window as tall as it is (D§6.3): Checks
+    /// with an iPad that isn't in the profile and has Developer Mode off
+    /// (Waiting), the App Store row for a sign-in another ipatool made, and
+    /// Other with no TV paired. Then Checks, App Store and the Jailbreak
+    /// dumping row on their own, cut at the titles and row labels the
+    /// accessibility tree places: Jailbreak dumping's ends where Folders'
+    /// begins.
     func test_settings() async throws {
         let out = try Self.outputDirectory()
         var fixture = Self.devicePage
@@ -1142,9 +1146,9 @@ final class ScreenshotTests: XCTestCase {
             return try Self.axFrame(node, in: window).minY
         }
         let sections: [(String, String, String)] = [
-            ("Preflight", "Settings", "settings-preflight.png"),
-            ("App Store", JailbreakDumpingSection.sectionTitle, "settings-app-store.png"),
-            (JailbreakDumpingSection.sectionTitle, AppleTVSettingsSection.sectionTitle, "settings-jailbreak.png"),
+            (SettingsView.checksTitle, SettingsView.accountTitle, "settings-preflight.png"),
+            ("App Store", SettingsView.buildsTitle, "settings-app-store.png"),
+            (JailbreakDumpingSection.sectionTitle, SettingsView.foldersLabel, "settings-jailbreak.png"),
         ]
         for (title, next, name) in sections {
             let from = max(0, try top(title) - Metrics.paneGutter)
@@ -1577,11 +1581,11 @@ final class ScreenshotTests: XCTestCase {
 
     // MARK: 2.5's
 
-    /// Edit App with Advanced open, for the wiki. The form scrolls
+    /// Edit App's groups (D§6.4), for the wiki. The form scrolls
     /// (`EditAppSheet.formMaxHeight`), so each is scrolled to what it shows:
-    /// a LiveContainer app from the Advanced heading (Version, Minimum iOS
-    /// and Files locked with their reasons, the Compatibility Mode note), and
-    /// the same app as Sideload at the form's end (the entitlements line).
+    /// a LiveContainer app from the Modifications heading (Files locked with
+    /// its tag, the Compatibility Mode tag), and the same app as Sideload at
+    /// the form's end (the entitlements line).
     func test_wiki_edit_app_advanced() async throws {
         let out = try Self.outputDirectory()
         let cli = try fakeCLI(Fixture(apps: Self.delivered.apps, open: "forum"))
@@ -1601,11 +1605,64 @@ final class ScreenshotTests: XCTestCase {
                 try Self.scrollToEnd(in: window)
             } else {
                 try AccessibilityTree.requireServed()
+                let nodes = try AccessibilityTree.nodes(in: window)
                 let heading = try XCTUnwrap(
-                    try AccessibilityTree.nodes(in: window).first {
-                        $0.name == AdvancedOptions.sectionTitle || ($0.value as? String) == AdvancedOptions.sectionTitle
+                    nodes.first {
+                        $0.name == AdvancedOptions.modificationsHeader
+                            || ($0.value as? String) == AdvancedOptions.modificationsHeader
                     },
-                    "no Advanced heading in the sheet")
+                    "no Modifications heading in the sheet")
+                try Self.scroll(window, by: Self.axFrame(heading, in: window).minY - 110)
+            }
+            try await settle(window, seconds: 0.5)
+            try write(Self.picture(ofSheet: window), name, to: out)
+        }
+    }
+
+    /// Edit App B (D§6.4) in the states its review reads: a paid
+    /// LiveContainer app from the top (General, Source, Installation), the
+    /// same app on a free Apple ID, a Sideload app on a free Apple ID and on
+    /// a paid one with no App Store Connect key, and an Apple TV app from the
+    /// top and at the end. Not for the wiki: for reading the sheet against
+    /// the spec and the mockup.
+    func test_edit_app_b() async throws {
+        let out = try Self.outputDirectory()
+        let defaults = try scratchDefaults()
+        func appLine(delivery: DeliveryMode, platform: String = "ios") -> String {
+            #"{"type":"app","name":"forum","bundle_id":"com.example.forum","preferred_version":"latest","tweaks":[],"display_name":"Forum","delivery":"\#(delivery.rawValue)","auto_profile":false,"keep_bundle_id":true,"strip_extensions":false,"strip_supported_devices":true,"compression_level":6,"lc_bundle_id":null,"store_country":"US","platform":"\#(platform)","app_version":"99.0","minimum_ios":"15.0","icon":null,"info_plist":{"UIRequiresFullScreen":true,"UIDeviceFamily":[1,2]},"export_entitlements":{},"remove_watch_app":true,"enable_documents":false,"export_fakesign":false,"thin":false}"#
+        }
+        let noKey = #"{"type":"settings","default_device_udid":null,"archive_keep":2,"signing_cert":"/c","signing_profile":"/p","signing_team_id":"T","app_store_connect":null}"#
+        // The heading each is scrolled to, or nil for the top; "end" for the end.
+        let shots: [(String, String, DeliveryMode, String, String?)] = [
+            ("edit-app-b-livecontainer.png", "paid", .livecontainer, "ios", nil),
+            ("edit-app-b-livecontainer-installation.png", "paid", .livecontainer, "ios", "Installation"),
+            ("edit-app-b-free.png", "free", .livecontainer, "ios", "Installation"),
+            ("edit-app-b-free-sideload.png", "free", .sideload, "ios", "Installation"),
+            ("edit-app-b-sideload-no-key.png", "paid", .sideload, "ios", "Installation"),
+            ("edit-app-b-appletv-top.png", "paid", .sideload, "tvos", nil),
+            ("edit-app-b-appletv-end.png", "paid", .sideload, "tvos", "end"),
+        ]
+        for (name, account, delivery, platform, scrollTo) in shots {
+            let store = try await accountTestStore([accountEventLine(account),
+                                                    appLine(delivery: delivery, platform: platform)])
+            let app = try XCTUnwrap(store.apps.first)
+            let settings = SettingsStore(runner: accountTestShell)
+            _ = try await settings.loadSettings(argsOverride: ["-c", "printf '%s\\n' '\(noKey)'"])
+            let sheet = EditAppSheet(
+                app: app, store: store, liveContainer: LiveContainerStore(runner: accountTestShell),
+                devices: DevicesStore(runner: accountTestShell), settings: settings, stagedVersion: "4.2.0",
+                appIcon: nil, onClose: {}, onOpenSettings: {}
+            ).modifier(AppChrome(defaults: defaults))
+            let window = Self.sheetWindow(sheet, width: 460, height: 900)
+            try await settle(window, seconds: 1)
+            if scrollTo == "end" {
+                try Self.scrollToEnd(in: window)
+            } else if let scrollTo {
+                try AccessibilityTree.requireServed()
+                let nodes = try AccessibilityTree.nodes(in: window)
+                let heading = try XCTUnwrap(
+                    nodes.first { $0.role == "AXHeading" && $0.name == scrollTo },
+                    "no \(scrollTo) heading in the sheet")
                 try Self.scroll(window, by: Self.axFrame(heading, in: window).minY - 110)
             }
             try await settle(window, seconds: 0.5)
@@ -1691,8 +1748,9 @@ final class ScreenshotTests: XCTestCase {
         }
     }
 
-    /// The device page's JIT section, on iOS 27 with Remove (device-jit.png):
-    /// iPhone 15 Pro with `delivered`'s Forum and Photos, Photos renamed
+    /// The device page's JIT section, on iOS 27 with the disk image Graft set
+    /// up on Dec 6 and Remove (device-jit.png, D§6.2): iPhone 15 Pro with
+    /// `delivered`'s Forum and Photos, Photos renamed
     /// Example (`jitRenamed`), so the section is in the window, as the
     /// Decrypt card's shots have it.
     func test_device_page_jit_section() async throws {
@@ -1700,7 +1758,7 @@ final class ScreenshotTests: XCTestCase {
         var phone = Self.phone
         phone.iosVersion = "27.0"
         phone.jitCheck = JITStoreTests.checkLine(ios: "27.0", ddi: "mounted", persists: "until-removed",
-                                                 ours: true, untested: true)
+                                                 ours: true, untested: true, setUpAt: "2026-12-06T18:00:00Z")
             .replacingOccurrences(of: JITStoreTests.udid, with: phone.udid)
         let apps = Self.jitRenamed(Self.delivered.apps).filter { ["forum", "example"].contains($0.name) }
         let fixture = Fixture(apps: apps, open: "forum", devices: [phone], tweaks: Self.libraryTweaks)
@@ -1754,7 +1812,7 @@ final class ScreenshotTests: XCTestCase {
         #"{"type":"preflight-check","name":"profile expiry","ok":true,"detail":"2027-06-01T12:00:00+00:00 (expires in 6 months)"}"#,
         #"{"type":"preflight-check","name":"connected ios device(s)","ok":true,"detail":"0000XXXX-XXXXXXXXXXXXXX02"}"#,
         #"{"type":"preflight-check","name":"device in provisioning profile","ok":false,"detail":"iPad mini isn't in this provisioning profile","hint":"add it at developer.apple.com › Devices, make a new profile, then use Replace certificate and profile… in Settings"}"#,
-        #"{"type":"preflight-check","name":"Developer Mode","ok":false,"detail":"off on iPad mini","hint":"Turn on Developer Mode on your iPhone or iPad in Settings › Privacy & Security › Developer Mode, then restart it. If Developer Mode isn't listed there, press Build & Install once: Graft makes it appear.","action_key":"developer-mode"}"#,
+        #"{"type":"preflight-check","name":"Developer Mode","ok":false,"detail":"off on iPad mini","hint":"Turn on Developer Mode on your iPhone or iPad in Settings › Privacy & Security › Developer Mode, then restart it. If it isn't listed, use Build & Install on any app's page once to show it.","action_key":"developer-mode"}"#,
     ]
 
     /// Graft.app's own ipatool, which can't read a sign-in another ipatool
@@ -1762,7 +1820,7 @@ final class ScreenshotTests: XCTestCase {
     private static let anotherIpatoolsSignIn = #"{"type":"appstore-status","ipatool":{"path":"/ipatool","present":true,"version":"2.8.0","signed_in":null,"warning":null,"email":null,"legacy_signin":true,"source":"bundled"},"unfairplay":{"path":"/unfairplay","present":true,"version":"v0.4.0","enrolled":true,"model_dir":"/model"},"setup_commands":[]}"#
 
     /// `graft --init --account free`'s answer, as the CLI gives it.
-    private static let freeInit = #"{"type":"init-result","account":"free","config":"/tmp/example/config.yaml","change":"created","dry_run":false,"summary":"Set up for a free Apple ID: Graft builds your apps and puts them into LiveContainer.","team_id":null,"profile_name":null,"certificate":null,"device_count":null,"devices":[],"expires":null,"pinned":[],"sideloads":[],"steps":["Install LiveContainer with SideStore (https://sidestore.io) or iloader (https://github.com/nab138/iloader), using your free Apple ID. They refresh it every 7 days. LiveContainer's guide (https://livecontainer.github.io/docs/installation/lc_sidestore) has the LiveContainer+SideStore build, which uses one app slot for both.","In LiveContainer, open Settings and tap Import Certificate from SideStore, so it can sign the apps you import. iloader doesn't do this for you, and on iOS 26 every app fails its first launch with \"JITLess mode is required since iOS 26\" until it's done."],"previous_team_id":null,"warnings":[],"connected":[]}"#
+    private static let freeInit = #"{"type":"init-result","account":"free","config":"/tmp/example/config.yaml","change":"created","dry_run":false,"summary":"Set up for a free Apple ID: Graft builds your apps and puts them into LiveContainer.","team_id":null,"profile_name":null,"certificate":null,"device_count":null,"devices":[],"expires":null,"pinned":[],"sideloads":[],"steps":["Install LiveContainer with SideStore (https://sidestore.io) or iloader (https://github.com/nab138/iloader), using your free Apple ID. They refresh it every 7 days. LiveContainer's guide (https://livecontainer.github.io/docs/installation/lc_sidestore) has the LiveContainer+SideStore build, which uses one app slot for both.","In LiveContainer: Settings › Import Certificate from SideStore. iloader doesn't do this step. On iOS 26 and later, apps won't open until the certificate is imported."],"previous_team_id":null,"warnings":[],"connected":[]}"#
 
     /// The paid setup's review: a profile listing two devices, iPhone 15
     /// Pro among them and iPad mini, also connected, not.
@@ -1773,10 +1831,10 @@ final class ScreenshotTests: XCTestCase {
     /// Ready on frida-server 16.6.6, the app on screen; Ready to try with
     /// bagbak 5 on frida-server 17, with the steps to 16.6.6; no root
     /// password stored; and a rootful device on frida-server 16.2.1.
-    private static let decryptReady = #"{"type":"decrypt-check","device":"0000XXXX-XXXXXXXXXXXXXX03","device_name":"iPhone XS","ready":true,"can_dump_from_list":true,"recommended_backend":"frida-ios-dump","frontmost_bundle_id":"com.example.forum","frontmost_name":"Forum","checks":[{"key":"frida","label":"frida reachable","ok":true,"detail":"reachable, 112 processes","fix":null,"blocking":true,"reason":null},{"key":"ssh","label":"SSH login","ok":true,"detail":"SSH-2.0-OpenSSH_9.7, authenticated as root","fix":null,"blocking":true,"reason":null},{"key":"foreground","label":"App on screen","ok":true,"detail":"Forum (com.example.forum)","fix":null,"blocking":false,"reason":null}],"backends":[{"name":"frida-ios-dump","usable":true,"reason":null,"note":null,"proven":true},{"name":"bagbak","usable":false,"reason":"bagbak is not installed","note":null,"proven":true}],"summary":"Ready","jailbreak_type":"rootless","frida_server_setup":null}"#
-    private static let decryptTryOnly = #"{"type":"decrypt-check","device":"0000XXXX-XXXXXXXXXXXXXX03","device_name":"iPhone XS","ready":false,"can_dump_from_list":true,"recommended_backend":"bagbak","frontmost_bundle_id":null,"frontmost_name":null,"checks":[{"key":"frida","label":"frida reachable","ok":false,"detail":"frida-server's major version differs from ours (we have 16.6.6)","fix":"the device runs frida-server 17, which Graft hasn't proven: install frida-server 16.6.6 with Set up…, or try bagbak 5.x (unproven)","blocking":true,"reason":null},{"key":"ssh","label":"SSH login","ok":true,"detail":"SSH-2.0-OpenSSH_9.7, authenticated as root","fix":null,"blocking":true,"reason":null},{"key":"foreground","label":"App on screen","ok":false,"detail":"can't be read without frida (see the frida check)","fix":"nothing to fix: Graft opens the app itself when you dump it","blocking":false,"reason":null}],"backends":[{"name":"frida-ios-dump","usable":false,"reason":"the device runs frida-server 17, and the frida-ios-dump Graft sets up speaks only frida 16","note":null,"proven":true},{"name":"bagbak","usable":true,"reason":null,"note":"unproven against frida-server 17: it didn't dump on the device Graft was tested with. The proven setup is frida-server 16.6.6 with frida-ios-dump. frida-server answered in another major than frida-ios-dump's frida, so Graft couldn't check it further","proven":false}],"summary":"Ready to try with bagbak — unproven against frida-server 17","jailbreak_type":"rootless","frida_server_setup":{"deb":"frida_16.6.6_iphoneos-arm64.deb","sha256":"2049b5a22f41997f253481788de0fc61d222de95b65383f1b321af9fb4b30a70","tested":true,"steps":["curl -fLO https://github.com/frida/frida/releases/download/16.6.6/frida_16.6.6_iphoneos-arm64.deb","echo '2049b5a22f41997f253481788de0fc61d222de95b65383f1b321af9fb4b30a70  frida_16.6.6_iphoneos-arm64.deb' | shasum -a 256 -c - && scp -o 'ProxyCommand=graft --usbmux-connect 0000XXXX-XXXXXXXXXXXXXX03 22' frida_16.6.6_iphoneos-arm64.deb root@device:/var/tmp/ && ssh -o 'ProxyCommand=graft --usbmux-connect 0000XXXX-XXXXXXXXXXXXXX03 22' root@device 'apt-mark unhold re.frida.server; dpkg -i /var/tmp/frida_16.6.6_iphoneos-arm64.deb && apt-mark hold re.frida.server && launchctl unload /var/jb/Library/LaunchDaemons/re.frida.server.plist; launchctl load /var/jb/Library/LaunchDaemons/re.frida.server.plist'"]}}"#
-    private static let decryptNoPassword = #"{"type":"decrypt-check","device":"0000XXXX-XXXXXXXXXXXXXX03","device_name":"iPhone XS","ready":false,"can_dump_from_list":false,"recommended_backend":null,"frontmost_bundle_id":null,"frontmost_name":null,"checks":[{"key":"frida","label":"frida reachable","ok":true,"detail":"reachable, 112 processes","fix":null,"blocking":true,"reason":null},{"key":"ssh","label":"SSH login","ok":false,"detail":"SSH-2.0-OpenSSH_9.7, but no root password is stored for it","fix":"set the device's root password with Set root password…, or set GRAFT_SSH_KEY to a key file. Graft never tries a password you didn't enter","blocking":true,"reason":"no_password"},{"key":"foreground","label":"App on screen","ok":false,"detail":"nothing on screen","fix":"unlock the device and open the app you want to decrypt","blocking":true,"reason":null}],"backends":[{"name":"frida-ios-dump","usable":false,"reason":"it pulls the app over SSH, and no root password is stored for the device","note":null,"proven":true},{"name":"bagbak","usable":false,"reason":"bagbak is not installed","note":null,"proven":true}],"summary":"SSH-2.0-OpenSSH_9.7, but no root password is stored for it — no root password is stored: set it, or add a key","jailbreak_type":"rootless","frida_server_setup":null}"#
-    private static let decryptRootful = #"{"type":"decrypt-check","device":"0000XXXX-XXXXXXXXXXXXXX04","device_name":"iPhone 8","ready":false,"can_dump_from_list":true,"recommended_backend":"frida-ios-dump","frontmost_bundle_id":null,"frontmost_name":null,"checks":[{"key":"frida","label":"frida reachable","ok":true,"detail":"reachable, 98 processes","fix":null,"blocking":true,"reason":null},{"key":"ssh","label":"SSH login","ok":true,"detail":"SSH-2.0-OpenSSH_9.7, authenticated as root","fix":null,"blocking":true,"reason":null},{"key":"foreground","label":"App on screen","ok":false,"detail":"nothing on screen","fix":"nothing to fix: Graft opens the app itself when you dump it","blocking":false,"reason":null}],"backends":[{"name":"frida-ios-dump","usable":true,"reason":null,"note":null,"proven":true},{"name":"bagbak","usable":false,"reason":"bagbak is not installed","note":null,"proven":true}],"summary":"Ready","jailbreak_type":"rootful","frida_server_setup":{"deb":"frida_16.6.6_iphoneos-arm.deb","sha256":"e0a58b8b050c895ddb76b09131917e7ecce9cbfa735e79370588952e308e8536","tested":false,"steps":["curl -fLO https://github.com/frida/frida/releases/download/16.6.6/frida_16.6.6_iphoneos-arm.deb","echo 'e0a58b8b050c895ddb76b09131917e7ecce9cbfa735e79370588952e308e8536  frida_16.6.6_iphoneos-arm.deb' | shasum -a 256 -c - && scp -o 'ProxyCommand=graft --usbmux-connect 0000XXXX-XXXXXXXXXXXXXX04 22' frida_16.6.6_iphoneos-arm.deb root@device:/var/tmp/ && ssh -o 'ProxyCommand=graft --usbmux-connect 0000XXXX-XXXXXXXXXXXXXX04 22' root@device 'apt-mark unhold re.frida.server; dpkg -i /var/tmp/frida_16.6.6_iphoneos-arm.deb && apt-mark hold re.frida.server && launchctl unload /Library/LaunchDaemons/re.frida.server.plist; launchctl load /Library/LaunchDaemons/re.frida.server.plist'"]}}"#
+    private static let decryptReady = #"{"type":"decrypt-check","device":"0000XXXX-XXXXXXXXXXXXXX03","device_name":"iPhone XS","ready":true,"can_dump_from_list":true,"recommended_backend":"frida-ios-dump","frontmost_bundle_id":"com.example.forum","frontmost_name":"Forum","checks":[{"key":"frida","label":"frida","ok":true,"detail":"reachable, 112 processes","fix":null,"blocking":true,"reason":null},{"key":"ssh","label":"SSH login","ok":true,"detail":"SSH-2.0-OpenSSH_9.7, authenticated as root","fix":null,"blocking":true,"reason":null},{"key":"foreground","label":"App on screen","ok":true,"detail":"Forum (com.example.forum)","fix":null,"blocking":false,"reason":null}],"backends":[{"name":"frida-ios-dump","usable":true,"reason":null,"note":null,"proven":true},{"name":"bagbak","usable":false,"reason":"not installed","note":null,"proven":true}],"summary":"Ready","jailbreak_type":"rootless","frida_server_setup":null}"#
+    private static let decryptTryOnly = #"{"type":"decrypt-check","device":"0000XXXX-XXXXXXXXXXXXXX03","device_name":"iPhone XS","ready":false,"can_dump_from_list":true,"recommended_backend":"bagbak","frontmost_bundle_id":null,"frontmost_name":null,"checks":[{"key":"frida","label":"frida","ok":false,"detail":"frida-server's major version differs from ours (we have 16.6.6)","fix":"This device runs frida-server 17. Graft is tested with 16.6.6: install it with Set up…, or try bagbak 5.x (untested).","blocking":true,"reason":null},{"key":"ssh","label":"SSH login","ok":true,"detail":"SSH-2.0-OpenSSH_9.7, authenticated as root","fix":null,"blocking":true,"reason":null},{"key":"foreground","label":"App on screen","ok":false,"detail":"can't be read without frida (see the frida check)","fix":"nothing to fix: Graft opens the app itself when you dump it","blocking":false,"reason":null}],"backends":[{"name":"frida-ios-dump","usable":false,"reason":"the device runs frida-server 17, and the frida-ios-dump Graft sets up speaks only frida 16","note":null,"proven":true},{"name":"bagbak","usable":true,"reason":null,"note":"untested against frida-server 17: it didn't dump on the device Graft was tested with. The tested setup is frida-server 16.6.6 with frida-ios-dump. frida-server answered in another major than frida-ios-dump's frida, so Graft couldn't check it further","proven":false}],"summary":"Ready to try with bagbak — untested against frida-server 17","jailbreak_type":"rootless","frida_server_setup":{"deb":"frida_16.6.6_iphoneos-arm64.deb","sha256":"2049b5a22f41997f253481788de0fc61d222de95b65383f1b321af9fb4b30a70","tested":true,"steps":["curl -fLO https://github.com/frida/frida/releases/download/16.6.6/frida_16.6.6_iphoneos-arm64.deb","echo '2049b5a22f41997f253481788de0fc61d222de95b65383f1b321af9fb4b30a70  frida_16.6.6_iphoneos-arm64.deb' | shasum -a 256 -c - && scp -o 'ProxyCommand=graft --usbmux-connect 0000XXXX-XXXXXXXXXXXXXX03 22' frida_16.6.6_iphoneos-arm64.deb root@device:/var/tmp/ && ssh -o 'ProxyCommand=graft --usbmux-connect 0000XXXX-XXXXXXXXXXXXXX03 22' root@device 'apt-mark unhold re.frida.server; dpkg -i /var/tmp/frida_16.6.6_iphoneos-arm64.deb && apt-mark hold re.frida.server && launchctl unload /var/jb/Library/LaunchDaemons/re.frida.server.plist; launchctl load /var/jb/Library/LaunchDaemons/re.frida.server.plist'"]}}"#
+    private static let decryptNoPassword = #"{"type":"decrypt-check","device":"0000XXXX-XXXXXXXXXXXXXX03","device_name":"iPhone XS","ready":false,"can_dump_from_list":false,"recommended_backend":null,"frontmost_bundle_id":null,"frontmost_name":null,"checks":[{"key":"frida","label":"frida","ok":true,"detail":"reachable, 112 processes","fix":null,"blocking":true,"reason":null},{"key":"ssh","label":"SSH login","ok":false,"detail":"SSH-2.0-OpenSSH_9.7, but no root password is stored for it","fix":"set the device's root password with Set root password…, or set GRAFT_SSH_KEY to a key file. Graft never tries a password you didn't enter","blocking":true,"reason":"no_password"},{"key":"foreground","label":"App on screen","ok":false,"detail":"nothing on screen","fix":"unlock the device and open the app you want to decrypt","blocking":true,"reason":null}],"backends":[{"name":"frida-ios-dump","usable":false,"reason":"it pulls the app over SSH, and no root password is stored for the device","note":null,"proven":true},{"name":"bagbak","usable":false,"reason":"not installed","note":null,"proven":true}],"summary":"SSH-2.0-OpenSSH_9.7, but no root password is stored for it — no root password is stored: set it, or add a key","jailbreak_type":"rootless","frida_server_setup":null}"#
+    private static let decryptRootful = #"{"type":"decrypt-check","device":"0000XXXX-XXXXXXXXXXXXXX04","device_name":"iPhone 8","ready":false,"can_dump_from_list":true,"recommended_backend":"frida-ios-dump","frontmost_bundle_id":null,"frontmost_name":null,"checks":[{"key":"frida","label":"frida","ok":true,"detail":"reachable, 98 processes","fix":null,"blocking":true,"reason":null},{"key":"ssh","label":"SSH login","ok":true,"detail":"SSH-2.0-OpenSSH_9.7, authenticated as root","fix":null,"blocking":true,"reason":null},{"key":"foreground","label":"App on screen","ok":false,"detail":"nothing on screen","fix":"nothing to fix: Graft opens the app itself when you dump it","blocking":false,"reason":null}],"backends":[{"name":"frida-ios-dump","usable":true,"reason":null,"note":null,"proven":true},{"name":"bagbak","usable":false,"reason":"not installed","note":null,"proven":true}],"summary":"Ready","jailbreak_type":"rootful","frida_server_setup":{"deb":"frida_16.6.6_iphoneos-arm.deb","sha256":"e0a58b8b050c895ddb76b09131917e7ecce9cbfa735e79370588952e308e8536","tested":false,"steps":["curl -fLO https://github.com/frida/frida/releases/download/16.6.6/frida_16.6.6_iphoneos-arm.deb","echo 'e0a58b8b050c895ddb76b09131917e7ecce9cbfa735e79370588952e308e8536  frida_16.6.6_iphoneos-arm.deb' | shasum -a 256 -c - && scp -o 'ProxyCommand=graft --usbmux-connect 0000XXXX-XXXXXXXXXXXXXX04 22' frida_16.6.6_iphoneos-arm.deb root@device:/var/tmp/ && ssh -o 'ProxyCommand=graft --usbmux-connect 0000XXXX-XXXXXXXXXXXXXX04 22' root@device 'apt-mark unhold re.frida.server; dpkg -i /var/tmp/frida_16.6.6_iphoneos-arm.deb && apt-mark hold re.frida.server && launchctl unload /Library/LaunchDaemons/re.frida.server.plist; launchctl load /Library/LaunchDaemons/re.frida.server.plist'"]}}"#
 
 
     // MARK: Hosting the main window
@@ -2381,9 +2439,7 @@ final class ScreenshotTests: XCTestCase {
     }
 
     private func scratchDefaults() throws -> UserDefaults {
-        let name = "ScreenshotTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        addTeardownBlock { defaults.removePersistentDomain(forName: name) }
+        let defaults = throwawayDefaults("ScreenshotTests")
         defaults.set(DeliveryMode.livecontainer.rawValue, forKey: "lastDeliveryMode")
         return defaults
     }
@@ -2524,18 +2580,7 @@ final class ScreenshotTests: XCTestCase {
     /// Where the accessibility tree puts `node`, in `window`'s points from
     /// its top left, as the pictures are cut.
     private static func axFrame(_ node: AccessibilityTree.Node, in window: NSWindow) throws -> NSRect {
-        let element = node.element
-        let frame = AccessibilityTree.offMain { () -> CGRect? in
-            guard let position = AccessibilityTree.attribute(element, kAXPositionAttribute),
-                  let size = AccessibilityTree.attribute(element, kAXSizeAttribute)
-            else { return nil }
-            var origin = CGPoint.zero
-            var extent = CGSize.zero
-            AXValueGetValue(position as! AXValue, .cgPoint, &origin)
-            AXValueGetValue(size as! AXValue, .cgSize, &extent)
-            return CGRect(origin: origin, size: extent)
-        } ?? nil
-        let onScreen = try XCTUnwrap(frame, "\(node.name) has no frame")
+        let onScreen = try XCTUnwrap(AccessibilityTree.frame(of: node), "\(node.name) has no frame")
         // The accessibility frame is top-left based on the primary screen.
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
         return NSRect(x: onScreen.minX - window.frame.minX, y: onScreen.minY - (primaryHeight - window.frame.maxY),
@@ -2652,7 +2697,8 @@ final class ScreenshotTests: XCTestCase {
 
     /// The Change menu's items, as `BuildTargetBar.changeMenu` lists them,
     /// with no pick: each device (the next Build & Install's checked), then
-    /// "Make … the default" when there is one to make, and Open Settings.
+    /// "Make … the default" when there is one to make, and Open default
+    /// device settings.
     private static func changeMenuLines(_ devices: [DeviceRecord]) -> [MenuLine] {
         let current = BuildTargetBar.currentTarget(devices: devices, pick: nil)
         var lines = devices.map {
@@ -2662,7 +2708,7 @@ final class ScreenshotTests: XCTestCase {
         if let candidate = BuildTargetBar.makeDefaultCandidate(devices: devices, pick: nil) {
             lines.append(MenuLine(title: "Make \(candidate.name) the default"))
         }
-        lines.append(MenuLine(title: "Open Settings"))
+        lines.append(MenuLine(title: BuildTargetBar.settingsRow(platform: .ios).openLabel))
         return lines
     }
 

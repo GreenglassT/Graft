@@ -177,7 +177,7 @@ def test_without_frida_ios_dump_the_readiness_card_lists_what_is_missing(tmp_pat
     rows = {b.name: b for b in report.backends}
     assert not rows[FRIDA].usable
     assert rows[FRIDA].note == frida_venv.setup_command()
-    assert not rows[BAGBAK].usable and rows[BAGBAK].reason == "bagbak is not installed"
+    assert not rows[BAGBAK].usable and rows[BAGBAK].reason == "not installed"
     assert report.recommended_backend is None and not report.can_dump_from_list
 
 

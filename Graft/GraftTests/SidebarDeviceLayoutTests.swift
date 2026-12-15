@@ -546,7 +546,7 @@ final class SidebarDeviceLayoutTests: XCTestCase {
 
     /// The second line, as a value rather than through the rendered view.
     ///
-    /// Same reason `DeviceStatStrip`'s cell values and `DeliveryKind.stateLabel`
+    /// Same reason `DeviceStatStrip`'s cell values and `DeliveryKind.statusLabel`
     /// are functions on a type: asserting on a SwiftUI body is expensive and
     /// brittle, and the decision worth pinning here is a pure function of the
     /// record.
@@ -556,15 +556,129 @@ final class SidebarDeviceLayoutTests: XCTestCase {
         let withLC = devices.devices.last
         XCTAssertEqual(
             withoutLC.map(DeviceSidebarRow.subtitle(for:)),
-            "iOS 16.3.1 · no LC",
+            "No LiveContainer",
             "a phone with no LiveContainer has to say so — nil on the record means the "
             + "scan looked and found none, not that it is unknown, and a phone without "
             + "it cannot take a LiveContainer delivery at all"
         )
         XCTAssertEqual(
             withLC.map(DeviceSidebarRow.subtitle(for:)),
-            "iOS 26.1 · LC"
+            "iOS 26.1",
+            "no \"LC\" on a phone that has LiveContainer"
         )
+    }
+
+    /// Only the absence is a warning: "No LiveContainer" is drawn in orange,
+    /// and a phone with LiveContainer has no second part at all.
+    func test_only_a_missing_livecontainer_is_flagged() async {
+        let devices = await devicesStore(printing: Self.twoDevices)
+        XCTAssertEqual(devices.devices.first.flatMap(DeviceSidebarRow.warning(for:)), "No LiveContainer")
+        XCTAssertNil(devices.devices.last.flatMap(DeviceSidebarRow.warning(for:)))
+    }
+
+    /// The warning on a phone with no LiveContainer is the line's one fact, so
+    /// it must be drawn whole, never cut to "No LiveCo…", at the sidebar's
+    /// ideal width (260) and its minimum (220), under the longest version
+    /// string. The row sits inside the list's 12 pt side insets.
+    ///
+    /// Measured with the version in front: "iOS 16.3.1 · No LiveContainer"
+    /// needs 197 pt and was drawn in 184.5 pt at 260 and 143.5 pt at 220;
+    /// "iOS 18.10.12 · ..." needs 211 pt. Both were cut. "No LiveContainer"
+    /// alone fits at both, and the version is on the tooltip.
+    func test_no_livecontainer_is_drawn_untruncated_at_the_sidebars_widths() async throws {
+        try AccessibilityTree.requireServed()
+        let inset: CGFloat = 24
+        for version in ["16.3.1", "18.10.12"] {
+            let devices = await devicesStore(printing: Self.deviceJSON(iosVersion: version)
+                + #"{"type":"devices-end","count":1,"failed":0}\n"#)
+            let phone = try XCTUnwrap(devices.devices.first)
+            XCTAssertNil(phone.livecontainerBundleId, "premise: no LiveContainer")
+            for column in [CGFloat(260), 220] {
+                let h = hosted(DeviceSidebarRow(device: phone, isSelected: false), width: column - inset)
+                settle(h)
+                let nodes = try AccessibilityTree.nodes(in: h.window)
+                let text = try XCTUnwrap(
+                    nodes.first { (($0.value as? String) ?? "").contains("No LiveContainer") },
+                    "iOS \(version), \(Int(column)) pt: no warning drawn")
+                let drawn = try XCTUnwrap(AccessibilityTree.frame(of: text), "its frame").width
+                let shown = (text.value as? String) ?? ""
+                let needed = (shown as NSString).size(withAttributes: [
+                    .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)]).width
+                XCTAssertGreaterThanOrEqual(
+                    drawn + 0.5, needed,
+                    "iOS \(version) at \(Int(column)) pt: \"\(shown)\" needs \(needed) pt, drawn in \(drawn) pt")
+            }
+        }
+    }
+
+    /// The tooltip names the device, and says LiveContainer delivery isn't
+    /// available when it is missing.
+    func test_the_subtitle_tooltip_states_the_consequence() async {
+        let devices = await devicesStore(printing: Self.twoDevices)
+        let help = devices.devices.first.map(DeviceSidebarRow.subtitleHelp(for:)) ?? ""
+        XCTAssertEqual(help, "iOS 16.3.1. LiveContainer is not installed on this iPhone, so LiveContainer delivery isn't available on it.")
+        XCTAssertEqual(DeviceSidebarRow.notReachableHelp,
+                       "Check that the Apple TV is on the same network. An Apple TV in sleep may take a few seconds to respond.")
+    }
+
+    /// With no devices, the sidebar says what to do as an instruction.
+    func test_no_devices_says_to_connect_one() {
+        XCTAssertEqual(SidebarView.noDevicesNext, "Connect an iPhone or iPad.")
+    }
+
+    // MARK: - App rows
+
+    private typealias F = UpdatePlanFixture
+
+    private func nodes<V: View>(_ view: V, width: CGFloat = 260) throws -> [AccessibilityTree.Node] {
+        try AccessibilityTree.requireServed()
+        let h = hosted(view, width: width)
+        settle(h)
+        return try AccessibilityTree.nodes(in: h.window)
+    }
+
+    private func texts(_ nodes: [AccessibilityTree.Node]) -> [String] {
+        nodes.compactMap { $0.value as? String } + nodes.map(\.name)
+    }
+
+    /// The bundle ID is on the name's tooltip, not under the name.
+    func test_the_app_row_shows_no_bundle_id() throws {
+        let row = AppSidebarRow(app: F.appRecord("example", displayName: "Example+"), state: nil,
+                                isSelected: false, artwork: nil)
+        let found = try nodes(row)
+        XCTAssertFalse(texts(found).contains("com.example.app"), "\(texts(found))")
+        XCTAssertTrue(found.contains { $0.help == "com.example.app" }, "the tooltip carries it")
+    }
+
+    /// Two apps with one name show their bundle IDs, to tell them apart.
+    func test_two_apps_with_one_name_show_their_bundle_ids() throws {
+        let a = F.appRecord("alpha", displayName: "Twin")
+        let b = F.appRecord("bravo", displayName: "Twin")
+        let c = F.appRecord("charlie", displayName: "Solo")
+        XCTAssertEqual(SidebarView.sharedNames(in: [a, b, c]), ["Twin"])
+        XCTAssertEqual(SidebarView.sharedNames(in: [a, c]), [])
+
+        try AccessibilityTree.requireServed()
+        let row = AppSidebarRow(app: a, state: nil, isSelected: false, artwork: nil, showsBundleId: true)
+        let found = try nodes(row)
+        XCTAssertTrue(texts(found).contains("com.alpha.app"))
+    }
+
+    /// A Sideload app has the chip "Sideload"; a LiveContainer app has none.
+    func test_only_a_sideload_app_has_a_chip() throws {
+        let side = try nodes(AppSidebarRow(app: F.appRecord("example", delivery: "sideload"), state: nil,
+                                           isSelected: false, artwork: nil))
+        XCTAssertTrue(texts(side).contains("Sideload"), "\(texts(side))")
+        let live = try nodes(AppSidebarRow(app: F.appRecord("example"), state: nil,
+                                           isSelected: false, artwork: nil))
+        let words = texts(live)
+        XCTAssertFalse(words.contains("Sideload") || words.contains("LC") || words.contains("LiveContainer"),
+                       "\(words)")
+    }
+
+    /// An unreadable phone says what to do, naming the device.
+    func test_a_locked_device_says_to_unlock_the_device() {
+        XCTAssertEqual(UndescribableDeviceRow.subtitle, "Unlock the device and tap Trust")
     }
 
     /// The green dot says what it means to VoiceOver, as its tooltip does
@@ -832,6 +946,90 @@ final class SidebarSectionRowTests: XCTestCase {
             + "above it — if that ordering has inverted, the column is not the one "
             + "these cases describe"
         )
+    }
+
+    // MARK: On the selection fill
+
+    /// `color`'s sRGB components, from the palette's values.
+    private static func components(_ color: Color) throws -> (r: Double, g: Double, b: Double) {
+        let srgb = try XCTUnwrap(NSColor(color).usingColorSpace(.sRGB), "no sRGB for \(color)")
+        return (srgb.redComponent, srgb.greenComponent, srgb.blueComponent)
+    }
+
+    /// WCAG's relative luminance.
+    private static func luminance(_ c: (r: Double, g: Double, b: Double)) -> Double {
+        func linear(_ v: Double) -> Double { v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
+        return 0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+    }
+
+    /// WCAG's contrast ratio of `chip`'s words against its fill, laid over
+    /// the selection fill (`Palette.accentSelect`) at its opacity.
+    private static func contrastOnSelection(_ chip: TagChip) throws -> Double {
+        let colors = chip.colors
+        let text = try components(colors.text)
+        let fill = try components(colors.fill)
+        let under = try components(Palette.accentSelect)
+        let a = colors.fillOpacity
+        let behind = (r: fill.r * a + under.r * (1 - a), g: fill.g * a + under.g * (1 - a),
+                      b: fill.b * a + under.b * (1 - a))
+        let (one, two) = (luminance(text), luminance(behind))
+        return (max(one, two) + 0.05) / (min(one, two) + 0.05)
+    }
+
+    /// On a selected app row, every chip (Update, Out of date, Sideload)
+    /// reads against the selection at 4.5:1 or more, from the palette's
+    /// values. Unselected, Update's and Out of date's own styles, laid on
+    /// the selection, don't: what a selected row drew. No tree read.
+    func test_every_chip_on_a_selected_row_reads_at_4_5_to_1() throws {
+        let kinds: [(AppSidebarRow.Chip, String)] = [
+            (.update, AppUpdateText.badge), (.outOfDate, DeliveryKind.stale.statusLabel),
+            (.sideload, AppSidebarRow.sideloadChip),
+        ]
+        for (kind, label) in kinds {
+            let ratio = try Self.contrastOnSelection(AppSidebarRow.chip(kind, label: label, selected: true))
+            XCTAssertGreaterThanOrEqual(ratio, 4.5, "\(label) on a selected row: \(ratio):1")
+        }
+        for (kind, label) in kinds.prefix(2) {
+            let ratio = try Self.contrastOnSelection(AppSidebarRow.chip(kind, label: label, selected: false))
+            XCTAssertLessThan(ratio, 4.5, "premise: \(label)'s own style on the selection: \(ratio):1")
+        }
+    }
+
+    /// A selected section row's words and icon are `Palette.text`, as a
+    /// selected app's are: drawn where the list's own color is dark (the
+    /// light scheme's), the selected row still draws light on the
+    /// selection fill, and nothing dark, where the unselected one draws
+    /// dark. No tree read.
+    func test_a_selected_library_rows_words_are_the_selected_style() throws {
+        func drawn(selected: Bool) throws -> (light: Int, dark: Int) {
+            let row = SidebarView.sectionLabel("Canister", symbol: Symbols.canisterSection, selected: selected)
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Palette.accentSelect)
+                .environment(\.colorScheme, .light)
+            let box = hosted(row, width: 200)
+            settle(box, seconds: 0.2)
+            defer { takeDown(box) }
+            let content = try XCTUnwrap(box.window.contentView)
+            let picture = try XCTUnwrap(content.bitmapImageRepForCachingDisplay(in: content.bounds))
+            content.cacheDisplay(in: content.bounds, to: picture)
+            var light = 0, dark = 0
+            for x in 0..<picture.pixelsWide {
+                for y in 0..<picture.pixelsHigh {
+                    guard let color = picture.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                          color.alphaComponent > 0.5 else { continue }
+                    let lum = Self.luminance((color.redComponent, color.greenComponent, color.blueComponent))
+                    if lum > 0.8 { light += 1 }
+                    if lum < 0.03 { dark += 1 }
+                }
+            }
+            return (light, dark)
+        }
+        let unselected = try drawn(selected: false)
+        XCTAssertGreaterThan(unselected.dark, 20, "premise: the list's own color draws dark here: \(unselected)")
+        let selected = try drawn(selected: true)
+        XCTAssertGreaterThan(selected.light, 20, "the selected row's words and icon draw light: \(selected)")
+        XCTAssertEqual(selected.dark, 0, "and nothing of it dark: \(selected)")
     }
 }
 

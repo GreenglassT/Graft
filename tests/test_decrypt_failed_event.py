@@ -1,13 +1,11 @@
 """A failed dump's `decrypt-failed` event, and the retry the app keys on.
 
-The Decrypt card offers one retry, Drop them anyway and retry, for the one
+The Decrypt card offers one retry, Retry without the extensions, for the one
 failure a second run of the same dump can fix: app extensions left encrypted,
-which this dump was told to keep, or which the app can't work without. The app
-used to find it by looking for `--keep-encrypted-extensions` or
-`--strip-encrypted-extensions` in the error text, so a hint couldn't name the
-button without losing it. Now the CLI says it as a stable word, `retry`, in its
-own event, and the hint can say the button in plain words; Terminal's run,
-without --json, still names the flag (`DecryptError.cli_hint`).
+which this dump was told to keep, or which the app can't work without. A
+stable word, `retry`, in its own event tells the app, not the error text, so a
+hint can name the button in plain words without losing it; Terminal's run,
+without --json, names the flag (`DecryptError.cli_hint`).
 
 `retry`'s values are pinned from both sides, as the SSH reasons are: here
 against `CLIContract.DecryptRetry`, and `DecryptRetryContractTests` reads them
@@ -171,7 +169,7 @@ def test_no_rule_is_a_retry(key) -> None:
     assert diagnose.error(key, **FACTS).retry is None
 
 
-def test_the_extensions_a_dump_dropped_are_said_with_the_app_s_source_ipa(dumped, monkeypatch, tmp_path):
+def test_the_extensions_a_dump_dropped_are_said_with_the_app_s_ipa_section(dumped, monkeypatch, tmp_path):
     """The warning after a dump that dropped some: the app's run says where to
     add a complete IPA, Terminal's names `--provide-ipa`."""
     dumped.point = "com.apple.intents-service"
@@ -182,7 +180,8 @@ def test_the_extensions_a_dump_dropped_are_said_with_the_app_s_source_ipa(dumped
     result.dump_and_stage(tmp_path / "t", APP, udid=UDID, backend=FRIDA, strip=True,
                           talk=Narration(warn=said["terminal"].append))
     (app_says,), (terminal_says,) = said["app"], said["terminal"]
-    assert "Source IPA" in app_says and _flags_in([app_says]) == [], app_says
+    assert "in the app's IPA section" in app_says and _flags_in([app_says]) == [], app_says
+    assert "Source IPA" not in app_says, app_says
     assert "--provide-ipa" in terminal_says, terminal_says
 
 

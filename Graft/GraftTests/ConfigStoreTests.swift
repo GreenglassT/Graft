@@ -938,6 +938,9 @@ final class ConfigStoreTests: XCTestCase {
         XCTAssertNil(BuildNotifier.announcement(app: "Example+", outcome: .cancelled, delivery: .livecontainer))
         XCTAssertEqual(BuildNotifier.announcement(app: "Example+", outcome: .succeeded(elapsed: 3), delivery: .sideload),
                        "Example+ built and installed on the device.")
+        XCTAssertEqual(BuildNotifier.announcement(app: "Example+", outcome: .succeeded(elapsed: 3),
+                                                  delivery: .notDelivered(reason: "Dry run")),
+                       "Example+ built. Dry run: nothing reached a device.")
     }
 
     /// The one outcome that must produce no banner. The user stopped it
@@ -1156,20 +1159,16 @@ final class ConfigStoreTests: XCTestCase {
         XCTAssertFalse(store.cancelConsequence.contains("Nothing has reached the device"))
     }
 
-    /// S7: the warning used to say graft is killed outright and leaves its
-    /// temp directory behind. Neither is true now: the whole build runs under
-    /// `lc_manage.exit_on_termination`, so the Stop's SIGTERM unwinds it and
-    /// `_build_one`'s `finally` removes `tmp_root`. What is left is the one
-    /// way it can still be left behind — cleanup outlasting `CLIRunner`'s
-    /// grace before SIGKILL (`cliStopGrace`).
+    /// D§6.1 item 12: the confirmation keeps the risk sentence and nothing
+    /// else. The temp-files sentence was plumbing (S7 made it true; it was
+    /// still nothing a person acts on).
     @MainActor
-    func test_the_cancel_warning_says_graft_removes_its_temp_files() {
+    func test_the_cancel_warning_is_the_risk_sentence_alone() {
         let store = makeStore()
         startBuild(store, "example")
         let warning = store.cancelConsequence
-        XCTAssertFalse(warning.contains("killed outright"), warning)
-        XCTAssertTrue(warning.contains("removes its temp files"), warning)
-        XCTAssertTrue(warning.contains("\(Int(cliStopGrace)) seconds"), "names the grace: \(warning)")
+        XCTAssertEqual(warning, "Nothing has reached the device yet. Stopping discards this build.")
+        XCTAssertFalse(warning.contains("temp files"), warning)
     }
 
     @MainActor
@@ -1181,7 +1180,7 @@ final class ConfigStoreTests: XCTestCase {
             forBuildOf: "delta"
         )
         XCTAssertTrue(
-            store.cancelConsequence.contains("installing on the device"),
+            store.cancelConsequence.contains("partially installed"),
             "mid-install, got: \(store.cancelConsequence)"
         )
     }
@@ -1474,7 +1473,7 @@ final class ConfigStoreTests: XCTestCase {
                 delivery: options.effectiveDelivery(for: .livecontainer)
             )
         )
-        XCTAssertEqual(note.body, "Done in 2.1s — Dry run — nothing was sent to the device.")
+        XCTAssertEqual(note.body, "Done in 2.1s — Dry run: nothing reached a device.")
         XCTAssertFalse(note.body.contains("import"), "claimed a push that never happened")
     }
 
@@ -1488,7 +1487,7 @@ final class ConfigStoreTests: XCTestCase {
                 delivery: options.effectiveDelivery(for: .sideload)
             )
         )
-        XCTAssertEqual(note.body, "Install skipped — nothing was sent to the device.")
+        XCTAssertEqual(note.body, "Install skipped: nothing reached a device.")
         XCTAssertFalse(note.body.contains("Installed"))
     }
 
@@ -1521,7 +1520,7 @@ final class ConfigStoreTests: XCTestCase {
 
         XCTAssertEqual(posted.count, 1)
         XCTAssertEqual(
-            posted.first?.body, "Done in 2.0s — Dry run — nothing was sent to the device."
+            posted.first?.body, "Done in 2.0s — Dry run: nothing reached a device."
         )
     }
 
@@ -1615,7 +1614,7 @@ extension ConfigStoreTests {
             "told a dry run to delete a file: \(store.cancelConsequence)"
         )
         XCTAssertTrue(
-            store.cancelConsequence.contains("nothing is being sent to the device"),
+            store.cancelConsequence.contains("nothing reaches a device"),
             "got: \(store.cancelConsequence)"
         )
     }
@@ -1642,7 +1641,7 @@ extension ConfigStoreTests {
             store.cancelConsequence.contains("Nothing has reached the device"),
             "claimed the phone was untouched after a completed push: \(store.cancelConsequence)"
         )
-        XCTAssertTrue(store.cancelConsequence.contains("not sent to a device"))
+        XCTAssertTrue(store.cancelConsequence.contains("won't show it"), store.cancelConsequence)
     }
 
     /// And it must reset per build, or every later build inherits the claim.

@@ -132,6 +132,30 @@ final class LiveContainerStore: ObservableObject {
 
     @Published private(set) var setUp: SetUp?
 
+    /// Set up LiveContainer's choices on one device
+    /// (`SetUpLiveContainerSheet`): the LiveContainers picked, nil until a
+    /// checkbox is touched (then the sheet's `defaultInstances`), the release
+    /// channel, and the "Certificate imported" tick.
+    struct SetUpChoices: Equatable {
+        var instances: Set<Int>?
+        var channel = "nightly"
+        var ticked = false
+    }
+
+    /// Each device's Set up LiveContainer choices, by UDID, for as long as
+    /// Graft runs: the sheet reads and writes them here, so closing it, by
+    /// Close or by its Settings button, and opening it again for that device
+    /// loses none. An install or update on that device that finishes clears
+    /// them (`forgetChoices`): its steps start over then, and a kept
+    /// "Certificate imported" would be wrong. Never written to disk.
+    @Published var setUpChoices: [String: SetUpChoices] = [:]
+
+    /// An install or update on `udid` finished: its Set up LiveContainer
+    /// choices go (`setUpChoices`).
+    private func forgetChoices(_ udid: String) {
+        setUpChoices[udid] = nil
+    }
+
     /// Each device's name, from the views that show its LiveContainer
     /// (`remember`), so "Busy with LiveContainer on …" names the device
     /// rather than its UDID. A run only starts from one of those views.
@@ -272,9 +296,12 @@ final class LiveContainerStore: ObservableObject {
     // what it says is left is no longer so. A removal (the sheet's tick, the
     // page's Remove it) is the step after Set Up's, and leaves it.
     func startInstall(udid: String, instances: Set<Int>, channel: String?) {
-        launch {
-            $0.setUp = nil
-            await $0.install(udid: udid, instances: instances, channel: channel)
+        launch { store in
+            store.setUp = nil
+            await store.install(udid: udid, instances: instances, channel: channel)
+            if let run = store.run, run.udid == udid, run.action == .install, run.error == nil {
+                store.forgetChoices(udid)
+            }
         }
     }
 
@@ -341,7 +368,7 @@ final class LiveContainerStore: ObservableObject {
     func pushCert(udid: String, argsOverride: [String]? = nil) async {
         await perform(.pushCert, udid: udid,
                       args: argsOverride ?? Self.pushCertArgs(udid: udid),
-                      failing: "Put the certificate on the device")
+                      failing: "Copy the certificate to the device")
         await reread(udid)
     }
 
@@ -355,7 +382,7 @@ final class LiveContainerStore: ObservableObject {
     func clean(udid: String, argsOverride: [String]? = nil) async {
         await perform(.clean, udid: udid,
                       args: argsOverride ?? Self.cleanArgs(udid: udid),
-                      failing: "Clean up LiveContainer")
+                      failing: "Remove the certificate and IPAs from the device")
         await reread(udid)
     }
 
@@ -377,7 +404,10 @@ final class LiveContainerStore: ObservableObject {
     ///
     /// After a Set Up that installed and then didn't put the certificate on,
     /// the next one on that device, with the same choices, puts the
-    /// certificate on only (`resumesAtCertificate`).
+    /// certificate on only (`resumesAtCertificate`). So the sheet's choices
+    /// for the device are forgotten (`forgetChoices`) once Set Up has done
+    /// every step, not as its install ends: kept, they're the same choices
+    /// a Set Up again needs to resume.
     ///
     /// The quit is held from start to end, not only while each run goes
     /// (`perform`): ⌘Q during the status read between them quit without
@@ -407,6 +437,7 @@ final class LiveContainerStore: ObservableObject {
         if endSetUpIfFailed(at: .pushCert) { return }
         setUp?.states[.pushCert] = .done
         setUp?.finished = true
+        forgetChoices(udid)
     }
 
     /// After one of Set Up's runs: if it failed or was stopped, the steps

@@ -4,54 +4,44 @@ import UniformTypeIdentifiers
 /// Drag-drop target + Choose button + status row for a source IPA.
 /// The component is stateless beyond its hover flag; callers pass the
 /// currently-cached record (or nil) and an `onPick(URL)` callback.
+///
+/// The app page shows it only while no IPA is downloaded, without the status
+/// row (`IPALine`); Add App shows the file it holds under it.
 struct IPADropZone: View {
     let title: String
     let cached: CachedIPARecord?
     let isWorking: Bool
     let onPick: (URL) -> Void
     /// Said beside the spinner while `isWorking`, when the caller knows more
-    /// than "busy" — the app pane passes "Decrypting…" while the CLI runs an
+    /// than "busy" — the app page passes "Decrypting…" while the CLI runs an
     /// App Store IPA through UnfairPlay, which takes seconds where a copy takes
     /// none.
     var workingLabel: String? = nil
-    /// Save IPA… on the "IPA:" line, for the file shown there (`SaveIPA`),
-    /// at the line's right-hand end. Nil draws no button: the caller passes
-    /// one only when there is a file builds would use and the CLI can save
-    /// it (`SaveIPA.offers`).
-    var onSave: (() -> Void)? = nil
-    /// A save is under way: the button waits, saying so.
-    var isSaving: Bool = false
-    /// The button can't start one now (a get or a drop is replacing the file).
-    var saveDisabled: Bool = false
-    /// Export IPA… on the "IPA:" line, left of Save IPA…: the file with the
-    /// app's tweaks and Edit App options. Nil draws no button: the caller
-    /// passes one only when an IPA is staged.
-    var onExport: (() -> Void)? = nil
-    /// The button can't start one now (a build or an export is running, or a
-    /// get or a drop is replacing the file).
-    var exportDisabled: Bool = false
-    /// Export IPA…'s tooltip: what it makes, or why it waits.
-    var exportHelp: String = ""
+    /// The "IPA:" line under the drop target, naming the file held. The app
+    /// page's own line says that (`IPALine`), so it shows none.
+    var showsStatus = true
 
     @State private var isHovering: Bool = false
     @State private var isShowingPicker: Bool = false
     @State private var localError: String?
 
+    static let dropHere = "Drop an IPA here"
+    static let chooseLabel = "Choose IPA…"
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            // Rendered only when there is one. `AppDetailView` passes "" —
-            // the pane already has a "Source IPA" section title above this —
-            // and an empty `Text` is not nothing: it reserved a full line box
-            // plus this VStack's 8pt of spacing, which is why that one section
-            // sat 35pt below its title where every other section sits 6–13pt
-            // below its own.
+            // Rendered only when there is one. An empty `Text` is not
+            // nothing: it reserved a full line box plus this VStack's 8pt of
+            // spacing.
             if !title.isEmpty {
                 Text(title)
                     .font(AppFont.bodyMedium)
                     .foregroundStyle(Palette.text)
             }
             dropTarget
-            statusRow
+            if showsStatus {
+                statusRow
+            }
             if let localError {
                 Text(localError)
                     .font(AppFont.monoSmall)
@@ -64,17 +54,10 @@ struct IPADropZone: View {
         HStack(spacing: 10) {
             Symbols.dropIPA.image(size: 18)
                 .foregroundStyle(Palette.textDim)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Drop a .ipa here")
-                    .font(AppFont.bodyMedium)
-                    .foregroundStyle(Palette.text)
-                Text("or pick one with the button →")
-                    .font(AppFont.monoSmall)
-                    .foregroundStyle(Palette.textDim)
-            }
+            Text(Self.dropHere)
+                .font(AppFont.bodyMedium)
+                .foregroundStyle(Palette.text)
             Spacer()
-            Button("Choose IPA…") { isShowingPicker = true }
-                .disabled(isWorking)
             if isWorking {
                 if let workingLabel {
                     Text(workingLabel)
@@ -84,6 +67,8 @@ struct IPADropZone: View {
                 }
                 ProgressView().controlSize(.small)
             }
+            Button(Self.chooseLabel) { isShowingPicker = true }
+                .disabled(isWorking)
         }
         .padding(Metrics.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -99,7 +84,8 @@ struct IPADropZone: View {
                 )
         )
         .onDrop(of: [.fileURL], isTargeted: $isHovering) { providers in
-            handleDrop(providers: providers)
+            localError = nil
+            return IPADrop.accept(providers, onPick: onPick, onError: { localError = $0 })
         }
         .fileImporter(
             isPresented: $isShowingPicker,
@@ -133,36 +119,40 @@ struct IPADropZone: View {
                     .font(AppFont.monoSmall)
                     .foregroundStyle(Palette.textDim)
             } else {
-                // Not "missing": a new app has none yet, and that's no fault.
-                Text("none yet")
+                // Not "missing": a new app has none, and that's no fault.
+                Text("none")
                     .font(AppFont.mono)
                     .foregroundStyle(Palette.textDim)
             }
             Spacer()
-            // Export IPA… then Save IPA…, with Get Again's weight: the same
-            // buttons, at the size Get Again and Choose IPA… are, Save IPA…
-            // ending in the column Get Again ends in (`AppStoreSourceRow`).
-            // They're the first things to press once an IPA is staged, so
-            // they aren't small ones at the size of the line's text.
-            // `onExport` is set for a staged file, `onSave` only for one the
-            // CLI can save (`SaveIPA.offers`).
-            if let onExport {
-                Button(AppDetailView.exportLabel, action: onExport)
-                    .fixedSize()
-                    .disabled(exportDisabled)
-                    .help(exportHelp)
-            }
-            if let onSave {
-                SaveIPAButton(isSaving: isSaving, disabled: saveDisabled, help: SaveIPA.help, action: onSave)
-            }
         }
     }
 
-    // MARK: - Drop handling
+    private func dispatch(url: URL) {
+        localError = nil
+        if let refusal = IPADrop.refusal(url) {
+            localError = refusal
+            return
+        }
+        onPick(url)
+    }
+}
 
-    private func handleDrop(providers: [NSItemProvider]) -> Bool {
+/// A dropped IPA, for any view that takes one: the drop target above, and
+/// the app page's whole IPA section.
+enum IPADrop {
+    /// Why `url` isn't one to stage, or nil.
+    static func refusal(_ url: URL) -> String? {
+        url.pathExtension.lowercased() == "ipa" ? nil : "Not an IPA: \(url.lastPathComponent)"
+    }
+
+    /// Take one dropped file: `onPick` for an IPA, `onError` for anything
+    /// else, on the main queue. False for a drop of several files.
+    static func accept(
+        _ providers: [NSItemProvider], onPick: @escaping (URL) -> Void, onError: @escaping (String) -> Void
+    ) -> Bool {
         guard providers.count == 1, let provider = providers.first else {
-            localError = "drop one .ipa file at a time"
+            onError(FromIPAText.oneAtATime)
             return false
         }
         _ = provider.loadDataRepresentation(forTypeIdentifier: UTType.fileURL.identifier) { data, _ in
@@ -170,17 +160,10 @@ struct IPADropZone: View {
                 let data,
                 let url = URL(dataRepresentation: data, relativeTo: nil, isAbsolute: true)
             else { return }
-            DispatchQueue.main.async { dispatch(url: url) }
+            DispatchQueue.main.async {
+                if let refusal = refusal(url) { onError(refusal) } else { onPick(url) }
+            }
         }
         return true
-    }
-
-    private func dispatch(url: URL) {
-        localError = nil
-        guard url.pathExtension.lowercased() == "ipa" else {
-            localError = "not a .ipa file: \(url.lastPathComponent)"
-            return
-        }
-        onPick(url)
     }
 }

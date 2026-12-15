@@ -49,7 +49,7 @@ from .base import (
 
 #: The Decrypt card's button for `RETRY_STRIP_EXTENSIONS`, as the app's hints
 #: name it (`CLIContract.DecryptLabel.dropAndRetry`); Terminal's name the flag.
-DROP_AND_RETRY = "Drop them anyway and retry"
+DROP_AND_RETRY = "Retry without the extensions"
 
 
 def refuse_unsafe_name(what: str, value: str, *, argument: bool = False) -> None:
@@ -193,8 +193,8 @@ def still_encrypted_hint(
         # before it (`ErrorBanner.messageLimit`): shortened from the middle,
         # it lost half a sentence.
         return (
-            f"these are all app extensions, and you asked to keep them. {DROP_AND_RETRY} "
-            "dumps it again without them and stages the rest: the app keeps working, "
+            f"these are all app extensions, and you asked to keep them. Click {DROP_AND_RETRY} "
+            "to dump the app again without them and stage the rest: the app keeps working, "
             "minus its widgets and share sheet. "
             + ("frida-ios-dump can't decrypt extensions (they run in their own processes), "
                "so a dump that keeps them stops here every time." if backend == FRIDA else bagbak_s)
@@ -342,7 +342,7 @@ def dump_and_stage(
                     f"{bundle_id} cannot be decrypted without losing what it is for: "
                     f"{', '.join(names)}",
                     hint=why + "dumping it again as it is will not help. If a partial "
-                    f"app is still useful to you, {DROP_AND_RETRY} dumps it without them.",
+                    f"app is still useful, click {DROP_AND_RETRY} to dump the app without them.",
                     cli_hint=why + "retrying will not help. `--strip-encrypted-extensions` "
                     "removes them anyway if a partial app is still useful to you.",
                     paths=[str(a.relative_to(extract_dir)) for a in essential],
@@ -476,10 +476,10 @@ def dump_and_stage(
             "reads them: frida-ios-dump never can, and bagbak 5.x is run "
             "without them because they die as it starts them on some "
             "devices. "
-            # The app's run (--json) shows it on the Decrypt card, where the
-            # app's Source IPA takes a drop; Terminal's names the flag.
-            + ("If you need them, add a decrypted IPA from elsewhere yourself, on the "
-               "app's Source IPA" if talk.emitter is not None else
+            # The app's run (--json) shows it in Dump an app, and the app's
+            # IPA section takes a drop; Terminal's names the flag.
+            + ("If you need them, add a decrypted IPA from elsewhere yourself, in the "
+               "app's IPA section" if talk.emitter is not None else
                "A decrypted IPA from elsewhere, via `--provide-ipa`, is the route if you "
                "need them")
         )

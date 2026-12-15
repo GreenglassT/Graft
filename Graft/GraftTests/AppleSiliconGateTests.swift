@@ -348,10 +348,10 @@ final class AppleSiliconGateTests: XCTestCase {
             WrongDownloadView.message,
             "This download is for Macs with Apple silicon. For this Mac, download Graft-Intel.zip from Graft's releases page."
         )
-        XCTAssertEqual(WrongDownloadView.buttonLabel, "Open the Releases Page")
+        XCTAssertEqual(WrongDownloadView.buttonLabel, "Open the releases page")
         XCTAssertEqual(WrongDownloadView.releasesURL.absoluteString, "https://github.com/GreenglassT/Graft/releases/latest")
         XCTAssertTrue(WrongDownloadView.mixedUpMessage("its plist says so").hasPrefix(
-            "This copy of Graft.app is mixed up: its plist says so. Download Graft again"))
+            "This copy of Graft.app is inconsistent: its plist says so. Download Graft again"))
     }
 
     /// A stand-in CLI that notes every call, so a test can tell whether

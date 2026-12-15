@@ -157,7 +157,7 @@ def status(facts: DeviceFacts) -> BackendStatus:
         # alternative is prose, so it goes in `reason`.
         return BackendStatus(
             NAME, False,
-            f"frida-ios-dump is not set up: run the setup command, {frida_venv.ELSEWHERE}",
+            f"not set up: run the setup command, {frida_venv.ELSEWHERE}",
             note=frida_venv.setup_command(),
         )
     if not compat.supports(facts.frida_major, NAME):

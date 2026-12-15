@@ -276,13 +276,13 @@ KNOWN_KEYS: dict[str, KnownKey] = {
     "UIRequiresFullScreen": KnownKey(
         "boolean", None, _ios("none", "untested", "untested"),
         _ios("No effect in LiveContainer: iOS uses LiveContainer's own setting.",
-             "On iPad only. Graft hasn't tried it on one yet.", _PLAYCOVER),
+             "On iPad only. Untested on iPad.", _PLAYCOVER),
     ),
     "UIDeviceFamily": KnownKey(
         "number-list", (1, 2), _ios("conditional", "untested", "untested"),
         _ios("In LiveContainer, only with the app's Compatibility Mode on. With it off, "
              "every app already runs at LiveContainer's size.",
-             "The app's layout may not fit an iPad. Graft hasn't tried it on one yet.",
+             "The app's layout may not fit an iPad. Untested on iPad.",
              "Untested with PlayCover, which has its own window settings."),
     ),
     "CADisableMinimumFrameDurationOnPhone": KnownKey(
@@ -299,7 +299,7 @@ KNOWN_KEYS: dict[str, KnownKey] = {
     "UISupportedInterfaceOrientations": KnownKey(
         "text-list", ORIENTATIONS, _ios("partial", "works", "untested"),
         _ios("In LiveContainer, LiveContainer's own list limits what iOS allows on iPhone. "
-             "Its Orientation Lock is the sure way.", None, _PLAYCOVER),
+             "Its Orientation Lock is more reliable.", None, _PLAYCOVER),
     ),
 }
 
@@ -350,9 +350,9 @@ _SETS = "Graft sets this itself: use "
 #: The keys `-l` may not set (spec §7, and phase 0's documents key). cyan
 #: merges `-l` after `-n`, `-v`, `-b`, `-m` and `-k`, so these would undo them.
 RESERVED: dict[str, Reserved] = {
-    **_reserving(("CFBundleIdentifier",), _SETS + "Keep bundle id.", "--[no-]keep-bundle-id"),
-    **_reserving(("CFBundleDisplayName", "CFBundleName"), _SETS + "Display name.", "--display-name"),
-    **_reserving(("CFBundleShortVersionString", "CFBundleVersion"), _SETS + "Version.",
+    **_reserving(("CFBundleIdentifier",), _SETS + "Keep bundle ID.", "--[no-]keep-bundle-id"),
+    **_reserving(("CFBundleDisplayName", "CFBundleName"), _SETS + "Name.", "--display-name"),
+    **_reserving(("CFBundleShortVersionString", "CFBundleVersion"), _SETS + "Version number.",
                  "--app-version"),
     **_reserving(("MinimumOSVersion",), _SETS + "Minimum iOS.", "--minimum-ios"),
     **_reserving(("CFBundleIcons", "CFBundleIcons~ipad", "CFBundleIconFiles", "CFBundleIconFile",

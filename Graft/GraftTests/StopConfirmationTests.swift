@@ -89,4 +89,30 @@ final class StopConfirmationTests: XCTestCase {
             + "as a closure defers nothing and the sidebar still depends on buildStage"
         )
     }
+
+    /// D§6.1 item 12's three sentences, word for word: before anything
+    /// reached the device (named, as the bar named it when the build
+    /// started), mid-write into LiveContainer, and mid-install.
+    func test_the_three_risk_sentences() {
+        XCTAssertEqual(DeviceExposure.notYet.cancelWarning(device: "iPhone 15 Pro"),
+                       "Nothing has reached iPhone 15 Pro yet. Stopping discards this build.")
+        XCTAssertEqual(DeviceRisk.liveContainerPush.warning,
+                       "Graft is writing the IPA into LiveContainer. Stopping now can leave a partial file in "
+                           + "its Documents folder: delete it before importing.")
+        XCTAssertEqual(DeviceRisk.sideloadInstall.warning,
+                       "Stopping now can leave the app partially installed: reinstall it before opening it.")
+        XCTAssertEqual(DeviceRisk.sideloadInstall.aftermath,
+                       "The app on the device may be partially installed: reinstall it before opening it.")
+    }
+
+    /// The store names the device the build was launched for, in the
+    /// sentence the sidebar's Stop and the page's both show.
+    func test_the_confirmation_names_the_device_the_build_goes_to() {
+        let store = ConfigStore(runner: CLIRunner(executable: URL(fileURLWithPath: "/usr/bin/true")), notify: { _ in })
+        store.postNote = { _ in }
+        XCTAssertTrue(store.launchBuild(appName: "example", delivery: .livecontainer, deviceName: "iPhone 15 Pro") {
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        })
+        XCTAssertEqual(store.cancelConsequence, "Nothing has reached iPhone 15 Pro yet. Stopping discards this build.")
+    }
 }

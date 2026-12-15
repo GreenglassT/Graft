@@ -74,6 +74,20 @@ def test_an_error_carries_its_key_and_terminal_s_hint() -> None:
                           "0000XXXX-XXXXXXXXXXXXJIT1`), then try again.")
 
 
+def test_livecontainer_s_debugging_refusal_names_the_button_by_where_it_is() -> None:
+    # The device page's LiveContainer button reads Set up LiveContainer… or
+    # Update LiveContainer… there, by account and release: the hint names
+    # its place, not a label; Terminal's keeps the command.
+    e = diagnose.error("lc-no-get-task-allow", **FACTS)
+    assert e.hint == ("Install LiveContainer again with the LiveContainer button on Example iPhone's page, "
+                      "then try again.")
+    assert e.cli_hint == ("Install LiveContainer again with `graft --lc-install --device "
+                          "0000XXXX-XXXXXXXXXXXXJIT1`, then try again.")
+    _, hint = diagnose.describe(diagnose.rule("lc-no-get-task-allow"))
+    assert hint == ("Install LiveContainer again with the LiveContainer button on the iPhone or iPad's page, "
+                    "then try again.")
+
+
 def test_a_missing_app_or_device_fact_reads_plainly() -> None:
     message, _ = diagnose.describe(diagnose.rule("needs-usb"))
     assert message == "Open with JIT needs the iPhone or iPad connected with a USB cable"
@@ -144,3 +158,15 @@ def test_every_key_is_matched_or_raised_somewhere() -> None:
         # `for_route` reaches an `lc-` rule through its base key.
         reached = reached or (r.key.startswith("lc-") and r.key[3:] in keys and "for_route" in source)
         assert reached, f"nothing raises or matches {r.key!r}"
+
+
+def test_the_two_untested_hints_are_the_ones_the_app_strips() -> None:
+    """The app drops a warning ending in these two hints from a run's ending
+    line (`JITStore`), so the CLI's words and the contract's are one."""
+    from tests.test_appstore_contract_pins import _swift_enum
+
+    jit = _swift_enum("JIT")
+    by_key = {r.key: r for r in diagnose.RULES}
+    assert by_key["universal-untested"].hint == jit["universalUntestedHint"]
+    assert by_key["ios-untested"].hint == jit["iosUntestedHint"]
+    assert jit["universalUntestedHint"] == "Graft attempts it anyway and reports the result."

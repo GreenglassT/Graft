@@ -163,9 +163,9 @@ final class AppStoreVersionsStore: ObservableObject {
 
     /// The listing's `needs-license` refusal, in the sheet's words: the
     /// get's own (`NeedsLicense`) names Get (free), which isn't here.
-    static let needsLicenseMessage = "This Apple ID doesn't have this app, and the App Store lists "
-        + "versions only of apps an Apple ID has. Close this and get the app with the button "
-        + "on its pane first."
+    static let needsLicenseMessage = "This Apple ID doesn't own this app, and the App Store lists "
+        + "versions only of apps an Apple ID owns. Close this sheet and download the app on "
+        + "its page first."
 
     /// One streamed row, from the run this generation started.
     func note(_ event: BuildEvent, generation mine: Int) {

@@ -48,7 +48,7 @@ HEAD = (
     "a copy of this app signed differently is already installed on the device (the App "
     "Store's, or an earlier build signed with another team or profile)"
 )
-INSTALLED_APP = f"{HEAD}: delete it, or turn off Keep bundle id in Edit App to install alongside it"
+INSTALLED_APP = f"{HEAD}: delete it, or turn off Keep bundle ID in Edit App to install alongside it"
 INSTALLED_TERMINAL = (
     f"{HEAD}: delete it, or run `graft --set-app-options --app example --no-keep-bundle-id` "
     "to install alongside it"
@@ -84,7 +84,7 @@ def test_a_refusal_carries_installds_words() -> None:
 def test_the_earlier_build_words_name_both_teams_and_no_flag() -> None:
     said = installer.earlier_build_hint(was_team="FGHIJ67890", now_team="ABCDE12345")
     assert said == EARLIER
-    assert "Keep bundle id" not in said and "--" not in said
+    assert "Keep bundle ID" not in said and "--" not in said
 
 
 @pytest.mark.parametrize("keep_bundle_id, terminal, said", [

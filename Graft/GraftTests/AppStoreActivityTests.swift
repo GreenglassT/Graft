@@ -247,8 +247,8 @@ final class AppStoreActivityTests: XCTestCase {
         XCTAssertFalse(started)
         XCTAssertEqual(
             store.errors["a"],
-            "Not staged: an App Store get is running for this app. "
-                + "Wait for it, or press Stop, then drop the IPA again."
+            "Not staged: an App Store download is running for this app. "
+                + "Wait for it, or click Stop, then drop the IPA again."
         )
         XCTAssertNil(store.errors["b"])
         store.stopGet(app: "a")

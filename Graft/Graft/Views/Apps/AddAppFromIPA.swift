@@ -18,8 +18,8 @@ enum FromIPAState: Equatable {
 /// … twice") in words for anyone.
 enum FromIPAText {
     static let dropHere = "Drop an IPA here"
-    static let choose = "Choose an IPA…"
-    static let chooseAnother = "Choose Another…"
+    static let choose = "Choose IPA…"
+    static let chooseAnother = "Choose another IPA…"
     static let oneAtATime = "Drop one IPA at a time."
     static func reading(_ filename: String) -> String { "Reading \(filename)…" }
 
@@ -28,7 +28,7 @@ enum FromIPAText {
     static let damaged = "Graft couldn't read this IPA. It may be damaged, or still downloading."
 
     /// For `badLayout` without a message from the CLI.
-    static let badLayout = "This IPA's files are packed in a way Graft won't use. Repack it, or get a fresh copy."
+    static let badLayout = "This IPA's file layout isn't supported. Repack it, or download another copy."
 
     static func line(for reason: IPAInfoReason, message: String? = nil) -> String {
         switch reason {
@@ -47,8 +47,8 @@ enum FromIPAText {
         }
     }
 
-    static let encryptedWillDecrypt = "This IPA is still encrypted. Graft decrypts it on this Mac when you add the app."
-    static let sameAppleID = "This works for apps downloaded with the Apple ID this Mac's decryption was set up with."
+    static let encryptedWillDecrypt = "Still encrypted. Graft decrypts it when you add the app, if it was downloaded "
+        + "with the Apple ID set up for decryption."
     static let encryptedNotSetUp = "This IPA is still encrypted. Set up decryption in Settings › App Store, or use a decrypted copy."
     static let encryptedNeedsAppleSilicon = "This IPA is still encrypted, and only a Mac with Apple silicon can decrypt it. Use a decrypted copy."
     static let encryptedNeedsAppleSiliconDownload = "This IPA is still encrypted, and only the Apple silicon download of Graft can decrypt it. Use a decrypted copy."
@@ -63,26 +63,23 @@ enum FromIPAText {
         case let .read(record, _): return "\(title(record)). Check its name, then add it."
         }
     }
-    static let addWithoutIPA = "Add Without IPA"
+    static let addWithoutIPA = "Add without IPA"
     /// An encrypted Apple TV app (2.6, spec §2.3): refused, with no decrypt offer.
     static let encryptedTVOS = "This tvOS app is still encrypted. Graft can decrypt iPhone and iPad "
         + "apps on this Mac, but not Apple TV apps. Use a decrypted IPA."
-    static let withoutIPA = "Graft adds the app without this file. To build it, give it a decrypted IPA on its pane."
-    static let nameFromBundleID = "This IPA doesn't name the app, so Graft used its bundle ID. This name also shows under the app's icon."
+    static let withoutIPA = "Graft adds the app without this file. To build the app, add a decrypted IPA on its page."
+    static let nameFromBundleID = "This IPA doesn't name the app, so the bundle ID is the name. The name also shows under the app's icon."
     static func alreadyInGraft(_ app: String) -> String { "\(app) is already in Graft." }
-    static func useFor(_ app: String) -> String { "Use This IPA for \(app)" }
+    static func useFor(_ app: String) -> String { "Use this IPA for \(app)" }
     static func caseDiffers(_ app: String) -> String {
         "This IPA's bundle ID differs from \(app)'s only in capitalization, so Graft can't use it for \(app)."
     }
     static func hold(_ app: String, at version: String) -> String { "Hold \(app) at \(version), so builds use this IPA" }
+    /// The hold box in Add App: the file's version in place of the one builds use.
+    static func buildFrom(_ version: String, instead: String) -> String { "Build from \(version) instead of \(instead)" }
     /// The hold's cost, said under the box here and under the app page's
     /// hold button (`AppDetailView.olderDropLine`).
-    static let whileHeld = "While it's held, Graft doesn't count newer versions as updates."
-    static func holdNote(existing app: String?, instead: String) -> String {
-        let now = app.map { "\($0) builds from \(instead) now." }
-            ?? "Graft already has \(instead) of this app, and builds use the newest copy."
-        return now + " " + whileHeld
-    }
+    static let whileHeld = "While held, newer versions don't count as updates."
 
     /// "Example 21.16.2"
     static func title(_ record: IPAInfoRecord) -> String {
@@ -171,7 +168,7 @@ enum FromIPA {
         return stages ? .add(hold: hold) : .addWithoutIPA
     }
 
-    /// Under a disabled "Use This IPA for …" whose file differs from the app's
+    /// Under a disabled "Use this IPA for …" whose file differs from the app's
     /// bundle id in case; nil otherwise.
     static func caseLine(_ record: IPAInfoRecord, label: String) -> String? {
         record.configuredAs != nil && record.bundleIdCaseDiffers == true ? FromIPAText.caseDiffers(label) : nil
@@ -193,7 +190,7 @@ enum FromIPA {
                                                   : FromIPAText.encryptedNeedsAppleSiliconDownloadAndMacOS14]
         }
         return record.decryptReady == true
-            ? [FromIPAText.encryptedWillDecrypt, FromIPAText.sameAppleID]
+            ? [FromIPAText.encryptedWillDecrypt]
             : [FromIPAText.encryptedNotSetUp]
     }
 
@@ -290,7 +287,7 @@ enum FromIPADrop {
     }
 }
 
-/// "Choose an IPA…" or "Choose Another…": an open panel for one .ipa.
+/// "Choose IPA…" or "Choose another IPA…": an open panel for one .ipa.
 struct ChooseIPAButton: View {
     let title: String
     let onFile: (URL) -> Void

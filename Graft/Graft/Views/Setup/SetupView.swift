@@ -38,6 +38,11 @@ struct SetupView: View {
     /// A release build, which runs its own CLI. A parameter so a test can
     /// render both kinds.
     var isRelease: Bool = GraftExecutable.preferBundledDefault
+    /// The account review's Copy UDID and Open developer.apple.com
+    /// (`AccountSetupView`): `ContentView` passes `GraftApp`'s, the general
+    /// pasteboard and the browser; the defaults copy and open nothing.
+    var pasteboard: NSPasteboard? = nil
+    var openPortal: @MainActor (URL) -> Void = { _ in }
 
     var body: some View {
         ScrollView {
@@ -121,7 +126,8 @@ struct SetupView: View {
     private var accountSteps: some View {
         if let accountSetup {
             AccountSetupView(
-                store: accountSetup, onFinished: onAccountSetupFinished, finishing: isChecking
+                store: accountSetup, onFinished: onAccountSetupFinished, finishing: isChecking,
+                pasteboard: pasteboard, openPortal: openPortal
             )
         }
     }
@@ -133,6 +139,16 @@ struct SetupView: View {
     /// button there, for a developer who ran `graft --init` in Terminal.
     static func offersCheckAgain(for need: SetupNeed, isRelease: Bool) -> Bool {
         if case .config = need, isRelease { return false }
+        return true
+    }
+
+    /// Whether Check again is the screen's default button, filled, which
+    /// Return presses. Not while the account step is the step: its own
+    /// button (Get started, Continue, Set up…) is the action there, and
+    /// Check again, for a step done in Terminal, is secondary, so the screen
+    /// has one filled button.
+    static func checkAgainIsDefault(for need: SetupNeed) -> Bool {
+        if case .config = need { return false }
         return true
     }
 
@@ -161,12 +177,17 @@ struct SetupView: View {
     /// Graft", as every pane's does, and a second copy under it read as a
     /// stutter.
     private var intro: some View {
-        Text("This build of Graft uses the Graft command-line tool from Terminal. "
-             + "A few steps there set it up; after that, everything happens here.")
+        Text(Self.introLine)
             .font(AppFont.body)
             .foregroundStyle(Palette.textMuted)
             .fixedSize(horizontal: false, vertical: true)
     }
+
+    static let introLine = "This build of Graft uses the Graft command-line tool. "
+        + "Set it up in Terminal with these steps; afterward, everything runs in Graft."
+    static let pipxLine = "If pipx isn't installed, install it with Homebrew, then run pipx ensurepath "
+        + "and open a new Terminal window so the change takes effect:"
+    static let checksWhenActiveLine = "Graft also checks when this window becomes active."
 
     // MARK: Step 1
 
@@ -210,8 +231,7 @@ struct SetupView: View {
         VStack(alignment: .leading, spacing: Metrics.rowGap) {
             prose("Install it with pipx:")
             TerminalCommand(command: GraftExecutable.installCommand)
-            prose("No pipx yet? Install it with Homebrew, then run pipx ensurepath "
-                  + "and open a new Terminal window so the change takes effect:")
+            prose(Self.pipxLine)
             TerminalCommand(command: "brew install pipx")
             TerminalCommand(command: "pipx ensurepath")
             note("Graft.app looks for graft in "
@@ -258,7 +278,7 @@ struct SetupView: View {
     }
 
     static func continueLabel(count: Int) -> String {
-        count == 1 ? "Continue without it" : "Continue without them"
+        count == 1 ? "Continue without the tool" : "Continue without the tools"
     }
 
     static func continueNote(count: Int) -> String {
@@ -297,10 +317,10 @@ struct SetupView: View {
                     Text("Check again")
                 }
             }
-            .keyboardShortcut(.defaultAction)
+            .keyboardShortcut(Self.checkAgainIsDefault(for: need) ? .defaultAction : nil)
             .disabled(isChecking)
             .accessibilityLabel("Check again")
-            Text("Graft also checks when you come back to this window.")
+            Text(Self.checksWhenActiveLine)
                 .font(AppFont.monoSmall)
                 .foregroundStyle(Palette.textDim)
         }
@@ -411,7 +431,7 @@ private struct TerminalCommand: View {
                 }
             }
             .buttonStyle(.borderless)
-            .font(AppFont.label)
+            .controlSize(.small)
             .foregroundStyle(Palette.accent)
             // Several of these sit on one screen; each says which it copies.
             .accessibilityLabel("Copy \(command)")

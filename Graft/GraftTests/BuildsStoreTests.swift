@@ -178,6 +178,7 @@ final class BuildsStoreTests: XCTestCase {
         let all = BuildsView.pruneConfirmation(try summary(keep: 0, removed: 4, bytes: 10))
         XCTAssertTrue(all.message.contains("keeps no archived builds"), all.message)
         XCTAssertTrue(all.message.contains("all 4"), all.message)
+        XCTAssertTrue(all.message.hasSuffix("Reinstall won't be available for them."), all.message)
 
         let none = BuildsView.pruneConfirmation(try summary(keep: 2, removed: 0, bytes: 0))
         XCTAssertEqual(none.title, "Nothing to clean up")

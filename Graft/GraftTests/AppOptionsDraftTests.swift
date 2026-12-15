@@ -11,6 +11,31 @@ import XCTest
 /// SwiftUI `@State`, which is why the pair lives in `AppOptionsDraft`.
 final class AppOptionsDraftTests: XCTestCase {
 
+    // MARK: - After a save the sheet stays open for
+
+    /// After a save Edit App stays open for (warnings), the draft's
+    /// baseline is what was just saved: nothing differs, and a change made
+    /// since is the only one Save sends. A change made while the save ran
+    /// stays a change.
+    func test_after_saving_the_draft_compares_against_what_was_just_saved() throws {
+        var draft = AppOptionsDraft(app: try makeApp())
+        draft.edited.displayName = "Example Two"
+        var saved = draft.afterSaving(draft.edited)
+        XCTAssertFalse(saved.hasChanges, "nothing differs from what was just saved")
+        XCTAssertEqual(saved.original.displayName, "Example Two", "the baseline is what was saved")
+        saved.edited.compressionLevel = 9
+        XCTAssertTrue(saved.hasChanges)
+        XCTAssertNil(saved.changed(\.displayName), "the saved name would be sent again")
+        XCTAssertEqual(saved.changed(\.compressionLevel), 9, "the change since isn't sent")
+
+        var running = AppOptionsDraft(app: try makeApp())
+        running.edited.displayName = "Example Two"
+        let sent = running.edited
+        running.edited.displayName = "Example Three"
+        let after = running.afterSaving(sent)
+        XCTAssertEqual(after.changed(\.displayName), "Example Three", "a change made while the save ran was dropped")
+    }
+
     // MARK: - Fixture
 
     private struct NotAnAppEvent: Error {}
@@ -206,6 +231,57 @@ final class AppOptionsDraftTests: XCTestCase {
         return Array(lines.prefix(while: { $0 != "--reload-marker" }))
     }
 
+    // MARK: - A switch in one click
+
+    /// A line's Switch to LiveContainer or Switch to Sideload sends Edit
+    /// App's draft for the same change: the picker's change, with the edits
+    /// a switch takes back, and nothing but Delivery on the wire. An app
+    /// with options a switch hides (a pin, auto_profile) keeps them.
+    func test_a_switch_is_edit_apps_draft_with_only_delivery_changed() async throws {
+        let cases: [(DeliveryMode, DeliveryMode, AccountMode?)] = [
+            (.sideload, .livecontainer, .free), (.sideload, .livecontainer, .paid),
+            (.livecontainer, .sideload, .paid), (.sideload, .livecontainer, nil),
+        ]
+        for (from, to, account) in cases {
+            let app = try makeApp(delivery: from, pin: .id("com.kdt.livecontainer.ABCDE12345"), autoProfile: true,
+                                  advanced: ["minimum_ios": "15.0", "enable_documents": true])
+            let what = "\(from) to \(to) on \(String(describing: account))"
+            let draft = try XCTUnwrap(EditAppSheet.deliverySwitch(app, to: to, account: account), what)
+            var picked = AppOptionsDraft(app: app)
+            picked.edited.delivery = to
+            picked.revertEditsHiddenByDelivery(lcPinShown: EditAppSheet.offersLCPin(app: app, delivery: to))
+            XCTAssertEqual(draft, picked, what)
+            XCTAssertEqual(changedFields(draft), ["delivery"], what)
+            let args = try await capturedArgs(for: draft, echoing: ["delivery"])
+            XCTAssertEqual(args, ["--json", "--set-app-options", "--app", "example", "--delivery", to.rawValue], what)
+        }
+    }
+
+    /// No switch where Edit App's picker couldn't make it: an Apple TV app
+    /// is Sideload only, a free Apple ID can't sideload, and a switch to the
+    /// app's own delivery changes nothing.
+    func test_no_switch_where_edit_apps_picker_is_locked_or_nothing_changes() throws {
+        let tv = try makeApp(delivery: .sideload, advanced: ["platform": "tvos"])
+        XCTAssertEqual(tv.platform, .tvos, "premise: an Apple TV app")
+        XCTAssertNil(EditAppSheet.deliverySwitch(tv, to: .livecontainer, account: .paid))
+        XCTAssertNil(EditAppSheet.deliverySwitch(tv, to: .livecontainer, account: .free))
+        XCTAssertNil(EditAppSheet.deliverySwitch(try makeApp(delivery: .livecontainer), to: .sideload, account: .free))
+        XCTAssertNil(EditAppSheet.deliverySwitch(try makeApp(delivery: .sideload), to: .sideload, account: .paid))
+    }
+
+    /// An Apple TV app's switch sends nothing and says why, in Edit App's
+    /// words for a failed save, where the button would be.
+    @MainActor
+    func test_an_apple_tv_apps_switch_sends_nothing_and_says_why() async throws {
+        let cli = try ScriptCLI("exit 0", test: self)
+        let store = ConfigStore(runner: cli.runner, cliArgs: ["--list"], notify: { _ in })
+        let tv = try makeApp(delivery: .sideload, advanced: ["platform": "tvos"])
+        let failure = await store.switchDelivery(of: tv, to: .livecontainer)
+        XCTAssertEqual(failure, EditAppSheet.saveFailed(tv, AdvancedOptionsSection.tvosReason))
+        XCTAssertEqual(store.deliverySwitchFailures["example"]?.message, failure)
+        XCTAssertEqual(cli.argv(), [], "nothing sent")
+    }
+
     // MARK: - The advanced options
 
     func test_each_advanced_field_flips_hasChanges_and_diffs_only_itself() throws {
@@ -337,7 +413,7 @@ final class AppOptionsDraftTests: XCTestCase {
         var kept = AppOptionsDraft(app: try makeApp(advanced: [:]))
         kept.edited.removeWatchApp = true
         kept.revertEditsLockedByBundleId()
-        XCTAssertTrue(kept.edited.removeWatchApp, "with Keep bundle id on, the edit stays")
+        XCTAssertTrue(kept.edited.removeWatchApp, "with Keep bundle ID on, the edit stays")
     }
 
     func test_a_bad_version_or_a_refused_key_is_the_drafts_problem() throws {
@@ -350,7 +426,7 @@ final class AppOptionsDraftTests: XCTestCase {
         XCTAssertEqual(draft.problem, AdvancedOptions.minimumIOSProblem)
         draft.edited.minimumIOS = ""
         draft.edited.infoPlist.rows.append(PlistEntry(key: "CFBundleIdentifier", value: .text("x")))
-        XCTAssertEqual(draft.problem, "Graft sets this itself: use Keep bundle id.")
+        XCTAssertEqual(draft.problem, "Graft sets this itself: use Keep bundle ID.")
         draft.edited.infoPlist.rows.removeAll()
         draft.edited.exportEntitlements.rows.append(PlistEntry(key: "", value: .bool(true)))
         XCTAssertEqual(draft.problem, AdvancedOptions.keyEmpty, "entitlements are checked too")
@@ -559,91 +635,49 @@ extension AppOptionsDraftTests {
 
     func test_a_free_account_locks_it_with_the_paid_reason() throws {
         XCTAssertEqual(
-            EditAppSheet.autoProfileLock(delivery: .sideload, account: .free, settings: try settings(Self.key), current: false),
+            EditAppSheet.autoProfileLock(account: .free, settings: try settings(Self.key), current: false),
             PaidOnly.autoProfile
         )
     }
 
     func test_no_key_locks_turning_it_on() throws {
         XCTAssertEqual(
-            EditAppSheet.autoProfileLock(delivery: .sideload, account: .paid, settings: try settings(Self.noKey), current: false),
+            EditAppSheet.autoProfileLock(account: .paid, settings: try settings(Self.noKey), current: false),
             EditAppSheet.autoProfileNeedsKey
         )
         XCTAssertEqual(
-            EditAppSheet.autoProfileLock(delivery: .sideload, account: .paid, settings: try settings(Self.lostKey), current: false),
+            EditAppSheet.autoProfileLock(account: .paid, settings: try settings(Self.lostKey), current: false),
             EditAppSheet.autoProfileNeedsKey,
             "a key whose .p8 is gone signs nothing"
         )
     }
 
     func test_no_key_still_lets_it_be_turned_off() throws {
-        XCTAssertNil(EditAppSheet.autoProfileLock(delivery: .sideload, account: .paid, settings: try settings(Self.noKey), current: true))
+        XCTAssertNil(EditAppSheet.autoProfileLock(account: .paid, settings: try settings(Self.noKey), current: true))
     }
 
     func test_a_key_unlocks_it() throws {
-        XCTAssertNil(EditAppSheet.autoProfileLock(delivery: .sideload, account: .paid, settings: try settings(Self.key), current: false))
+        XCTAssertNil(EditAppSheet.autoProfileLock(account: .paid, settings: try settings(Self.key), current: false))
     }
 
     /// Nil disables nothing: settings not read yet, or a CLI too old to say.
     func test_not_knowing_locks_nothing() throws {
-        XCTAssertNil(EditAppSheet.autoProfileLock(delivery: .sideload, account: .paid, settings: nil, current: false))
-        XCTAssertNil(EditAppSheet.autoProfileLock(delivery: .sideload, account: .paid, settings: try settings(""), current: false))
-        XCTAssertNil(EditAppSheet.autoProfileLock(delivery: .sideload, account: nil, settings: try settings(Self.key), current: false))
+        XCTAssertNil(EditAppSheet.autoProfileLock(account: .paid, settings: nil, current: false))
+        XCTAssertNil(EditAppSheet.autoProfileLock(account: .paid, settings: try settings(""), current: false))
+        XCTAssertNil(EditAppSheet.autoProfileLock(account: nil, settings: try settings(Self.key), current: false))
     }
 
-    /// LiveContainer delivery never signs, so there is no profile to make.
-    func test_a_livecontainer_app_locks_it_with_the_delivery_reason() throws {
-        XCTAssertEqual(
-            EditAppSheet.autoProfileLock(delivery: .livecontainer, account: .paid, settings: try settings(Self.key), current: false),
-            EditAppSheet.autoProfileNotUsed
-        )
-        XCTAssertEqual(
-            EditAppSheet.autoProfileLock(delivery: .livecontainer, account: .paid, settings: try settings(Self.key), current: true),
-            EditAppSheet.autoProfileNotUsed,
-            "on or off, it does nothing there"
-        )
-    }
-
-    /// Neither a paid account nor a key would make it do anything, so the
-    /// delivery is the reason given — and it is known even when they are not.
-    func test_the_delivery_reason_wins_over_the_others() throws {
-        XCTAssertEqual(
-            EditAppSheet.autoProfileLock(delivery: .livecontainer, account: .free, settings: try settings(Self.key), current: false),
-            EditAppSheet.autoProfileNotUsed
-        )
-        XCTAssertEqual(
-            EditAppSheet.autoProfileLock(delivery: .livecontainer, account: .paid, settings: try settings(Self.noKey), current: false),
-            EditAppSheet.autoProfileNotUsed
-        )
-        XCTAssertEqual(
-            EditAppSheet.autoProfileLock(delivery: .livecontainer, account: nil, settings: nil, current: false),
-            EditAppSheet.autoProfileNotUsed
-        )
-    }
-
-    /// The sheet reads the delivery the picker shows, not the saved one, and
-    /// locking the control leaves the saved value where it was.
-    func test_switching_the_delivery_picker_moves_the_lock() throws {
-        let key = try settings(Self.key)
-        var draft = AppOptionsDraft(app: try makeApp(delivery: .sideload, autoProfile: true))
-        XCTAssertNil(EditAppSheet.autoProfileLock(draft: draft, account: .paid, settings: key))
-
-        draft.edited.delivery = .livecontainer
-        XCTAssertEqual(EditAppSheet.autoProfileLock(draft: draft, account: .paid, settings: key),
-                       EditAppSheet.autoProfileNotUsed)
-        XCTAssertNil(draft.changed(\.autoProfile), "only the control is locked")
-
-        var fromLC = AppOptionsDraft(app: try makeApp(delivery: .livecontainer))
-        XCTAssertEqual(EditAppSheet.autoProfileLock(draft: fromLC, account: .paid, settings: key),
-                       EditAppSheet.autoProfileNotUsed)
-        fromLC.edited.delivery = .sideload
-        XCTAssertNil(EditAppSheet.autoProfileLock(draft: fromLC, account: .paid, settings: key))
+    /// D§6.4's B decision: only a Sideload build uses a profile, so
+    /// the toggle is on the sheet for Sideload alone.
+    func test_the_profile_switch_is_offered_only_for_sideload() {
+        XCTAssertTrue(EditAppSheet.offersAutoProfile(.sideload))
+        XCTAssertFalse(EditAppSheet.offersAutoProfile(.livecontainer))
     }
 
     // `revertEditsHiddenByDelivery`: what a delivery switch takes back.
 
-    /// The toggle locks on LiveContainer. One turned on under Sideload stayed
-    /// on, grayed, after the switch, and Save sent `--auto-profile` with
+    /// The toggle leaves the sheet on LiveContainer: one turned on under
+    /// Sideload would otherwise go out on Save as `--auto-profile`, with
     /// nothing on screen to say so.
     func test_switching_to_livecontainer_drops_an_unsaved_auto_profile_edit() throws {
         var draft = AppOptionsDraft(app: try makeApp(delivery: .sideload, autoProfile: false))
@@ -673,7 +707,7 @@ extension AppOptionsDraftTests {
         XCTAssertEqual(changedFields(turnedOff), ["delivery"])
     }
 
-    /// Sideload leaves the toggle live, so an edit made there stands.
+    /// Sideload shows the toggle, so an edit made there stands.
     func test_an_auto_profile_edit_on_sideload_stands() throws {
         var draft = AppOptionsDraft(app: try makeApp(delivery: .livecontainer, autoProfile: false))
         draft.edited.delivery = .sideload
@@ -862,19 +896,36 @@ final class LiveContainerPinPickerTests: XCTestCase {
         return record
     }
 
-    func test_the_note_says_where_the_list_comes_from() {
-        XCTAssertTrue(EditAppSheet.lcPinNote(deviceName: nil, hasLoaded: false, status: nil)
-            .hasPrefix("Plug in your default device"))
-        // "Ask each time" with a phone plugged in: plugging one in is not
-        // what is missing.
-        XCTAssertTrue(EditAppSheet.lcPinNote(
-            deviceName: nil, hasLoaded: false, status: nil, otherDevicesConnected: true
-        ).hasPrefix("No connected device is your default. Choose a default device in Settings "
-                    + "to list its LiveContainers."))
-        XCTAssertEqual(EditAppSheet.lcPinNote(deviceName: "Example Phone", hasLoaded: false, status: nil),
-                       "Looking for LiveContainers on Example Phone…")
-        XCTAssertTrue(EditAppSheet.lcPinNote(deviceName: "Example Phone", hasLoaded: true, status: nil)
-            .hasPrefix("Automatic uses the only LiveContainer"))
+    /// D§6.4: a line under the picker only when it matters.
+    func test_the_line_says_only_what_matters() throws {
+        let one = try instances([("com.kdt.livecontainer.ABCDE12345", "primary"),
+                                 ("com.kdt.livecontainer2.ABCDE12345", "2")])
+        let two = try instances([("com.kdt.livecontainer.ABCDE12345", "primary"),
+                                 ("com.kdt.livecontainer.FGHIJ67890", "primary")])
+        XCTAssertEqual(EditAppSheet.lcPinLine(deviceName: nil, instances: nil, pin: .automatic),
+                       "Connect the default device to choose one of its LiveContainers.")
+        XCTAssertEqual(EditAppSheet.lcPinLine(deviceName: "Example Phone", instances: two, pin: .automatic),
+                       "Two primary LiveContainers. Choose one.")
+        XCTAssertNil(EditAppSheet.lcPinLine(deviceName: "Example Phone", instances: one, pin: .automatic))
+        XCTAssertNil(EditAppSheet.lcPinLine(deviceName: "Example Phone", instances: nil, pin: .automatic),
+                     "nothing read: nothing to say")
+        XCTAssertNil(EditAppSheet.lcPinLine(deviceName: "Example Phone", instances: two,
+                                            pin: .bundleId("com.kdt.livecontainer.FGHIJ67890")),
+                     "pinned: the choice is made")
+    }
+
+    /// As the CLI chooses (`lc_discovery._unpinned`): the bare upstream id is
+    /// a primary, and the configured team's primary settles two.
+    func test_two_primaries_count_as_the_cli_counts_them() throws {
+        let bare = try instances([("com.kdt.livecontainer", "legacy"), ("com.kdt.livecontainer.ABCDE12345", "primary")])
+        XCTAssertEqual(EditAppSheet.lcPinLine(deviceName: "Example Phone", instances: bare, pin: .automatic),
+                       EditAppSheet.twoPrimaries)
+        let two = try instances([("com.kdt.livecontainer.ABCDE12345", "primary"),
+                                 ("com.kdt.livecontainer.FGHIJ67890", "primary")])
+        XCTAssertNil(EditAppSheet.lcPinLine(deviceName: "Example Phone", instances: two, pin: .automatic,
+                                            team: "abcde12345"))
+        XCTAssertEqual(EditAppSheet.lcPinLine(deviceName: "Example Phone", instances: two, pin: .automatic,
+                                              team: "KLMNO12345"), EditAppSheet.twoPrimaries)
     }
 
     func test_the_picker_is_offered_only_where_a_pin_means_something() throws {
@@ -898,10 +949,19 @@ final class LiveContainerPinPickerTests: XCTestCase {
 
     private static let udid = "00008030-0000000000000001"
 
+    /// A primary LiveContainer and LiveContainer2, as `--lc-status` lists them.
+    private static let primaryAndSecond = #"[{"bundle_id":"com.kdt.livecontainer.ABCDE12345","version":"3.8.14","role":"primary","wildcard_signed":false},{"bundle_id":"com.kdt.livecontainer2.ABCDE12345","version":"3.8.14","role":"2","wildcard_signed":false}]"#
+
+    /// Two primaries, from two Apple IDs: the case Automatic can't settle.
+    private static let twoPrimaries = #"[{"bundle_id":"com.kdt.livecontainer.ABCDE12345","version":"3.8.14","role":"primary","wildcard_signed":false},{"bundle_id":"com.kdt.livecontainer.FGHIJ67890","version":"3.8.14","role":"primary","wildcard_signed":false}]"#
+
     /// The sheet, hosted against a default device whose `--lc-status` lists
-    /// two LiveContainers, read off the accessibility tree.
+    /// `instances`, or with no device connected at all, read off the
+    /// accessibility tree.
     @MainActor
-    private func sheet(pinPart: String) async throws -> [AccessibilityTree.Node] {
+    private func sheet(
+        pinPart: String, instances: String = primaryAndSecond, connected: Bool = true
+    ) async throws -> [AccessibilityTree.Node] {
         try AccessibilityTree.requireServed()
         let appLine = accountTestAppLine().replacingOccurrences(
             of: #""compression_level":6"#, with: #""compression_level":6\#(pinPart)"#
@@ -910,8 +970,10 @@ final class LiveContainerPinPickerTests: XCTestCase {
         let app = try XCTUnwrap(config.apps.first)
         let device = #"{"type":"device","udid":"\#(Self.udid)","name":"Example Phone","model":"iPhone16,1","ios_version":"26.1","connection_type":"USB","livecontainer_bundle_id":"com.kdt.livecontainer.ABCDE12345","is_default":true}"#
         let devices = DevicesStore(runner: accountTestShell)
-        _ = try await devices.load(argsOverride: ["-c", "printf '%s\\n' '\(device)'"])
-        let status = #"{"type":"lc-status","udid":"\#(Self.udid)","reachable":true,"instances":[{"bundle_id":"com.kdt.livecontainer.ABCDE12345","version":"3.8.14","role":"primary","wildcard_signed":false},{"bundle_id":"com.kdt.livecontainer2.ABCDE12345","version":"3.8.14","role":"2","wildcard_signed":false}],"managed_by":"altstore","latest":null,"update_available":false,"sources":{}}"#
+        if connected {
+            _ = try await devices.load(argsOverride: ["-c", "printf '%s\\n' '\(device)'"])
+        }
+        let status = #"{"type":"lc-status","udid":"\#(Self.udid)","reachable":true,"instances":\#(instances),"managed_by":"altstore","latest":null,"update_available":false,"sources":{}}"#
         let script = NSTemporaryDirectory() + "pin_lc_status_\(UUID().uuidString).sh"
         try "#!/bin/sh\nprintf '%s\\n' '\(status)'\n".write(toFile: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script)
@@ -924,22 +986,64 @@ final class LiveContainerPinPickerTests: XCTestCase {
             ),
             width: 460
         )
-        // Waits for the load itself, not a fixed 600 ms: under load the
-        // lc-status child could still be running when the tree was read, and
-        // the picker wasn't there yet.
-        await eventually({ lc.hasLoaded.contains(Self.udid) }, timeout: 10,
-                         "the sheet asked the default device")
+        if connected {
+            // Waits for the load itself, not a fixed 600 ms: under load the
+            // lc-status child could still be running when the tree was read,
+            // and the picker wasn't there yet.
+            await eventually({ lc.hasLoaded.contains(Self.udid) }, timeout: 10,
+                             "the sheet asked the default device")
+        }
         settle(box, seconds: 0.3)
         return try AccessibilityTree.nodes(in: box.window)
     }
 
+    private static let twoPrimariesLine = "Two primary LiveContainers. Choose one."
+    private static let connectLine = "Connect the default device to choose one of its LiveContainers."
+    private static let pickerHelp = "Automatic uses the device's only LiveContainer, or its primary one. "
+        + "Choose one to deliver into another."
+
+    private static func texts(_ nodes: [AccessibilityTree.Node]) -> [String] {
+        nodes.filter { $0.role == kAXStaticTextRole }.compactMap { $0.value as? String }
+    }
+
+    /// One primary: Automatic knows where to deliver, so no line; what
+    /// Automatic does is the picker's tooltip.
     @MainActor
     func test_an_unpinned_app_shows_automatic() async throws {
         let nodes = try await sheet(pinPart: #","lc_bundle_id":null"#)
         let picker = nodes.first { $0.role == kAXPopUpButtonRole && ($0.value as? String) == "Automatic" }
         XCTAssertNotNil(picker, "\(nodes.filter { $0.role == kAXPopUpButtonRole }.map(\.value))")
-        let texts = nodes.filter { $0.role == kAXStaticTextRole }.compactMap { $0.value as? String }
-        XCTAssertTrue(texts.contains { $0.hasPrefix("Automatic uses the only LiveContainer") }, "\(texts)")
+        XCTAssertEqual(picker?.help, Self.pickerHelp)
+        let texts = Self.texts(nodes)
+        XCTAssertFalse(texts.contains(Self.twoPrimariesLine), "\(texts)")
+        XCTAssertFalse(texts.contains(Self.connectLine), "\(texts)")
+        XCTAssertFalse(texts.contains { $0.hasPrefix("Automatic uses") }, "a tooltip, not a line: \(texts)")
+    }
+
+    /// D§6.4: two primaries, unpinned, is when the choice matters.
+    @MainActor
+    func test_two_primaries_say_to_choose_one() async throws {
+        let nodes = try await sheet(pinPart: #","lc_bundle_id":null"#, instances: Self.twoPrimaries)
+        let texts = Self.texts(nodes)
+        XCTAssertTrue(texts.contains(Self.twoPrimariesLine), "\(texts)")
+        XCTAssertFalse(texts.contains(Self.connectLine))
+    }
+
+    /// Pinned to one of the two, the choice is made: no line.
+    @MainActor
+    func test_two_primaries_with_one_pinned_say_nothing() async throws {
+        let nodes = try await sheet(pinPart: #","lc_bundle_id":"com.kdt.livecontainer.FGHIJ67890""#,
+                                    instances: Self.twoPrimaries)
+        XCTAssertFalse(Self.texts(nodes).contains(Self.twoPrimariesLine), "\(Self.texts(nodes))")
+    }
+
+    /// D§6.4: with no default device connected, the line says to connect it.
+    @MainActor
+    func test_no_default_device_says_to_connect_it() async throws {
+        let nodes = try await sheet(pinPart: #","lc_bundle_id":null"#, connected: false)
+        let texts = Self.texts(nodes)
+        XCTAssertTrue(texts.contains(Self.connectLine), "\(texts)")
+        XCTAssertFalse(texts.contains(Self.twoPrimariesLine))
     }
 
     @MainActor
@@ -991,11 +1095,12 @@ final class LiveContainerPinPickerTests: XCTestCase {
             try await Task.sleep(nanoseconds: 50_000_000)
             settle(box, seconds: 0.05)
             texts = try AccessibilityTree.texts(in: box.window)
-            if texts.contains("warning: " + warning) { break }
+            if texts.contains(warning) { break }
         }
         XCTAssertTrue(cli.argv().contains { $0.contains("--set-app-options --app example --auto-profile") },
                       "\(cli.argv())")
-        XCTAssertTrue(texts.contains("warning: " + warning), "\(texts)")
+        XCTAssertTrue(texts.contains("Saved with warnings:"), "\(texts)")
+        XCTAssertTrue(texts.contains(warning), "the CLI's line, as it said it: \(texts)")
         XCTAssertEqual(closed, 0, "the sheet closed over the warning")
         let nodes = try AccessibilityTree.nodes(in: box.window)
         XCTAssertFalse(nodes.contains { $0.role == kAXButtonRole && $0.name == "Save" }, "Save again would resend it")

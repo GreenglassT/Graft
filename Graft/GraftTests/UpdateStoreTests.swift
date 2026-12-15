@@ -20,9 +20,7 @@ final class UpdateStoreTests: XCTestCase {
     private static let page = "https://github.com/GreenglassT/Graft/releases/tag/v2.0.1"
 
     private func throwawayDefaults() throws -> UserDefaults {
-        let name = "UpdateStoreTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        addTeardownBlock { defaults.removePersistentDomain(forName: name) }
+        let defaults = throwawayDefaults("UpdateStoreTests")
         return defaults
     }
 
@@ -391,6 +389,99 @@ final class UpdateStoreTests: XCTestCase {
         ))
         XCTAssertNil(sut.lastChecked)
         XCTAssertNil(sut.banner)
+    }
+
+    /// Which of Check for Updates…'s answers have OK as their default button,
+    /// which Return presses (`okIsDefault`): the six with OK alone. Every
+    /// answer with Open release page or a button that updates beside it
+    /// keeps OK or Later as its cancel button. Each answer is the one
+    /// `alert(for:)` gives in its state, reached as the tests above reach it.
+    func test_only_an_answer_with_ok_alone_has_ok_as_its_default_button() async throws {
+        var forms: [(title: String, alert: UpdateStore.CheckAlert, okAlone: Bool)] = []
+
+        // A copy that can't update itself: up to date, couldn't check, and
+        // an offer it can only link.
+        let plain = store(try fakeCLI(line()), defaults: try throwawayDefaults())
+        forms.append(("You're up to date", plain.alert(for: .upToDate), true))
+        forms.append(("Couldn't check for updates", plain.alert(for: .failed(Self.offline)), true))
+        await plain.checkNow()
+        let record = try XCTUnwrap(plain.lastAnswer, "premise: the check found 2.0.1")
+        forms.append(("Graft 2.0.1 is available", plain.alert(for: .available(record)), false))
+
+        // A copy that can: the offer with Update.
+        let idle = updatingStore(try UpdateCLI(test: self), defaults: try throwawayDefaults())
+        forms.append(("Graft 2.0.1 is available", idle.alert(for: .available(record)), false))
+
+        // A release this Mac's macOS can't run.
+        let floorCLI = try UpdateCLI(test: self)
+        try floorCLI.write("check", line(available: false, needsMacos: "15.0"))
+        let floor = updatingStore(floorCLI, defaults: try throwawayDefaults())
+        await floor.checkNow()
+        let floorAlert = try XCTUnwrap(floor.answerAlert, "premise: Check for Updates… answered")
+        forms.append(("Graft 2.0.1 needs a newer macOS", floorAlert, false))
+
+        // Its download running, then ready, then installing as Graft quits.
+        let cli = try UpdateCLI(test: self)
+        try cli.write("check", line())
+        try cli.write("download.sh", Self.waits(cli, after: Self.progress(received: 10, total: 100)))
+        let updating = updatingStore(cli, defaults: try throwawayDefaults())
+        await updating.checkNow()
+        let downloading = try XCTUnwrap(updating.answerAlert, "premise: Check for Updates… answered")
+        XCTAssertTrue(downloading.message.contains("has started downloading it"), "premise: \(downloading.message)")
+        forms.append(("Graft 2.0.1 is available", downloading, false))
+        try cli.go("go")
+        await eventually({ updating.phase == .ready(version: "2.0.1") }, "the download is ready")
+        forms.append(("Graft 2.0.1 is ready", updating.alert(for: .available(record)), false))
+        try cli.write("install", Self.installed())
+        XCTAssertTrue(updating.handOver { _ in }, "premise: handed over as Graft quits")
+        forms.append(("Installing Graft 2.0.1…", updating.alert(for: .available(record)), true))
+
+        // A failed download that trying again can help.
+        let why = "Couldn't download the new Graft. Check this Mac's internet connection, then try again."
+        let failingCLI = try UpdateCLI(test: self)
+        try failingCLI.write("check", line())
+        try failingCLI.write("download.sh", Self.prints(Self.notDownloaded("offline", why), status: 1))
+        let failing = updatingStore(failingCLI, defaults: try throwawayDefaults())
+        await failing.checkIfDue()
+        await eventually({ failing.phase == .failed(version: "2.0.1", message: why, retryable: true) }, "failed")
+        forms.append(("Graft couldn't update to 2.0.1", failing.alert(for: .available(record)), false))
+
+        // An early launch waiting for the install's helper, then past its
+        // patience with the helper still running.
+        let at = clock.now
+        let waitingDefaults = try throwawayDefaults()
+        try attempt(at: at, in: waitingDefaults)
+        try writeLog([logged(Self.startedLine(), at: at + 1)])
+        let stillRunning = HelperProcess()
+        let waiting = updatingStore(try UpdateCLI(test: self), defaults: waitingDefaults,
+                                    processRuns: stillRunning.check)
+        waiting.verdictPoll = .milliseconds(20)
+        waiting.helperPatience = .milliseconds(300)
+        forms.append(("Finishing the install of Graft 2.0.1…", waiting.alert(for: .available(record)), true))
+        await waiting.verdictTask?.value
+        forms.append(("Graft 2.0.1 may still be installing", waiting.alert(for: .available(record)), true))
+
+        // Installed while that launch waited.
+        let reopenDefaults = try throwawayDefaults()
+        try attempt(at: at, in: reopenDefaults)
+        let began = [logged(Self.startedLine(), at: at + 1)]
+        try writeLog(began)
+        let finished = HelperProcess()
+        let reopen = updatingStore(try UpdateCLI(test: self), defaults: reopenDefaults, processRuns: finished.check)
+        reopen.verdictPoll = .milliseconds(20)
+        try writeLog(began + [logged(Self.installedLine(), at: at + 4)])
+        finished.runs = false
+        await reopen.verdictTask?.value
+        forms.append(("Graft 2.0.1 is installed", reopen.alert(for: .available(record)), true))
+
+        XCTAssertEqual(forms.filter(\.okAlone).count, 6, "premise: the six answers with OK alone")
+        for form in forms {
+            XCTAssertEqual(form.alert.title, form.title, "premise: the answer in that state")
+            XCTAssertEqual(form.alert.okIsDefault, form.okAlone,
+                           "\(form.title): OK is \(form.okAlone ? "" : "not ")the default button; its buttons: "
+                           + "\(String(describing: form.alert.action)), release page \(form.alert.release != nil), "
+                           + "\(form.alert.cancel)")
+        }
     }
 
     func test_check_for_updates_when_the_cli_says_nothing() async throws {
@@ -966,7 +1057,7 @@ final class UpdateStoreTests: XCTestCase {
         }
     }
 
-    // MARK: Ended partway (2.4.1, U1)
+    // MARK: Ended partway
 
     /// A logout, restart or shutdown ended the helper partway, and its trap
     /// put back what it had moved: no failure, nothing marked as failed, and
@@ -1045,7 +1136,7 @@ final class UpdateStoreTests: XCTestCase {
         }
     }
 
-    // MARK: Opened again within seconds (2.4.1, U3)
+    // MARK: Opened again within seconds
 
     /// Opened again within seconds of an installing quit: the helper is
     /// still checking or swapping, so nothing is said, and nothing is
@@ -1187,7 +1278,7 @@ final class UpdateStoreTests: XCTestCase {
         XCTAssertFalse(UpdateCheckingNotice.shows(checking: true, over: notice))
         await sut.checkNow()
         XCTAssertEqual(sut.answerAlert, UpdateStore.CheckAlert(
-            title: "Finishing the install of Graft 2.0.1…", message: "Graft says how it went once the install ends.",
+            title: "Finishing the install of Graft 2.0.1…", message: "Graft reports the result when the install finishes.",
             action: nil, release: nil, cancel: "OK"
         ))
         XCTAssertEqual(cli.runs(of: "--download-update"), [], "nothing downloaded while it waits")
@@ -1829,7 +1920,7 @@ final class UpdateStoreTests: XCTestCase {
                        "the helper is started: a later quit has nothing more to hand over")
     }
 
-    /// A logout's quit (2.4.1, U1), as loginwindow sends it, with an update
+    /// A logout's quit, as loginwindow sends it, with an update
     /// ready: Graft quits at once, and no helper is started for the session's
     /// end to kill partway, so nothing is left hidden beside the app and no
     /// attempt waits for a verdict. The update stays ready.
@@ -1858,7 +1949,7 @@ final class UpdateStoreTests: XCTestCase {
         XCTAssertEqual(sut.phase, .ready(version: "2.0.1"), "still ready")
     }
 
-    // MARK: Work begun during the handover (2.4.1, U5)
+    // MARK: Work begun during the handover
 
     /// The CLI takes seconds to start the helper, and a build begun in that
     /// time was cut off by the quit. Now the quit is taken back, the helper
@@ -1971,7 +2062,7 @@ final class UpdateStoreTests: XCTestCase {
         let intel = "(Graft-Intel.zip)"
         let either = "(Graft.zip, or Graft-Intel.zip for an Intel Mac)"
         XCTAssertEqual(UpdateStore.installDidNotTake(.appleSilicon),
-                       "Graft couldn't replace itself, so it's still the version you had. Download the "
+                       "Graft couldn't install the update; the current version remains. Download the "
                        + "new version from the release page (Graft.zip, or Graft-Intel.zip for an Intel "
                        + "Mac) and replace Graft.app in Applications. The update log is in "
                        + "~/Library/Logs/Graft/update.log.",
@@ -2047,7 +2138,7 @@ final class UpdateStoreTests: XCTestCase {
             XCTAssertEqual(alert.cancel, "OK")
             XCTAssertEqual(alert.release?.latest, "2.0.1", "Open Release Page")
             XCTAssertTrue(alert.message.hasPrefix("You have Graft 2.0. Graft has started downloading it"), alert.message)
-            XCTAssertTrue(alert.message.contains("The banner at the bottom of the window shows how it's going."))
+            XCTAssertTrue(alert.message.contains("The banner at the bottom of the window shows its progress."))
             XCTAssertEqual(sut.notice?.version, "2.0.1", "the banner it points to is there")
 
             try cli.go("go")
@@ -2136,7 +2227,7 @@ final class UpdateStoreTests: XCTestCase {
         XCTAssertEqual(off.notice?.state, .ready(installsOnQuit: false))
         XCTAssertEqual(off.answerAlert?.action, .restartToUpdate)
         XCTAssertEqual(off.answerAlert?.message, "You have Graft 2.0. Graft 2.0.1 is downloaded and checked. "
-            + "Restart to Update quits Graft, puts it in place of this one, and opens it.")
+            + "Restart to Update quits Graft, replaces this copy with Graft 2.0.1, and reopens it.")
     }
 
     /// Failed: what the banner says, and Try Again, which downloads it
@@ -2185,8 +2276,7 @@ final class UpdateStoreTests: XCTestCase {
 
     /// On screen: the strip after a retryable failure shows a Try Again
     /// button beside Release Page, and after one that can't be helped it
-    /// doesn't (2.4.2 review). Not pressed here: an accessibility press
-    /// from the test runs SwiftUI's action off the main thread, which traps.
+    /// doesn't (2.4.2 review).
     func test_the_strip_shows_try_again_on_screen_only_when_it_can_help() throws {
         try AccessibilityTree.requireServed()
         func buttons(_ state: UpdateStore.Notice.State) throws -> [String] {
@@ -2578,7 +2668,7 @@ final class UpdateStoreTests: XCTestCase {
     func test_the_alert_s_buttons_are_named_as_the_banner_s() {
         XCTAssertEqual(UpdateStore.CheckAlert.Action.update.title, UpdateNotice.updateTitle)
         XCTAssertEqual(UpdateStore.CheckAlert.Action.restartToUpdate.title, UpdateNotice.restartTitle)
-        XCTAssertEqual(UpdateStore.CheckAlert.Action.tryAgain.title, "Try Again")
+        XCTAssertEqual(UpdateStore.CheckAlert.Action.tryAgain.title, "Try again")
     }
 
     /// With the second switch on, a version that failed in an earlier

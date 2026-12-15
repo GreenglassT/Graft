@@ -40,27 +40,33 @@ final class AppStoreSettingsTests: XCTestCase {
         XCTAssertNil(MacSupport.appleSilicon.appStoreLine)
     }
 
+    /// D§6.3: "Signed in · name@example.com" and "Decrypt downloads · set
+    /// up", each tool's version on its row's tooltip.
     func test_everything_ready_is_two_green_rows() {
-        let rows = AppStoreSettingsSection.rows(for: status())
+        let rows = AppStoreSettingsSection.rows(for: status(email: "name@example.com"))
 
         XCTAssertEqual(rows, [
-            .init(name: "App Store sign-in", ok: true, detail: "2.8.0 · signed in", warning: nil),
-            .init(name: "Decryption", ok: true, detail: "dev-d75 · enrolled", warning: nil),
+            .init(kind: .signIn, name: "Signed in", ok: true, detail: "name@example.com", warning: nil,
+                  help: "ipatool 2.8.0"),
+            .init(kind: .decryption, name: "Decrypt downloads", ok: true, detail: "set up", warning: nil,
+                  help: "UnfairPlay dev-d75"),
         ], "each row says what it's for, not the tool's name (2.3.2)")
+        XCTAssertEqual(AppStoreSettingsSection.rows(for: status())[0].detail, "", "no Apple ID read: Signed in alone")
     }
 
     func test_signed_out_is_not_ok() {
         let row = AppStoreSettingsSection.rows(for: status(signedIn: false))[0]
 
         XCTAssertFalse(row.ok)
-        XCTAssertEqual(row.detail, "2.8.0 · not signed in")
+        XCTAssertEqual(row.name, "App Store sign-in")
+        XCTAssertEqual(row.detail, "not signed in")
     }
 
     func test_an_unanswered_sign_in_check_says_so_rather_than_signed_out() {
         let row = AppStoreSettingsSection.rows(for: status(signedIn: nil))[0]
 
         XCTAssertFalse(row.ok)
-        XCTAssertEqual(row.detail, "2.8.0 · couldn't tell whether it's signed in")
+        XCTAssertEqual(row.detail, "couldn't tell whether it's signed in")
     }
 
     func test_a_broken_version_is_not_ok_even_when_signed_in() {
@@ -88,7 +94,7 @@ final class AppStoreSettingsTests: XCTestCase {
         let row = AppStoreSettingsSection.rows(for: status(enrolled: false))[1]
 
         XCTAssertFalse(row.ok)
-        XCTAssertEqual(row.detail, "dev-d75 · not enrolled")
+        XCTAssertEqual(row.detail, "not set up")
     }
 
     // MARK: load state
@@ -143,7 +149,8 @@ final class AppStoreSettingsTests: XCTestCase {
 
     func test_signed_in_shows_the_email_and_offers_sign_out() {
         let s = status(email: "someone@example.invalid")
-        XCTAssertEqual(AppStoreSettingsSection.rows(for: s)[0].detail, "2.8.0 · signed in as someone@example.invalid")
+        XCTAssertEqual(AppStoreSettingsSection.rows(for: s)[0].name, "Signed in")
+        XCTAssertEqual(AppStoreSettingsSection.rows(for: s)[0].detail, "someone@example.invalid")
         XCTAssertEqual(AppStoreSettingsSection.accountAction(for: s), .signOut)
     }
 
@@ -153,7 +160,7 @@ final class AppStoreSettingsTests: XCTestCase {
 
     /// Fix-check #13: the CLI's hint for an expired sign-in whose renewal
     /// needs a code sends the user to Settings › App Store, where status
-    /// still reads signed in. Sign In Again… is the way in from there.
+    /// still reads signed in. Sign in again… is the way in from there.
     func test_signed_in_offers_sign_in_again_beside_sign_out() {
         typealias S = AppStoreSettingsSection
         XCTAssertEqual(S.accountButtons(for: status(email: "someone@example.invalid")), [.signInAgain, .signOut])
@@ -161,11 +168,13 @@ final class AppStoreSettingsTests: XCTestCase {
         XCTAssertEqual(S.accountButtons(for: status(signedIn: nil, legacy: true)), [.signIn])
         XCTAssertEqual(S.accountButtons(for: status(signedIn: nil)), [])
         XCTAssertEqual(S.accountButtons(for: status(ipatoolPresent: false, signedIn: false)), [])
-        XCTAssertEqual(S.AccountButton.signInAgain.label, "Sign In Again\u{2026}", "the CLI's hint names it, ellipsis and all")
-        XCTAssertEqual(S.AccountButton.signIn.label, "Sign In\u{2026}")
-        XCTAssertEqual(S.AccountButton.signOut.label, "Sign Out")
-        XCTAssertEqual(CLIContract.SettingsLabel.setUpDecryption, "Set Up Decryption\u{2026}")
-        XCTAssertEqual(CLIContract.SettingsLabel.setUpAgain, "Set Up Again\u{2026}")
+        // Sentence case (D§5.2, D§6.3).
+        XCTAssertEqual(S.AccountButton.signInAgain.label, "Sign in again\u{2026}", "the CLI's hint names it, ellipsis and all")
+        XCTAssertEqual(S.AccountButton.signIn.label, "Sign in\u{2026}")
+        XCTAssertEqual(S.AccountButton.signOut.label, "Sign out")
+        XCTAssertEqual(CLIContract.SettingsLabel.setUpDecryption, "Set up decryption\u{2026}")
+        XCTAssertEqual(CLIContract.SettingsLabel.setUpAgain, "Set up again\u{2026}")
+        XCTAssertEqual(S.signInAgainHelp, "Replace the current sign-in, when it has expired or Apple requests a new code.")
     }
 
     /// Until the sheet's own status read has named an ipatool, it says what
@@ -179,7 +188,7 @@ final class AppStoreSettingsTests: XCTestCase {
         XCTAssertEqual(failed, "Graft couldn't check which ipatool signs in: exit 1: no such option. Cancel and try again.")
     }
 
-    /// Sign In Again… opens the sign-in sheet, and the sheet reads status
+    /// Sign in again… opens the sign-in sheet, and the sheet reads status
     /// again before it says where the password goes. Clicked through the
     /// window; the stand-in CLI answers status only.
     @MainActor
@@ -213,7 +222,7 @@ final class AppStoreSettingsTests: XCTestCase {
         while box.window.attachedSheet == nil, Date() < deadline {
             RunLoop.main.run(until: Date().addingTimeInterval(0.02))
         }
-        let sheet = try XCTUnwrap(box.window.attachedSheet, "Sign In Again… opens a sheet")
+        let sheet = try XCTUnwrap(box.window.attachedSheet, "Sign in again… opens a sheet")
         await eventually({ store.hasCheckedForSignIn }, "the sheet reads status as it opens")
         XCTAssertEqual(try statusReads(), 2)
         settle(box)
@@ -231,14 +240,14 @@ final class AppStoreSettingsTests: XCTestCase {
 
     /// The CLI's "graft-ipatool-signin": Graft.app's own ipatool holds the
     /// sign-in, and the configured ipatool can't read it. The CLI's sentence
-    /// says Sign In… fixes that, so the row must offer it, and without the
+    /// says Sign in… fixes that, so the row must offer it, and without the
     /// CLI's sentence the app's own words still say so.
     func test_a_sign_in_only_graft_s_ipatool_can_read_offers_sign_in() throws {
         let json = #"{"ipatool":{"path":"/u/bin/ipatool","present":true,"version":"2.8.0","signed_in":null,"warning":null,"unknown_reason":"graft-ipatool-signin"},"unfairplay":{"path":"/u","present":true,"version":"dev","enrolled":true,"model_dir":"/m"},"setup_commands":[]}"#
         let s = try JSONDecoder().decode(AppStoreStatusRecord.self, from: Data(json.utf8))
         XCTAssertEqual(AppStoreSettingsSection.accountAction(for: s), .signIn)
         let line = try XCTUnwrap(AppStoreSettingsSection.unknownLine(s.ipatool))
-        XCTAssertTrue(line.contains("Sign In\u{2026}"), line)
+        XCTAssertTrue(line.contains(CLIContract.SettingsLabel.signIn), line)
         XCTAssertTrue(line.contains("/u/bin/ipatool"), line)
     }
 
@@ -305,24 +314,30 @@ final class AppStoreSettingsTests: XCTestCase {
 
     func test_the_code_prompt_never_promises_a_code() {
         // Decision 9: after a wrong password Apple sends no code at all.
-        XCTAssertTrue(AppStoreSignInSheet.codePrompt.contains("If no code appears, the password may be wrong"))
+        XCTAssertEqual(AppStoreSignInSheet.codePrompt,
+                       "Enter the 6-digit code Apple shows on your iPhone, iPad or Mac. If no code appears, "
+                       + "the password may be wrong: cancel and try again.")
     }
 
     func test_the_sheet_says_what_ipatool_keeps_and_what_signing_in_replaces() {
-        // Decisions 1 and 2, in the words the controller chose.
-        XCTAssertTrue(AppStoreSignInSheet.explainer.contains(
-            "keeps your sign-in, including your password, in your login Keychain"
-        ))
-        XCTAssertTrue(AppStoreSignInSheet.legacyNote.hasPrefix(
-            "This also signs out any ipatool you installed yourself; it will need to sign in again if you use it in Terminal."
-        ))
+        // Decisions 1 and 2, in the words of spec 7.11.
+        XCTAssertEqual(AppStoreSignInSheet.explainer,
+                       "Graft passes your Apple ID, password and code to ipatool, which downloads from the App "
+                       + "Store, and saves none of them. ipatool keeps your sign-in, password included, in your "
+                       + "login keychain.")
+        XCTAssertEqual(AppStoreSignInSheet.legacyNote,
+                       "This signs out any ipatool installed separately. That ipatool needs to sign in again in Terminal.")
+        XCTAssertEqual(AppStoreSignInSheet.legacyHelp,
+                       "macOS lets only the ipatool that created a sign-in read it. Another ipatool created this "
+                       + "one, so Graft removes it first.")
+        XCTAssertEqual(AppStoreSignInSheet.signInLabel, "Sign in")
         // No version of Graft is guessed at: public text has no 1.x framing.
         XCTAssertFalse(AppStoreSignInSheet.legacyNote.contains("Graft 1"))
         XCTAssertEqual(AppStoreSettingsSection.legacyLine, "a sign-in Graft can't read: sign in again")
     }
 
     /// The critic: a model made for another Apple ID left an enrolled Mac
-    /// with no way to enroll again but Terminal. Set Up Again… is that way.
+    /// with no way to enroll again but Terminal. Set up again… is that way.
     func test_set_up_decryption_when_not_enrolled_and_set_up_again_when_enrolled() {
         XCTAssertEqual(AppStoreSettingsSection.enrollAction(status(enrolled: false)), .setUp)
         XCTAssertEqual(AppStoreSettingsSection.enrollAction(status(enrolled: true)), .setUpAgain)
@@ -331,8 +346,9 @@ final class AppStoreSettingsTests: XCTestCase {
     }
 
     func test_the_enrol_sheet_says_to_use_the_mac_app_stores_apple_id() {
-        XCTAssertTrue(AppStoreEnrollSheet.intro.contains("works only for the Apple ID that installed that app"))
-        XCTAssertTrue(AppStoreEnrollSheet.intro.contains("use the same Apple ID in Graft as in the Mac App Store"))
+        XCTAssertEqual(AppStoreEnrollSheet.intro,
+                       "Graft reads the App Store license of one iPhone or iPad app from the Mac App Store, once, "
+                       + "so it can decrypt your downloads. Use the same Apple ID here as in the Mac App Store.")
     }
 
     // MARK: Which ipatool gets the password (the review's critic)
@@ -375,7 +391,7 @@ final class AppStoreSettingsTests: XCTestCase {
         }
         XCTAssertEqual(AppStoreSignInSheet.legacyText(for: legacy(CLIContract.ToolSource.bundled)),
                        AppStoreSignInSheet.legacyNote)
-        XCTAssertTrue(AppStoreSignInSheet.legacyNote.hasSuffix("so Graft removes it first.)"), "premise")
+        XCTAssertTrue(AppStoreSignInSheet.legacyHelp.hasSuffix("so Graft removes it first."), "premise")
         for source in sources where source != CLIContract.ToolSource.bundled {
             let note = try XCTUnwrap(AppStoreSignInSheet.legacyText(for: legacy(source)), source ?? "nil")
             XCTAssertEqual(note, AppStoreSignInSheet.otherLegacyNote(path: "/u/.local/bin/ipatool"), source ?? "nil")
@@ -419,8 +435,9 @@ final class AppStoreSettingsTests: XCTestCase {
 
     static let signedInLine = #"{"type":"appstore-status","ipatool":{"path":"/i","source":"bundled","present":true,"version":"2.8.0","signed_in":true,"email":"someone@example.invalid","legacy_signin":false,"warning":null},"unfairplay":{"path":"/u","present":true,"version":"v0.4.0","enrolled":true,"model_dir":"/m"},"setup_commands":[]}"#
     static let legacyLine = #"{"type":"appstore-status","ipatool":{"path":"/i","source":"bundled","present":true,"version":"2.8.0","signed_in":null,"email":null,"legacy_signin":true,"warning":null},"unfairplay":{"path":"/u","present":true,"version":"v0.4.0","enrolled":true,"model_dir":"/m"},"setup_commands":[]}"#
-    static let legacyDetail = "2.8.0 · a sign-in Graft can't read: sign in again"
-    static let otherLegacyDetail = "2.8.0 · a sign-in this ipatool can't read (another ipatool's?): sign in again"
+    static let legacyDetail = "a sign-in Graft can't read: sign in again"
+    /// Tone §2 #97.
+    static let otherLegacyDetail = "a sign-in this ipatool can't read, likely another ipatool's: sign in again"
 
     /// Status answers `first` on its first call and `later` after that; the
     /// call numbered `slow` sleeps `seconds` before it answers.
@@ -442,7 +459,7 @@ final class AppStoreSettingsTests: XCTestCase {
     /// show nothing of the last answer, so a stale "signed in" can't show.
     func test_while_status_is_read_again_the_rows_say_checking_and_nothing_of_the_last_answer() {
         let rows = AppStoreSettingsSection.rows(for: status(email: "someone@example.invalid"), checking: true)
-        XCTAssertEqual(rows.map(\.name), ["App Store sign-in", "Decryption"])
+        XCTAssertEqual(rows.map(\.name), ["App Store sign-in", "Decrypt downloads"])
         for row in rows {
             XCTAssertEqual(row.detail, AppStoreSettingsSection.checkingDetail)
             XCTAssertTrue(row.checking)
@@ -466,20 +483,22 @@ final class AppStoreSettingsTests: XCTestCase {
         let box = hosted(AppStoreSettingsSection(store: store), width: 720)
         settle(box)
         let before = try AccessibilityTree.texts(in: box.window)
-        XCTAssertTrue(before.contains("2.8.0 · signed in as someone@example.invalid"), "premise: \(before)")
+        XCTAssertTrue(before.contains("Signed in · someone@example.invalid"), "premise, D§6.3's line: \(before)")
 
         try clickButton(named: "Refresh", in: box.window)
         await eventually({ store.isLoadingStatus }, "Refresh starts a read")
         settle(box)
         let during = try AccessibilityTree.texts(in: box.window)
-        XCTAssertGreaterThanOrEqual(during.filter { $0 == AppStoreSettingsSection.checkingDetail }.count, 2, "\(during)")
-        XCTAssertFalse(during.contains { $0.contains("signed in as") }, "no stale answer while checking: \(during)")
+        XCTAssertGreaterThanOrEqual(during.filter { $0.hasSuffix(" · " + AppStoreSettingsSection.checkingDetail) }.count, 2,
+                                    "\(during)")
+        XCTAssertFalse(during.contains { $0.contains("someone@example.invalid") || $0.hasPrefix("Signed in") },
+                       "no stale answer while checking: \(during)")
         let nodes = try AccessibilityTree.nodes(in: box.window)
         XCTAssertFalse(nodes.contains { $0.role == kAXButtonRole && $0.name == "Refresh" && $0.enabled != false },
                        "Refresh can't be pressed again while it runs")
         // The critic's gap (406e4fb): every account button is there and
         // grayed out while the read runs; none can act on the last answer.
-        let account = [CLIContract.SettingsLabel.signInAgain, "Sign Out", CLIContract.SettingsLabel.setUpAgain]
+        let account = [CLIContract.SettingsLabel.signInAgain, "Sign out", CLIContract.SettingsLabel.setUpAgain]
         for name in account {
             let button = nodes.first { $0.role == kAXButtonRole && $0.name == name }
             XCTAssertNotNil(button, "\(name) during the read")
@@ -489,13 +508,13 @@ final class AppStoreSettingsTests: XCTestCase {
         await eventually({ !store.isLoadingStatus }, timeout: 10, "the read ends")
         settle(box)
         let after = try AccessibilityTree.texts(in: box.window)
-        XCTAssertTrue(after.contains(Self.legacyDetail), "\(after)")
-        XCTAssertFalse(after.contains(AppStoreSettingsSection.checkingDetail), "\(after)")
-        // The new answer's buttons, pressable: legacy offers Sign In… only.
+        XCTAssertTrue(after.contains("App Store sign-in · " + Self.legacyDetail), "\(after)")
+        XCTAssertFalse(after.contains { $0.hasSuffix(AppStoreSettingsSection.checkingDetail) }, "\(after)")
+        // The answer's buttons, pressable: legacy offers Sign in… only.
         let settled = try AccessibilityTree.nodes(in: box.window).filter { $0.role == kAXButtonRole }
         XCTAssertEqual(settled.first { $0.name == CLIContract.SettingsLabel.signIn }?.enabled, true, "\(settled.map(\.name))")
         XCTAssertEqual(settled.first { $0.name == CLIContract.SettingsLabel.setUpAgain }?.enabled, true)
-        XCTAssertFalse(settled.contains { $0.name == "Sign Out" || $0.name == CLIContract.SettingsLabel.signInAgain },
+        XCTAssertFalse(settled.contains { $0.name == "Sign out" || $0.name == CLIContract.SettingsLabel.signInAgain },
                        "nothing of the last answer's buttons: \(settled.map(\.name))")
     }
 
@@ -528,12 +547,12 @@ final class AppStoreSettingsTests: XCTestCase {
         let noSIDB = "error: normalize capture: canonical input has no SIDB state"
         XCTAssertEqual(S.enrolOutcomeLine(.failed(noSIDB)),
                        "Setting up decryption failed: " + noSIDB + "\n"
-                       + "This Mac's App Store state, which UnfairPlay reads, isn't there right now: macOS sometimes "
+                       + "This Mac's App Store state, which UnfairPlay reads, is missing: macOS sometimes "
                        + "clears it, even for an app you've already opened. Open the app you picked once, then set up again.",
                        "the row gives the sheet's advice too, once the sheet has closed, on a line of its own")
         XCTAssertEqual(S.enrolOutcomeLine(.noFairPlayState(appName: "Example Game")),
                        "Setting up decryption stopped before it began: nothing was changed.\n"
-                       + "This Mac's App Store state, which UnfairPlay reads, isn't there right now: macOS sometimes "
+                       + "This Mac's App Store state, which UnfairPlay reads, is missing: macOS sometimes "
                        + "clears it, even for an app you've already opened. Open Example Game once, then set up again.",
                        "root found no state before it copied anything (exit 69): the same advice, naming the app")
         for quiet in [AppStoreAccountStore.Enrol.idle, .preparing, .running, .done] {
@@ -603,7 +622,7 @@ final class AppStoreSettingsTests: XCTestCase {
         let row = try XCTUnwrap(S.rows(for: record).first)
         XCTAssertEqual(row.warning, locked, "the row shows the CLI's sentence")
         XCTAssertFalse(row.ok)
-        XCTAssertEqual(row.detail, "2.8.0 · couldn't tell whether it's signed in")
+        XCTAssertEqual(row.detail, "couldn't tell whether it's signed in")
     }
 
     // MARK: Each state's row and buttons (delta audit try13, the critic's gap on 406e4fb)
@@ -630,10 +649,10 @@ final class AppStoreSettingsTests: XCTestCase {
 
     private static let cases: [Case] = [
         Case(name: "signed in", ipatool: ipa(signedIn: true, email: "someone@example.invalid"),
-             ok: true, detail: "2.8.0 · signed in as someone@example.invalid", warning: nil,
+             ok: true, detail: "someone@example.invalid", warning: nil,
              buttons: [.signInAgain, .signOut]),
         Case(name: "signed out", ipatool: ipa(signedIn: false),
-             ok: false, detail: "2.8.0 · not signed in", warning: nil, buttons: [.signIn]),
+             ok: false, detail: "not signed in", warning: nil, buttons: [.signIn]),
         // Graft.app's own ipatool names no tool (delta audit try15,
         // d15-app-1): any other, or a CLI too old to name its source, says
         // what the CLI and the sign-in sheet say.
@@ -646,11 +665,11 @@ final class AppStoreSettingsTests: XCTestCase {
         Case(name: "legacy, no source named", ipatool: ipa(signedIn: nil, legacy: true),
              ok: false, detail: otherLegacyDetail, warning: nil, buttons: [.signIn]),
         Case(name: "no verdict", ipatool: ipa(signedIn: nil, reason: CLIContract.UnknownSignIn.noVerdict),
-             ok: false, detail: "2.8.0 · couldn't tell whether it's signed in", warning: "Refresh", buttons: []),
+             ok: false, detail: "couldn't tell whether it's signed in", warning: "Refresh", buttons: []),
         Case(name: "keychain no answer", ipatool: ipa(signedIn: nil, reason: CLIContract.UnknownSignIn.keychainNoAnswer),
-             ok: false, detail: "2.8.0 · couldn't tell whether it's signed in", warning: "Refresh", buttons: []),
+             ok: false, detail: "couldn't tell whether it's signed in", warning: "Refresh", buttons: []),
         Case(name: "locked", ipatool: ipa(signedIn: nil, reason: "keychain-locked", message: lockedMessage),
-             ok: false, detail: "2.8.0 · couldn't tell whether it's signed in", warning: lockedMessage, buttons: []),
+             ok: false, detail: "couldn't tell whether it's signed in", warning: lockedMessage, buttons: []),
         Case(name: "no ipatool", ipatool: ipa(signedIn: false, present: false),
              ok: false, detail: "not found at /i", warning: nil, buttons: []),
     ]
@@ -658,7 +677,7 @@ final class AppStoreSettingsTests: XCTestCase {
     /// The ipatool row and the buttons beside it, state by state: signed in,
     /// signed out, legacy, couldn't tell (each reason), locked and missing;
     /// then the same states while status is read again. A state with no
-    /// verdict offers no account button, because Sign In… would ask for a
+    /// verdict offers no account button, because Sign in… would ask for a
     /// password and a code for nothing; its line says to Refresh, which is
     /// the section's own button.
     @MainActor
@@ -718,7 +737,7 @@ final class AppStoreSettingsTests: XCTestCase {
         XCTAssertEqual(rows[1].warning, Self.unfairplayNote, "under the UnfairPlay row")
         XCTAssertTrue(rows[0].ok, "a note is no failure: the bundled copy runs, signed in")
         XCTAssertTrue(rows[1].ok)
-        XCTAssertEqual(rows[0].detail, "2.8.0 · signed in as someone@example.invalid")
+        XCTAssertEqual(rows[0].detail, "someone@example.invalid")
 
         // Checking says nothing of the last answer, its notes included.
         XCTAssertEqual(AppStoreSettingsSection.rows(for: record, checking: true).map(\.warning), [nil, nil])

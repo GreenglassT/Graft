@@ -978,7 +978,7 @@ final class DecryptRetryReasonTests: XCTestCase {
     }
 
     /// 2.5's CLI: a hint in the app's words, with no flag in it anywhere.
-    private let appWords = "Drop them anyway and retry dumps it again without them"
+    private let appWords = "Click Retry without the extensions to dump the app again without them"
 
     func test_the_clis_word_offers_the_retry() async throws {
         let cli = try failing(event: Self.failed(retry: CLIContract.DecryptRetry.stripExtensions),

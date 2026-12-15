@@ -37,7 +37,7 @@ extension TweakRecordTests {
             return XCTFail("expected a tweak event")
         }
         XCTAssertEqual(rec.displayName, "Some Tweak")
-        XCTAssertEqual(rec.detailLine, "1.7.19 · Tweaks · example")
+        XCTAssertEqual(rec.detailLine, "1.7.19 · example")
     }
 
     /// The degradation that matters: a .deb the CLI couldn't parse — a

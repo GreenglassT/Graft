@@ -242,32 +242,95 @@ final class WhatsNewTests: XCTestCase {
         Array(blocks.prefix(upTo: try XCTUnwrap(blocks.firstIndex(of: .heading(level: 2, text: text)))))
     }
 
-    /// After an update from 2.2, which skipped 2.2.1: 2.3.1, 2.3 and 2.2.1,
-    /// whole, under the title and intro, with the rest a button away.
+    /// After an update from 2.2, which skipped 2.2.1: the newest release
+    /// only, 2.3.1, under the title and intro; the releases in between sit
+    /// behind Show earlier releases.
     func test_after_an_update_the_releases_since_the_last_version() throws {
         let all = Changelog.blocks(in: Self.fiveReleases)
         let page = WhatsNew.page(all, opening: .since(last: "2.2", current: "2.3.1"), expanded: false)
 
-        XCTAssertEqual(page.blocks, try blocks(all, upTo: "2.2 (2026-11-25)"))
-        XCTAssertEqual(releases(page.blocks), ["2.3.1 (2026-11-26)", "2.3 (2026-11-26)", "2.2.1 (2026-11-25)"])
+        XCTAssertEqual(page.blocks, try blocks(all, upTo: "2.3 (2026-11-26)"))
+        XCTAssertEqual(releases(page.blocks), ["2.3.1 (2026-11-26)"])
         XCTAssertEqual(Array(page.blocks.prefix(2)), [
             .heading(level: 1, text: "Changelog"),
             .paragraph("What changed in each release of Graft, newest first."),
         ])
-        XCTAssertTrue(page.blocks.contains(.heading(level: 3, text: "New")))
+        XCTAssertFalse(page.blocks.contains(.heading(level: 3, text: "New")))
         XCTAssertFalse(page.blocks.contains(.bullet(depth: 0, text: "Added four.")))
         XCTAssertTrue(page.hasMore)
+    }
+
+    /// 2.7, 2.6 and 2.5, opened after updating from 2.5: 2.7's blocks only,
+    /// with Show earlier releases offered.
+    func test_after_update_shows_only_the_newest_release() {
+        let text = """
+            # Changelog
+
+            ## 2.7 (2026-12-10)
+
+            - Seven.
+
+            ## 2.6 (2026-12-05)
+
+            - Six.
+
+            ## 2.5 (2026-11-30)
+
+            - Five.
+            """
+        let all = Changelog.blocks(in: text)
+        let page = WhatsNew.page(all, opening: .since(last: "2.5", current: "2.7"), expanded: false)
+
+        XCTAssertEqual(releases(page.blocks), ["2.7 (2026-12-10)"])
+        XCTAssertTrue(page.blocks.contains(.bullet(depth: 0, text: "Seven.")))
+        XCTAssertFalse(page.blocks.contains(.bullet(depth: 0, text: "Six.")))
+        XCTAssertTrue(page.hasMore, "Show earlier releases is offered")
+        XCTAssertEqual(releases(WhatsNew.page(all, opening: .since(last: "2.5", current: "2.7"), expanded: true).blocks).count, 3)
+    }
+
+    /// The "For agents:" bullets are for the CHANGELOG file; the window hides
+    /// them, and anything nested under one.
+    func test_for_agents_bullets_are_hidden() {
+        let text = """
+            ## 2.7
+
+            - **Look.** Plain.
+            - For agents: `--flag` takes a value.
+            - **For agents:** the events carry a field.
+              - Nested under the hidden one.
+            - Kept after them.
+              - Nested under a kept one.
+            """
+        let shown = WhatsNew.visibleBlocks(Changelog.blocks(in: text))
+        XCTAssertEqual(shown, [
+            .heading(level: 2, text: "2.7"),
+            .bullet(depth: 0, text: "**Look.** Plain."),
+            .bullet(depth: 0, text: "Kept after them."),
+            .bullet(depth: 1, text: "Nested under a kept one."),
+        ])
+        guard case let .blocks(inWindow) = WhatsNew.content(of: text) else { return XCTFail("no blocks") }
+        XCTAssertFalse(inWindow.contains { block in
+            if case let .bullet(_, t) = block { return t.contains("For agents") }
+            return false
+        })
+    }
+
+    /// The window has no "Changelog" heading; its intro points at GitHub
+    /// Releases.
+    func test_no_changelog_heading_inside_the_window() throws {
+        let texts = try shown(WhatsNewView(changelog: Self.fiveReleases, store: WhatsNewStore(), open: noLink))
+        XCTAssertFalse(texts.contains("Changelog"), "\(texts)")
+        XCTAssertTrue(texts.contains("Each release's download is on GitHub Releases."), "\(texts)")
+        XCTAssertFalse(texts.contains("What changed in each release of Graft, newest first."), "\(texts)")
+        XCTAssertTrue(texts.contains("2.3.1 (2026-11-26)"), "\(texts)")
     }
 
     /// Newer than the last version, by number, and no newer than this one.
     func test_the_range_is_bounded_by_number() {
         let headings = ["2.10 (2026-12-03)", "2.9.1 (2026-12-02)", "2.9 (2026-12-01)", "2.8 (2026-11-30)"]
-        XCTAssertEqual(opened(headings, on: .since(last: "2.8", current: "2.10")),
-                       ["2.10 (2026-12-03)", "2.9.1 (2026-12-02)", "2.9 (2026-12-01)"])
-        XCTAssertEqual(opened(headings, on: .since(last: "2.9", current: "2.10")),
-                       ["2.10 (2026-12-03)", "2.9.1 (2026-12-02)"])
-        XCTAssertEqual(opened(headings, on: .since(last: "2.8", current: "2.9.1")),
-                       ["2.9.1 (2026-12-02)", "2.9 (2026-12-01)"])
+        XCTAssertEqual(opened(headings, on: .since(last: "2.8", current: "2.10")), ["2.10 (2026-12-03)"])
+        XCTAssertEqual(opened(headings, on: .since(last: "2.9", current: "2.10")), ["2.10 (2026-12-03)"])
+        XCTAssertEqual(opened(headings, on: .since(last: "2.8", current: "2.9.1")), ["2.9.1 (2026-12-02)"])
         XCTAssertEqual(opened(headings, on: .since(last: "2.8.0", current: "2.9.0")), ["2.9 (2026-12-01)"])
     }
 
@@ -281,8 +344,7 @@ final class WhatsNewTests: XCTestCase {
     /// any version, so no update shows it, and it's never the newest.
     func test_a_heading_that_is_not_a_version_counts_as_older() {
         let headings = ["Unreleased", "2.3.1 (2026-11-26)", "Notes", "2.3 (2026-11-26)", "2.2 (2026-11-25)"]
-        XCTAssertEqual(opened(headings, on: .since(last: "2.2", current: "2.3.1")),
-                       ["2.3.1 (2026-11-26)", "2.3 (2026-11-26)"])
+        XCTAssertEqual(opened(headings, on: .since(last: "2.2", current: "2.3.1")), ["2.3.1 (2026-11-26)"])
         XCTAssertEqual(opened(headings, on: .newest), ["2.3.1 (2026-11-26)"])
     }
 
@@ -338,8 +400,9 @@ final class WhatsNewTests: XCTestCase {
         XCTAssertEqual(WhatsNew.page(none, opening: .newest, expanded: false), WhatsNew.Page(blocks: none, hasMore: false))
 
         let all = Changelog.blocks(in: Self.fiveReleases)
-        XCTAssertEqual(WhatsNew.page(all, opening: .since(last: "1.0", current: "2.3.1"), expanded: false),
-                       WhatsNew.Page(blocks: all, hasMore: false))
+        let since = WhatsNew.page(all, opening: .since(last: "1.0", current: "2.3.1"), expanded: false)
+        XCTAssertEqual(releases(since.blocks), ["2.3.1 (2026-11-26)"], "after an update: the newest only")
+        XCTAssertTrue(since.hasMore)
     }
 
     // MARK: - Inline
@@ -409,7 +472,7 @@ final class WhatsNewTests: XCTestCase {
         let dir = try resources(Data("# Changelog\n\n## 2.0.1\n".utf8))
         XCTAssertEqual(Changelog.text(resourceURL: dir), "# Changelog\n\n## 2.0.1\n")
         XCTAssertEqual(WhatsNew.content(of: Changelog.text(resourceURL: dir)), .blocks([
-            .heading(level: 1, text: "Changelog"),
+            .paragraph(WhatsNew.intro),
             .heading(level: 2, text: "2.0.1"),
         ]))
     }
@@ -489,7 +552,7 @@ final class WhatsNewTests: XCTestCase {
             changelog: "# Changelog\n\n## 2.0.1 (2026-11-24)\n\n- Fixed `this`.\n  - And that.",
             store: WhatsNewStore(), open: noLink
         ))
-        for line in ["Changelog", "2.0.1 (2026-11-24)", "Fixed this.", "And that."] {
+        for line in ["2.0.1 (2026-11-24)", "Fixed this.", "And that."] {
             XCTAssertTrue(texts.contains(line), "\(line) not in \(texts)")
         }
         XCTAssertFalse(texts.contains(WhatsNew.missing))
@@ -501,7 +564,7 @@ final class WhatsNewTests: XCTestCase {
     }
 
     private static let newestLines = [
-        "Changelog", "What changed in each release of Graft, newest first.", "2.3.1 (2026-11-26)", "Fixed one.",
+        "Each release's download is on GitHub Releases.", "2.3.1 (2026-11-26)", "Fixed one.",
     ]
     private static let earlierLines = [
         "2.3 (2026-11-26)", "Added two.", "2.2.1 (2026-11-25)", "Fixed three.", "2.2 (2026-11-25)", "Added four.",
@@ -530,8 +593,7 @@ final class WhatsNewTests: XCTestCase {
     func test_show_earlier_releases_shows_the_rest_in_the_same_window() throws {
         let store = WhatsNewStore()
         let pane = try hostedWindow(WhatsNewView(changelog: Self.fiveReleases, store: store, open: noLink))
-        // Clicked through the window: `AccessibilityTree.press` runs the
-        // action off the main thread (`clickButton`).
+        // Clicked through the window, as a person clicks it (`clickButton`).
         try clickButton(named: WhatsNew.showEarlier, in: pane.window)
         settle(pane)
 
@@ -544,7 +606,7 @@ final class WhatsNewTests: XCTestCase {
         XCTAssertNil(showEarlier(nodes), "the button is still there")
     }
 
-    /// After an update from 2.2, the releases since; and an opening while
+    /// After an update from 2.2, the newest release only; and an opening while
     /// the window is open changes it there.
     func test_the_window_shows_what_its_store_opens_on() throws {
         let store = WhatsNewStore()
@@ -553,10 +615,11 @@ final class WhatsNewTests: XCTestCase {
 
         var nodes = try AccessibilityTree.nodes(in: pane.window)
         var texts = lines(nodes)
-        for line in Self.newestLines + ["2.3 (2026-11-26)", "Added two.", "2.2.1 (2026-11-25)", "Fixed three."] {
+        for line in Self.newestLines {
             XCTAssertTrue(texts.contains(line), "\(line) not in \(texts)")
         }
-        for line in ["2.2 (2026-11-25)", "Added four.", "2.1 (2026-11-24)", "Added five."] {
+        for line in ["2.3 (2026-11-26)", "Added two.", "2.2.1 (2026-11-25)", "Fixed three.",
+                     "2.2 (2026-11-25)", "Added four.", "2.1 (2026-11-24)", "Added five."] {
             XCTAssertFalse(texts.contains(line), "\(line) in \(texts)")
         }
         XCTAssertNotNil(showEarlier(nodes))
@@ -656,9 +719,7 @@ final class WhatsNewTests: XCTestCase {
     // MARK: - After an update
 
     private func throwawayDefaults() throws -> UserDefaults {
-        let name = "WhatsNewTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        addTeardownBlock { defaults.removePersistentDomain(forName: name) }
+        let defaults = throwawayDefaults("WhatsNewTests")
         return defaults
     }
 

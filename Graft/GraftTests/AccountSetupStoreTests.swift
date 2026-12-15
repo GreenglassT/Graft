@@ -190,7 +190,7 @@ final class AccountSetupStoreTests: XCTestCase {
         await store.chooseFree()
 
         XCTAssertEqual(store.step, .question)
-        XCTAssertNotNil(store.error)
+        XCTAssertEqual(store.error, "Graft didn't report how the setup went, so it doesn't assume success.")
     }
 
     func test_replace_sends_replace_on_the_review_and_the_confirm() async throws {

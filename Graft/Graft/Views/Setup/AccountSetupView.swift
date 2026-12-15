@@ -17,9 +17,34 @@ struct AccountSetupView: View {
     /// The first-run screen's check is still running: Start using Graft waits
     /// for it (ContentView finishes only once it has run).
     var finishing: Bool = false
+    /// The apps, for the done screen's apps still set to Sideload: Settings
+    /// passes `ContentView`'s, so Switch all to LiveContainer switches them
+    /// and the line follows what config.yaml says. Nil on the first-run
+    /// screen, whose `--init` runs with no config.yaml, so no apps.
+    @ObservedOptionalObject var config: ConfigStore? = nil
+    /// Told when Switch all to LiveContainer starts (true) and ends (false):
+    /// Settings keeps its sheet from closing meanwhile, as while a setup
+    /// writes.
+    var onSwitchingAll: (Bool) -> Void = { _ in }
+    /// Told once Switch all to LiveContainer has switched an app: Settings
+    /// runs its checks, which read each app's delivery.
+    var onAppsSwitched: () -> Void = {}
+    /// Where the review's Copy UDID puts a device's UDID: the general
+    /// pasteboard in the app (`GraftApp`, through `ContentView`), a
+    /// pasteboard of its own in a test; nil, the default, copies nothing.
+    var pasteboard: NSPasteboard? = nil
+    /// The review's Open developer.apple.com: the browser in the app
+    /// (`GraftApp`, through `ContentView`); the default opens nothing.
+    var openPortal: @MainActor (URL) -> Void = { _ in }
 
     @State private var choosing: Choice = .p12
     @State private var showingImporter = false
+    /// The apps Switch all to LiveContainer asks about, while it asks.
+    @State private var confirmingSwitchAll: [AppRecord]?
+    @State private var switchingAll = false
+    /// The apps Switch all to LiveContainer switched, by name in Graft, for
+    /// the line that says so: two apps can show the same name.
+    @State private var switchedAll: [String] = []
     /// What this Mac can't do, said on Welcome (`MacSupport.firstRunLine`).
     @Environment(\.macSupport) private var mac
 
@@ -30,31 +55,27 @@ struct AccountSetupView: View {
 
     static let welcomeTitle = "Welcome to Graft"
     static let welcomeBody = "Graft adds tweaks to iOS apps and installs them on your iPhone "
-        + "or iPad. First, tell it which kind of Apple account you have."
+        + "or iPad. First, choose your Apple account type."
     static let startLabel = "Get started"
-    static let questionTitle = "Do you have a paid Apple Developer account?"
-    static let questionBody = "With a paid Apple Developer Program membership, Graft signs "
-        + "and installs apps itself. With a free Apple ID, Graft delivers apps into "
-        + "LiveContainer, which SideStore, AltStore, iloader or Impactor keeps installed for you."
-    static let freeLabel = "No, I have a free Apple ID"
-    static let paidLabel = "Yes"
-    /// What VoiceOver's Buttons rotor reads for `paidLabel`, which on its own
-    /// names no question.
-    static let paidAccessibilityLabel = "Yes, I have a paid Apple Developer account"
+    static let questionTitle = "Apple account type"
+    static let questionBody = "Paid: Graft signs and installs apps itself. Free: Graft delivers apps "
+        + "to LiveContainer, which SideStore or a similar tool keeps installed."
+    static let freeLabel = "Free Apple ID"
+    static let paidLabel = "Paid Apple Developer account"
     static let formTitle = "Your signing certificate and profile"
-    static let p12Note = "Export your Apple Development certificate, with its private key, "
-        + "from Keychain Access as a .p12. The password is the one you set then; leave it "
-        + "empty if you set none. Graft keeps it in your login keychain, never in a file."
+    static let p12Note = "Export your Apple Development certificate with its private key "
+        + "from Keychain Access as a .p12. Leave the password empty if none was set. "
+        + "Graft keeps it in your login keychain, never in a file."
     static let profileNote = "A development provisioning profile from developer.apple.com, "
         + "for the devices you install on."
-    static let reviewTitle = "Check these before Graft sets up signing"
+    static let reviewTitle = "Review the signing details"
     static let setUpLabel = "Set up"
     /// Cancel's place while a setup writes: it can't be stopped halfway.
     static let settingUpLabel = "Setting up…"
-    static let warningsTitle = "Worth knowing"
+    static let warningsTitle = "Warnings"
     static let finishLabel = "Start using Graft"
     static let doneLabel = "Done"
-    static let freeStepsIntro = "If you haven't already, on your iPhone or iPad:"
+    static let freeStepsIntro = "On your iPhone or iPad, if not already done:"
 
     var body: some View {
         VStack(alignment: .leading, spacing: Metrics.sectionGap) {
@@ -114,7 +135,6 @@ struct AccountSetupView: View {
                 // account this is.
                 Button(Self.freeLabel) { Task { await store.chooseFree() } }
                 Button(Self.paidLabel) { store.choosePaid() }
-                    .accessibilityLabel(Self.paidAccessibilityLabel)
                 if store.isRunning {
                     ProgressView().controlSize(.small)
                         .accessibilityLabel("Setting up a free Apple ID")
@@ -174,15 +194,29 @@ struct AccountSetupView: View {
             row("Profile") { value(result.profileName ?? "Not named") }
             row("Expires") { value(Self.expiryLine(result)) }
             row("Devices") { value(Self.devicesLine(result)) }
-            deviceList(result.devices)
+            udidRow(result.devices)
             // Whether the device on the cable is one of them, said here rather
             // than at its first install (2.4).
             ForEach(Self.connectedLines(result), id: \.self) { line in
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    (line.inProfile ? Symbols.ok : Symbols.attention).image(size: 11)
-                        .foregroundStyle(line.inProfile ? Palette.success : Palette.warn)
-                        .accessibilityHidden(true)
-                    prose(line.text)
+                // The buttons line up with the words, past the mark, however
+                // wide the mark is drawn (`lineWords`).
+                VStack(alignment: .lineWords, spacing: 6) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        (line.inProfile ? Symbols.ok : Symbols.attention).image(size: 11)
+                            .foregroundStyle(line.inProfile ? Palette.success : Palette.warn)
+                            .accessibilityHidden(true)
+                        // Bounded, whole in its tooltip: in Settings' sheet
+                        // there's no scroll view, and a device's name is
+                        // whatever was typed on it.
+                        prose(line.text)
+                            .lineLimit(4)
+                            .help(line.text)
+                            .alignmentGuide(.lineWords) { $0[.leading] }
+                    }
+                    if Self.offersRegisterButtons(line, account: result.account) {
+                        // Under the words.
+                        registerButtons(udid: line.udid)
+                    }
                 }
             }
             warnings(result.notes)
@@ -211,6 +245,39 @@ struct AccountSetupView: View {
             }
         }
     }
+
+    /// Under a connected device the profile doesn't list, on a paid
+    /// account: Add Apple TV's two buttons, by its labels. Copy UDID copies
+    /// that device's UDID, and Open developer.apple.com opens the page where
+    /// the account registers it. Graft registers nothing. Bordered, not
+    /// filled: Set up is the screen's main action.
+    private func registerButtons(udid: String) -> some View {
+        HStack(spacing: Metrics.controlGap) {
+            Button(AddAppleTVSheet.copyUDIDLabel) { Self.copyUDID(udid, to: pasteboard) }
+                .fixedSize()
+            Button(AddAppleTVSheet.openPortalLabel) { openPortal(DeveloperPortal.url) }
+                .fixedSize()
+        }
+    }
+
+    /// The profile's devices, labeled as the rows above are: UDID, or UDIDs
+    /// for more than one, beside the list, so a dim run of digits says
+    /// what it is.
+    @ViewBuilder
+    private func udidRow(_ devices: [String]) -> some View {
+        if !devices.isEmpty {
+            HStack(alignment: .top, spacing: Metrics.cardPadding) {
+                Text(Self.udidLabel(count: devices.count))
+                    .font(AppFont.label).labelCaps()
+                    .foregroundStyle(Palette.textDim)
+                    .frame(width: 150, alignment: .leading)
+                deviceList(devices)
+            }
+        }
+    }
+
+    /// The label beside the profile's device list.
+    static func udidLabel(count: Int) -> String { count == 1 ? "UDID" : "UDIDs" }
 
     /// One row per UDID, scrolling past a few: a profile can cover a hundred
     /// devices, and the sheet in Settings would otherwise push its buttons
@@ -261,8 +328,8 @@ struct AccountSetupView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             warnings(result.notes)
-            if !result.pinned.isEmpty { note(Self.pinnedLine(result.pinned)) }
-            if !result.sideloads.isEmpty { note(Self.sideloadsLine(result.sideloads)) }
+            if !result.pinned.isEmpty { boundedNote(Self.pinnedLine(pinnedNames(result.pinned))) }
+            if !result.sideloads.isEmpty { sideloads(result.sideloads) }
             if !result.steps.isEmpty {
                 prose(Self.freeStepsIntro)
                 ForEach(Array(result.steps.enumerated()), id: \.offset) { index, text in
@@ -275,10 +342,99 @@ struct AccountSetupView: View {
                     ProgressView().controlSize(.small).accessibilityLabel("Loading your apps")
                 }
                 Button(onCancel == nil ? Self.finishLabel : Self.doneLabel, action: onFinished)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(finishing)
+                    .keyboardShortcut(Self.doneIsDefault(sideloadsLeft: sideloadsLeft(result)) ? .defaultAction : nil)
+                    // Not while Switch all runs: it would close on a run
+                    // that's still saying how each app went.
+                    .disabled(finishing || switchingAll)
             }
         }
+        // Asked once, naming the apps; Cancel changes nothing.
+        .confirmationDialog(
+            Self.switchAllTitle(confirmingSwitchAll?.count ?? 0),
+            isPresented: $confirmingSwitchAll.isPresent(),
+            titleVisibility: .visible,
+            presenting: confirmingSwitchAll
+        ) { apps in
+            Button(Self.switchAllConfirm) { Task { await switchAll(apps) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { apps in
+            Text(Self.switchAllMessage(apps.map(\.shownName)))
+        }
+    }
+
+    /// The result's `pinned` apps by the names the sidebar shows, as the
+    /// lines beside it name theirs: each app's display name, or the name
+    /// given for one Graft doesn't list (`ConfigStore.shownName(of:)`).
+    /// Without the apps (`config`), the names the result gave.
+    private func pinnedNames(_ names: [String]) -> [String] {
+        guard let config else { return names }
+        return names.map(config.shownName(of:))
+    }
+
+    /// How many iPhone and iPad apps the result's Switch all would still
+    /// switch, as config.yaml has them; none without the apps (`config`),
+    /// which offers no Switch all.
+    private func sideloadsLeft(_ result: InitResultRecord) -> Int {
+        guard let config else { return 0 }
+        return Self.sideloads(named: result.sideloads, in: config.apps).apps.count
+    }
+
+    /// The apps the switch to a free Apple ID left set to Sideload, as
+    /// config.yaml has them: the iPhone and iPad apps, on one line with
+    /// Switch all to LiveContainer, the failed switches under it in one
+    /// banner, then the Apple TV apps, which stay Sideload. Without the apps
+    /// (`config`), the names the result gave.
+    @ViewBuilder
+    private func sideloads(_ names: [String]) -> some View {
+        if let config {
+            let left = Self.sideloads(named: names, in: config.apps)
+            if !left.apps.isEmpty {
+                HStack(alignment: .firstTextBaseline, spacing: Metrics.controlGap) {
+                    boundedNote(Self.sideloadsLine(left.apps.map(\.shownName)))
+                    Spacer(minLength: 0)
+                    Button(Self.switchLabel(count: left.apps.count)) { confirmingSwitchAll = left.apps }
+                        .buttonStyle(Self.switchAllStyle)
+                        // One switch at a time: a second click sends nothing.
+                        .disabled(switchingAll || left.apps.contains { config.switchingDelivery.contains($0.name) })
+                        // And none while one of them builds, as on its page.
+                        .paidOnly(left.apps.lazy.compactMap { config.deliverySwitchWait($0.name) }.first)
+                }
+            }
+            // The failures, where the button is, in Edit App's words: one
+            // banner, four lines at most and whole in its tooltip, so a
+            // failure every app meets can't push Done out of the sheet.
+            if let failure = Self.switchAllFailure(left.apps, failures: config.deliverySwitchFailures) {
+                ErrorBanner(message: failure)
+            }
+            if !switchedAll.isEmpty { boundedNote(Self.switchedLine(switchedAll.map(config.shownName(of:)))) }
+            if !left.appleTV.isEmpty { boundedNote(Self.appleTVSideloadsLine(left.appleTV.map(\.shownName))) }
+        } else {
+            boundedNote(Self.sideloadsLine(names))
+        }
+    }
+
+    /// Switch all to LiveContainer, once its question says Switch: each app
+    /// in turn, through its page's switch (`ConfigStore.switchDelivery`). A
+    /// failure stops only that app: the others switch, and stay switched.
+    /// What switched is read back from config.yaml, not assumed, and an app
+    /// that switched is told to Settings (`onAppsSwitched`).
+    private func switchAll(_ apps: [AppRecord]) async {
+        guard let config, !switchingAll else { return }
+        switchingAll = true
+        onSwitchingAll(true)
+        defer {
+            switchingAll = false
+            onSwitchingAll(false)
+        }
+        for app in apps {
+            await config.switchDelivery(of: app, to: .livecontainer)
+        }
+        let before = switchedAll.count
+        for app in apps where !switchedAll.contains(app.name) {
+            guard config.apps.first(where: { $0.name == app.name })?.delivery == .livecontainer else { continue }
+            switchedAll.append(app.name)
+        }
+        if switchedAll.count > before { onAppsSwitched() }
     }
 
     // MARK: Words
@@ -290,25 +446,43 @@ struct AccountSetupView: View {
 
     /// One line per device connected during the review: whether this
     /// profile lists it, and for one it doesn't, how to make one that does.
+    /// `udid` is the device's, for its Copy UDID.
     struct ConnectedLine: Hashable {
         let text: String
         let inProfile: Bool
+        let udid: String
     }
 
     static func connectedLines(_ result: InitResultRecord) -> [ConnectedLine] {
         result.connectedNow.map { device in
             let name = device.name.flatMap { $0.isEmpty ? nil : $0 } ?? "The device connected to this Mac"
             return device.inProfile
-                ? ConnectedLine(text: "\(name) is in this provisioning profile.", inProfile: true)
-                : ConnectedLine(text: "\(name) isn't in this provisioning profile. " + notInProfileFix, inProfile: false)
+                ? ConnectedLine(text: "\(name) is in this provisioning profile.", inProfile: true, udid: device.udid)
+                : ConnectedLine(text: "\(name) isn't in this provisioning profile. " + notInProfileFix,
+                                inProfile: false, udid: device.udid)
         }
+    }
+
+    /// Whether a connected device's line has Copy UDID and Open
+    /// developer.apple.com under it: one the profile doesn't list, on a paid
+    /// account, which registers its devices at developer.apple.com. A free
+    /// Apple ID registers none there, so its screen has neither.
+    static func offersRegisterButtons(_ line: ConnectedLine, account: AccountMode) -> Bool {
+        !line.inProfile && account == .paid
+    }
+
+    /// Copy UDID, under a device the profile doesn't list: its UDID, alone,
+    /// on `pasteboard`, and nothing else. Nil copies nothing.
+    static func copyUDID(_ udid: String, to pasteboard: NSPasteboard?) {
+        guard let pasteboard else { return }
+        Pasteboard.copy(udid, to: pasteboard)
     }
 
     /// What to do about a connected device the profile doesn't list, from
     /// this screen: as pre-flight says it (`preflight.NOT_IN_PROFILE_HINT`),
     /// with Back in place of Settings' Replace certificate and profile….
-    static let notInProfileFix = "Add it at developer.apple.com › Devices, make a new profile, then "
-        + "go Back and choose that profile."
+    static let notInProfileFix = "Register the device at developer.apple.com › Devices, create a profile, "
+        + "then click Back and choose it."
 
     static func expiryLine(_ result: InitResultRecord) -> String {
         guard let date = result.expiryDate else { return "Not stated" }
@@ -323,12 +497,93 @@ struct AccountSetupView: View {
     }
 
     static func pinnedLine(_ apps: [String]) -> String {
-        "Set to LiveContainer, so they stay where they are: " + apps.joined(separator: ", ") + "."
+        "Unchanged (set to LiveContainer): " + apps.joined(separator: ", ") + "."
     }
 
+    /// The apps still set to Sideload, beside Switch all to LiveContainer,
+    /// which says what to do about them.
     static func sideloadsLine(_ apps: [String]) -> String {
         "Still set to Sideload, which a free Apple ID can't build: "
-            + apps.joined(separator: ", ") + ". Switch each to LiveContainer with Edit…"
+            + apps.joined(separator: ", ") + "."
+    }
+
+    /// The Apple TV apps among them, which have no switch: LiveContainer
+    /// runs on iPhone and iPad.
+    static func appleTVSideloadsLine(_ apps: [String]) -> String {
+        "Apple TV apps install by Sideload only, which a free Apple ID can't build: "
+            + apps.joined(separator: ", ") + "."
+    }
+
+    static let switchAllLabel = "Switch all to LiveContainer"
+    /// Switch all's name with one app left to switch.
+    static let switchOneLabel = "Switch to LiveContainer"
+    /// Switch all's style while any app is still set to Sideload: the
+    /// prominent one, the action the result is there for. Done is plain
+    /// until none is left (`doneIsDefault`). A value, so a test can say
+    /// which.
+    static let switchAllStyle = BorderedProminentButtonStyle()
+
+    /// Switch all's name for `count` apps still set to Sideload: Switch to
+    /// LiveContainer for one, Switch all to LiveContainer for more.
+    static func switchLabel(count: Int) -> String { count == 1 ? switchOneLabel : switchAllLabel }
+
+    /// Whether Done is the default button, filled, which Return presses:
+    /// not while `sideloadsLeft` apps are still set to Sideload, when Switch
+    /// all is the prominent button.
+    static func doneIsDefault(sideloadsLeft: Int) -> Bool { sideloadsLeft == 0 }
+    static let switchAllConfirm = "Switch"
+
+    static func switchAllTitle(_ count: Int) -> String {
+        "Switch \(pluralized(count, "app")) to LiveContainer?"
+    }
+
+    /// The question's message: the apps it switches, by the names the
+    /// sidebar shows.
+    static func switchAllMessage(_ apps: [String]) -> String {
+        apps.joined(separator: ", ")
+    }
+
+    static func switchedLine(_ apps: [String]) -> String {
+        "Switched to LiveContainer: " + apps.joined(separator: ", ") + "."
+    }
+
+    /// Switch all's failures as one banner's text, or nil for none: Edit
+    /// App's words for a failed save, once for each reason, naming every app
+    /// that failed for it ("Couldn't save changes to Example+, Bravo: …"),
+    /// in the order the line lists them. Keyed by the app's name in Graft,
+    /// so two apps that show the same name are both named.
+    static func switchAllFailure(
+        _ apps: [AppRecord], failures: [String: ConfigStore.DeliverySwitchFailure]
+    ) -> String? {
+        var reasons: [String] = []
+        var named: [String: [String]] = [:]
+        for app in apps {
+            guard let failure = failures[app.name] else { continue }
+            if named[failure.reason] == nil { reasons.append(failure.reason) }
+            named[failure.reason, default: []].append(app.shownName)
+        }
+        guard !reasons.isEmpty else { return nil }
+        return reasons.map { "Couldn't save changes to \(named[$0, default: []].joined(separator: ", ")): \($0)" }
+            .joined(separator: "\n")
+    }
+
+    /// The done screen's apps still set to Sideload: the iPhone and iPad
+    /// apps Switch all to LiveContainer switches, and the Apple TV apps.
+    struct Sideloads: Equatable {
+        var apps: [AppRecord] = []
+        var appleTV: [AppRecord] = []
+    }
+
+    /// Of the apps the result named, those config.yaml still has set to
+    /// Sideload, in the result's order: one switched since, or removed from
+    /// Graft, isn't listed.
+    static func sideloads(named names: [String], in apps: [AppRecord]) -> Sideloads {
+        var found = Sideloads()
+        for name in names {
+            guard let app = apps.first(where: { $0.name == name }), app.delivery == .sideload else { continue }
+            if app.platform == .tvos { found.appleTV.append(app) } else { found.apps.append(app) }
+        }
+        return found
     }
 
     // MARK: Pieces
@@ -358,6 +613,16 @@ struct AccountSetupView: View {
             .foregroundStyle(Palette.textDim)
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// `note`, bounded, for a line as long as the list of apps it names:
+    /// the sheet has no scroll view to take a long one, so it stops at three
+    /// lines, and its tooltip has it whole.
+    private func boundedNote(_ text: String) -> some View {
+        note(text)
+            .lineLimit(3)
+            .truncationMode(.tail)
+            .help(text)
     }
 
     private func value(_ text: String) -> some View {
@@ -393,6 +658,17 @@ struct AccountSetupView: View {
     }
 }
 
+private extension HorizontalAlignment {
+    /// A connected device's line on the review: where its words start, past
+    /// its mark. The register buttons under it start there too. Anything
+    /// else in the line's stack starts at its leading edge.
+    enum LineWords: AlignmentID {
+        static func defaultValue(in dimensions: ViewDimensions) -> CGFloat { dimensions[.leading] }
+    }
+
+    static let lineWords = HorizontalAlignment(LineWords.self)
+}
+
 /// One of a free Apple ID's device steps, with a link for each page it names:
 /// the first-run screen's done screen, and Set Up LiveContainer's free
 /// variant (`SetUpLiveContainerSheet`). Its `Link` is the one
@@ -414,7 +690,7 @@ struct FreeStepRow: View {
                     .fixedSize(horizontal: false, vertical: true)
                 ForEach(FreeSetupStep.links(in: text), id: \.self) { url in
                     Link(FreeSetupStep.linkLabel(for: url), destination: url)
-                        .font(AppFont.label)
+                        .controlSize(.small)
                 }
             }
         }

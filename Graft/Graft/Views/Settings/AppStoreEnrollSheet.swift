@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Settings › App Store › Set Up Decryption…: pick an installed iPhone or iPad
+/// Settings › App Store › Set up decryption…: choose an installed iPhone or iPad
 /// app, read what will happen, then macOS asks for an administrator password
 /// and UnfairPlay recovers this Mac's decryption model from that app.
 ///
@@ -9,9 +9,9 @@ import SwiftUI
 /// text Graft gives it and words the request itself. In the owner's run it
 /// named Graft as the app asking for administrator access and offered Touch
 /// ID or the password (`AdminShell.recordedDialogWording`). So before it
-/// appears, this sheet says what the step is and what that dialog will
-/// usually ask, and shows the exact script behind a disclosure. Cancel, here
-/// or in macOS's dialog, is always safe.
+/// appears, this sheet says what macOS asks for and what root runs, and
+/// shows the exact script behind a disclosure. Canceling, here or in macOS's
+/// dialog, changes nothing.
 ///
 /// macOS's own dialog takes the password; Graft never sees it (`AdminShell`).
 /// With no app to use, the sheet says what to install and offers to open the
@@ -25,45 +25,45 @@ struct AppStoreEnrollSheet: View {
     @State private var showScript = false
     @Environment(\.dismiss) private var dismiss
 
-    static let intro = "UnfairPlay reads this Mac's App Store state once, from an iPhone or iPad app you installed from the Mac App Store, and saves a private model that decrypts the apps you get in Graft. "
-        + "The model works only for the Apple ID that installed that app: use the same Apple ID in Graft as in the Mac App Store."
-    static let noCandidates = "No installed app can do this yet. Install any free iPhone or iPad app from the Mac App Store, open it once, then check again."
+    static let intro = "Graft reads the App Store license of one iPhone or iPad app from the Mac App Store, once, "
+        + "so it can decrypt your downloads. Use the same Apple ID here as in the Mac App Store."
+    static let noCandidates = "No installed app can be used for setup. Install any free iPhone or iPad app from the Mac App Store, open it once, then click Check again."
+
+    static let setUpLabel = "Set up decryption…"
+    static let settingUpLabel = "Setting up…"
+    static let checkAgainLabel = "Check again"
+
+    /// The picker's row for an app: its name. Whether the app has been
+    /// opened is said once, on the confirm step (`openFirstLine`).
+    static func pickerLabel(_ candidate: EnrollCandidateRecord) -> String { candidate.name }
 
     /// What the sheet says before macOS's dialog appears (decision 7): what
-    /// the dialog usually looks like, as the owner's run of the notarized app
-    /// recorded it (`AdminShell.recordedDialogWording`), and how it differs.
-    /// That run was one Mac with Touch ID, through `AppleScriptAdminShell`
-    /// (delta audit try13, #5): a Mac without Touch ID asks for the password
-    /// with no Touch ID offer and no Use Password… button, and through the
-    /// osascript fallback (`FallbackAdminShell`) the dialog names osascript.
-    /// So the sheet says "usually", and says each of those, rather than
-    /// stating one dialog as fact.
-    static let dialogLine = "macOS's dialog usually names Graft and asks you to allow it administrator access. "
-        + "On a Mac with Touch ID it offers Touch ID or Use Password\u{2026}; on one without, it asks for the password. "
-        + "If Graft has to start this step through osascript instead, the dialog names osascript."
-
-    /// Two lines depend on `verified`, so the sheet never claims a check the
-    /// script won't make: what root runs, and whether anything has checked it.
+    /// macOS asks for and what root runs. The dialog's recorded wording is
+    /// `AdminShell.recordedDialogWording`; how it differs through osascript
+    /// is `commandNote`, inside the exact command's disclosure.
+    ///
+    /// The second line depends on `verified`, so the sheet never claims a
+    /// check the script won't make.
     static func explanation(verified: Bool) -> [String] {
         [
-            "This is a one-time step for this Mac, until its App Store Apple ID changes.",
-            "It reads the App Store license of the app you picked, to save this Mac's decryption model.",
+            "macOS asks for Touch ID or your administrator password. Graft never sees either.",
             verified
-                ? "Root runs its own copy of UnfairPlay, and only after checking that it carries Graft's developer signature."
-                : "Root runs a copy of UnfairPlay that nothing has checked: the one the warning above names.",
-            "macOS will ask for Touch ID or your Mac's administrator password. Graft never sees either.",
-            verified
-                ? dialogLine
-                : dialogLine + " It doesn't check what runs, and this time nothing else has either.",
-            "Cancel is always safe: nothing changes.",
+                ? "Root runs Graft's signed copy of UnfairPlay."
+                : "Root runs a copy of UnfairPlay that is unverified: the one the warning above names.",
+            "Canceling makes no changes.",
         ]
     }
 
+    /// Above the exact command: the osascript fallback's dialog differs
+    /// (`FallbackAdminShell`), and this Mac's dialog may too: a Mac without
+    /// Touch ID asks for the password alone.
+    static let commandNote = "If Graft starts this step through osascript instead, macOS's dialog names osascript."
+
     // The unchecked-UnfairPlay warning (review part 4, #1 and #28). Shown
     // above everything else, never inside the script's disclosure.
-    static let uncheckedTitle = "Nothing checks this copy of UnfairPlay"
+    static let uncheckedTitle = "Unverified copy of UnfairPlay"
     static func uncheckedHelperLine(_ helper: String) -> String { "Root would run: \(helper)" }
-    static let uncheckedButton = "Run Unchecked Copy as Root…"
+    static let uncheckedButton = "Run unverified copy as root…"
 
     /// What the warning offers: the explicit second step, or why there isn't one.
     enum UncheckedOffer: Equatable {
@@ -74,7 +74,7 @@ struct AppStoreEnrollSheet: View {
     static func uncheckedOffer(kind: String, release: Bool = AppStoreAccountStore.isRelease) -> UncheckedOffer {
         if AppStoreAccountStore.mayRunUnchecked(kind: kind, release: release) { return .runAnyway }
         if kind == CLIContract.UnverifiedHelperKind.notBundled {
-            return .refused("A release build of Graft runs only the UnfairPlay inside Graft.app as root. This one isn't that copy, so Graft won't run it.")
+            return .refused("A release build of Graft runs only the UnfairPlay inside Graft.app as root. This copy isn't the one inside Graft.app, so Graft won't run it.")
         }
         return .refused("Graft won't run a copy of UnfairPlay it can't check as root.")
     }
@@ -91,7 +91,7 @@ struct AppStoreEnrollSheet: View {
     /// Under the spinner while root runs.
     static func runningLine(limitSeconds: Int?) -> String {
         guard let limitSeconds else { return "This can take a few minutes." }
-        return "This can take a few minutes; it stops by itself after \(duration(limitSeconds))."
+        return "This can take a few minutes; it stops automatically after \(duration(limitSeconds))."
     }
 
     static let stoppingLine = "Stopping…"
@@ -116,7 +116,7 @@ struct AppStoreEnrollSheet: View {
     /// said so at its end or root found none before it started
     /// (`AppStoreAccountStore.Enrol.noFairPlayState`, exit 69).
     static func noStateAdvice(appName: String?) -> String {
-        "This Mac's App Store state, which UnfairPlay reads, isn't there right now: macOS sometimes "
+        "This Mac's App Store state, which UnfairPlay reads, is missing: macOS sometimes "
             + "clears it, even for an app you've already opened. Open \(appName ?? "the app you picked") once, "
             + "then set up again."
     }
@@ -128,6 +128,10 @@ struct AppStoreEnrollSheet: View {
     }
 
     static func openButton(appName: String) -> String { "Open \(appName)" }
+
+    /// Under the outcome when setup finished and status shows no model the
+    /// sheet can use.
+    static let unfinishedLine = "Setup finished, but Graft found no usable decryption model. Try again."
 
     /// What the sheet says about a failed setup: the advice first, when there
     /// is any, then the error as it came, which stays for a report.
@@ -239,7 +243,7 @@ struct AppStoreEnrollSheet: View {
                     .keyboardShortcut(.defaultAction)
                     .disabled(account.blockedBy() != nil)
             default:
-                Button(account.isEnrolling ? "Setting Up…" : "Set Up Decryption…") {
+                Button(account.isEnrolling ? Self.settingUpLabel : Self.setUpLabel) {
                     guard let chosen else { return }
                     Task { await account.prepareEnrol(appPath: chosen) }
                 }
@@ -299,6 +303,10 @@ struct AppStoreEnrollSheet: View {
                 Button(Self.openButton(appName: name)) { account.openEnrolApp() }
             }
             DisclosureGroup("The exact command, run as root", isExpanded: $showScript) {
+                Text(Self.commandNote)
+                    .font(AppFont.monoSmall)
+                    .foregroundStyle(Palette.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
                 ScrollView {
                     Text(command.script)
                         .font(AppFont.monoSmall)
@@ -328,12 +336,12 @@ struct AppStoreEnrollSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Button("Open the Mac App Store") { MacAppStore.open() }
-                Button("Check Again") { Task { await reload() } }
+                Button(Self.checkAgainLabel) { Task { await reload() } }
             }
         } else {
             Picker("App", selection: $chosen) {
                 ForEach(account.candidates) { candidate in
-                    Text(candidate.opened ? candidate.name : "\(candidate.name) (open it once first)")
+                    Text(Self.pickerLabel(candidate))
                         .tag(Optional(candidate.path))
                 }
             }
@@ -353,7 +361,7 @@ struct AppStoreEnrollSheet: View {
                 Text("✓ This Mac is set up for decryption.").foregroundStyle(Palette.success)
             } else {
                 Text(store.status?.unfairplay.modelProblem
-                     ?? "Setup finished, but Graft doesn't see a model it can use. Try again.")
+                     ?? Self.unfinishedLine)
                     .font(AppFont.monoSmall)
                     .foregroundStyle(Palette.warn)
                     .fixedSize(horizontal: false, vertical: true)

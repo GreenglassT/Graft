@@ -14,7 +14,7 @@ Terminal**. It links the app's own `graft` into `~/.local/bin`.
 - The command runs the CLI inside the app, so it updates with the app, and
   Terminal and the app can't drift apart.
 - If another `graft` is already in `~/.local/bin` (a pipx install, say), the
-  section says where it points and offers **Replace it…**. If a `graft` earlier
+  section says where it points and offers **Replace…**. If a `graft` earlier
   on your PATH would win, it says that one is what Terminal runs.
 - Move Graft.app to Applications first: the button won't link a copy running
   from a disk image or from where macOS put a downloaded app it moved aside.

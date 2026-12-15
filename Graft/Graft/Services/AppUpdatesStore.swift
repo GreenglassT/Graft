@@ -67,7 +67,7 @@ final class AppUpdatesStore: ObservableObject {
         /// in `offlineNote`'s place and never with it. Read from the merged
         /// plan, whose kept answers still say they couldn't be asked.
         var sourceNote: String? {
-            plan.flatMap(AppUpdatesStore.unaskedSources).map { "\($0); showing what Graft knows." }
+            plan.flatMap(AppUpdatesStore.unaskedSources).map { "\($0); showing the last known results." }
         }
         /// The full plan found nothing to update: "Nothing left to update",
         /// and the button is Done.
@@ -339,7 +339,7 @@ final class AppUpdatesStore: ObservableObject {
         let serial: Int
     }
 
-    static let noResult = "graft ended without saying how the update went."
+    static let noResult = "graft exited without reporting the update result."
     static let stopped = "Stopped."
     /// How long the kill may be held for a step the CLI is finishing before
     /// the sheet offers Force Stop (spec §11.2).
@@ -597,7 +597,7 @@ final class AppUpdatesStore: ObservableObject {
     }
 
     /// The window read the app list again (`ConfigStore.apps`), and it
-    /// changed: Edit…, a tweak attached or detached, a hold let go, or a
+    /// changed: Edit App…, a tweak attached or detached, a hold let go, or a
     /// change made outside the app (`graft --set-app-options` in Terminal)
     /// and read on a reload. Each app whose plan inputs changed, or that was
     /// added, is checked again, all in one check; with the switch off,
@@ -918,7 +918,7 @@ final class AppUpdatesStore: ObservableObject {
     }
 
     /// The confirmation's line when its plan couldn't check online.
-    nonisolated static let offlineNote = "Couldn't check online; showing what Graft knows."
+    nonisolated static let offlineNote = "Couldn't check online; showing the last known results."
 
     /// Half online (2.4 F1): the sources `plan` couldn't ask now, as the
     /// note's first clause and Check for updates now's, or nil when both
@@ -1065,7 +1065,7 @@ final class AppUpdatesStore: ObservableObject {
             let name = names[app.name] ?? app.name
             switch staging[app.name] {
             case .getting, .claiming:
-                work[app.name] = "\(name) is getting from the App Store — wait for it to finish"
+                work[app.name] = "\(name) is downloading from the App Store — wait for it to finish"
             case .providing:
                 work[app.name] = "\(name) is staging an IPA — wait for it to finish"
             case nil:
@@ -1328,6 +1328,13 @@ final class AppUpdatesStore: ObservableObject {
     private func note(_ event: BuildEvent) {
         guard var p = progress else { return }
         var lines: [LogLine] = []
+        // A download that staged a file succeeded, whatever version it names
+        // at its end (`UpdateLog.flush`).
+        switch event {
+        case .ipaProvided: if let app = p.current { log.markDownloaded(app: app) }
+        case let .appStoreAlreadyStaged(record): log.markDownloaded(app: record.app)
+        default: break
+        }
         switch event {
         case let .updatePlan(record):
             // The run's own plan (review S4): its rows, and the slot covers
@@ -1494,14 +1501,56 @@ final class UpdateLog: ObservableObject {
         due?.cancel()
         due = nil
         guard !waiting.isEmpty else { return }
-        lines += waiting
+        var next = lines
+        for line in waiting {
+            // A step's ✓ line takes the place of its → line, in the same
+            // words: one line per step.
+            let isDownload = line.step.map { $0.hasSuffix("|\(CLIContract.Update.stepGet)|") } ?? false
+            if let step = line.step, line.kind != .arrow,
+               let at = next.lastIndex(where: { $0.step == step && $0.kind == .arrow }) {
+                let started = next[at]
+                if line.waiting {
+                    // A device that isn't connected waits: it isn't a failure.
+                    next[at] = LogLine(kind: .dim, text: line.text, step: step)
+                    continue
+                }
+                // Only a successful end is ✓. One that carries an error keeps
+                // it on a failure line. A download's end names the version it
+                // staged, which is no error and can differ from the planned
+                // one: it succeeded when the CLI said it staged a file
+                // (`markDownloaded`), and failed otherwise.
+                let failed = line.failure.flatMap { error in
+                    isDownload && downloaded.contains(step) ? nil : error
+                }
+                next[at] = failed.map { LogLine(kind: .warn, text: "✗" + started.text.dropFirst() + ": " + $0, step: step) }
+                    ?? LogLine(kind: .ok, text: "✓" + started.text.dropFirst(), step: step)
+            } else if isDownload, line.kind != .arrow {
+                // A download's end with no → line before it: nothing says it
+                // failed, so nothing is shown.
+                continue
+            } else {
+                next.append(line)
+            }
+        }
+        lines = next
         waiting = []
+    }
+
+    /// The downloads the CLI said staged a file, by step key.
+    /// Unpublished: bookkeeping, which nothing draws.
+    private var downloaded: Set<String> = []
+
+    /// An app's download staged a file (`ipa-provided`, `appstore-already-staged`):
+    /// its end is a success whatever version it names.
+    func markDownloaded(app: String) {
+        downloaded.insert("\(app)|\(CLIContract.Update.stepGet)|")
     }
 
     /// A new run: nothing of the last one, published or waiting.
     func clear() {
         due?.cancel()
         due = nil
+        downloaded = []
         waiting = []
         lines = []
     }

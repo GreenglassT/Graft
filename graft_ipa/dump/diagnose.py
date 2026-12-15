@@ -115,7 +115,8 @@ _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 #: A stored root password the device refused: the button, as the app shows it
 #: (the card runs the dump), and the command, as Terminal does.
 _SET_THE_PASSWORD = (
-    "set the device's root password again with Set root password… on the device's Decrypt card"
+    "set the device's root password again with Set root password… in Dump an app on the "
+    "device's page"
 )
 _SET_THE_PASSWORD_CLI = (
     "store the device's root password with `graft --set-ssh-password` (it is "
@@ -172,7 +173,7 @@ RULES: tuple[Rule, ...] = (
         "this way, so another try rarely helps. Graft dumps the app without its "
         "extensions instead with frida-ios-dump (frida-server 16) or bagbak 5.x "
         "(frida-server 17); if you need them, add a decrypted IPA from elsewhere "
-        "yourself, on the app's Source IPA",
+        "yourself, in the app's IPA section",
         TOOL,
         cli_hint="bagbak has already retried it, and on some devices every extension dies "
         "this way, so another try rarely helps. Graft dumps the app without its "
@@ -357,7 +358,7 @@ RULES: tuple[Rule, ...] = (
     Rule(
         "frida-device-unseen", FRIDA_QUESTIONS, None,
         "frida doesn't see {device}",
-        "check the cable and that frida-server is running (Re-check on its Decrypt card), then retry",
+        "check the cable and that frida-server is running (Check again in Dump an app), then retry",
         TOOL,
         cli_hint="check the cable and that frida-server is running (`graft --decrypt-check "
         "--device {udid}`), then retry",
@@ -423,7 +424,7 @@ RULES: tuple[Rule, ...] = (
         "{bundle_id} started and then exited on its own",
         "the app quit within a second of launching under frida. The device's own "
         "launcher would have been the second opinion, but it could not be reached "
-        "— check SSH on the device (Re-check on its Decrypt card). Apps that refuse "
+        "— check SSH on the device (Check again in Dump an app). Apps that refuse "
         "to run on a jailbroken device quit exactly like this.",
         TOOL,
         cli_hint="the app quit within a second of launching under frida. The device's own "
@@ -483,7 +484,7 @@ RULES: tuple[Rule, ...] = (
         "pull-no-space", PULL, None,
         "there isn't room on this Mac to copy {bundle_id}'s app",
         "it needs about {space_needed} MB free and there are {space_free} MB: free some space "
-        "(Graft's Cache pane shows what staged IPAs take), then retry",
+        "(IPAs, in Graft's sidebar, lists the IPAs Graft keeps and their sizes), then retry",
         DEVICE,
     ),
     # Two app folders on the device claim one bundle id: a leftover of an
@@ -530,7 +531,7 @@ RULES: tuple[Rule, ...] = (
         "the dump of {bundle_id} stalled: {backend} printed nothing for {stalled_for}, "
         "so Graft stopped it",
         "unlock the device and keep it awake, open the app on it, then dump again. If it "
-        "stalls again, turn on Verbose on the Decrypt card to see where it stops",
+        "stalls again, turn on Verbose in Dump an app's ⋯ menu to see where it stops",
         TOOL,
         cli_hint="unlock the device and keep it awake, open the app on it, then dump again. "
         "If it stalls again, run the dump with --verbose to see where it stops",
@@ -639,8 +640,8 @@ def explain(
         # as the dump runs. The app's words name its checkbox, Terminal's the flag.
         return DecryptError(
             said,
-            hint=f"{tool} stopped with an error. Turn on Verbose on the Decrypt card and dump "
-            "again to see what it printed",
+            hint=f"{tool} stopped with an error. Turn on Verbose in Dump an app's ⋯ menu and "
+            "dump again to see what it printed",
             cli_hint=f"{tool} stopped with an error. Run the dump again with --verbose to see "
             "what it printed",
         )

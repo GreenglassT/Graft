@@ -69,7 +69,7 @@ def test_the_stop(tmp_path: Path, monkeypatch, own, override, device, stops) -> 
             min_ios.refuse_if_below(cfg, cfg.apps["example"], device="Example iPad", udid=UDID, ipa=ipa)
         assert exc.value.message == f"Example needs iOS {override or own}; Example iPad has iOS {device}."
         # Every way out, whatever set the minimum (spec §9.6).
-        assert "Edit App › Advanced" in exc.value.hint
+        assert "Edit App › General" in exc.value.hint
         assert f"update the device to iOS {override or own} or later" in exc.value.hint
     else:
         min_ios.refuse_if_below(cfg, cfg.apps["example"], device="Example iPad", udid=UDID, ipa=ipa)

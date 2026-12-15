@@ -3,13 +3,43 @@ import Combine
 
 private typealias Flag = CLIContract.Flag
 
+/// A tweak a Download put in the tweaks folder: the facts Canister and Repos
+/// keep. `DownloadedTweakLine` words them, the same in both panes.
+struct DownloadedTweak: Equatable {
+    /// The package's name as the result listed it; nil or empty when it
+    /// listed none.
+    let name: String?
+    /// The file Graft saved it as, from `canister-fetch-end`.
+    let filename: String
+    let sizeBytes: Int
+
+    /// The tweak as Graft names it elsewhere (`TweakRecord.displayName`): the
+    /// package's name, and the file's only when the package has none.
+    var displayName: String {
+        guard let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else {
+            return filename
+        }
+        return name
+    }
+}
+
+/// What Canister and Repos say about the last Download: one under way (or,
+/// in Repos, a repo just added), in the store's own words, which the
+/// toolbar shows in place of its count; or one that landed, as facts the
+/// pane words under its toolbar.
+enum FetchNote: Equatable {
+    case status(String)
+    case downloaded(DownloadedTweak)
+}
+
 @MainActor
 final class CanisterStore: ObservableObject {
     @Published private(set) var results: [CanisterPackage] = []
     @Published private(set) var hasSearched: Bool = false
     @Published private(set) var isSearching: Bool = false
     @Published private(set) var isFetching: Bool = false
-    @Published private(set) var fetchResult: String?
+    /// The next Download or search clears a landed one.
+    @Published private(set) var fetchResult: FetchNote?
     @Published var lastError: String?
 
     let runner: CLIRunner
@@ -19,6 +49,7 @@ final class CanisterStore: ObservableObject {
     }
 
     func search(query: String, argsOverride: [String]? = nil) async throws -> [CanisterPackage] {
+        if case .downloaded = fetchResult { fetchResult = nil }
         let trimmed = query.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else {
             results = []
@@ -44,13 +75,17 @@ final class CanisterStore: ObservableObject {
             + (repository.map { $0.isEmpty ? [] : [Flag.fetchRepository, $0] } ?? [])
     }
 
-    func fetch(_ target: String, repository: String? = nil, argsOverride: [String]? = nil) async throws {
+    /// `name` is the package's name as the result listed it, for the line
+    /// after the Download lands.
+    func fetch(
+        _ target: String, repository: String? = nil, name: String? = nil, argsOverride: [String]? = nil
+    ) async throws {
         isFetching = true
-        fetchResult = "Fetching \(target)…"
+        fetchResult = .status("Downloading \(target)…")
         let args = argsOverride ?? Self.fetchArguments(target, repository: repository)
         let events: [BuildEvent]
         do {
-            events = try await runner.runEvents(args, failing: "Fetch")
+            events = try await runner.runEvents(args, failing: "Download")
         } catch {
             // Every failure path clears both flags: a launch that never
             // started and a non-zero exit leave the same "not fetching, no
@@ -64,7 +99,7 @@ final class CanisterStore: ObservableObject {
             guard case let .canisterFetchEnd(outcome) = event else { continue }
             switch outcome {
             case .success(let filename, let sizeBytes, _):
-                fetchResult = "Fetched \(filename) (\(sizeBytes / 1024) KB)"
+                fetchResult = .downloaded(DownloadedTweak(name: name, filename: filename, sizeBytes: sizeBytes))
             case .failure(let error):
                 fetchResult = nil
                 throw CLIError.reported(error)

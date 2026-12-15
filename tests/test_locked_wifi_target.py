@@ -24,7 +24,7 @@ import pytest
 from graft_ipa import devices_seen, installer, update_readiness
 from graft_ipa.build_log import BuildLog
 from graft_ipa.config import Config, load_config
-from graft_ipa.errors import DeviceNotConnectedError, InstallError
+from graft_ipa.errors import DeviceNotConnectedError, GraftError, InstallError
 from graft_ipa.installer import Target
 from graft_ipa.json_output import JsonEmitter
 from graft_ipa.update_readiness import FullProbe
@@ -289,7 +289,25 @@ def test_a_reinstall_goes_to_a_locked_phone(temp_config_env: Path, tmp_path: Pat
 # --- Build & Install: goes on to the device, as on USB -----------------------------
 
 
-def _build(tmp_path: Path, capsys, *, device: str | None, default: str | None = None):
+class DeviceNotFoundError(Exception):
+    """pymobiledevice3's, by name: `connection_hint` reads the name."""
+
+
+def _real_push_that_fails(*args, **kwargs):
+    """`lc_runner.push_ipa_to_livecontainer`, for real, over a session whose
+    phone can't be found by its UDID."""
+    from graft_ipa import device_session, lc_runner
+
+    def run(coro):
+        coro.close()
+        raise DeviceNotFoundError("no such device")
+
+    with patch.object(device_session, "run", run):
+        return lc_runner.push_ipa_to_livecontainer(*args, **kwargs)
+
+
+def _build(tmp_path: Path, capsys, *, device: str | None, default: str | None = None,
+           push_fails: bool = False):
     """A LiveContainer build, everything stubbed but which device it goes to
     (`installer.resolve_target`, for real), as `test_target_choice` builds one."""
     from graft_ipa import cli as cli_mod
@@ -314,13 +332,16 @@ def _build(tmp_path: Path, capsys, *, device: str | None, default: str | None = 
         pushed = lc.push_ipa_to_livecontainer.return_value
         pushed.size_bytes, pushed.bundle_id = 1024, "com.kdt.livecontainer"
         pushed.documents_path, pushed.others = "Documents/example.ipa", []
+        if push_fails:
+            # The real push, with the phone's answer a DeviceNotFoundError.
+            lc.push_ipa_to_livecontainer.side_effect = _real_push_that_fails
         try:
             cli_mod._build_one(
                 cfg=cfg, log=BuildLog(tmp_path / "log.sqlite"), app_name="example",
                 dry_run=False, skip_install=False, skip_decrypt_check=False,
                 verbose=False, device=device, emitter=JsonEmitter(),
             )
-        except InstallError as e:
+        except GraftError as e:
             error = e
     events = [json.loads(line) for line in capsys.readouterr().out.splitlines()
               if line.startswith("{")]
@@ -361,3 +382,354 @@ def test_the_build_harness_refuses_a_phone_that_isnt_there(tmp_path: Path, capsy
     (end,) = [e for e in events if e["type"] == "build-end"]
     assert f"requested device {PHONE} not connected" in end["error"]
 
+
+
+# --- the leftovers: the install step, a lone phone, --reconcile, preflight ---------
+
+LOCKED_LINE = "the device is locked or hasn't trusted this Mac — unlock it, tap Trust if asked, and re-run."
+NOT_THERE_LINE = "the device is not connected — plug it in by USB (or keep it on the same Wi-Fi) and re-run."
+
+
+def test_canonical_udid_maps_a_remembered_service_name(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    _remember(state)
+
+    assert installer.canonical_udid(SERVICE_NAME, state) == PHONE
+    assert installer.canonical_udid(OTHER_SERVICE_NAME, state) == OTHER
+
+
+def test_canonical_udid_leaves_a_udid_another_devices_name_and_no_state(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    devices_seen.remember(state, PHONE, name="Example iPhone", wifi_mac=MAC)
+
+    assert installer.canonical_udid(PHONE, state) == PHONE
+    assert installer.canonical_udid(OTHER_SERVICE_NAME, state) == OTHER_SERVICE_NAME, "no phone has it"
+    assert installer.canonical_udid(SERVICE_NAME, None) == SERVICE_NAME
+    devices_seen.path(state).write_bytes(b"\xff not json")
+    assert installer.canonical_udid(SERVICE_NAME, state) == SERVICE_NAME
+
+
+def test_only_a_remembered_service_name_has_a_udid_behind_it(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    _remember(state)
+
+    assert installer._service_name_udid(SERVICE_NAME, state) == PHONE
+    assert installer._service_name_udid(PHONE, state) is None
+    assert installer._service_name_udid("02:00:00:00:00:09@fe80::1", state) is None
+    assert installer._service_name_udid(SERVICE_NAME, None) is None
+
+
+@pytest.mark.parametrize("transport", TRANSPORTS)
+def test_found_by_service_name_only_when_listed_by_nothing_else(tmp_path: Path, transport: str) -> None:
+    state = tmp_path / "state"
+    _remember(state)
+
+    found = installer.found_by_service_name(PHONE, [(OTHER, "usb"), LISTED[transport]], state)
+
+    assert found is (transport == "wifi")
+    assert not installer.found_by_service_name(PHONE, [(SERVICE_NAME, "network"), (PHONE, "usb")], state)
+    assert not installer.found_by_service_name(PHONE, [(SERVICE_NAME, "network")], None)
+    assert not installer.found_by_service_name(PHONE, [(OTHER_SERVICE_NAME, "network")], state)
+
+
+def test_a_phone_still_locked_on_wifi_at_install_gets_the_locked_line() -> None:
+    assert installer.connection_hint("DeviceNotFoundError: x", locked_on_wifi=True) == LOCKED_LINE
+    assert installer.connection_hint("NoDeviceConnectedError", locked_on_wifi=True) == LOCKED_LINE
+    assert installer.connection_hint("DeviceNotFoundError: x") == NOT_THERE_LINE
+    assert installer.connection_hint("NoDeviceConnectedError", locked_on_wifi=False) == NOT_THERE_LINE
+    assert installer.connection_hint("PasswordRequiredError", locked_on_wifi=True) == LOCKED_LINE
+
+
+@pytest.mark.parametrize("transport", TRANSPORTS)
+def test_install_step_uses_the_locked_line_for_a_service_name_target(
+    tmp_path: Path, bench, monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    """Stage 5 installs on PHONE, the UDID. Only a phone usbmux lists by its
+    service name gets the locked wording; the class and the output are the
+    same either way."""
+    cfg = _cfg(tmp_path)
+    _remember(cfg.state_dir)
+    bench(LISTED[transport])
+
+    def fail(*_a, **_k):
+        raise installer.device_install.DeviceInstallError("DeviceNotFoundError: no such device")
+
+    monkeypatch.setattr(installer.device_install, "install_ipa", fail)
+    with pytest.raises(InstallError) as raised:
+        installer.install(tmp_path / "x.ipa", PHONE, state_dir=cfg.state_dir)
+
+    assert raised.value.hint == (LOCKED_LINE if transport == "wifi" else NOT_THERE_LINE)
+    assert raised.value.message == "installing on the device failed"
+    assert raised.value.output == "DeviceNotFoundError: no such device"
+
+
+@pytest.mark.parametrize("transport", TRANSPORTS)
+def test_lone_locked_wifi_phone_is_targeted_by_its_udid(tmp_path: Path, bench, transport: str) -> None:
+    cfg = _cfg(tmp_path)
+    _remember(cfg.state_dir)
+    bench(LISTED[transport])
+
+    assert installer.select_device(None, state_dir=cfg.state_dir) == (PHONE, LISTED[transport][1])
+
+
+@pytest.mark.parametrize("transport", TRANSPORTS)
+def test_a_lone_phone_with_no_pick_and_no_default_is_targeted_and_named(
+    tmp_path: Path, bench, transport: str
+) -> None:
+    cfg = _cfg(tmp_path)
+    _remember(cfg.state_dir)
+    bench(LISTED[transport])
+
+    assert installer.resolve_target(cfg, None) == Target(
+        PHONE, "Example iPhone", LISTED[transport][1])
+
+
+def test_a_lone_service_name_stays_as_it_was_where_nothing_ties_it(tmp_path: Path, bench) -> None:
+    cfg = _cfg(tmp_path)
+    bench((OTHER_SERVICE_NAME, "network"))
+    assert installer.select_device(None, state_dir=cfg.state_dir) == (OTHER_SERVICE_NAME, "network")
+    assert installer.select_device(None) == (OTHER_SERVICE_NAME, "network")
+    assert installer.resolve_target(cfg, None).udid == OTHER_SERVICE_NAME
+
+    _remember(cfg.state_dir)
+    bench((SERVICE_NAME, "network"))
+    assert installer.select_device(None) == (SERVICE_NAME, "network"), "no state folder to ask"
+    bench((PHONE, "usb"))
+    assert installer.select_device(None, state_dir=cfg.state_dir) == (PHONE, "usb")
+
+
+@pytest.mark.parametrize("transport", TRANSPORTS)
+def test_reconcile_says_a_remembered_locked_wifi_phone_is_locked(
+    tmp_path: Path, bench, monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    from graft_ipa import cli as cli_mod
+
+    state = tmp_path / "state"
+    _remember(state)
+    bench(LISTED[transport])
+    said: list[str] = []
+    monkeypatch.setattr(cli_mod, "_warn", lambda _emitter, message, **_k: said.append(message))
+
+    class Log:
+        def latest_delivery(self, _app):
+            return {"delivery": "livecontainer", "udid": PHONE}
+
+    udid = cli_mod._reconcile_device(Log(), "example", device=None, emitter=None, state_dir=state)
+
+    if transport == "usb":
+        assert udid == PHONE and said == []
+    else:
+        assert udid is None
+        assert said == ["no device checked for example: Example iPhone is locked: unlock it to check."]
+    assert not any("isn't connected" in m for m in said)
+
+
+def test_reconcile_still_says_a_phone_that_isnt_there_isnt_connected(
+    tmp_path: Path, bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from graft_ipa import cli as cli_mod
+
+    state = tmp_path / "state"
+    _remember(state)
+    bench((OTHER_SERVICE_NAME, "network"))
+    said: list[str] = []
+    monkeypatch.setattr(cli_mod, "_warn", lambda _emitter, message, **_k: said.append(message))
+
+    class Log:
+        def latest_delivery(self, _app):
+            return {"delivery": "livecontainer", "udid": PHONE}
+
+    assert cli_mod._reconcile_device(Log(), "example", device=None, emitter=None,
+                                     state_dir=state) is None
+    assert said == ["no device checked for example: Example iPhone isn't connected"]
+
+
+@pytest.mark.parametrize("transport", TRANSPORTS)
+def test_preflight_devices_row_names_a_locked_wifi_phone(tmp_path: Path, transport: str) -> None:
+    from graft_ipa import preflight
+
+    cfg = _cfg(tmp_path)
+    _remember(cfg.state_dir)
+
+    (row,) = preflight.check_devices(cfg, check_profile=False, udids=[LISTED[transport][0]])
+
+    if transport == "wifi":
+        assert row.detail == "Example iPhone (locked)"
+    else:
+        assert row.detail == PHONE
+    assert SERVICE_NAME not in row.detail
+
+
+def test_preflight_devices_row_names_an_unremembered_phone_by_its_udid(tmp_path: Path) -> None:
+    from graft_ipa import preflight
+
+    cfg = _cfg(tmp_path)
+    devices_seen.remember(cfg.state_dir, PHONE, wifi_mac=MAC)
+
+    (row,) = preflight.check_devices(
+        cfg, check_profile=False, udids=[SERVICE_NAME, OTHER_SERVICE_NAME, OTHER])
+
+    assert row.detail == f"{PHONE} (locked), {OTHER_SERVICE_NAME}, {OTHER}"
+
+
+# --- the LiveContainer push is the install step, too ---------------------------------
+
+
+@pytest.mark.parametrize("transport", TRANSPORTS)
+def test_a_livecontainer_build_still_locked_on_wifi_gets_the_locked_line(
+    tmp_path: Path, capsys, bench, transport: str
+) -> None:
+    from graft_ipa import lc_runner
+
+    bench(LISTED[transport])
+
+    events, _lc, error = _build(tmp_path, capsys, device=PHONE, push_fails=True)
+
+    assert isinstance(error, lc_runner.LiveContainerError)
+    assert error.exit_code == 21
+    assert error.message.startswith("failed to push ") and "into LiveContainer" in error.message
+    assert error.hint == (LOCKED_LINE if transport == "wifi" else NOT_THERE_LINE)
+    (end,) = [e for e in events if e["type"] == "build-end"]
+    assert end["ok"] is False
+    stages = [(e["name"], e["status"]) for e in events if e["type"] == "stage"]
+    assert stages[-1] == ("lc-push", "start"), "the failing step is the push"
+
+
+def test_a_livecontainer_push_with_no_state_dir_or_an_unknown_name_is_as_before(
+    tmp_path: Path, bench
+) -> None:
+    from graft_ipa import lc_runner
+
+    ipa = tmp_path / "x.ipa"
+    ipa.write_bytes(b"x")
+    state = tmp_path / "state"
+    _remember(state)
+    bench((SERVICE_NAME, "network"))
+    for kwargs in ({}, {"state_dir": tmp_path / "empty-state"}):
+        with pytest.raises(lc_runner.LiveContainerError) as raised:
+            _real_push_that_fails(ipa, PHONE, **kwargs)
+        assert raised.value.hint == NOT_THERE_LINE
+
+
+@pytest.mark.parametrize("transport", TRANSPORTS)
+def test_a_sandbox_that_wont_open_for_a_phone_locked_on_wifi_says_it_is_locked(
+    tmp_path: Path, bench, monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    import asyncio
+
+    import pymobiledevice3.services.house_arrest as house_arrest_mod
+
+    from graft_ipa import lc_runner
+
+    from .test_lc_discovery import OTHER as LC_OTHER
+    from .test_lc_discovery import fake_device
+
+    state = tmp_path / "state"
+    _remember(state)
+    bench(LISTED[transport])
+    fake_device(monkeypatch, [f"com.kdt.livecontainer.{LC_OTHER}"])
+
+    async def not_found(*, lockdown, bundle_id):
+        raise DeviceNotFoundError("no such device")
+
+    monkeypatch.setattr(house_arrest_mod.HouseArrestService, "create", not_found)
+    ipa = tmp_path / "x.ipa"
+    ipa.write_bytes(b"x")
+
+    def push(**kwargs):
+        with pytest.raises(lc_runner.LiveContainerError) as raised:
+            asyncio.run(lc_runner._push_async(
+                ipa, "x.ipa", PHONE, pinned=None, team=None, free_account=True,
+                ours={}, archives=[], **kwargs))
+        return raised.value
+
+    err = push(state_dir=state)
+    assert err.message.startswith("could not open sandbox")
+    assert err.hint == (LOCKED_LINE if transport == "wifi" else NOT_THERE_LINE)
+    assert push().hint == NOT_THERE_LINE
+
+
+@pytest.mark.parametrize("transport", TRANSPORTS)
+def test_a_reinstall_passes_its_state_folder_to_the_push(
+    temp_config_env: Path, tmp_path: Path, bench, transport: str
+) -> None:
+    from graft_ipa import cli as cli_mod
+    from graft_ipa.lc_runner import LCDeliveryResult
+
+    from .test_cli_reinstall import _seed_app_in_config
+
+    _seed_app_in_config(temp_config_env, "echo", delivery="livecontainer")
+    cfg = load_config(temp_config_env)
+    _remember(cfg.state_dir)
+    bench(LISTED[transport])
+    ipa = tmp_path / "echo.ipa"
+    ipa.write_bytes(b"x" * 1024)
+    BuildLog(cfg.state_dir / "log.sqlite").record(
+        app="echo", bundle_id="com.example.echo", version="1.0", tweaks=[], ipa_path=ipa,
+        signing_team=None, udid=PHONE, success=True, target="device", delivery="livecontainer",
+    )
+    (row,) = BuildLog(cfg.state_dir / "log.sqlite").recent(app="echo")
+    pushed = LCDeliveryResult(udid=PHONE, bundle_id="com.kdt.livecontainer",
+                              documents_path="Documents/echo.ipa", size_bytes=1024)
+
+    with patch.object(cli_mod.lc_runner, "push_ipa_to_livecontainer", return_value=pushed) as push:
+        cli_mod._do_reinstall_build(cfg, row["id"], emitter=JsonEmitter(stream=StringIO()))
+
+    assert push.call_args.kwargs["state_dir"] == cfg.state_dir
+
+
+def test_only_a_not_found_failure_asks_usbmux(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    state = tmp_path / "state"
+    _remember(state)
+    asked: list[int] = []
+    monkeypatch.setattr(installer, "locked_on_wifi", lambda *_a: asked.append(1) or True)
+
+    assert installer.connection_hint_for("BrokenPipeError: x", PHONE, state) is not None
+    assert asked == []
+    assert installer.connection_hint_for("DeviceNotFoundError: x", PHONE, state) == LOCKED_LINE
+    assert asked == [1]
+    assert installer.connection_hint_for("DeviceNotFoundError: x", PHONE, None) == NOT_THERE_LINE
+    assert asked == [1]
+
+
+def test_an_unaskable_usbmux_leaves_the_old_words(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    state = tmp_path / "state"
+    _remember(state)
+
+    def broken():
+        raise RuntimeError("usbmuxd isn't running")
+
+    monkeypatch.setattr(installer, "list_connected_devices_with_transport", broken)
+
+    assert installer.connection_hint_for("DeviceNotFoundError: x", PHONE, state) == NOT_THERE_LINE
+
+
+@pytest.mark.parametrize("transport", TRANSPORTS)
+def test_the_push_hands_its_state_folder_to_the_sandbox_step(
+    tmp_path: Path, bench, monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    """Through `push_ipa_to_livecontainer` itself, not `_push_async` alone."""
+    import pymobiledevice3.services.house_arrest as house_arrest_mod
+
+    from graft_ipa import lc_runner
+
+    from .test_lc_discovery import OTHER as LC_OTHER
+    from .test_lc_discovery import fake_device
+
+    state = tmp_path / "state"
+    _remember(state)
+    bench(LISTED[transport])
+    fake_device(monkeypatch, [f"com.kdt.livecontainer.{LC_OTHER}"])
+
+    async def not_found(*, lockdown, bundle_id):
+        raise DeviceNotFoundError("no such device")
+
+    monkeypatch.setattr(house_arrest_mod.HouseArrestService, "create", not_found)
+    ipa = tmp_path / "x.ipa"
+    ipa.write_bytes(b"x")
+
+    with pytest.raises(lc_runner.LiveContainerError) as raised:
+        lc_runner.push_ipa_to_livecontainer(ipa, PHONE, free_account=True, state_dir=state)
+
+    assert raised.value.message.startswith("could not open sandbox")
+    assert raised.value.hint == (LOCKED_LINE if transport == "wifi" else NOT_THERE_LINE)

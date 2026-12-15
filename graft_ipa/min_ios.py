@@ -259,7 +259,7 @@ def stop_hints(app: AppConfig, minimum: str, *, archive: bool,
         # of Minimum iOS beside it is refused: it's the one to change.
         return (f"lower or remove the -m in the app's extra cyan options (config.yaml), or {update}",
                 f"lower or remove -m in the app's cyan.extra_args in config.yaml, or {update}")
-    lower_app = "a lower Minimum iOS in Edit App › Advanced (the app may not run on an older iOS)"
+    lower_app = "a lower Minimum iOS in Edit App › General (the app may not run on an older iOS)"
     lower_cli = (f"a lower minimum (graft --set-app-options --app {name} --minimum-ios <version>; "
                  "the app may not run on an older iOS)")
     older_app = "an older version its iOS can run (Get an older version… on the app's page)"

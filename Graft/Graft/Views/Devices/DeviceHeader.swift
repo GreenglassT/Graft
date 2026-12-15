@@ -43,6 +43,15 @@ struct DeviceHeader: View {
     var isRefreshing: Bool = false
     var onRefresh: () -> Void = {}
 
+    /// `ConfigStore.account`: a paid account's header shows Copy UDID as a
+    /// button too (`showsCopyUDID`). Nil (not known yet) shows the context
+    /// menu's only.
+    let account: AccountMode?
+    /// Where Copy UDID puts the UDID: the general pasteboard in the app
+    /// (`GraftApp`, through `ContentView` and `DeviceDetailView`), a
+    /// pasteboard of its own in a test, nil in a test with nothing to copy.
+    let pasteboard: NSPasteboard?
+
     /// The size `DeviceSilhouette`'s own doc comment names for a detail-pane
     /// header, against 14×21 for a sidebar row. Every dimension inside it is a
     /// fraction of this, so the two call sites stay the same drawing.
@@ -57,24 +66,40 @@ struct DeviceHeader: View {
                         .tightTitle()
                         .lineLimit(1)
                         // The name is user-supplied and can be long enough to
-                        // be truncated here; hovering gets all of it, the same
-                        // bargain `MetaCell` strikes for a truncated UDID.
-                        .help(device.name)
+                        // be truncated here, so hovering gets all of it, with
+                        // the UDID (D§6.2: it has no cell of its own), and
+                        // Copy UDID is a right-click away.
+                        .help(Self.nameHelp(device))
+                        .contextMenu {
+                            Button(Self.copyUDIDLabel) { Self.copyUDID(device, to: pasteboard) }
+                        }
                     if isDefaultTarget {
                         // `fixedSize`, so a long name truncates rather than
                         // squeezing the chip: both are `Text` in one HStack,
                         // and without this SwiftUI is free to compress the
-                        // two-word label into "Default t…". Safe on this one
+                        // label into "Def…". Safe on this one
                         // because the string is a constant — it is unbounded
                         // *user* text under `fixedSize` that blanks this pane.
                         defaultTargetChip.fixedSize()
                     }
                 }
-                Text(subtitle)
-                    .font(AppFont.monoSmall)
-                    .foregroundStyle(Palette.textDim)
-                    .lineLimit(1)
-                    .help(Self.modelHelp(device))
+                HStack(spacing: Metrics.controlGap) {
+                    Text(subtitle)
+                        .font(AppFont.monoSmall)
+                        .foregroundStyle(Palette.textDim)
+                        .lineLimit(1)
+                        .help(Self.modelHelp(device))
+                    // On the identity line, after the iOS version and the
+                    // connection: what developer.apple.com asks for to
+                    // register this device, which a paid account does there.
+                    // `fixedSize`, as the chip above: a constant, so it
+                    // can't push the header, and never "Copy U…".
+                    if Self.showsCopyUDID(account: account) {
+                        Button(Self.copyUDIDLabel) { Self.copyUDID(device, to: pasteboard) }
+                            .controlSize(.small)
+                            .fixedSize()
+                    }
+                }
             }
             Spacer(minLength: Metrics.controlGap)
             // Same reason as the chip: the button shares this row with a name
@@ -84,31 +109,53 @@ struct DeviceHeader: View {
         }
     }
 
-    /// `iPhone · iOS 16.3.1 · USB` — the kind of device, with the product
-    /// type ("iPhone14,2") on the tooltip (`modelHelp`) for a bug report
-    /// (2.4): the identifier is jargon on the page. Not a marketing name
-    /// ("iPhone 13 Pro"), which would mean a table that goes stale every
-    /// September and is silently wrong for anything newer than its last
-    /// update.
+    /// `iOS 16.3.1 · USB` (D§6.2): the name above already says which kind
+    /// of device this is. The product type ("iPhone14,2") is on the tooltip
+    /// (`modelHelp`) for a bug report (2.4): the identifier is jargon on the
+    /// page.
     private var subtitle: String { Self.subtitle(device) }
 
     static func subtitle(_ device: DeviceRecord) -> String {
-        "\(device.kindName) · iOS \(device.iosVersion) · \(device.connectionType.rawValue)"
+        "iOS \(device.iosVersion) · \(device.connectionType.rawValue)"
     }
 
     static func modelHelp(_ device: DeviceRecord) -> String { "Model \(device.model)" }
 
+    /// The name's tooltip: all of a name that may be truncated, and the UDID.
+    static func nameHelp(_ device: DeviceRecord) -> String { "\(device.name)\nUDID \(device.udid)" }
+
+    /// The name's context menu item, as the sidebar's row and the Apple TV
+    /// page name it, and a paid account's button.
+    static let copyUDIDLabel = AddAppleTVSheet.copyUDIDLabel
+
+    /// A paid account registers its devices at developer.apple.com, which
+    /// asks for the UDID, so Copy UDID is a visible button there too. A free
+    /// Apple ID registers nothing, and keeps the context menu's.
+    static func showsCopyUDID(account: AccountMode?) -> Bool { account == .paid }
+
+    /// Copy UDID, from the context menu and the button alike: the device's
+    /// UDID on `pasteboard`, and nothing else. Graft registers nothing and
+    /// asks nothing of the device here.
+    static func copyUDID(_ device: DeviceRecord, to pasteboard: NSPasteboard?) {
+        guard let pasteboard else { return }
+        Pasteboard.copy(device.udid, to: pasteboard)
+    }
+
+    /// The chip on the default device (D§5.3: "Default", in sentence case;
+    /// the chip draws it in capitals).
+    static let defaultChip = "Default"
+
     /// Filled with the app's tint rather than drawn like the connection pill
     /// beside it, because this one is a *claim about configuration* — the one
-    /// phone a build lands on when nothing else is named — and it should be
-    /// findable across a bench of several panes that otherwise look alike.
+    /// phone a build goes to when nothing else is named — and it should be
+    /// findable across a bench of several pages that otherwise look alike.
     ///
     /// Not `labelCaps()`, which is otherwise exactly this typography:
     /// that modifier also fixes the color at `Palette.textMuted`, and muted on
     /// `accentSelect` is 2.5:1. `onAccentMuted` exists for precisely this — see
     /// its doc comment — and carries 5.10:1 on this fill.
     private var defaultTargetChip: some View {
-        Text("Default target")
+        Text(Self.defaultChip)
             .font(AppFont.label)
             .tracking(0.6)
             .textCase(.uppercase)
@@ -119,11 +166,10 @@ struct DeviceHeader: View {
             .help("Builds are delivered to this device unless another is chosen.")
     }
 
-    /// Re-reads the device list *and* this phone's vitals — see
-    /// `DeviceDetailView.refresh`. Kept in the shape the deleted Devices pane's
-    /// toolbar Refresh had, deliberately: it is the same gesture in the pane
-    /// that replaced it, and a control that changed appearance across the move
-    /// would read as a different action.
+    /// Re-reads the device list, this phone's vitals, its delivery states and
+    /// its LiveContainer — see `DeviceDetailView.refreshAll`. Small, as
+    /// Installed apps' List apps is: reading again isn't the page's main
+    /// action, and the LiveContainer card's button is the regular size.
     private var refreshButton: some View {
         Button(action: onRefresh) {
             if isRefreshing {
@@ -135,6 +181,7 @@ struct DeviceHeader: View {
                 Symbols.refresh.label("Refresh")
             }
         }
+        .controlSize(.small)
         .disabled(isRefreshing)
     }
 }

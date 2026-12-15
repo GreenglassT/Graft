@@ -114,11 +114,10 @@ final class BuildTargetBarTests: XCTestCase {
         XCTAssertEqual(target, .noDevice)
         XCTAssertTrue(target.blocksBuild)
         XCTAssertFalse(target.needsAttention, "neutral, not amber")
-        XCTAssertEqual(BuildTarget.noDeviceLine,
-                       "Connect your iPhone or iPad to install, or turn on Skip install in Build options.")
+        XCTAssertEqual(BuildTarget.noDeviceLine, "No iPhone or iPad connected.")
         XCTAssertEqual(BuildTargetBar.explanation(for: .noDevice),
-                       "Connect your iPhone or iPad to install. To build without installing, turn on "
-                       + "Skip install in Build options.")
+                       "Connect an iPhone or iPad to install. Build without installing makes the IPA "
+                       + "without a device.")
     }
 
     func test_skip_install_with_no_device_still_builds() {
@@ -136,7 +135,7 @@ final class BuildTargetBarTests: XCTestCase {
         XCTAssertEqual(BuildTarget.defaultUnreadableLine(name: "iPhone 15 Pro"),
                        "iPhone 15 Pro, your default, couldn't be read: unlock it and tap Trust.")
         XCTAssertEqual(BuildTarget.overrideUnreadableLine,
-                       "The device picked for Build & Install couldn't be read: unlock it and tap Trust.")
+                       "The device chosen for Build & Install couldn't be read: unlock it and tap Trust.")
     }
 
     /// Two phones, neither marked — and deliberately with **different names**,
@@ -243,7 +242,7 @@ final class BuildTargetBarTests: XCTestCase {
                 devices: [fifteen, thirteen], delivery: .livecontainer,
                 overrideUDID: thirteen.udid
             ),
-            .thisBuild(name: "iPhone 13 Pro", mode: "LiveContainer", then: "back to iPhone 15 Pro"),
+            .thisBuild(name: "iPhone 13 Pro", mode: "LiveContainer", then: "iPhone 15 Pro"),
             "a pick replaces the default rather than narrowing it, for this build only"
         )
     }
@@ -860,10 +859,10 @@ final class BuildTargetBarTests: XCTestCase {
                            "\(target): \(text)")
             XCTAssertFalse(text.contains("idevice_id"), "\(target): \(text)")
         }
-        XCTAssertTrue(BuildTargetBar.explanation(for: .noDevice).contains("Skip install"))
+        XCTAssertTrue(BuildTargetBar.explanation(for: .noDevice).contains("Build without installing"))
         // Plain words (2.4): what to do, not how the CLI finds a device.
         let unreadable = BuildTargetBar.explanation(for: .overrideUnreadable(udid: "U"))
-        XCTAssertTrue(unreadable.contains("Unlock it and tap Trust"), unreadable)
+        XCTAssertTrue(unreadable.contains("Unlock the device and tap Trust"), unreadable)
         for text in [unreadable, BuildTargetBar.explanation(for: .unreadable(count: 2)),
                      BuildTargetBar.explanation(for: .needsPaidAccount), BuildTargetBar.explanation(for: .scanning)] {
             for jargon in ["usbmux", "lockdown", "the CLI", "graft ", "signing:", "described"] {
@@ -929,7 +928,7 @@ extension BuildTargetBarTests {
         XCTAssertEqual(target, .defaultMissing(name: "iPhone 15 Pro"))
         XCTAssertTrue(target.blocksBuild, "Build waits for a pick")
         XCTAssertTrue(target.needsAttention)
-        XCTAssertEqual(target.certainFailureClause, "several devices are connected and none was picked.")
+        XCTAssertEqual(target.certainFailureClause, "several devices are connected and none was chosen.")
     }
 
     func test_a_default_never_seen_is_named_by_its_udid() throws {
@@ -1007,7 +1006,7 @@ extension BuildTargetBarTests {
         XCTAssertEqual(
             BuildTargetBar.target(devices: [phone, try ipad()], delivery: .livecontainer,
                                   overrideUDID: Self.ipadUDID),
-            .thisBuild(name: "iPad Air", mode: "LiveContainer", then: "back to iPhone 15 Pro")
+            .thisBuild(name: "iPad Air", mode: "LiveContainer", then: "iPhone 15 Pro")
         )
         XCTAssertEqual(
             BuildTargetBar.target(devices: [try ipad()], delivery: .livecontainer,
@@ -1088,10 +1087,11 @@ extension BuildTargetBarTests {
     func test_the_missing_livecontainer_line_offers_sideload_only_when_it_can() {
         XCTAssertEqual(BuildTargetBar.liveContainerMissingLine(name: "iPad Air"),
                        "LiveContainer isn't on iPad Air")
-        XCTAssertEqual(BuildTargetBar.sideloadOffer, "Or switch this app to Sideload with Edit…")
+        XCTAssertEqual(BuildTargetBar.sideloadOffer, "Sideload installs this app without LiveContainer.")
         let offered = BuildTargetBar.explanation(
             for: .liveContainerMissing(name: "iPad Air", udid: Self.ipadUDID, kind: "iPad", sideload: true))
-        XCTAssertTrue(offered.contains("Or switch this app to Sideload with Edit…"), offered)
+        XCTAssertTrue(offered.hasSuffix(" Alternatively, Switch to Sideload changes this app's delivery, and Graft "
+                                        + "installs it on iPad Air as a standalone app."), offered)
         let free = BuildTargetBar.explanation(
             for: .liveContainerMissing(name: "iPad Air", udid: Self.ipadUDID, kind: "iPad"))
         XCTAssertFalse(free.contains("Sideload"), free)
@@ -1128,7 +1128,7 @@ extension BuildTargetBarTests {
 
     func test_the_new_states_have_tooltips_and_no_cli_jargon() {
         let states: [BuildTarget] = [
-            .thisBuild(name: "iPad Air", mode: "LiveContainer", then: "back to iPhone 15 Pro"),
+            .thisBuild(name: "iPad Air", mode: "LiveContainer", then: "iPhone 15 Pro"),
             .thisBuild(name: "iPad Air", mode: "LiveContainer", then: BuildTargetBar.askEachTime),
             .fallback(name: "iPad Air", mode: "LiveContainer", because: "iPhone 15 Pro, your default, isn't connected"),
             .defaultMissing(name: "iPhone 15 Pro"),
@@ -1148,30 +1148,62 @@ extension BuildTargetBarTests {
     /// `--device` and goes where the CLI's table says, so the bar and its
     /// tooltips name Build & Install wherever they speak of the pick.
     func test_the_pick_is_worded_as_build_and_install_s() {
-        let picked = BuildTarget.thisBuild(name: "iPad Air", mode: "LiveContainer",
-                                           then: "back to iPhone 15 Pro")
+        let picked = BuildTarget.thisBuild(name: "iPad Air", mode: "LiveContainer", then: "iPhone 15 Pro")
         let tooltip = BuildTargetBar.explanation(for: picked)
         XCTAssertTrue(tooltip.contains("Build & Install"), tooltip)
-        XCTAssertTrue(tooltip.contains("An update doesn't use the pick"), tooltip)
+        XCTAssertTrue(tooltip.contains("Update doesn't use it"), tooltip)
         for state in [BuildTarget.overrideMissing(udid: "U"), .overrideUnreadable(udid: "U"), .noDefault] {
             XCTAssertTrue(BuildTargetBar.explanation(for: state).contains("Build & Install"), "\(state)")
         }
     }
 
-    /// How long a pick lasts (spec §11.5, review part 1 #1): used up only
-    /// once its build starts installing or succeeds; a build that fails or
-    /// is stopped before installing keeps it, for the retry. The tooltip
-    /// says that, not that every ending clears it.
-    func test_the_picks_tooltip_says_how_long_it_lasts() {
-        let picked = BuildTarget.thisBuild(name: "iPad Air", mode: "LiveContainer", then: "back to iPhone 15 Pro")
+    /// D§7.18's tooltips, word for word: a device chosen for one build, a
+    /// dry run with no device, a chosen device missing, a locked device, and
+    /// a free account's Sideload app (with its bar line).
+    func test_the_tooltips_are_d7_18_s_words() {
         XCTAssertEqual(
-            BuildTargetBar.explanation(for: picked),
-            "The next Build & Install sends this app to iPad Air via LiveContainer, picked for that build "
-                + "only. The pick clears when that build ends, if it started installing or succeeded, and "
-                + "the one after goes back to iPhone 15 Pro. A build that fails or is stopped before "
-                + "installing keeps it, for the retry. An update doesn't use the pick. The ✕ clears it now."
+            BuildTargetBar.explanation(for: .thisBuild(name: "iPad mini", mode: "LiveContainer", then: "iPhone 15 Pro")),
+            "Only the next Build & Install targets iPad mini; later builds target iPhone 15 Pro. A failed or "
+                + "stopped build keeps the selection. Update doesn't use it. Click ✕ to clear it."
         )
-        XCTAssertFalse(BuildTargetBar.explanation(for: picked).contains("however it ends"))
+        XCTAssertEqual(
+            BuildTargetBar.explanation(for: .notDelivering(option: .dryRun, device: .noDevice)),
+            "Dry run still looks up a device and stops when none is connected. Connect one, or use Build "
+                + "without installing, which skips device lookup."
+        )
+        XCTAssertEqual(
+            BuildTargetBar.explanation(for: .overrideMissing(udid: "U", name: "iPad mini")),
+            "iPad mini, chosen for the next Build & Install, isn't connected. The build waits rather than go to "
+                + "another device. Connect it, or click ✕ to clear the selection."
+        )
+        XCTAssertEqual(
+            BuildTargetBar.explanation(for: .unreadable(count: 1)),
+            "A connected device couldn't be read: unlock the device and tap Trust. Retry from the sidebar. A "
+                + "build may still install on it."
+        )
+        // The line has Switch to LiveContainer, which the tooltip names, not
+        // "with Edit App…".
+        XCTAssertEqual(
+            BuildTargetBar.explanation(for: .needsPaidAccount),
+            "Sideload needs a paid Apple Developer account, so every build of this app stops. Switch to "
+                + "LiveContainer changes this app's delivery: LiveContainer signs the app when you import it."
+        )
+        XCTAssertEqual(BuildTarget.needsPaidAccountLine, "Sideload needs a paid Apple Developer account.")
+        XCTAssertEqual(
+            AppDetailView.macBuildHelp,
+            "Builds a copy and installs it on this Mac with PlayCover. Nothing is installed on a device. Some "
+                + "apps don't run under PlayCover: if one fails, try it without tweaks (Install on Mac… in IPAs)."
+        )
+        XCTAssertEqual(AppDetailView.skipDecryptCheckHelp,
+                       "Use only when the decryption check is wrong. An encrypted app with tweaks won't open.")
+        for text in [AppDetailView.macBuildHelp, AppDetailView.skipDecryptCheckHelp]
+            + [BuildTarget.noDevice, .unreadable(count: 2), .notDelivering(option: .skipInstall, device: .noDevice),
+               .notDelivering(option: .dryRun, device: .device(name: "iPhone 15 Pro", mode: "Sideload"))]
+                .map({ BuildTargetBar.explanation(for: $0) }) {
+            for word in ["preflight", "artifact", "stub framework"] {
+                XCTAssertFalse(text.contains(word), "\(word) in a tooltip: \(text)")
+            }
+        }
     }
 }
 
@@ -1339,6 +1371,176 @@ extension BuildTargetBarTests {
             XCTAssertNil(BuildTargetBar.otherPlatformNote(target: target, platform: .ios, devices: [tv]), "\(target)")
         }
     }
+
+    // MARK: - A line's switch
+
+    /// The paid account's missing LiveContainer, on the iPhone the page's
+    /// fixtures name.
+    private static let missingOnPhone = BuildTarget.liveContainerMissing(
+        name: "iPhone 15 Pro", udid: "0000XXXX-XXXXXXXXXXXXXX01", kind: "iPhone", sideload: true
+    )
+
+    /// The two lines that name a switch offer it, by its name; no other line
+    /// does, a dry run's included, and an Apple TV app is never offered
+    /// LiveContainer.
+    func test_each_line_that_names_a_switch_offers_it_and_an_apple_tv_app_never_livecontainer() {
+        XCTAssertEqual(BuildTargetBar.switchOffer(.needsPaidAccount, platform: .ios), .livecontainer)
+        XCTAssertNil(BuildTargetBar.switchOffer(.needsPaidAccount, platform: .tvos), "LiveContainer is iPhone and iPad only")
+        XCTAssertEqual(BuildTargetBar.switchOffer(Self.missingOnPhone, platform: .ios), .sideload)
+        XCTAssertNil(BuildTargetBar.switchOffer(
+            .liveContainerMissing(name: "iPhone 15 Pro", udid: "0000XXXX-XXXXXXXXXXXXXX01", kind: "iPhone"),
+            platform: .ios), "not known to be paid: no Sideload to offer")
+        XCTAssertNil(BuildTargetBar.switchOffer(.notDelivering(option: .dryRun, device: Self.missingOnPhone),
+                                                platform: .ios), "a dry run's line names no switch")
+        XCTAssertNil(BuildTargetBar.switchOffer(.device(name: "iPhone 15 Pro", mode: "LiveContainer"), platform: .ios))
+        XCTAssertEqual(BuildTargetBar.switchLabel(to: .livecontainer), "Switch to LiveContainer")
+        XCTAssertEqual(BuildTargetBar.switchLabel(to: .sideload), "Switch to Sideload")
+    }
+
+    /// The button says what to do, so no sentence says "with Edit App…", and
+    /// the line's double period is gone. An Apple TV app's refusal names no
+    /// switch: its tooltip says why there is none.
+    func test_no_switch_sentence_says_with_edit_app_and_an_apple_tv_apps_names_none() {
+        let words = [
+            BuildTarget.needsPaidAccountLine, BuildTargetBar.sideloadOffer,
+            BuildTargetBar.explanation(for: .needsPaidAccount),
+            BuildTargetBar.explanation(for: .needsPaidAccount, platform: .tvos),
+            BuildTargetBar.explanation(for: Self.missingOnPhone),
+            PaidOnly.sideloadApp, PaidOnly.sideloadAppInBuilds, PaidOnly.sideloadTVApp,
+        ]
+        for text in words {
+            XCTAssertFalse(text.contains("Edit App"), text)
+            XCTAssertFalse(text.contains("…."), text)
+        }
+        XCTAssertEqual(BuildTargetBar.explanation(for: .needsPaidAccount, platform: .tvos),
+                       "Sideload needs a paid Apple Developer account, so every build of this app stops. Apple TV "
+                           + "apps install by Sideload only.")
+        XCTAssertEqual(BuildTargetBar.line(for: .needsPaidAccount, platform: .tvos), BuildTarget.needsPaidAccountLine)
+    }
+
+    /// The bar alone, in the build card's shape, with the page's switch.
+    @MainActor
+    private func bar(_ target: BuildTarget, platform: AppPlatform = .ios,
+                     _ deliverySwitch: BuildTargetBar.DeliverySwitch?) -> Hosted {
+        let box = hosted(BuildTargetBar(
+            target: target, onSetUpLiveContainer: { _ in }, onChange: {}, platform: platform, inCard: true,
+            deliverySwitch: deliverySwitch
+        ), width: 640)
+        settle(box)
+        return box
+    }
+
+    private final class Presses { var count = 0 }
+
+    private static func offered(_ delivery: DeliveryMode, disabled: Bool = false, help: String? = nil,
+                                failure: String? = nil, presses: Presses = Presses()) -> BuildTargetBar.DeliverySwitch {
+        BuildTargetBar.DeliverySwitch(delivery: delivery, isDisabled: disabled, help: help, failure: failure,
+                                      action: { presses.count += 1 })
+    }
+
+    /// Where `node` is, or a failure naming `what`.
+    @MainActor
+    private func frame(_ node: AccessibilityTree.Node?, _ what: String,
+                       file: StaticString = #filePath, line: UInt = #line) throws -> CGRect {
+        let found = try XCTUnwrap(node, "no \(what)", file: file, line: line)
+        return try XCTUnwrap(AccessibilityTree.frame(of: found), "\(what) has no frame", file: file, line: line)
+    }
+
+    /// The node showing `value`, in any role: a failure's banner is
+    /// selectable text.
+    private func showing(_ value: String, in nodes: [AccessibilityTree.Node]) -> AccessibilityTree.Node? {
+        nodes.first { ($0.value as? String) == value }
+    }
+
+    /// A free Apple ID's refusal of Sideload: Switch to LiveContainer on the
+    /// sentence's line, after it, and a click runs the page's switch.
+    @MainActor
+    func test_switch_to_livecontainer_is_on_the_refusals_line_and_a_click_switches() throws {
+        try AccessibilityTree.requireServed()
+        let presses = Presses()
+        let box = bar(.needsPaidAccount, Self.offered(.livecontainer, presses: presses))
+        let nodes = try AccessibilityTree.nodes(in: box.window)
+        let label = BuildTargetBar.switchLabel(to: .livecontainer)
+        let sentence = try frame(showing(BuildTarget.needsPaidAccountLine, in: nodes), "the refusal's line")
+        let button = nodes.first { $0.role == kAXButtonRole && $0.name == label }
+        let drawn = try frame(button, label)
+        XCTAssertNotEqual(button?.enabled, false, "it can be clicked")
+        XCTAssertTrue(sentence.minY < drawn.midY && drawn.midY < sentence.maxY, "on the line: \(sentence), \(drawn)")
+        XCTAssertGreaterThanOrEqual(drawn.minX, sentence.maxX - 0.5, "after the sentence: \(sentence), \(drawn)")
+
+        try clickButton(named: label, in: box.window)
+        XCTAssertEqual(presses.count, 1, "the click ran the page's switch")
+    }
+
+    /// A paid account's missing LiveContainer: Switch to Sideload on the
+    /// offer's line under the fact, not on the fact's, which keeps Install
+    /// LiveContainer…; a click runs the page's switch.
+    @MainActor
+    func test_switch_to_sideload_is_on_the_offers_line_under_the_fact() throws {
+        try AccessibilityTree.requireServed()
+        let presses = Presses()
+        let box = bar(Self.missingOnPhone, Self.offered(.sideload, presses: presses))
+        let nodes = try AccessibilityTree.nodes(in: box.window)
+        let label = BuildTargetBar.switchLabel(to: .sideload)
+        let fact = try frame(showing(BuildTargetBar.liveContainerMissingLine(name: "iPhone 15 Pro"), in: nodes),
+                             "the fact's line")
+        let offer = try frame(showing(BuildTargetBar.sideloadOffer, in: nodes), "the offer's line")
+        let drawn = try frame(nodes.first { $0.role == kAXButtonRole && $0.name == label }, label)
+        XCTAssertTrue(offer.minY < drawn.midY && drawn.midY < offer.maxY, "on the offer's line: \(offer), \(drawn)")
+        XCTAssertGreaterThanOrEqual(drawn.minX, offer.maxX - 0.5, "after the offer: \(offer), \(drawn)")
+        XCTAssertGreaterThanOrEqual(offer.minY, fact.maxY - 0.5, "the offer under the fact: \(fact), \(offer)")
+        let setUp = try frame(nodes.first { $0.role == kAXButtonRole && $0.name == DeviceLiveContainerSection.installLabel },
+                              "Install LiveContainer…")
+        XCTAssertTrue(fact.minY < setUp.midY && setUp.midY < fact.maxY, "Install stays on the fact's line: \(setUp)")
+
+        try clickButton(named: label, in: box.window)
+        XCTAssertEqual(presses.count, 1, "the click ran the page's switch")
+    }
+
+    /// While the app builds the switch waits, with the reason as its
+    /// tooltip; a failed switch is said under the line, as Edit App says a
+    /// failed save, in a banner.
+    @MainActor
+    func test_a_waiting_switch_says_why_and_a_failure_is_said_under_its_line() throws {
+        try AccessibilityTree.requireServed()
+        let failure = "Couldn't save changes to Example+: config.yaml is locked"
+        let box = bar(.needsPaidAccount, Self.offered(.livecontainer, disabled: true, help: AccountMode.waitForBuild,
+                                                      failure: failure))
+        let nodes = try AccessibilityTree.nodes(in: box.window)
+        let label = BuildTargetBar.switchLabel(to: .livecontainer)
+        let button = nodes.first { $0.role == kAXButtonRole && $0.name == label }
+        XCTAssertEqual(button?.enabled, false, "it waits")
+        XCTAssertEqual(button?.help, AccountMode.waitForBuild, "and says why")
+        let sentence = try frame(showing(BuildTarget.needsPaidAccountLine, in: nodes), "the refusal's line")
+        let said = try frame(showing(failure, in: nodes), "the failure")
+        XCTAssertGreaterThanOrEqual(said.minY, sentence.maxY - 0.5, "under the line: \(sentence), \(said)")
+    }
+
+    /// The page's switch is drawn only on the line that offers it: not for
+    /// an Apple TV app, not on a line that names no switch, and not the
+    /// other way on. Its failure goes with it.
+    @MainActor
+    func test_a_switch_the_line_doesnt_offer_isnt_drawn() throws {
+        try AccessibilityTree.requireServed()
+        let failure = "Couldn't save changes to Example+: config.yaml is locked"
+        let cases: [(BuildTarget, AppPlatform, DeliveryMode)] = [
+            (.needsPaidAccount, .tvos, .livecontainer),
+            (.device(name: "iPhone 15 Pro", mode: "LiveContainer"), .ios, .sideload),
+            (.liveContainerMissing(name: "iPhone 15 Pro", udid: "0000XXXX-XXXXXXXXXXXXXX01", kind: "iPhone"),
+             .ios, .sideload),
+            (Self.missingOnPhone, .ios, .livecontainer),
+            (.needsPaidAccount, .ios, .sideload),
+        ]
+        for (target, platform, delivery) in cases {
+            let box = bar(target, platform: platform, Self.offered(delivery, failure: failure))
+            let nodes = try AccessibilityTree.nodes(in: box.window)
+            let names = nodes.filter { $0.role == kAXButtonRole }.map(\.name)
+            XCTAssertFalse(names.contains(BuildTargetBar.switchLabel(to: .livecontainer)), "\(target): \(names)")
+            XCTAssertFalse(names.contains(BuildTargetBar.switchLabel(to: .sideload)), "\(target): \(names)")
+            XCTAssertNil(showing(failure, in: nodes), "\(target): no failure without its button")
+            box.window.orderOut(nil)
+        }
+    }
 }
 
 /// What the app calls a device in the text a person reads (2.3.1 §3.1): an
@@ -1443,27 +1645,40 @@ final class BuildTargetBarLineTests: XCTestCase {
     /// LiveContainer" said otherwise.
     func test_a_livecontainer_build_sends_and_a_sideload_build_installs() {
         XCTAssertEqual(BuildTargetBar.line(for: .device(name: "iPad Air", mode: "LiveContainer")),
-                       "Sends to LiveContainer on iPad Air")
+                       "Delivers to LiveContainer on iPad Air")
         XCTAssertEqual(BuildTargetBar.line(for: .device(name: "iPad Air", mode: "Sideload")),
                        "Installs on iPad Air")
         XCTAssertEqual(
             BuildTargetBar.line(for: .fallback(name: "iPad Air", mode: "LiveContainer",
                                                because: "iPhone 15 Pro, your default, isn't connected")),
-            "Sends to LiveContainer on iPad Air (iPhone 15 Pro, your default, isn't connected)"
+            "Delivers to LiveContainer on iPad Air (iPhone 15 Pro, your default, isn't connected)"
         )
         XCTAssertEqual(BuildTargetBar.line(for: .fallback(name: "iPad Air", mode: "Sideload", because: nil)),
                        "Installs on iPad Air")
     }
 
+    /// A build with Dry run or Skip install delivers nothing, and the bar
+    /// says so in the delivery words (D§5.3): nothing "sent".
+    func test_a_build_that_delivers_nothing_says_nothing_reaches_a_device() {
+        XCTAssertEqual(BuildTargetBar.line(for: .notDelivering(option: .skipInstall, device: .noDevice)),
+                       "Install skipped: nothing reaches a device on this build.")
+        XCTAssertEqual(
+            BuildTargetBar.line(for: .notDelivering(option: .dryRun,
+                                                    device: .device(name: "iPhone 15 Pro", mode: "Sideload"))),
+            "Dry run: nothing reaches a device on this build."
+        )
+    }
+
     /// On screen, in the bar: the new words, and none of the old.
     func test_the_bar_on_screen_says_where_the_build_goes() throws {
         try AccessibilityTree.requireServed()
-        for (mode, lead) in [("LiveContainer", "Sends to LiveContainer on"), ("Sideload", "Installs on")] {
+        for (mode, lead) in [("LiveContainer", "Delivers to LiveContainer on"), ("Sideload", "Installs on")] {
             let box = hosted(BuildTargetBar(target: .device(name: "iPhone 15 Pro", mode: mode), onChange: {}),
                              width: 700)
             settle(box)
+            let shown = try AccessibilityTree.texts(in: box.window)
             let line = try XCTUnwrap(
-                try AccessibilityTree.texts(in: box.window).first { $0.contains("iPhone 15 Pro") },
+                shown.first { $0.contains("iPhone 15 Pro") },
                 "premise: the bar's sentence is on screen"
             )
             XCTAssertTrue(line.contains(lead), line)
@@ -1477,7 +1692,7 @@ final class BuildTargetBarLineTests: XCTestCase {
     /// the first scan isn't.
     func test_a_change_of_answer_is_announced_in_the_bars_words() {
         let sends = BuildTarget.device(name: "iPhone 15 Pro", mode: "LiveContainer")
-        XCTAssertEqual(BuildTargetBar.announcement(from: .scanning, to: sends), "Sends to LiveContainer on iPhone 15 Pro")
+        XCTAssertEqual(BuildTargetBar.announcement(from: .scanning, to: sends), "Delivers to LiveContainer on iPhone 15 Pro")
         XCTAssertEqual(BuildTargetBar.announcement(from: sends, to: .noDevice), BuildTarget.noDeviceLine)
         XCTAssertNil(BuildTargetBar.announcement(from: sends, to: sends), "no change, nothing said")
         XCTAssertNil(BuildTargetBar.announcement(from: .noDevice, to: .scanning), "a rescan is only a wait")
@@ -1498,8 +1713,9 @@ final class BuildTargetBarLineTests: XCTestCase {
     }
 }
 
-/// Developer Mode on the bar (2.4): said before the build, from Graft's last
-/// reading of the device the build goes to.
+/// Developer Mode before the build (2.4), from Graft's last reading of the
+/// device the build goes to: decided here, said once in the page's problem
+/// card (D§6.1 item 1), never on the bar.
 @MainActor
 final class BuildTargetBarDeveloperModeTests: XCTestCase {
     private func device(udid: String, name: String, isDefault: Bool, developerMode: String?) throws -> DeviceRecord {
@@ -1527,27 +1743,17 @@ final class BuildTargetBarDeveloperModeTests: XCTestCase {
                                                       needsDeveloperMode: false), "an app that doesn't need it")
         XCTAssertNil(BuildTargetBar.developerModeNote(target: toPhone, devices: devices, pick: nil,
                                                       needsDeveloperMode: nil), "a profile Graft couldn't read")
-        let toPad = BuildTarget.thisBuild(name: "iPad Air", mode: "Sideload", then: "back to iPhone 15 Pro")
+        let toPad = BuildTarget.thisBuild(name: "iPad Air", mode: "Sideload", then: "iPhone 15 Pro")
         XCTAssertNil(BuildTargetBar.developerModeNote(target: toPad, devices: devices, pick: pad.udid,
                                                       needsDeveloperMode: true), "the pick's device has it on")
         XCTAssertNil(BuildTargetBar.developerModeNote(
-            target: .thisBuild(name: "Spare iPhone", mode: "Sideload", then: "back to iPhone 15 Pro"),
+            target: .thisBuild(name: "Spare iPhone", mode: "Sideload", then: "iPhone 15 Pro"),
             devices: devices, pick: unread.udid, needsDeveloperMode: true), "unknown is never off")
         XCTAssertNil(BuildTargetBar.developerModeNote(target: .noDefault, devices: devices, pick: nil,
                                                       needsDeveloperMode: true), "no device named, nothing said")
-        XCTAssertEqual(BuildTargetBar.developerModeLine(name: "iPhone 15 Pro"),
-                       "Developer Mode is off on iPhone 15 Pro: turn it on before installing")
-        XCTAssertTrue(BuildTargetBar.developerModeHelp.contains("Settings › Privacy & Security › Developer Mode"))
-        XCTAssertTrue(BuildTargetBar.developerModeHelp.hasSuffix(DeviceDeveloperModeRow.notListed))
-    }
-
-    func test_the_bar_shows_the_line_under_its_sentence() throws {
-        try AccessibilityTree.requireServed()
-        let box = hosted(BuildTargetBar(target: .device(name: "iPhone 15 Pro", mode: "Sideload"), onChange: {},
-                                        developerModeOff: "iPhone 15 Pro"), width: 700)
-        settle(box)
-        XCTAssertTrue(try AccessibilityTree.texts(in: box.window)
-            .contains(BuildTargetBar.developerModeLine(name: "iPhone 15 Pro")))
+        let lines = AppDetailView.developerModeLines(device: "iPhone 15 Pro")
+        XCTAssertEqual(lines.first, "Developer Mode is off on iPhone 15 Pro.")
+        XCTAssertTrue(lines.contains { $0.contains("Settings › Privacy & Security › Developer Mode") }, "\(lines)")
     }
 }
 

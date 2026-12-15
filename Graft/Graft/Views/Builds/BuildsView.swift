@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct BuildsView: View {
@@ -66,7 +67,7 @@ struct BuildsView: View {
             return (
                 "Clean up old builds?",
                 "Your setting keeps no archived builds, so this moves all \(preview.removed) "
-                    + "to the Trash (\(size)). Their Re-install stops working.",
+                    + "to the Trash (\(size)). Reinstall won't be available for them.",
                 true
             )
         }
@@ -155,10 +156,10 @@ struct BuildsView: View {
     static func reinstallRefusal(
         for build: BuildRecord, apps: [AppRecord], account: AccountMode?
     ) -> String? {
-        guard account.isFree,
-              apps.first(where: { $0.name == build.app })?.delivery == .sideload
+        guard account.isFree, let app = apps.first(where: { $0.name == build.app }),
+              app.delivery == .sideload
         else { return nil }
-        return PaidOnly.sideloadApp
+        return PaidOnly.sideloadRefusalInBuilds(app.platform)
     }
 
     private func reinstallRefusal(for build: BuildRecord) -> String? {
@@ -174,7 +175,10 @@ struct BuildsView: View {
         apps.first { $0.name == build.app }?.shownName ?? build.app
     }
 
-    static let reinstallButton = "Re-install"
+    static let reinstallButton = "Reinstall"
+    static let emptyText = "No builds."
+    static let reinstallTitle = "Reinstall…"
+    static let installOnMacTitle = "Install on Mac…"
 
     /// Where `--reinstall-build` installs a build, by the CLI's own rule
     /// (`_do_reinstall_build`, `installer.select_device`): the phone the build
@@ -229,9 +233,9 @@ struct BuildsView: View {
             return unreadable.contains(udid) ? .unnamed(who) : .notConnected(who)
         }
         let anyConnected = !devices.isEmpty || !unreadable.isEmpty
-        if let udid = named(build.udid) { return connected(udid, who: "the device this build went to") }
+        if let udid = named(build.udid) { return connected(udid, who: "the device this build was delivered to") }
         guard defaultKnown else { return anyConnected ? .defaultOrFirst : .noneConnected }
-        if let udid = named(defaultDevice) { return connected(udid, who: "your default device") }
+        if let udid = named(defaultDevice) { return connected(udid, who: "the default device") }
         guard anyConnected else { return .noneConnected }
         if devices.count + unreadable.count == 1, let only = devices.first { return .phone(only.name) }
         return .firstConnected
@@ -250,7 +254,7 @@ struct BuildsView: View {
         for build: BuildRecord, appName: String, target: ReinstallTarget
     ) -> ReinstallWords {
         let what = "the \(appName) \(build.version) build from \(DateHelpers.readable(build.timestamp))"
-        let title = "Re-install \(appName)?"
+        let title = "Reinstall \(appName)?"
         func on(_ place: String) -> ReinstallWords {
             ReinstallWords(title: title, message: "This installs \(what) on \(place).", canConfirm: true)
         }
@@ -259,17 +263,17 @@ struct BuildsView: View {
         case let .unnamed(who): return on(who)
         case .firstConnected: return on("the first connected iPhone or iPad")
         case .defaultOrFirst:
-            return on("your default device, or with none set, the first connected iPhone or iPad")
+            return on("the default device, or the first connected iPhone or iPad when none is set")
         case let .notConnected(who):
             return ReinstallWords(
                 title: who.prefix(1).uppercased() + who.dropFirst() + " isn't connected",
-                message: "Graft re-installs \(what) on \(who). Connect it, then choose Re-install… again.",
+                message: "Reinstalling \(what) needs \(who). Connect the device, then choose Reinstall… again.",
                 canConfirm: false
             )
         case .noneConnected:
             return ReinstallWords(
                 title: "No iPhone or iPad is connected",
-                message: "Connect the one to install \(what) on, then choose Re-install… again.",
+                message: "Connect the device to install \(what) on, then choose Reinstall… again.",
                 canConfirm: false
             )
         }
@@ -325,11 +329,12 @@ struct BuildsView: View {
     }
 
     /// A refused Re-install…'s reason, as its title says it (a menu draws no
-    /// tooltip): the paid account's (`PaidOnly.sideloadApp`), or the app's
-    /// Open with JIT session (`JITStore.buildWait`), the only two
+    /// tooltip): the paid account's (`PaidOnly.sideloadRefusalInBuilds`), or
+    /// the app's Open with JIT session (`JITStore.buildWait`), the only two
     /// `reinstallRefusal(for:)` gives.
     static func refusalNote(_ refusal: String) -> String {
-        refusal == PaidOnly.sideloadApp ? "needs a paid account" : "stop Open with JIT first"
+        [PaidOnly.sideloadAppInBuilds, PaidOnly.sideloadTVApp].contains(refusal)
+            ? "needs a paid account" : "stop Open with JIT first"
     }
 
     /// The install item for a row, from the same `action(for:)` the row menu
@@ -345,23 +350,48 @@ struct BuildsView: View {
     static func installItem(for build: BuildRecord, refusal: String?, unavailable: String? = nil) -> MenuItem {
         switch action(for: build) {
         case .reinstall:
-            guard let refusal else { return MenuItem(title: "Re-install…", enabled: true) }
-            return MenuItem(title: "Re-install… (\(refusalNote(refusal)))", enabled: false)
+            guard let refusal else { return MenuItem(title: reinstallTitle, enabled: true) }
+            return MenuItem(title: "Reinstall… (\(refusalNote(refusal)))", enabled: false)
         case .installToMac:
             if let unavailable {
                 let note = unavailable.prefix(1).lowercased() + unavailable.dropFirst()
-                return MenuItem(title: "Install to Mac… (\(note))", enabled: false)
+                return MenuItem(title: "Install on Mac… (\(note))", enabled: false)
             }
-            return MenuItem(title: "Install to Mac…", enabled: true)
+            return MenuItem(title: installOnMacTitle, enabled: true)
         case .none:
             // Labeled for the target it *is*, so a failed Mac build never
             // shows the phone verb even grayed out. A build that stopped at
             // the person's step built nothing, and didn't fail (D1): its
             // Status says "Needs Developer Mode" (`status(for:)`).
-            let verb = build.isForThisMac ? "Install to Mac…" : "Re-install…"
+            let verb = build.isForThisMac ? installOnMacTitle : reinstallTitle
             let why = build.success ? "archive not kept"
                 : build.stoppedAtNextStep ? "not built: needs Developer Mode" : "build failed"
             return MenuItem(title: "\(verb) (\(why))", enabled: false)
+        }
+    }
+
+    /// The button a build row draws for its main action, from the same
+    /// `action(for:)` the context menu reads: **Reinstall…**, or **Install on
+    /// Mac…** for a Mac build. nil when there is nothing to install (the
+    /// build failed, or kept no archive): the Status column already says why.
+    ///
+    /// A refused action stays, disabled, with the reason as its tooltip: a
+    /// button on the row, unlike a menu item, can show one.
+    struct RowButton: Equatable {
+        let title: String
+        let enabled: Bool
+        let help: String
+    }
+
+    static func rowButton(for build: BuildRecord, refusal: String?, unavailable: String? = nil) -> RowButton? {
+        switch action(for: build) {
+        case .reinstall:
+            return RowButton(title: reinstallTitle, enabled: refusal == nil, help: refusal ?? "")
+        case .installToMac:
+            return RowButton(title: installOnMacTitle, enabled: unavailable == nil,
+                             help: unavailable ?? installHelp(for: build) ?? "")
+        case .none:
+            return nil
         }
     }
 
@@ -422,7 +452,7 @@ struct BuildsView: View {
             if let macInstall {
                 if let complaint = macInstall.result?.complaint {
                     ErrorBanner(
-                        message: complaint, title: "Install to Mac",
+                        message: complaint, title: "Install on Mac",
                         fit: .fullBleed(gutter: Metrics.paneGutter),
                         onDismiss: { self.macInstall = nil }
                     )
@@ -437,12 +467,15 @@ struct BuildsView: View {
                 }
             }
             if store.builds.isEmpty {
-                Text("No builds yet.")
+                Text(Self.emptyText)
                     .font(AppFont.body)
                     .foregroundStyle(Palette.textDim)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                table
+                // Read for its width: the columns are sized to the table
+                // (`columns(tableWidth:)`), so every row's button is in
+                // sight in the narrowest window.
+                GeometryReader { table(Self.columns(tableWidth: $0.size.width)) }
             }
         }
         .background(Palette.bg)
@@ -522,78 +555,48 @@ struct BuildsView: View {
         }
     }
 
-    private var table: some View {
-        Table(store.builds, selection: $selected) {
-            TableColumn("When") { record in
-                Text(DateHelpers.readable(record.timestamp))
-                    .font(AppFont.monoSmall)
-                    .foregroundStyle(Palette.textMuted)
-            }
-            .width(160)
-            TableColumn("App") { record in
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(Self.appName(for: record, apps: config.apps))
-                            .font(AppFont.bodyMedium).foregroundStyle(Palette.text)
-                        // Only Mac rows are marked. A tag on every row would
-                        // say nothing — the same reason the Cache pane's
-                        // "BUILD USES THIS" chip is gated on having a sibling.
-                        // `TagChip` is the component `InstalledAppsSection` and
-                        // `CachePaneView` already use for "this row is the
-                        // one"; a second visual grammar for it would be worse
-                        // than none.
-                        if record.isForThisMac { TagChip(label: "MAC") }
-                    }
-                    Text(record.version).font(AppFont.monoSmall).foregroundStyle(Palette.textDim)
+    /// The table, with Tweaks where it has room for it (`Columns.showsTweaks`)
+    /// and without it in a narrower table. Two tables, as a column can come
+    /// and go inside one only from macOS 14.4: crossing `tweaksHidesBelow`
+    /// swaps one for the other.
+    private func table(_ columns: Columns) -> some View {
+        Group {
+            if columns.showsTweaks {
+                Table(store.builds, selection: $selected) {
+                    TableColumn("When", content: whenCell)
+                        .width(Self.whenWidth)
+                    // The one column that isn't fixed: App takes the rest of
+                    // the table (`Columns`).
+                    TableColumn("App", content: appCell)
+                        .width(ideal: Self.appStart)
+                    TableColumn("Tweaks") { record in tweaksView(for: record, columnWidth: columns.tweaks) }
+                        .width(columns.tweaks)
+                    TableColumn("Status", content: statusView(for:))
+                        .width(columns.status)
+                    // Titled, though narrow: an empty header is a sort button
+                    // VoiceOver can't name.
+                    TableColumn("Actions", content: actionsCell)
+                        .width(columns.actions)
+                }
+            } else {
+                Table(store.builds, selection: $selected) {
+                    TableColumn("When", content: whenCell)
+                        .width(Self.whenWidth)
+                    TableColumn("App", content: appCell)
+                        .width(ideal: Self.appStart)
+                    TableColumn("Status", content: statusView(for:))
+                        .width(columns.status)
+                    TableColumn("Actions", content: actionsCell)
+                        .width(columns.actions)
                 }
             }
-            TableColumn("Tweaks") { record in
-                Text(tweaksSummary(record.tweaks))
-                    .font(AppFont.monoSmall)
-                    .foregroundStyle(Palette.textMuted)
-            }
-            TableColumn("Status") { record in
-                statusView(for: record)
-            }
-            .width(180)
-            // Titled, though narrow: an empty header is a sort button VoiceOver
-            // can't name.
-            TableColumn("Actions") { record in
-                Menu {
-                    let log = Self.logItem(for: record)
-                    Button(log.title) { logTarget = record }
-                        .disabled(!log.enabled)
-                    // Disabled rather than missing, so the menu keeps its
-                    // shape — with the reason in the title (`MenuItem`).
-                    let install = Self.installItem(for: record, refusal: reinstallRefusal(for: record),
-                                                    unavailable: mac.unavailableLine)
-                    Button(install.title) { self.install(record) }
-                        .disabled(!install.enabled)
-                        .help(Self.installHelp(for: record) ?? "")
-                    let reveal = Self.revealItem(for: record)
-                    Button(reveal.title) {
-                        Task { await store.reveal(record.id) }
-                    }
-                    .disabled(!reveal.enabled)
-                    Button("Copy build command") {
-                        Pasteboard.copy("graft \(record.app)")
-                    }
-                } label: {
-                    // A Label, not the glyph with `.accessibilityLabel`: a
-                    // Menu's name comes from its label, and VoiceOver read
-                    // the glyph's ("More") whatever the modifier said.
-                    Label { Text("Build actions") } icon: { Symbols.rowMenu.image }
-                        .labelStyle(.iconOnly)
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-            }
-            .width(64)
         }
         .tableStyle(.inset(alternatesRowBackgrounds: false))
         .scrollContentBackground(.hidden)
         .background(Palette.bg)
+        // A header cut short, such as Tweaks at 40 points, is whole in its
+        // tooltip: each header's tooltip is its title.
+        .background(TableHeaderTooltips(titles: Self.columnTitles(showsTweaks: columns.showsTweaks), columns: columns))
         .contextMenu(forSelectionType: BuildRecord.ID.self) { ids in
             if let id = ids.first, let record = store.builds.first(where: { $0.id == id }) {
                 if record.logPath != nil {
@@ -614,6 +617,235 @@ struct BuildsView: View {
                 logTarget = record
             }
         }
+    }
+
+    /// The table's columns' titles, as `table(_:)` names them.
+    static func columnTitles(showsTweaks: Bool) -> [String] {
+        showsTweaks ? ["When", "App", "Tweaks", "Status", "Actions"] : ["When", "App", "Status", "Actions"]
+    }
+
+    private func whenCell(_ record: BuildRecord) -> some View {
+        Text(DateHelpers.readable(record.timestamp))
+            .font(AppFont.monoSmall)
+            .foregroundStyle(Palette.textMuted)
+    }
+
+    // The app's name is one line, cut at its end, whole in its tooltip.
+    private func appCell(_ record: BuildRecord) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                let name = Self.appName(for: record, apps: config.apps)
+                Text(name)
+                    .font(AppFont.bodyMedium).foregroundStyle(Palette.text)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(name)
+                // Only Mac rows are marked. A tag on every row would
+                // say nothing — the same reason the Cache pane's
+                // "BUILD USES THIS" chip is gated on having a sibling.
+                // `TagChip` is the component `InstalledAppsSection` and
+                // `CachePaneView` already use for "this row is the
+                // one"; a second visual grammar for it would be worse
+                // than none.
+                //
+                // Pinned to its own width, so the name gives way and
+                // the chip is never cut, as in the sidebar's rows.
+                if record.isForThisMac {
+                    TagChip(label: "MAC")
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+            }
+            Text(record.version).font(AppFont.monoSmall).foregroundStyle(Palette.textDim)
+                .lineLimit(1)
+                .help(record.version)
+        }
+    }
+
+    // The names on one line, with every tweak in the tooltip; in a column
+    // too narrow for a short name, how many, centered (`Self.tweaksCell`).
+    @ViewBuilder
+    private func tweaksView(for record: BuildRecord, columnWidth: CGFloat) -> some View {
+        let every = record.tweaks.joined(separator: ", ")
+        switch Self.tweaksCell(record.tweaks, columnWidth: columnWidth) {
+        case let .names(names):
+            Text(names)
+                .font(AppFont.monoSmall)
+                .foregroundStyle(Palette.textMuted)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .help(every)
+        case let .count(count):
+            let centered = Text(count)
+                .font(AppFont.monoSmall)
+                .foregroundStyle(Palette.textMuted)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .help(every)
+            if record.tweaks.isEmpty {
+                centered
+            } else {
+                // VoiceOver reads the tweaks, as the tooltip has them, then
+                // how many: a bare "3" says nothing.
+                centered.accessibilityLabel(every).accessibilityValue(count)
+            }
+        }
+    }
+
+    private func actionsCell(_ record: BuildRecord) -> some View {
+        HStack(spacing: 8) {
+            // The row's main action, on the row: a build that can't be
+            // installed has none (`rowButton`). In a place as wide as the
+            // widest of them, Install on Mac…, so every row's ⋯ menu sits in
+            // one column, whichever button the row has, or none.
+            ZStack(alignment: .leading) {
+                Button(Self.installOnMacTitle) {}
+                    .controlSize(.small)
+                    .hidden()
+                    .accessibilityHidden(true)
+                if let button = Self.rowButton(for: record, refusal: reinstallRefusal(for: record),
+                                                unavailable: mac.unavailableLine) {
+                    Button(button.title) { self.install(record) }
+                        .controlSize(.small)
+                        .disabled(!button.enabled)
+                        .help(button.help)
+                }
+            }
+            Menu {
+                let log = Self.logItem(for: record)
+                Button(log.title) { logTarget = record }
+                    .disabled(!log.enabled)
+                let reveal = Self.revealItem(for: record)
+                Button(reveal.title) {
+                    Task { await store.reveal(record.id) }
+                }
+                .disabled(!reveal.enabled)
+                Button("Copy build command") {
+                    Pasteboard.copy("graft \(record.app)")
+                }
+            } label: {
+                // A Label, not the glyph with `.accessibilityLabel`: a
+                // Menu's name comes from its label, and VoiceOver read
+                // the glyph's ("More") whatever the modifier said.
+                Label { Text("Build actions") } icon: { Symbols.rowMenu.image }
+                    .labelStyle(.iconOnly)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+        }
+    }
+
+    // MARK: - Widths
+
+    /// The Builds table's Tweaks, Status and Actions widths in a table of a
+    /// given width, and whether Tweaks shows. When keeps `whenWidth`, and
+    /// App, the one column that isn't fixed, takes the rest: the table looks
+    /// the same however the window got to its width.
+    ///
+    /// Where When 160, App 100, Tweaks 100, Status 180 and Actions 170 fit,
+    /// App, Tweaks and Actions share the rest equally. Narrower, App keeps
+    /// 100 and the room beside the row's buttons gives first, then Tweaks,
+    /// then Status, each down to `Columns.narrowest`. Below
+    /// `tweaksHidesBelow` Tweaks hides, and App takes its room too.
+    struct Columns: Equatable {
+        /// Tweaks' width where it shows.
+        var tweaks: CGFloat
+        var status: CGFloat
+        var actions: CGFloat
+        /// False in a table narrower than `tweaksHidesBelow`.
+        var showsTweaks = true
+
+        /// The widths the table shares the rest from.
+        static let start = Columns(tweaks: 100, status: 180, actions: 170)
+
+        /// The least each gives. Actions keeps Install on Mac… and the row's
+        /// menu (110.5 points measured) with room to spare, Tweaks a dash,
+        /// and Status a status like Built.
+        static let narrowest = Columns(tweaks: 40, status: 70, actions: 118)
+    }
+
+    /// When's width: a date and time, whole.
+    static let whenWidth: CGFloat = 160
+    /// App's width wherever the others give way.
+    static let appWidth: CGFloat = 100
+    /// Where App starts, 10 points under `appWidth`, before it takes the
+    /// rest: a table a few points narrower than planned (another macOS's
+    /// spacing, a pane a point narrower) narrows App and doesn't scroll
+    /// sideways.
+    static let appStart: CGFloat = 90
+    /// A status wraps to a second line before it's cut: the row is two lines
+    /// tall already, the app's name over its version. Every status's whole
+    /// text is its tooltip.
+    static let statusLines = 2
+
+    /// A build that succeeded, in Status.
+    static let builtStatus = "Built"
+
+    /// The narrowest table that shows Tweaks: When, App at `appWidth`, and
+    /// Tweaks, Status and Actions at their least (`Columns.narrowest`), 588
+    /// points. Measured 2026-12-10: in a 588-point table the rows are 588
+    /// points wide with App at 100, and at 587 App gets 99. In a narrower
+    /// table, such as 540 beside the sidebar at its widest, Tweaks hides and
+    /// nothing else does.
+    static let tweaksHidesBelow: CGFloat = Metrics.insetTableChrome(columns: 5) + whenWidth + appWidth
+        + Columns.narrowest.tweaks + Columns.narrowest.status + Columns.narrowest.actions
+
+    /// The narrowest Tweaks column that shows a row's names: one short tweak
+    /// name, whole. Taken as eleven characters, a one-word name and its .deb
+    /// ("example.deb"): measured 2026-12-10 at `AppFont.monoSmall`, it takes
+    /// 74.8 points, laid out 75 wide, and is cut at 73. A tweak Graft
+    /// downloads is named `<package id>_<version>[_<architecture>].deb`,
+    /// almost always longer.
+    static let tweaksNamesWidth: CGFloat = 75
+
+    static func columns(tableWidth: CGFloat) -> Columns {
+        var columns = Columns.start
+        let room = tableWidth - Metrics.insetTableChrome(columns: 5)
+        let needed = whenWidth + appWidth + columns.tweaks + columns.status + columns.actions
+        if room >= needed {
+            // App and Tweaks get a third each, rounded up to a half point,
+            // and Actions the rest: the split AppKit's own resizing makes
+            // between three columns that share room.
+            let extra = room - needed
+            let share = (extra / 3 * 2).rounded(.up) / 2
+            columns.tweaks += share
+            columns.actions += max(0, extra - 2 * share)
+            return columns
+        }
+        var shortfall = needed - room
+        let order: [WritableKeyPath<Columns, CGFloat>] = [\.actions, \.tweaks, \.status]
+        for width in order {
+            let given = min(shortfall, columns[keyPath: width] - Columns.narrowest[keyPath: width])
+            columns[keyPath: width] -= given
+            shortfall -= given
+        }
+        columns.showsTweaks = tableWidth >= tweaksHidesBelow
+        return columns
+    }
+
+    /// What a row's Tweaks cell shows.
+    enum TweaksCell: Equatable {
+        /// The names (`tweaksSummary`), one line, cut at its end.
+        case names(String)
+        /// How many, centered: "3", or "—" for none.
+        case count(String)
+    }
+
+    /// The names in any column at least `tweaksNamesWidth` wide, and
+    /// wherever they fit whole. In a narrower column, names that don't fit
+    /// whole would be cut short of even a short name (to a letter or two at
+    /// 40 points), so the cell shows how many, with the names in its tooltip.
+    static func tweaksCell(_ tweaks: [String], columnWidth: CGFloat) -> TweaksCell {
+        let names = tweaksSummary(tweaks)
+        if columnWidth >= tweaksNamesWidth { return .names(names) }
+        if !tweaks.isEmpty, monoSmallWidth(names).rounded(.up) <= columnWidth { return .names(names) }
+        return .count(tweaks.isEmpty ? names : "\(tweaks.count)")
+    }
+
+    /// `text`'s width at `AppFont.monoSmall`.
+    static func monoSmallWidth(_ text: String) -> CGFloat {
+        (text as NSString).size(withAttributes: [.font: AppFont.monoSmallNSFont]).width
     }
 
     /// What a row's Status column says. Static and pure, so a test pins it:
@@ -639,9 +871,11 @@ struct BuildsView: View {
         case .built:
             HStack(spacing: 6) {
                 Circle().fill(Palette.success).frame(width: 7, height: 7)
-                Text("Built")
+                Text(Self.builtStatus)
                     .font(AppFont.body)
                     .foregroundStyle(Palette.textMuted)
+                    .lineLimit(Self.statusLines)
+                    .help(Self.builtStatus)
             }
         case .nextStep:
             // The person's step (Developer Mode), not a failure: no red.
@@ -650,6 +884,9 @@ struct BuildsView: View {
                 Text(BuildNextStep.historyStatus)
                     .font(AppFont.body)
                     .foregroundStyle(Palette.textMuted)
+                    .lineLimit(Self.statusLines)
+                    .truncationMode(.tail)
+                    .help(BuildNextStep.historyStatus)
             }
         case let .failed(line):
             HStack(spacing: 6) {
@@ -657,13 +894,14 @@ struct BuildsView: View {
                 Text(line)
                     .font(AppFont.body)
                     .foregroundStyle(Palette.textMuted)
-                    .lineLimit(1)
+                    .lineLimit(Self.statusLines)
                     .truncationMode(.tail)
+                    .help(line)
             }
         }
     }
 
-    private func tweaksSummary(_ tweaks: [String]) -> String {
+    static func tweaksSummary(_ tweaks: [String]) -> String {
         if tweaks.isEmpty { return "—" }
         if tweaks.count <= 2 { return tweaks.joined(separator: ", ") }
         return "\(tweaks[0]), \(tweaks[1]) +\(tweaks.count - 2)"
@@ -722,6 +960,68 @@ extension View {
             }
         } message: { build in
             Text(words(build).message)
+        }
+    }
+}
+
+/// Gives each column header of a table its title as a tooltip, so a header
+/// cut short, such as Builds' Tweaks at 40 points, is whole on hover.
+/// SwiftUI's `Table` has no tooltip for a header, and AppKit's column has one
+/// (`NSTableColumn.headerToolTip`). Drawn behind the table, it finds it in
+/// its window by its columns' titles, as the table first draws and again
+/// whenever `columns` changes, as the table's columns do with it.
+struct TableHeaderTooltips<Widths: Equatable>: NSViewRepresentable {
+    /// The table's columns' titles, in order: which table it is.
+    let titles: [String]
+    /// The table's columns and their widths.
+    let columns: Widths
+
+    func makeNSView(context: Context) -> TooltipsView { TooltipsView() }
+
+    func updateNSView(_ view: TooltipsView, context: Context) {
+        view.titles = titles
+        view.apply()
+    }
+
+    final class TooltipsView: NSView {
+        var titles: [String] = []
+
+        /// Clicks go to the table in front of it, never here.
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            apply()
+        }
+
+        /// Each header's tooltip, its title: on the run loop's next turn,
+        /// once the table and its columns are in place, and looked for again
+        /// every tenth of a second, `tries` times in all, while they aren't.
+        func apply(tries: Int = 6) {
+            RunLoop.main.perform(inModes: [.common]) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    guard let table = self.table() else {
+                        guard tries > 1 else { return }
+                        Timer.scheduledTimer(withTimeInterval: 0.1, repeats: false) { [weak self] _ in
+                            MainActor.assumeIsolated { self?.apply(tries: tries - 1) }
+                        }
+                        return
+                    }
+                    for column in table.tableColumns where column.headerToolTip != column.title {
+                        column.headerToolTip = column.title
+                    }
+                }
+            }
+        }
+
+        /// The table in this view's window whose columns are `titles`.
+        private func table() -> NSTableView? {
+            guard let root = window?.contentView, !titles.isEmpty else { return nil }
+            func tables(in view: NSView) -> [NSTableView] {
+                ((view as? NSTableView).map { [$0] } ?? []) + view.subviews.flatMap(tables(in:))
+            }
+            return tables(in: root).first { $0.tableColumns.map(\.title) == titles }
         }
     }
 }

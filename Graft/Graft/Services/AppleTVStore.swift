@@ -81,10 +81,16 @@ final class AppleTVStore: ObservableObject {
         self.runner = runner
     }
 
-    /// Start pairing: with `tv`, the one the person chose among several. A
-    /// run Cancel stopped is waited for first, so two never share the TV.
+    /// Start pairing: with `tv`, the one the person chose among several. The
+    /// choice can come while the run that found them is still exiting. That
+    /// run, or one Cancel stopped, is waited for first, so two never share
+    /// the TV, and its end changes nothing once this one has started.
     func startPairing(tv: FoundTV? = nil) {
-        guard !isPairing else { return }
+        // A run that's going takes no second start, except a choice: the run
+        // that asked for one has stopped pairing and is on its way out.
+        if isPairing {
+            guard tv != nil, case .choosing = pairing else { return }
+        }
         let previous = task
         generation += 1
         let mine = generation
@@ -235,9 +241,9 @@ final class AppleTVStore: ObservableObject {
         await onDevicesChanged()
     }
 
-    /// The title over Forget's note.
-    nonisolated static func forgottenTitle(_ name: String) -> String { "Graft forgot \(name)" }
+    /// The title over Forget's note: "Living Room forgotten".
+    nonisolated static func forgottenTitle(_ name: String) -> String { "\(name) forgotten" }
 
-    static let forgetNote = "To remove this Mac from the Apple TV too, open Settings › Remotes "
-        + "and Devices › Remote App and Devices on the TV."
+    static let forgetNote = "Also remove this Mac on the TV: Settings › Remotes and Devices › "
+        + "Remote App and Devices."
 }

@@ -76,6 +76,55 @@ final class TweaksStore: ObservableObject, CLIStore {
         _ = try await loadTweaks()
     }
 
+    // MARK: - Add files
+
+    /// The refusal for a file that isn't a tweak.
+    static let notATweakFile = "Choose a .deb or .dylib file."
+
+    /// Whether `url` names a file the library takes.
+    static func isTweakFile(_ url: URL) -> Bool {
+        ["deb", "dylib"].contains(url.pathExtension.lowercased())
+    }
+
+    /// Copy .deb and .dylib files into the tweaks folder the CLI reports
+    /// (`--settings`' `paths.tweaks_dir`), then re-read the library.
+    ///
+    /// **Copied here, because no CLI verb takes a local file.** `--fetch`
+    /// downloads from a package id or an http(s) address, and is what Canister
+    /// and Repos use; it can't be pointed at a file on this Mac. The rules it
+    /// keeps hold here too: a file is never copied over another of the same
+    /// name, and nothing is copied unless every file passes, so a refused
+    /// batch leaves the folder as it was.
+    ///
+    /// `settingsArgs` replaces the `--settings` call, the seam a test points
+    /// at a folder of its own.
+    func addFiles(_ urls: [URL], settingsArgs: [String]? = nil) async throws {
+        guard !urls.isEmpty else { return }
+        guard urls.allSatisfy(Self.isTweakFile) else { throw CLIError.reported(Self.notATweakFile) }
+        let record = try await runner.run(settingsArgs ?? [Flag.json, Flag.settings], failing: "Read settings") {
+            event -> SettingsRecord? in
+            if case let .settings(record) = event { return record }
+            return nil
+        }
+        guard let folder = record?.paths?.tweaksDir, !folder.isEmpty else {
+            throw CLIError.reported("Graft couldn't read where the tweaks folder is.")
+        }
+        let target = URL(fileURLWithPath: folder, isDirectory: true)
+        let manager = FileManager.default
+        for url in urls where manager.fileExists(atPath: target.appendingPathComponent(url.lastPathComponent).path) {
+            throw CLIError.reported("\(url.lastPathComponent) is already in the tweaks folder.")
+        }
+        try manager.createDirectory(at: target, withIntermediateDirectories: true)
+        for url in urls {
+            try manager.copyItem(at: url, to: target.appendingPathComponent(url.lastPathComponent))
+        }
+        do {
+            try await reload()
+        } catch {
+            lastError = "Tweak files added, but couldn't refresh the list: " + error.localizedDescription
+        }
+    }
+
     // MARK: - Newer versions
 
     /// What the CLI last reported for each file, keyed by filename.

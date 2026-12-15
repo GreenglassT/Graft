@@ -350,4 +350,119 @@ final class DeviceDecryptSectionTests: XCTestCase {
         XCTAssertEqual(visible.maxY, document.frame.height, accuracy: 8,
                        "the transcript opened at \(visible.minY) of \(document.frame.height), not at its last line")
     }
+
+    // MARK: - Spec §7.8: the Dump card
+
+    private typealias Row = (key: String, ok: Bool, fix: String?, reason: String?)
+
+    /// A `decrypt-check` line, as the CLI writes it.
+    private static func json(canDump: Bool = true, front: String? = "Forum", summary: String? = "Ready",
+                             checks: [Row]) -> String {
+        func quoted(_ text: String?) -> String { text.map { "\"" + $0 + "\"" } ?? "null" }
+        let rows = checks.map { c in
+            #"{"key":"\#(c.key)","label":"\#(c.key) row","ok":\#(c.ok),"detail":"detail of \#(c.key)","fix":\#(quoted(c.fix)),"blocking":true,"reason":\#(quoted(c.reason))}"#
+        }.joined(separator: ",")
+        return #"{"type":"decrypt-check","device":"\#(udid)","ready":true,"can_dump_from_list":\#(canDump),"frontmost_name":\#(quoted(front)),"checks":[\#(rows)],"backends":[],"summary":\#(quoted(summary))}"#
+    }
+
+    private static func record(canDump: Bool = true, front: String? = "Forum", summary: String? = "Ready",
+                               checks: [Row]) throws -> DecryptCheckRecord {
+        let line = json(canDump: canDump, front: front, summary: summary, checks: checks)
+        return try JSONDecoder().decode(DecryptCheckRecord.self, from: Data(line.utf8))
+    }
+
+    /// The card on screen, its store answering `--decrypt-check` with `line`.
+    private func hostedCard(_ line: String) async throws -> (Hosted, DeviceAppsStore) {
+        let cli = try ScriptCLI("printf '%s\\n' '\(line)'", test: self)
+        let store = DeviceAppsStore(runner: cli.runner)
+        let section = DeviceDecryptSection(device: try Self.device(), deviceApps: store, staged: [:],
+                                           configuredByBundleId: [:], onAdd: { _ in })
+        let box = hosted(section, width: 560)
+        await eventually({ store.readiness[Self.udid] != nil }, timeout: 10, "the readiness answer landed")
+        settle(box, seconds: 0.5)
+        return (box, store)
+    }
+
+    func test_the_cards_words() {
+        XCTAssertEqual(DeviceDecryptSection.title, "Dump an app")
+        XCTAssertEqual(DeviceDecryptSection.dumpLabel(appName: "Forum"), "Dump Forum")
+        XCTAssertEqual(DeviceDecryptSection.dumpLabel(appName: "Other Example"), "Dump Other Example",
+                       "the app on screen, never a fixed name")
+        XCTAssertEqual(DeviceDecryptSection.dumpLabel(appName: nil), "Dump the app on screen")
+        XCTAssertEqual(DeviceDecryptSection.titleHelp(kind: "iPhone"),
+                       "Graft opens the app on the iPhone, dumps it, and checks that the dump is decrypted.")
+        XCTAssertEqual(DeviceDecryptSection.checkAgainLabel, "Check again")
+        XCTAssertEqual(DeviceDecryptSection.dumpingLabel, "Dumping…")
+        XCTAssertEqual(DeviceDecryptSection.unavailableLine,
+                       "On-device dumping needs a jailbroken device with frida-server. Without one, use Get "
+                       + "latest from App Store on an app.")
+        XCTAssertEqual(DeviceDecryptSection.unavailableLineWithoutAppStore,
+                       "On-device dumping needs a jailbroken device with frida-server.")
+        XCTAssertEqual(DeviceDecryptSection.keepExtensionsLabel, "Keep every extension (fail instead of dropping)")
+        XCTAssertEqual(DeviceDecryptSection.verboseLabel, "Verbose")
+    }
+
+    func test_every_check_passing_folds_into_one_line_with_the_app_on_screen() throws {
+        let pass = try Self.record(checks: [("ssh", true, nil, nil), ("frida", true, nil, nil),
+                                            ("foreground", true, nil, nil)])
+        XCTAssertTrue(DeviceDecryptSection.foldsChecks(pass))
+        XCTAssertEqual(DeviceDecryptSection.statusLine(pass), "Ready · Forum is in the foreground")
+        let other = try Self.record(front: "Other Example", checks: [("ssh", true, nil, nil)])
+        XCTAssertEqual(DeviceDecryptSection.statusLine(other), "Ready · Other Example is in the foreground")
+        // A caveat from the CLI stays, ahead of the app.
+        let caveat = try Self.record(summary: "Ready to try with bagbak — untested against frida-server 17",
+                                     checks: [("ssh", true, nil, nil)])
+        XCTAssertEqual(DeviceDecryptSection.statusLine(caveat),
+                       "Ready to try with bagbak — untested against frida-server 17 · Forum is in the foreground")
+    }
+
+    func test_a_failing_check_keeps_the_checks_inline_and_the_cli_s_own_line() throws {
+        let fail = try Self.record(checks: [("ssh", true, nil, nil), ("foreground", false, "open an app", nil)])
+        XCTAssertFalse(DeviceDecryptSection.foldsChecks(fail))
+        XCTAssertEqual(DeviceDecryptSection.statusLine(fail), "Ready")
+        XCTAssertFalse(DeviceDecryptSection.foldsChecks(try Self.record(checks: [])), "nothing to fold")
+        // Nothing can dump: not "Ready · …", whatever the checks say.
+        let none = try Self.record(canDump: false, summary: "No dump tool can run here",
+                                   checks: [("ssh", true, nil, nil)])
+        XCTAssertEqual(DeviceDecryptSection.statusLine(none), "No dump tool can run here")
+        // No app name from an older CLI: the line alone.
+        XCTAssertEqual(DeviceDecryptSection.statusLine(
+            try Self.record(front: nil, checks: [("ssh", true, nil, nil)])), "Ready")
+    }
+
+    /// On screen, every check passing: the checks sit behind Details and
+    /// the status line says so; the button names the app on screen; the two
+    /// options are in the menu, not beside the button; Set root password…
+    /// is not in the header while SSH passes.
+    func test_a_passing_card_shows_the_status_line_and_details_without_rows() async throws {
+        try AccessibilityTree.requireServed()
+        let (box, store) = try await hostedCard(Self.json(checks: [
+            ("ssh", true, nil, nil), ("frida", true, nil, nil), ("foreground", true, nil, nil)]))
+        let nodes = try AccessibilityTree.nodes(in: box.window)
+        let texts = try AccessibilityTree.texts(in: box.window)
+        XCTAssertTrue(texts.contains("Dump an app"), "\(texts)")
+        XCTAssertTrue(texts.contains("Ready · Forum is in the foreground"), "\(texts)")
+        XCTAssertFalse(texts.contains { $0.hasPrefix("ssh row:") || $0.hasPrefix("frida row:") }, "no check rows: \(texts)")
+        let buttons = nodes.filter { $0.role == kAXButtonRole }.map(\.name)
+        XCTAssertTrue(buttons.contains("Dump Forum"), "\(buttons)")
+        XCTAssertTrue(nodes.contains { $0.name == DeviceDecryptSection.detailsLabel }, "Details: \(nodes.map(\.name))")
+        XCTAssertFalse(nodes.contains { $0.role == kAXCheckBoxRole
+            && [DeviceDecryptSection.keepExtensionsLabel, DeviceDecryptSection.verboseLabel].contains($0.name) },
+                       "the options are in the menu, not on the card")
+        XCTAssertTrue(buttons.contains(DeviceDecryptSection.checkAgainLabel), "\(buttons)")
+        XCTAssertFalse(buttons.contains("Set root password…"), "SSH passes: it's in Details: \(buttons)")
+        withExtendedLifetime(store) {}
+    }
+
+    func test_a_failing_ssh_check_is_inline_and_puts_the_password_in_the_header() async throws {
+        try AccessibilityTree.requireServed()
+        let (box, store) = try await hostedCard(Self.json(canDump: false, summary: "SSH refused", checks: [
+            ("ssh", false, "set the password", "login_rejected"), ("frida", true, nil, nil)]))
+        let texts = try AccessibilityTree.texts(in: box.window)
+        XCTAssertTrue(texts.contains("ssh row: detail of ssh"), "the failing row is inline: \(texts)")
+        XCTAssertTrue(texts.contains("set the password"), "\(texts)")
+        let buttons = try AccessibilityTree.nodes(in: box.window).filter { $0.role == kAXButtonRole }.map(\.name)
+        XCTAssertTrue(buttons.contains("Set root password…"), "\(buttons)")
+        withExtendedLifetime(store) {}
+    }
 }

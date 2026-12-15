@@ -2,19 +2,30 @@ import AppKit
 import SwiftUI
 
 /// A key list (spec §7): Edit App's Info.plist keys, and Export IPA…'s
-/// entitlements. Each row is a key, its type, its value, a status line and a
-/// Remove button. The status line is the row's problem when it has one
-/// (Save waits on it: `AppOptionsDraft.problem`), else its note.
+/// entitlements. Rows of the sheet's Form: a heading with the Add control,
+/// then each key — its type, its tag (D§6.4) with the key's note as the
+/// tag's tooltip, its value and a Remove button, and its problem, when it
+/// has one, under it (Save waits on it: `AppOptionsDraft.problem`).
 struct PlistKeyListEditor: View {
     let title: String
+    /// The heading's tooltip.
     let help: String?
+    /// A line under the heading, always shown: Info.plist's warning that
+    /// Graft can't remove a key.
+    var note: String? = nil
     @Binding var list: PlistList
-    /// Info.plist's rules: refused keys, known keys' types and notes, the
-    /// Add key menu. Off for entitlements, which take any key.
+    /// Info.plist's rules: refused keys, known keys' types, notes and tags,
+    /// the Add key menu. Off for entitlements, which take any key.
     let refusing: Bool
-    /// The delivery the sheet shows, for the notes and the menu.
+    /// The delivery the sheet shows, for the notes, the tags and the menu.
     let delivery: DeliveryMode
     let addLabel: String
+    /// Which of Edit App's lists this is, for `blockedAt`.
+    var keyList: AppOptionsDraft.KeyList? = nil
+    /// Where Edit App shows `FixBeforeLine`: under one of this list's rows,
+    /// or under the list's own problem, when that's the problem Save waits
+    /// on; nil for neither.
+    var blockedAt: AppOptionsDraft.ProblemPlace? = nil
 
     /// The row with `id` in `rows`, found by id at every read and write. A
     /// write after the row is gone does nothing; a read gives an empty row.
@@ -29,38 +40,44 @@ struct PlistKeyListEditor: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        LabeledContent {
+            addControl
+        } label: {
             Text(title)
-            // By id, not `$list.rows`' index (the release review's finding 9):
-            // a field's end-of-editing write can arrive after its row is
-            // removed, and must not land in the row that took its place.
-            ForEach(list.rows) { row in
-                PlistRow(
-                    row: Self.row(row.id, in: $list.rows),
-                    refusing: refusing,
-                    problem: AdvancedOptions.problem(of: row, in: list, refusing: refusing),
-                    note: refusing ? AdvancedOptions.note(forKey: row.key, delivery: delivery) : nil,
-                    untested: refusing && AdvancedOptions.isUntested(row.key, on: delivery),
-                    onRemove: {
-                        // The field being edited lets go first, so its last
-                        // edit lands while its row is still there.
-                        NSApp.keyWindow?.makeFirstResponder(nil)
-                        list.rows.removeAll { $0.id == row.id }
-                    }
-                )
+                .help(ifAny: help)
+            if let note {
+                Text(note)
+                    .font(AppFont.monoSmall)
+                    .foregroundStyle(Palette.textDim)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            if let problem = AdvancedOptions.problem(of: list, refusing: refusing) {
+        }
+        // By id, not `$list.rows`' index (the release review's finding 9):
+        // a field's end-of-editing write can arrive after its row is
+        // removed, and must not land in the row that took its place.
+        ForEach(list.rows) { row in
+            PlistRow(
+                row: Self.row(row.id, in: $list.rows),
+                refusing: refusing,
+                problem: AdvancedOptions.problem(of: row, in: list, refusing: refusing),
+                note: refusing ? AdvancedOptions.note(forKey: row.key, delivery: delivery) : nil,
+                tag: refusing ? AdvancedOptions.tag(forKey: row.key, delivery: delivery) : nil,
+                blocked: blockedAt == .row(row.id),
+                onRemove: {
+                    // The field being edited lets go first, so its last
+                    // edit lands while its row is still there.
+                    NSApp.keyWindow?.makeFirstResponder(nil)
+                    list.rows.removeAll { $0.id == row.id }
+                }
+            )
+        }
+        if let problem = AdvancedOptions.problem(of: list, refusing: refusing) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(problem)
                     .font(AppFont.monoSmall)
                     .foregroundStyle(Palette.warn)
                     .fixedSize(horizontal: false, vertical: true)
-            }
-            addControl
-            if let help {
-                Text(help)
-                    .font(AppFont.monoSmall)
-                    .foregroundStyle(Palette.textDim)
-                    .fixedSize(horizontal: false, vertical: true)
+                if let keyList, blockedAt == .list(keyList) { FixBeforeLine() }
             }
         }
     }
@@ -89,13 +106,16 @@ struct PlistRow: View {
     /// list of choices shows as checkboxes, so it can't hold a wrong value.
     let refusing: Bool
     let problem: String?
+    /// The key's note for the delivery the sheet shows: the tag's tooltip.
     let note: String?
-    /// Graft hasn't tried this key on the delivery the sheet shows (phase 0).
-    let untested: Bool
+    /// The note's short form, on the value's line (D§6.4), or nil.
+    let tag: String?
+    /// Its problem is the one Save waits on, and the Settings button or
+    /// Done was pressed over it: `FixBeforeLine` goes under it.
+    var blocked = false
     let onRemove: () -> Void
 
     private var known: AdvancedOptions.KnownKey? { refusing ? AdvancedOptions.knownKeys[row.key] : nil }
-    private var status: String? { problem ?? note }
 
     /// The key as typed: a key Edit App knows takes its type (`setKey`).
     private var key: Binding<String> {
@@ -110,25 +130,30 @@ struct PlistRow: View {
                     .labelsHidden()
                     .accessibilityLabel(AdvancedOptions.keyLabel)
                 kindControl
-                if untested {
-                    Text(AdvancedOptions.untestedLabel)
-                        .font(AppFont.monoSmall)
-                        .foregroundStyle(Palette.textDim)
-                }
                 Button(action: onRemove) { Symbols.detach.image(size: 14) }
                     .buttonStyle(.borderless)
                     .accessibilityLabel(AdvancedOptions.removeLabel(row.key))
             }
-            valueControl
-            if let status {
-                Text(status)
+            // The tag on the value's line, so the key keeps the room.
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                valueControl
+                Spacer(minLength: 0)
+                // The full note on the tag's hover: tag and note come and
+                // go together (`AdvancedOptions.tag(forKey:delivery:)`).
+                if let tag { TagChip(label: tag).fixedSize().help(note ?? tag) }
+            }
+            if let problem {
+                Text(problem)
                     .font(AppFont.monoSmall)
-                    .foregroundStyle(problem != nil ? Palette.warn : Palette.textDim)
+                    .foregroundStyle(Palette.warn)
                     .fixedSize(horizontal: false, vertical: true)
+                if blocked { FixBeforeLine() }
             }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(AdvancedOptions.spoken(row, status: status))
+        // Read as key, value and note: the note is a tooltip, which
+        // VoiceOver doesn't read with the row (spec §11).
+        .accessibilityLabel(AdvancedOptions.spoken(row, status: problem ?? note))
     }
 
     @ViewBuilder private var kindControl: some View {
@@ -185,5 +210,14 @@ struct PlistRow: View {
             get: { PlistEntry.items(row.text).contains(choice.shown) },
             set: { row.text = AdvancedOptions.toggling(choice, on: $0, in: row.text, allowed: allowed) }
         )
+    }
+}
+
+private extension View {
+    /// `.help(text)`, or nothing for nil: an empty `.help("")` still draws
+    /// an empty bubble on hover.
+    @ViewBuilder
+    func help(ifAny text: String?) -> some View {
+        if let text { help(text) } else { self }
     }
 }

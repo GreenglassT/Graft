@@ -243,6 +243,12 @@ final class AppStoreAccountStoreTests: XCTestCase {
             XCTAssertEqual(texts.contains(AppStoreSignInSheet.legacyNote), source == CLIContract.ToolSource.bundled,
                            "\(source): \(texts)")
             XCTAssertEqual(texts.contains(other), source != CLIContract.ToolSource.bundled, "\(source): \(texts)")
+            if source == CLIContract.ToolSource.bundled {
+                let note = try AccessibilityTree.nodes(in: pane.window).first {
+                    ($0.value as? String) == AppStoreSignInSheet.legacyNote
+                }
+                XCTAssertEqual(note?.help, AppStoreSignInSheet.legacyHelp, "the macOS reason is the tooltip")
+            }
             pane.window.orderOut(nil)
         }
     }
@@ -328,6 +334,10 @@ final class AppStoreAccountStoreTests: XCTestCase {
         let store = AppStoreAccountStore(runner: runner, shell: RecordingShell())
         XCTAssertTrue(signIn(store))
         await eventually { store.signIn == .working(AppStoreAccountStore.waitingLine(40)) }
+        XCTAssertEqual(AppStoreAccountStore.waitingLine(12),
+                       "Still signing in (12 s). The first sign-in downloads about 320 MB before Apple responds.")
+        XCTAssertEqual(AppStoreAccountStore.noModelLocationLine,
+                       "The setup ran but didn't report the model's location.")
         XCTAssertTrue(AppStoreAccountStore.waitingLine(40).contains("320 MB"))
         XCTAssertTrue(AppStoreAccountStore.preparingLine.contains("Unicorn"))
         store.cancelSignIn()
@@ -702,7 +712,7 @@ final class AppStoreAccountStoreTests: XCTestCase {
         XCTAssertFalse(Sheet.cancelEnabled(.running, stopping: true, canStop: true))
         XCTAssertFalse(Sheet.cancelEnabled(.running, stopping: false, canStop: false), "a CLI with no cancel file can't stop it")
         XCTAssertTrue(Sheet.cancelEnabled(.idle, stopping: false, canStop: false))
-        XCTAssertEqual(Sheet.runningLine(limitSeconds: 600), "This can take a few minutes; it stops by itself after 10 minutes.")
+        XCTAssertEqual(Sheet.runningLine(limitSeconds: 600), "This can take a few minutes; it stops automatically after 10 minutes.")
         XCTAssertEqual(Sheet.runningLine(limitSeconds: nil), "This can take a few minutes.")
         XCTAssertEqual(Sheet.duration(60), "1 minute")
         XCTAssertEqual(Sheet.duration(61), "2 minutes")
@@ -819,7 +829,9 @@ final class AppStoreAccountStoreTests: XCTestCase {
         guard case .ready = account.enrol else { return XCTFail("expected .ready, got \(account.enrol)") }
         settle(box)
         let texts = try AccessibilityTree.texts(in: box.window)
-        XCTAssertTrue(texts.contains(AppStoreEnrollSheet.openFirstLine(appName: "Example Game")), "\(texts)")
+        XCTAssertEqual(texts.filter { $0 == AppStoreEnrollSheet.openFirstLine(appName: "Example Game") }.count, 1,
+                       "the warning shows once: \(texts)")
+        XCTAssertFalse(texts.contains { $0.contains("(open it once first)") }, "\(texts)")
         XCTAssertEqual(AppStoreEnrollSheet.openFirstLine(appName: "Example Game"),
                        "Open Example Game once before you continue: macOS sometimes clears the App Store state setup reads, and opening the app writes it again.")
 
@@ -904,55 +916,79 @@ final class AppStoreAccountStoreTests: XCTestCase {
         XCTAssertNil(store.candidatesError)
     }
 
-    /// The owner's run of the notarized try12 recorded macOS's dialog: it
-    /// names Graft and asks for Touch ID or the password, with Use Password…
-    /// and Cancel. The sheet says that, and no longer quotes the malware
-    /// sentence Task 0's launchd spike saw, which this dialog doesn't have.
-    ///
-    /// Delta audit try13, #5: that was one Touch ID Mac, through
-    /// `AppleScriptAdminShell`. So the sheet says the dialog *usually* names
-    /// Graft, offers Touch ID only on a Mac that has it, and says the
-    /// osascript fallback's dialog names osascript. No sentence states the
-    /// recorded shape as fact for every Mac, and no "Use Password…." typo.
-    func test_the_explanation_says_what_the_dialog_usually_shows_and_when_it_differs() {
+    /// Spec 7.11: the confirm step has three bullets: what macOS asks for,
+    /// what root runs, and that canceling changes nothing. The one-time-step
+    /// and license bullets are gone, and the osascript detail is in the
+    /// "exact command" disclosure, not a bullet. The dialog's recorded wording
+    /// (`AdminShell.recordedDialogWording`) stays as AdminShellTests pins it.
+    func test_the_explanation_is_three_bullets() {
+        XCTAssertEqual(AppStoreEnrollSheet.explanation(verified: true), [
+            "macOS asks for Touch ID or your administrator password. Graft never sees either.",
+            "Root runs Graft's signed copy of UnfairPlay.",
+            "Canceling makes no changes.",
+        ])
+        XCTAssertEqual(AppStoreEnrollSheet.explanation(verified: false), [
+            "macOS asks for Touch ID or your administrator password. Graft never sees either.",
+            "Root runs a copy of UnfairPlay that is unverified: the one the warning above names.",
+            "Canceling makes no changes.",
+        ])
         for verified in [true, false] {
-            let lines = AppStoreEnrollSheet.explanation(verified: verified)
-            let text = lines.joined(separator: " ")
-            XCTAssertTrue(text.contains("one-time step"))
-            XCTAssertTrue(text.contains("administrator password"))
-            XCTAssertTrue(text.contains("Cancel is always safe"))
-            XCTAssertTrue(text.contains("macOS's dialog usually names Graft"), text)
-            XCTAssertTrue(text.contains("On a Mac with Touch ID it offers Touch ID or Use Password\u{2026}"), text)
-            XCTAssertTrue(text.contains("on one without, it asks for the password"), text)
-            XCTAssertTrue(text.contains("through osascript instead, the dialog names osascript"), text)
-            XCTAssertTrue(lines.contains(AppStoreEnrollSheet.dialogLine) || lines.contains { $0.hasPrefix(AppStoreEnrollSheet.dialogLine + " ") },
-                          "\(verified): the dialog line, whole")
-            for line in lines {
-                XCTAssertFalse(line.contains("\u{2026}."), "an ellipsis then a full stop: \(line)")
-                XCTAssertFalse(line.contains("dialog names Graft"), "the recorded shape as fact: \(line)")
-                XCTAssertFalse(line.contains("offers Touch ID or Use Password\u{2026}") && !line.contains("with Touch ID"),
-                               "Touch ID as fact for every Mac: \(line)")
-            }
-            for gone in ["malware", "Apple could not verify", "Don't Allow", "Don\u{2019}t Allow", "bash"] {
+            let text = AppStoreEnrollSheet.explanation(verified: verified).joined(separator: " ")
+            for gone in ["osascript", "one-time step", "App Store license", "Cancel is always safe",
+                         "usually names Graft", "malware", "bash"] {
                 XCTAssertFalse(text.contains(gone), "\(verified): \(gone)")
             }
         }
-        // The recorded wording stays word for word (AdminShellTests pins it);
-        // the sheet's "usually" is about it, not a rewrite of it.
+        XCTAssertEqual(AppStoreEnrollSheet.commandNote,
+                       "If Graft starts this step through osascript instead, macOS's dialog names osascript.")
         XCTAssertTrue(AdminShell.recordedDialogWording.hasPrefix("Allow administrator access for \u{201C}Graft\u{201D}?"))
     }
 
-    /// Review part 4, #1: the bullets never changed, so an unchecked UnfairPlay
-    /// read exactly like a checked one, down to "that's how macOS words every
-    /// request", which reassures about the one thing that is now true.
+    /// Review part 4, #1: an unchecked UnfairPlay never reads like a checked one.
     func test_the_explanation_claims_a_check_only_when_the_script_makes_one() {
         let checked = AppStoreEnrollSheet.explanation(verified: true).joined(separator: " ")
         let unchecked = AppStoreEnrollSheet.explanation(verified: false).joined(separator: " ")
-        XCTAssertTrue(checked.contains("only after checking that it carries Graft's developer signature"))
-        XCTAssertTrue(unchecked.contains("a copy of UnfairPlay that nothing has checked"))
-        for claim in ["after checking", "developer signature", "That's how macOS words every request"] {
+        XCTAssertTrue(checked.contains("Graft's signed copy of UnfairPlay"))
+        XCTAssertTrue(unchecked.contains("a copy of UnfairPlay that is unverified"))
+        for claim in ["signed copy", "developer signature"] {
             XCTAssertFalse(unchecked.contains(claim), "an unchecked script's explanation says: \(claim)")
         }
+    }
+
+    /// Spec 7.11: the sheet's words, set apart from the intro in
+    /// AppStoreSettingsTests: the picker, its labels, the empty list and the
+    /// advice for a Mac whose App Store state is missing.
+    func test_the_sheet_s_labels_and_lines_follow_the_spec() {
+        typealias Sheet = AppStoreEnrollSheet
+        XCTAssertEqual(Sheet.setUpLabel, "Set up decryption…")
+        XCTAssertEqual(Sheet.settingUpLabel, "Setting up…")
+        XCTAssertEqual(Sheet.checkAgainLabel, "Check again")
+        XCTAssertEqual(Sheet.uncheckedTitle, "Unverified copy of UnfairPlay")
+        XCTAssertEqual(Sheet.uncheckedButton, "Run unverified copy as root…")
+        XCTAssertEqual(Sheet.noCandidates,
+                       "No installed app can be used for setup. Install any free iPhone or iPad app from the "
+                       + "Mac App Store, open it once, then click Check again.")
+        XCTAssertEqual(Sheet.unfinishedLine, "Setup finished, but Graft found no usable decryption model. Try again.")
+        XCTAssertEqual(UncheckedHelper.fallbackMessage,
+                       "The copy of UnfairPlay this setup runs as root is unverified.")
+        guard case let .refused(why) = Sheet.uncheckedOffer(kind: "not-bundled", release: true) else {
+            return XCTFail("a release build refuses a copy outside Graft.app")
+        }
+        XCTAssertEqual(why, "A release build of Graft runs only the UnfairPlay inside Graft.app as root. "
+                       + "This copy isn't the one inside Graft.app, so Graft won't run it.")
+        XCTAssertEqual(Sheet.noStateAdvice(appName: "Example Game"),
+                       "This Mac's App Store state, which UnfairPlay reads, is missing: macOS sometimes clears it, "
+                       + "even for an app you've already opened. Open Example Game once, then set up again.")
+    }
+
+    /// Spec 7.11: "(open it once first)" leaves the picker; the warning comes
+    /// once, on the confirm step, with its button.
+    func test_the_picker_names_the_app_and_the_open_first_warning_is_on_the_confirm_step() throws {
+        let unopened = try BuildEvent.decode(
+            line: #"{"type":"appstore-enroll-candidate","path":"/Applications/Example.app","name":"Example Game","bundle_id":"com.example.app","opened":false}"#)
+        guard case let .appStoreEnrollCandidate(candidate) = unopened else { return XCTFail("not a candidate") }
+        XCTAssertFalse(candidate.opened, "premise")
+        XCTAssertEqual(AppStoreEnrollSheet.pickerLabel(candidate), "Example Game")
     }
 
     // MARK: An UnfairPlay nothing checks (review part 4, #1 and #28)

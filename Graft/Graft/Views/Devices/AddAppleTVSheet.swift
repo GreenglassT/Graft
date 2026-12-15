@@ -21,35 +21,37 @@ struct AddAppleTVSheet: View {
     @FocusState private var pinFocused: Bool
 
     static let title = "Add Apple TV"
-    static let instructions = "On the Apple TV, open Settings › Remotes and Devices › Remote App "
-        + "and Devices, and keep that screen open. The Mac and the TV need to be on the same network."
+    static let instructions = "On the Apple TV, open Settings › Remotes and Devices › Remote App and Devices "
+        + "and leave it open. Keep this Mac on the same network."
     static let searchingLine = "Looking for an Apple TV waiting to pair…"
 
     /// The searching line: what was found, by name, once something was.
     static func searchLine(found: [AppleTVStore.FoundTV]) -> String {
-        found.first.map { "Found \($0.name). Asking it for a PIN…" } ?? searchingLine
+        found.first.map { "Found \($0.name). Requesting a PIN…" } ?? searchingLine
     }
-    static let pinPrompt = "Type the PIN the Apple TV shows."
+    static func pinPrompt(tv: String) -> String { "Type the PIN shown on \(tv)." }
     static let choosePrompt = "Several Apple TVs are waiting to pair. Choose one:"
+
     /// How the person adds the TV to their developer account, for a TV it
-    /// doesn't have (or with no key, can't be told): with a key, automatic
-    /// profiles take it from there; without one, they make the profile too.
-    /// `picker`: the sheet's Choose tvOS Profile… is below the steps; the
-    /// TV's page has none, so they point at Settings.
-    static func portalSteps(hasKey: Bool, picker: Bool = true) -> String {
-        let add = "Graft never registers a device. To build for this Apple TV, add it at "
-            + "developer.apple.com under Devices › +, with the platform that includes tvOS and "
-            + "its UDID"
-        return hasKey
-            ? add + ". Then turn on automatic profiles for the app, and Graft makes a tvOS profile for it."
-            : add + "; then under Profiles › +, make a tvOS App Development profile with your wildcard "
-                + "App ID, your Apple Development certificate and this Apple TV. Name it, choose "
-                + "Generate, download it, and choose it "
-                + (picker ? "below." : "in Settings as the tvOS profile.")
+    /// doesn't have (or with no key, can't be told): a lead and three
+    /// numbered steps. With a key, automatic profiles make the profile in
+    /// step 2. The page and this sheet draw the same `PortalStepsView`.
+    static let portalLead = "Add this Apple TV to your developer account (Graft never registers devices):"
+    static func portalSteps(hasKey: Bool) -> [String] {
+        [
+            "developer.apple.com › Devices › +: platform tvOS, this UDID.",
+            hasKey
+                ? "Graft makes the profile with your App Store Connect key."
+                : "Profiles › +: tvOS App Development, your wildcard App ID, your Apple Development "
+                    + "certificate, this Apple TV. Generate and download it.",
+            "Choose it in Settings › Apple TV › tvOS profile.",
+        ]
     }
-    static let registeredLine = "Your developer account has this Apple TV."
-    static let chooseProfileLabel = "Choose tvOS Profile…"
-    static let laterInSettings = "You can also choose it later in Settings, as the tvOS profile."
+    static let copyUDIDLabel = "Copy UDID"
+    static let openPortalLabel = "Open developer.apple.com"
+    static let registeredLine = "This Apple TV is registered in your developer account."
+    static let chooseProfileLabel = "Choose tvOS profile…"
+    static let tryAgainLabel = "Try again"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -71,7 +73,7 @@ struct AddAppleTVSheet: View {
             Divider().background(Palette.line)
             HStack {
                 if case .failed = store.pairing {
-                    Button("Try Again") { pin = ""; store.startPairing() }
+                    Button(Self.tryAgainLabel) { pin = ""; store.startPairing() }
                 }
                 Spacer()
                 Button(store.isPairing ? "Cancel" : "Close") {
@@ -109,7 +111,7 @@ struct AddAppleTVSheet: View {
             }
         case let .needsPIN(tv):
             VStack(alignment: .leading, spacing: 8) {
-                Text("\(tv) is showing a PIN. \(Self.pinPrompt)")
+                Text(Self.pinPrompt(tv: tv))
                     .font(AppFont.body)
                     .foregroundStyle(Palette.text)
                 HStack {
@@ -143,23 +145,21 @@ struct AddAppleTVSheet: View {
 
     private func pairedView(udid: String, name: String, replaced: Bool, registered: Bool?) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(replaced ? "Paired with \(name). This replaced the earlier pairing with it."
+            Text(replaced ? "Paired with \(name). This replaced the earlier pairing."
                           : "Paired with \(name).")
                 .font(AppFont.bodyMedium)
                 .foregroundStyle(Palette.success)
+            let hasKey = settings.settings?.appStoreConnect != nil
             HStack(spacing: 6) {
                 Text("UDID \(udid)").font(AppFont.monoSmall).foregroundStyle(Palette.textDim)
                     .textSelection(.enabled)
-                Button("Copy") { Pasteboard.copy(udid) }
+                // With the steps showing, Copy UDID is in step 1.
+                if registered == true { Button("Copy") { Pasteboard.copy(udid) } }
             }
-            let hasKey = settings.settings?.appStoreConnect != nil
             if registered == true {
                 Text(Self.registeredLine).font(AppFont.body).foregroundStyle(Palette.textMuted)
             } else {
-                Text(Self.portalSteps(hasKey: hasKey))
-                    .font(AppFont.body)
-                    .foregroundStyle(Palette.textMuted)
-                    .fixedSize(horizontal: false, vertical: true)
+                PortalStepsView(hasKey: hasKey, udid: udid)
             }
             if !hasKey {
                 Button(Self.chooseProfileLabel, action: chooseProfile)
@@ -170,7 +170,6 @@ struct AddAppleTVSheet: View {
                     Text(profile).font(AppFont.monoSmall).foregroundStyle(Palette.textDim)
                         .lineLimit(1).truncationMode(.middle)
                 }
-                Text(Self.laterInSettings).font(AppFont.monoSmall).foregroundStyle(Palette.textDim)
             }
         }
     }
@@ -191,6 +190,55 @@ struct AddAppleTVSheet: View {
                 profileError = nil
             } catch {
                 profileError = error.localizedDescription
+            }
+        }
+    }
+}
+
+/// The developer portal's page, opened in the browser.
+enum DeveloperPortal {
+    static let url = URL(string: "https://developer.apple.com/account/resources/devices/list")!
+
+    /// Never in a test host (`AdminShell.insideTests`): the first run's
+    /// Open developer.apple.com takes its opener from `GraftApp`, and a
+    /// test's opens nothing; a press of a button that calls this directly
+    /// (Add Apple TV, an Apple TV's page) opens nothing there either,
+    /// whatever the code under test does. Never mutate the check
+    /// (`NoRealDefaultsTests`).
+    static func open() {
+        guard !AdminShell.insideTests else { return }
+        NSWorkspace.shared.open(url)
+    }
+}
+
+/// The steps that add an Apple TV to the developer account: the lead, then
+/// three numbered steps, with Copy UDID and Open developer.apple.com in the
+/// first. Graft never registers a device. The TV's page and Add Apple TV
+/// draw this one view.
+struct PortalStepsView: View {
+    let hasKey: Bool
+    let udid: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(AddAppleTVSheet.portalLead)
+                .font(AppFont.body)
+                .foregroundStyle(Palette.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
+            ForEach(Array(AddAppleTVSheet.portalSteps(hasKey: hasKey).enumerated()), id: \.offset) { index, step in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("\(index + 1). \(step)")
+                        .font(AppFont.body)
+                        .foregroundStyle(Palette.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                    if index == 0 {
+                        HStack(spacing: Metrics.controlGap) {
+                            Button(AddAppleTVSheet.copyUDIDLabel) { Pasteboard.copy(udid) }
+                            Button(AddAppleTVSheet.openPortalLabel) { DeveloperPortal.open() }
+                        }
+                    }
+                }
             }
         }
     }

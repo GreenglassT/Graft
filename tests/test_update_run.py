@@ -19,6 +19,7 @@ from graft_ipa.errors import GraftError
 from graft_ipa.ipa_cache import staged_name
 
 from .appstore_fakes import make_ipa
+from .test_appstore_contract_pins import _swift_enum
 from .update_fakes import DEVELOPMENT, PHONE, confirm_keys, emitter, events, new_name, pipeline, plan_of
 
 
@@ -501,3 +502,10 @@ def test_a_changed_ok_holds_back_the_app_s_other_work_too(world) -> None:
     assert world.downloads() == 0 and world.build.calls == []
     (end,) = _of(evs, "update-app-end")
     assert end["ok"] is False and "changed since you confirmed it" in end["error"]
+
+
+def test_the_none_connected_sentence_is_the_one_the_app_reads() -> None:
+    """The app logs a build step's end with this sentence as a device waiting,
+    not as a failure (`CLIContract.Update.noneConnected`): text that drifts
+    from this side falls back to a failure line."""
+    assert update_run.NONE_CONNECTED == _swift_enum("Update")["noneConnected"]

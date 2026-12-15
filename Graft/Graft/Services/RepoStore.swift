@@ -11,7 +11,7 @@ final class RepoStore: ObservableObject, CLIStore {
     @Published private(set) var isLoading: Bool = false
     @Published private(set) var isRefreshing: Bool = false
     @Published private(set) var isAdding: Bool = false
-    @Published var fetchResult: String?
+    @Published var fetchResult: FetchNote?
     @Published var lastError: String?
 
     let runner: CLIRunner
@@ -74,7 +74,7 @@ final class RepoStore: ObservableObject, CLIStore {
             return nil
         }
         if let added {
-            fetchResult = "Added \(added.name) — \(added.packageCount) packages"
+            fetchResult = .status("Added \(added.name) — \(added.packageCount) packages")
         }
     }
 
@@ -130,7 +130,7 @@ final class RepoStore: ObservableObject, CLIStore {
     }
 
     func download(_ package: RepoPackage, argsOverride: [String]? = nil) async throws {
-        fetchResult = "Downloading \(package.name)…"
+        fetchResult = .status("Downloading \(package.name)…")
         var args = [Flag.json, Flag.fetch, package.downloadURL]
         if let sha = package.sha256, !sha.isEmpty {
             args += [Flag.fetchSha, sha]
@@ -148,8 +148,9 @@ final class RepoStore: ObservableObject, CLIStore {
             sawEnd = true
             switch outcome {
             case let .success(filename, sizeBytes, _):
-                let size = fileSize(sizeBytes)
-                fetchResult = "Downloaded \(filename) (\(size))"
+                fetchResult = .downloaded(
+                    DownloadedTweak(name: package.name, filename: filename, sizeBytes: sizeBytes)
+                )
             case let .failure(error):
                 fetchResult = nil
                 throw CLIError.reported(error)

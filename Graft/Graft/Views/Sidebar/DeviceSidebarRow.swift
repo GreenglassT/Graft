@@ -48,12 +48,10 @@ struct DeviceSidebarRow: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .help(device.name)
-                Text(Self.subtitle(for: device))
+                subtitleText
                     .font(AppFont.monoSmall)
-                    .foregroundStyle(isSelected ? Palette.onAccentMuted : Palette.textDim)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    // What "LC" means, since the row has no space to say it.
                     .help(Self.subtitleHelp(for: device))
             }
             Spacer(minLength: 4)
@@ -62,11 +60,40 @@ struct DeviceSidebarRow: View {
         .padding(.vertical, 2)
     }
 
-    /// `iOS 26.1 · LC` — the version, and whether the thing that receives a
-    /// delivery is on the phone at all.
+    /// The second line: the warning alone in orange when there is one, else
+    /// the version.
+    ///
+    /// Orange stays `Palette.warn` on a selected row: no other warning text
+    /// in the sidebar switches color on selection (the dots keep `warn` too),
+    /// and this adds no color.
+    private var subtitleText: Text {
+        if let warning = Self.warning(for: device) {
+            return Text(warning).foregroundColor(Palette.warn)
+        }
+        return Text(Self.subtitle(for: device)).foregroundColor(isSelected ? Palette.onAccentMuted : Palette.textDim)
+    }
+
+    private static func version(for device: DeviceRecord) -> String {
+        device.isAppleTV ? device.osLabel : "iOS \(device.iosVersion)"
+    }
+
+    /// What is wrong with the device, for the row to draw in orange: a phone
+    /// with no LiveContainer (nil on the record means the scan looked and
+    /// found none). Nil when nothing is.
+    static func warning(for device: DeviceRecord) -> String? {
+        if device.isAppleTV { return nil }
+        return device.livecontainerBundleId == nil ? "No LiveContainer" : nil
+    }
+
+    /// `iOS 26.1`, or `No LiveContainer` for a phone that cannot take a
+    /// LiveContainer delivery.
+    ///
+    /// The warning replaces the version because the two together are cut
+    /// in the 260 pt column ("iOS 16.3.1 · No LiveCo…", measured in
+    /// `SidebarDeviceLayoutTests`); the version is on the tooltip.
     ///
     /// A static function so the copy is somewhere a test can read it, the same
-    /// reason `DeviceStatStrip`'s cell values and `DeliveryKind.stateLabel` sit
+    /// reason `DeviceStatStrip`'s cell values and `DeliveryKind.statusLabel` sit
     /// on a type rather than inline in a body.
     ///
     /// LiveContainer is the second fact rather than the model identifier or the
@@ -76,26 +103,18 @@ struct DeviceSidebarRow: View {
     /// and found none — not "unknown" — so it is stated as an absence rather
     /// than a dash.
     ///
-    /// **"LC", not "LiveContainer", and that is measured rather than a
-    /// preference.** Spelled out, this line truncates in the shipped column:
-    /// "iOS 26.1 · LiveCont…" in the running app at the default 260pt, with the
-    /// clipped half being the whole point of the line. "LC" is also already this
-    /// sidebar's word for it — `AppSidebarRow`'s delivery chip reads LC or
-    /// Sideload — so the abbreviation is being reused rather than invented, and
-    /// the tooltip on this line spells it out with the bundle id.
+    /// A phone with LiveContainer shows only its version: the presence is the
+    /// normal state. The tooltip carries the bundle ID.
     static func subtitle(for device: DeviceRecord) -> String {
-        if device.isAppleTV {
-            // No LiveContainer on tvOS; whether it answered instead (2.6).
-            return device.isReachable ? device.osLabel : "\(device.osLabel) · \(notReachable)"
-        }
-        let liveContainer = device.livecontainerBundleId == nil ? "no LC" : "LC"
-        return "iOS \(device.iosVersion) · \(liveContainer)"
+        // No LiveContainer on tvOS; whether it answered instead (2.6).
+        if device.isAppleTV, !device.isReachable { return "\(version(for: device)) · \(notReachable)" }
+        return warning(for: device) ?? version(for: device)
     }
 
     /// An Apple TV that didn't answer the listing's browse (2.6).
     static let notReachable = "Not reachable"
-    static let notReachableHelp = "Is it on the same network? An Apple TV that's asleep may take "
-        + "a few seconds to answer."
+    static let notReachableHelp = "Check that the Apple TV is on the same network. An Apple TV in sleep "
+        + "may take a few seconds to respond."
 
     static func subtitleHelp(for device: DeviceRecord) -> String {
         if device.isAppleTV {
@@ -103,8 +122,8 @@ struct DeviceSidebarRow: View {
         }
         return device.livecontainerBundleId.map {
             "LiveContainer is installed on this \(device.kindName): \($0)"
-        } ?? "LiveContainer is not installed on this \(device.kindName), so a "
-            + "LiveContainer delivery cannot land here."
+        } ?? "\(version(for: device)). LiveContainer is not installed on this \(device.kindName), "
+            + "so LiveContainer delivery isn't available on it."
     }
 
     /// The row is live: this phone answered the last poll, seconds ago.
@@ -168,7 +187,7 @@ struct UndescribableDeviceRow: View {
 
     /// The row's second line: what to do (B1). It said "connected, but
     /// couldn't be read", with what to do on the dot's tooltip.
-    static let subtitle = "Unlock it and tap Trust"
+    static let subtitle = "Unlock the device and tap Trust"
 
     /// The row's first line, never a fragment of a network address (the 2.6
     /// hands-on's F3: a locked Wi-Fi iPhone usbmux listed by its service name,
@@ -253,7 +272,7 @@ struct UndescribableDeviceRow: View {
         }
         .buttonStyle(.plain)
         .disabled(isRetrying)
-        .help("Read this device again — unlock it and tap 'Trust this Computer' first.")
+        .help("Read this device again. Unlock the device and tap Trust first.")
         .accessibilityLabel("Read this device again")
     }
 }

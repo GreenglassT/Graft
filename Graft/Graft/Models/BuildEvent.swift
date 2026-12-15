@@ -46,7 +46,7 @@ struct AppRecord: Decodable, Identifiable, Hashable {
     /// itself (the CLI's `developer_mode.needed`); false for ad hoc,
     /// enterprise or LiveContainer; nil when its profile couldn't be read, or
     /// from a CLI before 2.3. The device page's Developer Mode row reads it
-    /// (`DeviceDeveloperModeRow.shown`).
+    /// (`DeviceStatStrip.developerModeMatters`).
     let needsDeveloperMode: Bool?
     // The advanced options (`app_options.FIELDS`).
     let appVersion: String?
@@ -64,9 +64,9 @@ struct AppRecord: Decodable, Identifiable, Hashable {
     /// iPhone and iPad, or Apple TV (2.6). iOS from a CLI before 2.6, which
     /// had only iOS apps.
     let platform: AppPlatform
-    /// Whether the CLI reported them at all (`reportsLCPin`'s reason): the
-    /// Edit sheet shows its Advanced section only then, since an older CLI
-    /// has no flags to send for them.
+    /// Whether the CLI reported them at all (`reportsLCPin`'s reason): Edit
+    /// App shows their rows only then, since an older CLI has no flags to
+    /// send for them.
     let reportsAdvancedOptions: Bool
 
     var id: String { name }
@@ -1339,11 +1339,11 @@ struct TweakRecord: Decodable, Identifiable, Hashable {
     /// filename, which is all this list ever had.
     var displayName: String { name ?? filename }
 
-    /// `1.2.3 · Tweaks · someone`, from whatever parts exist — nil when the
+    /// `1.2.3 · someone`, from whatever parts exist — nil when the
     /// CLI could read none of them, so the view can omit the line entirely
     /// rather than render a lonely separator.
     var detailLine: String? {
-        let parts = [version, section, author].compactMap { $0 }
+        let parts = [version, author].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
@@ -1671,7 +1671,7 @@ struct DeviceInfoRecord: Decodable, Hashable {
     let batteryCharging: Bool?
     /// Developer Mode, on iOS 16 and later; nil before, when it couldn't be
     /// read, or from a CLI before 2.3. The device page's row shows only a
-    /// reading (`DeviceDeveloperModeRow`); a sideload build is stopped by the
+    /// reading (`DeviceStatStrip`); a sideload build is stopped by the
     /// CLI, not here.
     let developerMode: Bool?
 
@@ -2015,29 +2015,28 @@ struct EncryptedBinariesRecord: Decodable, Hashable {
     let count: Int
     let binaries: [Binary]
 
-    /// The headline: the consequence, in the user's vocabulary.
+    /// The headline: the consequence, in the user's vocabulary (D§6.1 item
+    /// 13), naming the app by its config key.
     ///
     /// Deliberately not "cryptid 1", not "verify failed", not "N of M Mach-O
     /// binaries". None of those tell someone staring at a green build why the
     /// app they just installed bounces off the home screen.
-    var summary: String {
+    var summary: String { summary(appName: app) }
+
+    /// The headline, naming the app as the page does: "1 binary is still
+    /// encrypted, so Photos would crash on launch."
+    func summary(appName: String) -> String { headline(appName) + "." }
+
+    private func headline(_ appName: String) -> String {
         let noun = count == 1 ? "binary is" : "binaries are"
-        return "\(count) \(noun) still encrypted — \(app) will crash on launch"
+        return "\(count) \(noun) still encrypted, so \(appName) would crash on launch"
     }
 
     /// What to do about it, which is the half the user actually needs. The
     /// cause is always the same one thing: the IPA this build started from was
-    /// never decrypted.
-    ///
-    /// Names the GUI's own control ("Source IPA"), not the CLI flag behind it
-    /// (`--provide-ipa`) — the person reading this is in the app, not the
-    /// terminal. No spatial claim ("below"), because this string is also the
-    /// one a future panel elsewhere would print.
+    /// never decrypted. The page's card has Get latest from App Store beside it.
     var advice: String {
-        "Anything downloaded from the App Store is encrypted, and Graft "
-            + "needs a decrypted copy. Get one from the App Store and decrypt "
-            + "it on this Mac, or dump it from a jailbroken device, set it as "
-            + "this app's Source IPA, then build again."
+        "Use a decrypted IPA: download it from the App Store, or drop one dumped from a jailbroken device."
     }
 
     /// The offending binaries, named. nil when the CLI counted without naming
@@ -2050,7 +2049,7 @@ struct EncryptedBinariesRecord: Decodable, Hashable {
     /// shape `PruneSummary.logSummary` uses, so the two panels that render a
     /// build stream can't punctuate it two different ways.
     var logLine: String {
-        pathLine.map { "✗ \(summary): \($0)" } ?? "✗ \(summary)"
+        pathLine.map { "✗ \(headline(app)): \($0)" } ?? "✗ \(headline(app))"
     }
 }
 
@@ -2985,6 +2984,11 @@ struct BuildNextStep: Equatable {
 
     /// The card's title, the log's line and the banner's title.
     static let developerModeTitle = "Turn on Developer Mode"
+    /// The CLI's hint, word for word (`developer_mode.TURN_ON`): the app
+    /// page's card says it before a build stops on it
+    /// (`AppDetailView.developerModeLines`).
+    static let turnOnDeveloperMode = "Turn on Developer Mode on your iPhone or iPad in Settings › Privacy & "
+        + "Security › Developer Mode, then restart it."
     /// What follows the instructions: the build that needed it.
     static let thenBuild = "Then press Build & Install again."
 

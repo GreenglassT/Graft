@@ -165,8 +165,9 @@ final class DumpedIPAFileTests: XCTestCase {
         let (file, _) = try stagedIPA()
 
         let dumped = try await dumpedStore(path: file.path)
+        let dumpedButtons = try buttonNames(card(dumped, configured: true))
         XCTAssertTrue(
-            Self.fileButtons.isSubset(of: try buttonNames(try card(dumped, configured: true))),
+            Self.fileButtons.isSubset(of: dumpedButtons),
             "a finished dump whose IPA is staged offers Show in Finder and Save IPA…"
         )
 
@@ -174,20 +175,17 @@ final class DumpedIPAFileTests: XCTestCase {
             runner: CLIRunner(executable: URL(fileURLWithPath: "/bin/sh")),
             hold: TerminationHold(control: InertControl())
         )
-        XCTAssertTrue(
-            try buttonNames(try card(fresh)).isDisjoint(with: Self.fileButtons), "no dump yet, nothing to show"
-        )
+        let freshButtons = try buttonNames(card(fresh))
+        XCTAssertTrue(freshButtons.isDisjoint(with: Self.fileButtons), "no dump yet, nothing to show")
 
         let failed = try await dumpedStore(path: file.path, exitCode: 1)
-        XCTAssertTrue(
-            try buttonNames(try card(failed)).isDisjoint(with: Self.fileButtons), "a failed dump staged nothing"
-        )
+        let failedButtons = try buttonNames(card(failed))
+        XCTAssertTrue(failedButtons.isDisjoint(with: Self.fileButtons), "a failed dump staged nothing")
 
         let gone = try await dumpedStore(path: file.deletingLastPathComponent().appending(path: "gone.ipa").path)
-        XCTAssertTrue(
-            try buttonNames(try card(gone)).isDisjoint(with: Self.fileButtons),
-            "a dump whose staged IPA has gone since offers neither"
-        )
+        let goneButtons = try buttonNames(card(gone))
+        XCTAssertTrue(goneButtons.isDisjoint(with: Self.fileButtons),
+                      "a dump whose staged IPA has gone since offers neither")
     }
 
     // MARK: - Show in Finder

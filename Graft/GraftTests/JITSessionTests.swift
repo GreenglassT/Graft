@@ -42,13 +42,14 @@ final class JITSessionTests: XCTestCase {
              "Asking Apple to approve the developer disk image…"),
             (#"{"type":"jit-step","step":"ddi","status":"start","phase":"mount"}"#, "Setting up the developer disk image…"),
             (#"{"type":"jit-step","step":"launch","status":"start"}"#, "Opening Example…"),
-            // B4: the tap comes only now, once the baseline is taken.
+            // B4: the tap comes only once the baseline is taken.
             (#"{"type":"jit-step","step":"watch","status":"start"}"#,
-             "Watching for Example to start. Tap Example in LiveContainer now."),
+             "Watching for Example to start. Tap Example in LiveContainer."),
             (#"{"type":"jit-step","step":"attach","status":"start"}"#, "Turning on JIT…"),
-            (Self.waiting, "Waiting for Example to ask for JIT. Start what needs it in the app, such as a game "
-             + "or a virtual machine. Keep Example iPhone connected."),
+            (Self.waiting, "Waiting for Example to request JIT. Open the part of the app that needs it, such as a "
+             + "game or a virtual machine. Keep Example iPhone connected."),
             (#"{"type":"jit-region","size":134217728,"pages":8192,"pages_done":10}"#, "Preparing 134 MB for JIT…"),
+            (#"{"type":"jit-stopping","waiting_for_request":true}"#, "Detaching from Example…"),
         ]
         for (line, said) in lines {
             XCTAssertEqual(JITStore.progressLine(try applying([line], to: s)), said, line)
@@ -71,7 +72,7 @@ final class JITSessionTests: XCTestCase {
         let quiet = try applying([Self.attachedTXM, Self.waiting,
                                   #"{"type":"jit-request","kind":"detach","ok":true}"#,
                                   #"{"type":"jit-end","ok":true,"stopped":false,"asked":true,"regions":0,"let_go_by":"app"}"#])
-        XCTAssertEqual(JITStore.endingLine(quiet), "Graft let go when Example asked. It didn't ask for JIT memory.")
+        XCTAssertEqual(JITStore.endingLine(quiet), "Graft detached when Example requested JIT; Example didn't request JIT memory.")
     }
 
     /// A universal-protocol app is always told first that Graft hasn't been
@@ -79,8 +80,8 @@ final class JITSessionTests: XCTestCase {
     /// start). The ending shows what went wrong after that notice, never
     /// the notice itself.
     func test_the_ending_shows_a_failure_over_an_untested_notice() throws {
-        let universal = #"{"type":"log","source":"warning","line":"Graft hasn't been tested yet with apps that ask for JIT the way Example does. Graft answers it all the same, and says whether it worked."}"#
-        let ios = #"{"type":"log","source":"warning","line":"Opening apps with JIT isn't tested on iOS 27 yet. Graft tries all the same, and says whether it worked."}"#
+        let universal = #"{"type":"log","source":"warning","line":"Graft hasn't been tested yet with apps that ask for JIT the way Example does. Graft attempts it anyway and reports the result."}"#
+        let ios = #"{"type":"log","source":"warning","line":"Opening apps with JIT isn't tested on iOS 27 yet. Graft attempts it anyway and reports the result."}"#
         let refused = #"{"type":"log","source":"warning","line":"Example iPhone couldn't set aside 1 MB for Example's JIT. Close other apps on Example iPhone, then open Example with JIT again."}"#
         let end = #"{"type":"jit-end","ok":true,"stopped":false,"asked":true,"regions":0,"let_go_by":"app"}"#
         let failed = try applying([ios, Self.attachedTXM, Self.waiting, universal,
@@ -94,7 +95,14 @@ final class JITSessionTests: XCTestCase {
         // Only a notice: what happened, not the notice.
         let quiet = try applying([ios, Self.attachedTXM, Self.waiting,
                                   #"{"type":"jit-request","kind":"detach","ok":true}"#, end])
-        XCTAssertEqual(JITStore.endingLine(quiet), "Graft let go when Example asked. It didn't ask for JIT memory.")
+        XCTAssertEqual(JITStore.endingLine(quiet), "Graft detached when Example requested JIT; Example didn't request JIT memory.")
+    }
+
+    /// The two untested notices end in the contract's hints, which the ending
+    /// line looks for; the CLI's words are pinned from the Python side.
+    func test_the_untested_notices_end_in_the_contracts_hints() {
+        XCTAssertEqual(CLIContract.JIT.universalUntestedHint, "Graft attempts it anyway and reports the result.")
+        XCTAssertEqual(CLIContract.JIT.iosUntestedHint, "Graft attempts it anyway and reports the result.")
     }
 
     func test_an_app_that_keeps_graft_attached_says_so_then_closes() throws {
@@ -102,7 +110,7 @@ final class JITSessionTests: XCTestCase {
                               #"{"type":"jit-request","kind":"prepare","size":1048576,"ok":true}"#])
         XCTAssertEqual(s.phase, .attachedAfterAsking)
         XCTAssertEqual(JITStore.progressLine(s), "JIT is on. Graft stays connected while Example runs; close "
-                       + "the app or press Stop when you're done.")
+                       + "the app or click Stop when you're done.")
         s = try applying([#"{"type":"jit-end","ok":true,"stopped":false,"asked":true,"regions":1,"let_go_by":"exit"}"#], to: s)
         XCTAssertEqual(JITStore.endingLine(s), "Example closed.")
     }
@@ -111,7 +119,7 @@ final class JITSessionTests: XCTestCase {
         let s = try applying([Self.attachedTXM, Self.waiting,
                               #"{"type":"jit-stopping","waiting_for_request":true}"#,
                               #"{"type":"jit-end","ok":false,"stopped":true,"asked":false,"let_go_by":"stop"}"#])
-        XCTAssertEqual(JITStore.endingLine(s), "Stopped. Graft let go of Example without turning on JIT.")
+        XCTAssertEqual(JITStore.endingLine(s), "Stopped. Graft detached from Example without turning on JIT.")
     }
 
     func test_an_app_that_closes_without_asking_on_a_txm_device() throws {
@@ -256,10 +264,10 @@ final class JITSessionTests: XCTestCase {
         let (jit, _) = try store(body, hold: hold)
         jit.start(app: "example", appName: "Example", device: try JITStoreTests.device(), livecontainer: false)
         await eventually({ jit.session?.phase == .waiting }, "waiting")
-        XCTAssertEqual(hold.details, ["If Example asks for JIT after Graft quits, it closes."])
+        XCTAssertEqual(hold.details, ["If Example requests JIT after Graft quits, Example closes."])
         let question = QuitQuestion(reasons: hold.reasons, details: hold.details)
         XCTAssertEqual(question.title, "Quit while Graft is opening an app with JIT?")
-        XCTAssertTrue(question.detail.contains("If Example asks for JIT after Graft quits, it closes."))
+        XCTAssertTrue(question.detail.contains("If Example requests JIT after Graft quits, Example closes."))
         jit.quitStop()
         await jit.waitForEnd()
         XCTAssertEqual(hold.details, [])
@@ -271,11 +279,11 @@ final class JITSessionTests: XCTestCase {
         let s = session(livecontainer: true)
         var watching = s
         watching.phase = .watching
-        XCTAssertEqual(JITStore.announcement(from: s, to: watching), "Tap Example in LiveContainer now.")
+        XCTAssertEqual(JITStore.announcement(from: s, to: watching), "Tap Example in LiveContainer.")
         XCTAssertNil(JITStore.announcement(from: watching, to: watching), "said once")
         var waiting = s
         waiting.phase = .waiting
-        XCTAssertEqual(JITStore.announcement(from: watching, to: waiting), "Waiting for Example to ask for JIT.")
+        XCTAssertEqual(JITStore.announcement(from: watching, to: waiting), "Waiting for Example to request JIT.")
         var opening = s
         opening.phase = .opening
         XCTAssertNil(JITStore.announcement(from: s, to: opening), "the steps on the way aren't announced")
@@ -304,11 +312,11 @@ final class JITSessionTests: XCTestCase {
         let jit = JITStore(runner: cli.runner, hold: TerminationHold(control: InertControl()), stopGrace: 1,
                            announce: { heard.lines.append($0) })
         jit.start(app: "example", appName: "Example", device: try JITStoreTests.device(), livecontainer: true)
-        await eventually({ heard.lines == ["Tap Example in LiveContainer now."] }, "the tap")
+        await eventually({ heard.lines == ["Tap Example in LiveContainer."] }, "the tap")
         jit.quitStop()
         await jit.waitForEnd()
-        XCTAssertEqual(heard.lines, ["Tap Example in LiveContainer now.",
-                                     "Stopped. Graft let go of Example without turning on JIT."])
+        XCTAssertEqual(heard.lines, ["Tap Example in LiveContainer.",
+                                     "Stopped. Graft detached from Example without turning on JIT."])
     }
 
     // MARK: On screen
@@ -361,20 +369,11 @@ final class JITSessionTests: XCTestCase {
     /// The button the accessibility tree names `name`, and its frame on
     /// screen (top-left based, as the Accessibility API gives it).
     private static func button(_ name: String, in window: NSWindow) throws -> CGRect {
-        let node = try XCTUnwrap(try AccessibilityTree.nodes(in: window).first {
+        let nodes = try AccessibilityTree.nodes(in: window)
+        let node = try XCTUnwrap(nodes.first {
             $0.role == kAXButtonRole && $0.name == name
         }, "no \(name) button")
-        let element = node.element
-        let frame = AccessibilityTree.offMain { () -> CGRect? in
-            guard let position = AccessibilityTree.attribute(element, kAXPositionAttribute),
-                  let size = AccessibilityTree.attribute(element, kAXSizeAttribute) else { return nil }
-            var origin = CGPoint.zero
-            var extent = CGSize.zero
-            AXValueGetValue(position as! AXValue, .cgPoint, &origin)
-            AXValueGetValue(size as! AXValue, .cgSize, &extent)
-            return CGRect(origin: origin, size: extent)
-        } ?? nil
-        return try XCTUnwrap(frame, "\(name) has no frame")
+        return try XCTUnwrap(AccessibilityTree.frame(of: node), "\(name) has no frame")
     }
 
     /// Click `name` in `sheet` through the sheet's own event pipeline. A
@@ -526,7 +525,7 @@ final class JITSessionTests: XCTestCase {
             tweaksStore: TweaksStore(runner: sh), staged: StagedIPAStore(runner: sh),
             appStore: AppStoreStore(runner: sh, shell: NoAdminShell()),
             liveContainer: LiveContainerStore(runner: sh), settings: SettingsStore(runner: sh),
-            showSettings: {}, playCover: .inert, jit: jit
+            showSettings: { _ in }, playCover: .inert, jit: jit
         )
         let h = hosted(view, size: NSSize(width: 1200, height: 800))
         settle(h)

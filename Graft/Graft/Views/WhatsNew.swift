@@ -177,11 +177,43 @@ enum WhatsNew {
         case blocks([Changelog.Block])
     }
 
-    /// The changelog's blocks, or `.missing` when there is no text or
-    /// nothing in it.
+    /// The window's intro, in place of the file's title and intro.
+    static let intro = "Each release's download is on [GitHub Releases](https://github.com/GreenglassT/Graft/releases)."
+
+    /// The changelog's blocks as the window shows them, or `.missing` when
+    /// there is no text or nothing in it.
     static func content(of text: String?) -> Content {
-        let blocks = text.map(Changelog.blocks(in:)) ?? []
+        let blocks = text.map { windowBlocks(visibleBlocks(Changelog.blocks(in: $0))) } ?? []
         return blocks.isEmpty ? .missing : .blocks(blocks)
+    }
+
+    /// `blocks` without the "For agents:" bullets (and what is nested under
+    /// them), which CHANGELOG.md keeps for agents.
+    static func visibleBlocks(_ blocks: [Changelog.Block]) -> [Changelog.Block] {
+        var hiddenDepth: Int?
+        return blocks.filter { block in
+            guard case let .bullet(depth, text) = block else {
+                hiddenDepth = nil
+                return true
+            }
+            if let hidden = hiddenDepth, depth > hidden { return false }
+            hiddenDepth = nil
+            if text.hasPrefix("**For agents:**") || text.hasPrefix("For agents:") {
+                hiddenDepth = depth
+                return false
+            }
+            return true
+        }
+    }
+
+    /// The window's top: no "Changelog" title, and `intro` for the file's
+    /// own intro. A changelog with no release heading keeps its text.
+    static func windowBlocks(_ blocks: [Changelog.Block]) -> [Changelog.Block] {
+        let withoutTitle = blocks.filter { if case .heading(1, _) = $0 { return false } else { return true } }
+        guard let first = withoutTitle.firstIndex(where: { if case .heading(2, _) = $0 { return true } else { return false } }) else {
+            return withoutTitle
+        }
+        return [.paragraph(intro)] + withoutTitle[first...]
     }
 
     /// What the window opens on.
@@ -189,8 +221,9 @@ enum WhatsNew {
         /// The newest release: Help › What's New…, and any opening with no
         /// version to start from.
         case newest
-        /// After an update: the releases newer than `last`, the version
-        /// that launched before, up to and including `current`, this one.
+        /// After an update: the newest release newer than `last`, the version
+        /// that launched before, up to and including `current`, this one. The
+        /// releases between sit behind Show earlier releases.
         case since(last: String, current: String)
     }
 
@@ -208,7 +241,7 @@ enum WhatsNew {
     /// releases, is every block.
     ///
     /// A release is a `##` heading and what follows it, up to the next.
-    /// `.since` is each release whose version is newer than `last` and no
+    /// `.since` is the highest release whose version is newer than `last` and no
     /// newer than `current`, by number (`Changelog.Version`); a heading that
     /// isn't a version counts as older, so it's never in one. When that's
     /// none, or either version doesn't parse, it opens as `.newest` does: on
@@ -227,10 +260,12 @@ enum WhatsNew {
         var chosen: [Range<Int>] = []
         if case let .since(last, current) = opening,
            let last = Changelog.Version(last), let current = Changelog.Version(current) {
-            chosen = releases.filter { release in
-                guard let version = release.version else { return false }
-                return last < version && version <= current
-            }.map(\.range)
+            let inRange = releases.compactMap { release -> (Range<Int>, Changelog.Version)? in
+                guard let version = release.version, last < version, version <= current else { return nil }
+                return (release.range, version)
+            }
+            // `max` keeps the first of equals.
+            chosen = inRange.max { $0.1 < $1.1 }.map { [$0.0] } ?? []
         }
         if chosen.isEmpty {
             // `max` keeps the first of equals.

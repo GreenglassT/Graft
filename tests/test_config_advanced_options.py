@@ -60,7 +60,7 @@ def test_a_refused_key_is_dropped_and_the_rest_kept() -> None:
     )
     assert opts.info_plist == {"UIRequiresFullScreen": True}
     assert len(notices) == 1 and "CFBundleIdentifier" in notices[0]
-    assert "Keep bundle id" in notices[0]
+    assert "Keep bundle ID" in notices[0]
 
 
 def test_a_value_with_a_carriage_return_is_dropped_and_the_rest_kept() -> None:

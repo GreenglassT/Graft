@@ -125,7 +125,7 @@ def test_not_enrolled_names_graft_s_own_enrolment_never_unfairplay_as_root(cfg: 
     assert payload["setup_commands"][-2:] == [
         "# set up decryption once: install an iPhone or iPad app on this Mac from the Mac App "
         "Store and open it once (use the same Apple ID in Graft as in the Mac App Store); then, "
-        "in Graft.app, Settings › App Store › Set Up Decryption…; in Terminal, run this with that "
+        "in Graft.app, Settings › App Store › Set up decryption…; in Terminal, run this with that "
         "app's name in the path, run the script it prints with `sudo /bin/sh`, then "
         "`graft --appstore-enroll-finish <the folder it prints>`:",
         'graft --appstore-enroll-command --app "/Applications/<an iPhone/iPad app from the Mac App Store, opened once>.app"',
@@ -636,7 +636,7 @@ def test_not_enrolled_is_refused_before_anything_is_downloaded(
         _fetch(cfg)
 
     assert e.value.message.startswith("this Mac isn't enrolled for decryption")
-    assert "in Graft.app, Settings › App Store › Set Up Decryption…" in e.value.hint
+    assert "in Graft.app, Settings › App Store › Set up decryption…" in e.value.hint
     assert "use the same Apple ID in Graft as in the Mac App Store" in e.value.hint
     assert "graft --appstore-enroll-command --app" in e.value.hint
     assert str(fakes.unfairplay) not in e.value.hint, "never UnfairPlay itself, as root"

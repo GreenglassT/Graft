@@ -418,7 +418,7 @@ final class AddAppFromIPATests: XCTestCase {
                        "nothing to hold when the file won't be staged")
     }
 
-    /// The reviewer's wording: a disabled "Use This IPA for …" with the line
+    /// The reviewer's wording: a disabled "Use this IPA for …" with the line
     /// under it that says why.
     func test_a_disabled_use_this_ipa_says_why() {
         let encrypted = ipaInfo(encrypted: true, configuredAs: "example")
@@ -429,10 +429,28 @@ final class AddAppFromIPATests: XCTestCase {
         XCTAssertNil(FromIPA.caseLine(ipaInfo(configuredAs: "example"), label: "Example"))
     }
 
+    /// The tab's words: sentence case for buttons, the page for where an app's
+    /// IPA is added, and the hold said as the version change it is.
+    func test_the_tabs_words() {
+        XCTAssertEqual(FromIPAText.addWithoutIPA, "Add without IPA")
+        XCTAssertEqual(FromIPAText.useFor("Example"), "Use this IPA for Example")
+        XCTAssertEqual(FromIPAText.withoutIPA,
+                       "Graft adds the app without this file. To build the app, add a decrypted IPA on its page.")
+        XCTAssertEqual(FromIPAText.badLayout,
+                       "This IPA's file layout isn't supported. Repack it, or download another copy.")
+        XCTAssertEqual(FromIPAText.buildFrom("21.16.2", instead: "21.17.0"),
+                       "Build from 21.16.2 instead of 21.17.0")
+        XCTAssertEqual(FromIPAText.whileHeld, "While held, newer versions don't count as updates.")
+    }
+
     func test_the_encrypted_lines_say_what_this_mac_can_do() {
         XCTAssertEqual(FromIPA.encryptedLines(ipaInfo(), mac: .appleSilicon), [])
         XCTAssertEqual(FromIPA.encryptedLines(ipaInfo(encrypted: true, decryptReady: true), mac: .appleSilicon),
-                       [FromIPAText.encryptedWillDecrypt, FromIPAText.sameAppleID])
+                       [FromIPAText.encryptedWillDecrypt])
+        XCTAssertEqual(
+            FromIPAText.encryptedWillDecrypt,
+            "Still encrypted. Graft decrypts it when you add the app, if it was downloaded with the Apple ID "
+                + "set up for decryption.")
         XCTAssertEqual(FromIPA.encryptedLines(ipaInfo(encrypted: true, decryptReady: false), mac: .appleSilicon),
                        [FromIPAText.encryptedNotSetUp])
         XCTAssertEqual(FromIPA.encryptedLines(ipaInfo(encrypted: true), mac: .intel),
@@ -632,12 +650,15 @@ final class AddAppFromIPATests: XCTestCase {
         return (nodes, nodes.flatMap { [$0.name, ($0.value as? String) ?? ""] }.filter { !$0.isEmpty })
     }
 
+    /// `mac` is what a presenter passes from its environment, for the mode
+    /// the sheet opens on; `render` puts the same in the sheet's environment.
     private func sheet(
-        _ cli: Stub, mode: AddAppSheet.Mode? = nil, outcome: FromIPA.Outcome? = nil
+        _ cli: Stub, mode: AddAppSheet.Mode? = nil, outcome: FromIPA.Outcome? = nil,
+        mac: MacSupport = .appleSilicon
     ) -> AddAppSheet {
         let store = ConfigStore(runner: cli.runner, notify: { _ in })
         return AddAppSheet(store: store, appStore: AppStoreStore(runner: cli.runner, shell: NoAdminShell()),
-                           initialMode: mode, initialOutcome: outcome)
+                           macSupport: mac, initialMode: mode, initialOutcome: outcome)
     }
 
     private func button(_ name: String, in nodes: [AccessibilityTree.Node]) throws -> AccessibilityTree.Node {
@@ -647,7 +668,7 @@ final class AddAppFromIPATests: XCTestCase {
     func test_a_mac_that_cant_get_from_the_app_store_opens_on_from_ipa() throws {
         try AccessibilityTree.requireServed()
         let cli = try stub()
-        let (intelNodes, intelText) = try render(sheet(cli), .intel)
+        let (intelNodes, intelText) = try render(sheet(cli, mac: .intel), .intel)
         XCTAssertTrue(intelText.contains(FromIPAText.dropHere), "\(intelText)")
         XCTAssertEqual(try button(FromIPAText.choose, in: intelNodes).enabled, true)
 
@@ -665,7 +686,9 @@ final class AddAppFromIPATests: XCTestCase {
 
         XCTAssertTrue(text.contains { $0.contains("Example 21.16.2") }, "\(text)")
         XCTAssertTrue(text.contains { $0.contains("com.example.app · iOS 16.0 or later · iPhone and iPad") }, "\(text)")
-        XCTAssertTrue(text.contains("example_2"), "the name the add will make: \(text)")
+        XCTAssertTrue(text.contains("Command name: example_2"), "the name the add will make: \(text)")
+        XCTAssertEqual(FromIPAText.chooseAnother, "Choose another IPA…")
+        XCTAssertEqual(FromIPAText.choose, "Choose IPA…")
         XCTAssertEqual(try button("Add", in: nodes).enabled, true)
         XCTAssertNotNil(nodes.first { $0.role == kAXButtonRole && $0.name == FromIPAText.chooseAnother })
     }
@@ -687,7 +710,10 @@ final class AddAppFromIPATests: XCTestCase {
 
         XCTAssertTrue(text.contains(FromIPAText.alreadyInGraft("example")), "\(text)")
         XCTAssertEqual(try button(FromIPAText.useFor("example"), in: nodes).enabled, true)
-        let hold = try XCTUnwrap(nodes.first { $0.role == kAXCheckBoxRole && $0.name == FromIPAText.hold("example", at: "21.9.0") })
+        let hold = try XCTUnwrap(nodes.first {
+            $0.role == kAXCheckBoxRole && $0.name == "Build from 21.9.0 instead of 21.16.2"
+        })
+        XCTAssertTrue(text.contains("While held, newer versions don't count as updates."), "\(text)")
         XCTAssertEqual((hold.value as? NSNumber)?.intValue, 1, "on by default")
         XCTAssertFalse(text.contains("Name in Graft"), "no fields for an app that's already there")
     }
@@ -723,7 +749,10 @@ final class AddAppFromIPATests: XCTestCase {
         }?.name
         XCTAssertEqual(selected, AddAppSheet.Mode.manual.rawValue)
         XCTAssertTrue(text.contains("Example.ipa"), "the file, as Source IPA: \(text)")
-        XCTAssertFalse(text.contains(FromIPAText.dropHere), "\(text)")
+        // Manual's drop zone, with the file on its "IPA:" line under it. Its
+        // drop target says From IPA's words (one name, D§5.3), so those words
+        // don't tell the tabs apart; the selected tab above does.
+        XCTAssertTrue(text.contains("IPA:"), "\(text)")
         XCTAssertFalse(nodes.contains { $0.role == kAXButtonRole && $0.name == "Dismiss" }, "no error banner")
     }
 
@@ -737,7 +766,7 @@ final class AddAppFromIPATests: XCTestCase {
     }
 
     /// The reviewer's wording: encrypted, already in Graft, and this Mac
-    /// can't decrypt it. A disabled "Use This IPA for …", with the encrypted
+    /// can't decrypt it. A disabled "Use this IPA for …", with the encrypted
     /// line under it saying why.
     func test_an_app_in_graft_and_a_file_this_mac_cant_decrypt_disable_use_this_ipa() throws {
         try AccessibilityTree.requireServed()

@@ -13,7 +13,7 @@ changes for someone coming from 1.0 or 1.1, and how to go back.
    `Graft-Intel.zip` instead (a test build), without App Store downloads,
    decryption or PlayCover.
 2. Replace `Graft.app` in `/Applications` with 2.0's, and open it.
-3. Settings › App Store › **Sign In…** once. It replaces the sign-in your own
+3. Settings › App Store › **Sign in…** once. It replaces the sign-in your own
    ipatool made under 1.x.
 4. Optional: remove the pipx `graft`, then Settings › Command-line tool ›
    **Install graft for Terminal**.
@@ -96,7 +96,7 @@ pipx uninstall graft-ipa
 Then, in Graft.app, Settings › Command-line tool › **Install graft for
 Terminal**. That links the app's `graft` into `~/.local/bin`, where pipx kept
 its own, and the command then updates with the app. If you'd rather keep the
-pipx install around, the same section offers **Replace it…** instead, which
+pipx install around, the same section offers **Replace…**, which
 repoints `~/.local/bin/graft` at the app and leaves the pipx copy installed.
 
 **If you keep it,** both read and write the same config and files.
@@ -166,9 +166,9 @@ ipatool (Graft 1's?): sign in again". Graft looks only at whether the items
 are there, never inside them, so opening Settings shows no Keychain dialog.
 Get latest from App Store refuses to download until you sign in, and says why.
 
-**Signing in.** Press **Sign In…**. The sheet says what will happen: "This
-also signs out any ipatool you installed yourself; it will need to sign in
-again if you use it in Terminal."
+**Signing in.** Click **Sign in…**. The sheet says what will happen: "This
+signs out any ipatool installed separately. That ipatool needs to sign in
+again in Terminal."
 1. Graft deletes those three items, by their exact service and account name,
    and nothing else. Deleting them shows no dialog.
 2. Graft's ipatool then signs in. Your Apple ID and password, and the code if
@@ -202,8 +202,8 @@ which 2.0 doesn't trust, so Settings reads "signed in by another ipatool".
 ## Setting up decryption
 
 1.x set up decryption in Terminal, with `sudo unfairplay setup --app
-"/Applications/<app>.app"`. 2.0 does it in Settings › App Store › **Set Up
-Decryption…**, behind macOS's administrator prompt. See
+"/Applications/<app>.app"`. 2.0 does it in Settings › App Store › **Set up
+decryption…**, behind macOS's administrator prompt. See
 [Set up decryption](../README.md#set-up-decryption).
 
 **If you set up decryption in 1.x,** you don't need to again. Both versions
@@ -217,7 +217,7 @@ there's nothing to gain from it.
 **The Apple ID must match.** The model only decrypts apps downloaded with the
 Apple ID that installed the Mac App Store app it came from. Use the same
 Apple ID in Graft as in the Mac App Store. If you sign in to Graft with a
-different Apple ID from the one you used in 1.x, press **Set Up Again…** with
+different Apple ID from the one you used in 1.x, click **Set up again…** with
 an app installed under the new one. Older models stay beside the new one.
 
 ## App Store lookups
@@ -285,7 +285,7 @@ graft-ipa` now bring 2.0's CLI in under your 1.1 app. Run the `pipx install
 | 2.0 left | 1.1 |
 |---|---|
 | `config.yaml` | Loads and edits it. It ignores `store_country` and `device_udids_pinned`, keeps them when it writes, and asks every app's version in the US store. Its `--setup-portal` rewrites `app_store_connect:` as above. A config that 2.0 wrote is otherwise one 1.1 understands. |
-| Staged IPAs, archived builds, tweaks, repos and `log.sqlite` | Uses them as they are. |
+| IPAs, archived builds, tweaks, repos and `log.sqlite` | Uses them as they are. |
 | The decryption model | Uses it as it is: same UnfairPlay version, same folder. |
 | The sign-in record, `~/.local/state/graft/appstore-signin.json` | Doesn't know it, and ignores it. |
 | The App Store sign-in 2.0's ipatool made | Can't read it without asking. 1.1 runs your own ipatool, so macOS shows two Keychain dialogs when it reads those items, in Settings › App Store and on a get, each asking for your login keychain password (see [Your own ipatool afterward](#your-app-store-sign-in)), and signing your ipatool in over them can ask for it too. |
@@ -301,7 +301,7 @@ security delete-generic-password -s ipatool-auth.service -a kbsync-v1
 
 ### Coming back to 2.0
 
-Graft.app 2.0 reads "signed in by another ipatool" again, and Sign In…
+Graft.app 2.0 reads "signed in by another ipatool" again, and Sign in…
 replaces that sign-in as described above.
 
 pipx remembers the `@v1.1`, so `pipx reinstall graft-ipa` and `pipx upgrade

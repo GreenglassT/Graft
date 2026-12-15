@@ -53,18 +53,17 @@ final class OpenWithJITSheetTests: XCTestCase {
                                          kind: "iPhone")
         }
         XCTAssertEqual(try line(JITStoreTests.checkLine()),
-                       "On this iPhone, an app can use JIT only if it was built to ask for it, and most apps "
-                       + "aren't. If Example wasn't, it opens as usual, without JIT.")
+                       "Most apps aren't built to request JIT. If Example wasn't, it opens as usual, without JIT.")
         XCTAssertEqual(try line(JITStoreTests.checkLine(seen: #""legacy""#, tested: "true")),
-                       "Example asks for JIT when it needs it. Keep Example iPhone connected until Graft says "
+                       "Example asks for JIT when it needs it. Keep Example iPhone connected until Graft shows "
                        + "JIT is on.")
         // T1: the universal protocol hasn't passed a phone test, so nothing promises it works.
         XCTAssertEqual(try line(JITStoreTests.checkLine(seen: #""universal""#, tested: "false")),
-                       "Example asks for JIT in a way Graft hasn't been tested with yet. Graft answers it, and "
-                       + "says whether it worked. Keep Example iPhone connected.")
+                       "Example asks for JIT in a way Graft hasn't been tested with yet. Graft attempts it "
+                       + "and reports the result. Keep Example iPhone connected.")
         XCTAssertEqual(try line(JITStoreTests.checkLine(txm: "null")),
-                       "Graft can't tell whether this iPhone needs apps to ask for JIT, so it waits for Example "
-                       + "to ask. If Example doesn't need to ask, it has JIT while Graft waits.")
+                       "Graft can't tell whether this iPhone requires apps to request JIT, so it waits for "
+                       + "Example's request. If none is needed, Example has JIT while Graft waits.")
         XCTAssertEqual(try line(JITStoreTests.checkLine(txm: "false")),
                        "Graft opens Example with JIT. It takes a few seconds.")
     }
@@ -74,9 +73,10 @@ final class OpenWithJITSheetTests: XCTestCase {
                        "Graft closes Example if it's open, then opens it again.")
         let first = OpenWithJITSheet.firstTimeLine(check: try check(JITStoreTests.checkLine()),
                                                    deviceName: "Example iPhone", kind: "iPhone")
-        XCTAssertEqual(first, "The first time after Example iPhone restarts, Graft sets up Apple's developer disk "
-                       + "image on it. Graft downloads it from GitHub once (about 18 MB), and Apple approves it "
-                       + "for this iPhone, so this Mac needs to be online. It stays on the iPhone until it restarts.")
+        // Spec §7.6's "After" text, word for word.
+        XCTAssertEqual(first, "After each restart of Example iPhone, Graft sets up Apple's developer disk image on "
+                       + "it. Apple approves it for this iPhone each time, so this Mac must be online. The 18 MB "
+                       + "download from GitHub happens once.")
         let mounted = try check(JITStoreTests.checkLine(ddi: "mounted"))
         XCTAssertNil(OpenWithJITSheet.firstTimeLine(check: mounted, deviceName: "Example iPhone", kind: "iPhone"))
         let ios27 = try check(JITStoreTests.checkLine(ios: "27.0", persists: "until-removed", untested: true))
@@ -93,7 +93,7 @@ final class OpenWithJITSheetTests: XCTestCase {
                        "In LiveContainer on Example iPhone, touch and hold Example, tap Settings, and set "
                        + "Multitask to Yes.")
         XCTAssertEqual(OpenWithJITSheet.tapStep(appName: "Example"),
-                       "Press Start Watching. When Graft says it's watching, tap Example in LiveContainer.")
+                       "Click Start watching. When Graft shows that it's watching, tap Example in LiveContainer.")
         // Graft attaches only to a LiveProcess that starts once it watches:
         // one already open is never attached to (the hands-on's D6).
         XCTAssertEqual(OpenWithJITSheet.closeFirstStep(appName: "Example"),
@@ -103,12 +103,12 @@ final class OpenWithJITSheetTests: XCTestCase {
             OpenWithJITSheet.multitaskStep(appName: "Example", deviceName: "Example iPhone"),
             OpenWithJITSheet.closeFirstStep(appName: "Example"),
             OpenWithJITSheet.tapStep(appName: "Example"),
-        ], "the sheet's numbered steps, in order: closing it comes before Start Watching")
+        ], "the sheet's numbered steps, in order: closing it comes before Start watching")
         XCTAssertEqual(OpenWithJITSheet.notYet(appName: "Example"),
-                       "Don't tap Example yet: Graft says when.")
+                       "Don't tap Example until Graft prompts you.")
         XCTAssertEqual(OpenWithJITSheet.footnote(appName: "Example"),
                        "If another JIT tool opens when you tap Example, go back to LiveContainer.")
-        XCTAssertEqual(OpenWithJITSheet.primaryButton(livecontainer: true), "Start Watching")
+        XCTAssertEqual(OpenWithJITSheet.primaryButton(livecontainer: true), "Start watching")
         XCTAssertEqual(OpenWithJITSheet.primaryButton(livecontainer: false), "Open with JIT")
         let before = JITStore.Session(key: .init(app: "example", udid: JITStoreTests.udid), appName: "Example",
                                       deviceName: "Example iPhone", livecontainer: true)
@@ -120,8 +120,90 @@ final class OpenWithJITSheetTests: XCTestCase {
 
     func test_the_stop_question() {
         XCTAssertEqual(OpenWithJITSheet.stopTitle, "Stop waiting?")
-        XCTAssertEqual(OpenWithJITSheet.stopBody(appName: "Example"), "If Example asks for JIT after Graft lets go, it closes.")
-        XCTAssertEqual([OpenWithJITSheet.keepWaiting, OpenWithJITSheet.stopButton], ["Keep Waiting", "Stop"])
+        XCTAssertEqual(OpenWithJITSheet.stopBody(appName: "Example"),
+                       "If Example requests JIT after Graft stops waiting, Example closes.")
+        XCTAssertEqual([OpenWithJITSheet.keepWaiting, OpenWithJITSheet.stopButton], ["Keep waiting", "Stop"])
+    }
+
+    /// Every button that opens the sheet reads "Open with JIT…" (spec
+    /// §7.6): the build card's link and Build options' entry. The sheet's
+    /// own confirm button acts at once, so it reads "Open with JIT", with no
+    /// "…".
+    func test_every_open_with_jit_button_reads_the_same() {
+        XCTAssertEqual(JITStore.buttonLabel, "Open with JIT…")
+        XCTAssertEqual(JITStore.menuLabel, "Open with JIT…")
+        XCTAssertEqual(OpenWithJITSheet.confirmLabel, "Open with JIT")
+        XCTAssertEqual(OpenWithJITSheet.primaryButton(livecontainer: false), OpenWithJITSheet.confirmLabel)
+        XCTAssertNotEqual(OpenWithJITSheet.primaryButton(livecontainer: false), JITStore.buttonLabel)
+    }
+
+    /// The sheet's confirm button, as drawn, for each delivery: Open with
+    /// JIT for an app outside LiveContainer, Start watching for one in it;
+    /// neither sheet has a button reading "Open with JIT…".
+    func test_the_sheets_confirm_button_for_each_delivery() async throws {
+        try AccessibilityTree.requireServed()
+        let cli = try ScriptCLI(":", test: self)
+        let jit = JITStore(runner: cli.runner, hold: TerminationHold(control: InertControl()), announce: { _ in })
+        let c = try check(JITStoreTests.checkLine(seen: #""legacy""#, tested: "true"))
+        for (delivery, confirm) in [("sideload", "Open with JIT"), ("livecontainer", "Start watching")] {
+            let line = #"{"type":"app","name":"example","bundle_id":"com.example.app","preferred_version":"latest","#
+                + #""tweaks":[],"display_name":"Example","delivery":"\#(delivery)","auto_profile":false,"#
+                + #""keep_bundle_id":true,"strip_extensions":false,"strip_supported_devices":true,"compression_level":6}"#
+            guard case let .app(app) = try BuildEvent.decode(line: line) else { return XCTFail("not an app") }
+            let box = hosted(OpenWithJITSheet(store: jit, app: app, device: try JITStoreTests.device(), check: c),
+                             width: 520)
+            settle(box)
+            let buttons = try AccessibilityTree.nodes(in: box.window).filter { $0.role == kAXButtonRole }.map(\.name)
+            XCTAssertTrue(buttons.contains(confirm), "\(delivery): \(buttons)")
+            XCTAssertFalse(buttons.contains(JITStore.buttonLabel), "\(delivery): \(buttons)")
+            box.window.orderOut(nil)
+        }
+    }
+
+    /// The disk image paragraph on iOS 27, where the image stays until it's
+    /// removed: no "After each restart", which would be untrue there.
+    func test_the_disk_image_paragraph_on_ios_27_says_where_it_stays() throws {
+        let ios27 = try check(JITStoreTests.checkLine(ios: "27.0", persists: "until-removed", untested: true))
+        let line = try XCTUnwrap(OpenWithJITSheet.firstTimeLine(check: ios27, deviceName: "Example iPhone",
+                                                                kind: "iPhone"))
+        XCTAssertFalse(line.contains("After each restart"), line)
+        XCTAssertTrue(line.contains("this Mac must be online"), line)
+        XCTAssertTrue(line.contains("The 18 MB download from GitHub happens once."), line)
+    }
+
+    /// Spec §7.6: the app-setting line is the title's tooltip, and the TXM
+    /// line (the device page's, moved here) is in the sheet.
+    func test_the_setting_line_is_the_titles_help_and_the_txm_line_is_in_the_sheet() async throws {
+        try AccessibilityTree.requireServed()
+        let line = #"{"type":"app","name":"example","bundle_id":"com.example.app","preferred_version":"latest","tweaks":[],"display_name":"Example","delivery":"sideload","auto_profile":false,"keep_bundle_id":true,"strip_extensions":false,"strip_supported_devices":true,"compression_level":6}"#
+        guard case let .app(app) = try BuildEvent.decode(line: line) else { return XCTFail("not an app") }
+        let cli = try ScriptCLI(":", test: self)
+        let jit = JITStore(runner: cli.runner, hold: TerminationHold(control: InertControl()), announce: { _ in })
+        let c = try check(JITStoreTests.checkLine(seen: #""legacy""#, tested: "true"))
+        XCTAssertEqual(c.txm, true, "premise")
+        let box = hosted(OpenWithJITSheet(store: jit, app: app, device: try JITStoreTests.device(), check: c), width: 520)
+        settle(box)
+        let nodes = try AccessibilityTree.nodes(in: box.window)
+        let setting = OpenWithJITSheet.settingLine(appName: "Example")
+        let texts = try AccessibilityTree.texts(in: box.window)
+        XCTAssertFalse(texts.contains(setting), "the line is a tooltip, not a Text: \(texts)")
+        XCTAssertTrue(nodes.contains { $0.help == setting }, "the title carries it: \(nodes.map { $0.help ?? "-" })")
+        XCTAssertTrue(texts.contains("This iPhone allows JIT only for apps built to request it."), "\(texts)")
+        let buttons = nodes.filter { $0.role == kAXButtonRole }.map(\.name)
+        XCTAssertTrue(buttons.contains("Open with JIT"), "\(buttons)")
+    }
+
+    func test_the_titles_help_and_the_txm_line_follow_what_the_check_found() throws {
+        let legacy = try check(JITStoreTests.checkLine(seen: #""legacy""#, tested: "true"))
+        XCTAssertEqual(OpenWithJITSheet.titleHelp(check: legacy, appName: "Example"),
+                       OpenWithJITSheet.settingLine(appName: "Example"))
+        XCTAssertNil(OpenWithJITSheet.titleHelp(check: try check(JITStoreTests.checkLine()), appName: "Example"),
+                     "no request in the app's code: nothing to set")
+        XCTAssertNil(OpenWithJITSheet.titleHelp(check: nil, appName: "Example"))
+        XCTAssertEqual(OpenWithJITSheet.txmLine(check: legacy, kind: "iPhone"),
+                       "This iPhone allows JIT only for apps built to request it.")
+        XCTAssertNil(OpenWithJITSheet.txmLine(check: try check(JITStoreTests.checkLine(txm: "false")), kind: "iPhone"))
+        XCTAssertNil(OpenWithJITSheet.txmLine(check: try check(JITStoreTests.checkLine(txm: "null")), kind: "iPhone"))
     }
 
     func test_no_word_names_a_flag() throws {
@@ -154,13 +236,6 @@ final class OpenWithJITSheetTests: XCTestCase {
         XCTAssertEqual(DeviceJITSection.diskImageLine(check: unread, kind: "iPhone"),
                        "Developer disk image: Graft couldn't read it on this iPhone.")
         XCTAssertFalse(DeviceJITSection.offersRemove(check: unread))
-        XCTAssertEqual(DeviceJITSection.txmLine(check: c, kind: "iPhone"),
-                       "This iPhone gives JIT only to apps built to ask for it.")
-        XCTAssertEqual(DeviceJITSection.txmLine(check: try check(JITStoreTests.checkLine(txm: "false")), kind: "iPhone"),
-                       "Any app Graft installed for debugging can use JIT on this iPhone.")
-        XCTAssertEqual(DeviceJITSection.txmLine(check: try check(JITStoreTests.checkLine(txm: "null")), kind: "iPhone"),
-                       "Graft can't tell whether this iPhone needs apps to ask for JIT. Graft waits for the app "
-                       + "to ask, so it works either way.")
         XCTAssertTrue(DeviceJITSection.offersRemove(check: try check(JITStoreTests.checkLine(
             ddi: "mounted", persists: "until-removed", ours: true))))
         XCTAssertFalse(DeviceJITSection.offersRemove(check: try check(JITStoreTests.checkLine(
@@ -171,25 +246,54 @@ final class OpenWithJITSheetTests: XCTestCase {
     }
 
     /// iOS 27's disk image Graft set up (by its record and the version the
-    /// device reports): Remove, and when Graft set it up, dated as the app
-    /// dates a CLI timestamp (`DateHelpers.readable`).
+    /// device reports): one line with the day Graft set it up (D§6.2), and
+    /// Remove, whose tooltip carries the Xcode sentence.
     func test_the_device_section_says_when_graft_set_up_the_disk_image_it_offers_to_remove() throws {
-        let at = "2026-01-02T03:04:05Z"
+        let at = "2026-12-06T18:00:00Z"
         let ours = try check(JITStoreTests.checkLine(ios: "27.0", ddi: "mounted", persists: "until-removed",
                                                      ours: true, setUpAt: at))
         XCTAssertTrue(DeviceJITSection.offersRemove(check: ours))
-        let date = DateHelpers.mediumDateShortTime.string(from: try XCTUnwrap(DateHelpers.parseISO8601(at)))
-        XCTAssertEqual(DeviceJITSection.setUpLine(check: ours),
-                       "Graft set up this disk image on \(date). If Xcode or another tool uses it too, that tool "
-                       + "sets it up again when it needs it.")
-        XCTAssertFalse(DeviceJITSection.setUpLine(check: ours)?.contains(at) ?? true, "a date, not the timestamp")
-        // Where Remove isn't offered, nothing: not Graft's, or a restart takes it off.
-        XCTAssertNil(DeviceJITSection.setUpLine(check: try check(JITStoreTests.checkLine(
-            ios: "27.0", ddi: "mounted", persists: "until-removed", ours: false, setUpAt: at))))
-        XCTAssertNil(DeviceJITSection.setUpLine(check: try check(JITStoreTests.checkLine(
-            ddi: "mounted", persists: "until-restart", ours: true, setUpAt: at))))
-        // Offered, with no date in Graft's record: no sentence.
-        XCTAssertNil(DeviceJITSection.setUpLine(check: try check(JITStoreTests.checkLine(
-            ios: "27.0", ddi: "mounted", persists: "until-removed", ours: true))))
+        let day = DeviceJITSection.setUpDay(try XCTUnwrap(DateHelpers.parseISO8601(at)))
+        XCTAssertEqual(DeviceJITSection.diskImageLine(check: ours, kind: "iPhone"),
+                       "Developer disk image (set up by Graft on \(day))")
+        XCTAssertEqual(DeviceJITSection.removeHelp(kind: "iPhone"),
+                       "Remove the developer disk image Graft set up on this iPhone. If Xcode or another tool "
+                       + "uses it too, that tool sets it up again when it needs it.")
+        // The day, in the reader's locale: "Dec 6" in US English.
+        XCTAssertEqual(DeviceJITSection.setUpDay(try XCTUnwrap(DateHelpers.parseISO8601(at)),
+                                                 locale: Locale(identifier: "en_US"),
+                                                 timeZone: TimeZone(identifier: "UTC")!), "Dec 6")
+        // Not Graft's, or a restart takes it off: the plain line, no date.
+        XCTAssertEqual(DeviceJITSection.diskImageLine(check: try check(JITStoreTests.checkLine(
+            ios: "27.0", ddi: "mounted", persists: "until-removed", ours: false, setUpAt: at)), kind: "iPhone"),
+                       "Developer disk image: on this iPhone until you remove it")
+        XCTAssertEqual(DeviceJITSection.diskImageLine(check: try check(JITStoreTests.checkLine(
+            ddi: "mounted", persists: "until-restart", ours: true, setUpAt: at)), kind: "iPhone"),
+                       "Developer disk image: on this iPhone until it restarts")
+        // Offered, with no date in Graft's record: the plain line.
+        XCTAssertEqual(DeviceJITSection.diskImageLine(check: try check(JITStoreTests.checkLine(
+            ios: "27.0", ddi: "mounted", persists: "until-removed", ours: true)), kind: "iPhone"),
+                       "Developer disk image: on this iPhone until you remove it")
+    }
+
+    /// D§6.2: the device page shows the JIT section only with something to
+    /// say. Absent with no session, no disk image of Graft's to remove, one
+    /// Graft could read, and a tested iOS; present in each of those four
+    /// cases.
+    func test_the_device_section_shows_only_with_something_to_say() throws {
+        let quiet = try check(JITStoreTests.checkLine(ddi: "mounted"))
+        XCTAssertFalse(DeviceJITSection.shows(check: quiet, sessionHere: false))
+        XCTAssertTrue(DeviceJITSection.shows(check: quiet, sessionHere: true), "a session on this device")
+        XCTAssertTrue(DeviceJITSection.shows(check: try check(JITStoreTests.checkLine(
+            ios: "27.0", ddi: "mounted", persists: "until-removed", ours: true)), sessionHere: false),
+                      "Graft's disk image, to remove")
+        let unread = try check(JITStoreTests.checkLine().replacingOccurrences(of: #""ddi":"not-mounted""#,
+                                                                              with: #""ddi":null"#))
+        XCTAssertTrue(DeviceJITSection.shows(check: unread, sessionHere: false), "a disk image Graft couldn't read")
+        XCTAssertTrue(DeviceJITSection.shows(check: try check(JITStoreTests.checkLine(ddi: "mounted", untested: true)),
+                                             sessionHere: false), "an untested iOS")
+        XCTAssertFalse(DeviceJITSection.shows(check: try check(JITStoreTests.checkLine(
+            ios: "27.0", ddi: "mounted", persists: "until-removed", ours: false)), sessionHere: false),
+                       "another tool's disk image: nothing to remove")
     }
 }

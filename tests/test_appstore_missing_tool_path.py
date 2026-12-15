@@ -6,7 +6,7 @@ ipatool, an UnfairPlay built elsewhere). 2.0's upgrade guide says those
 tools aren't needed any more, so they remove them, and the configured path
 then named nothing. It still won over Graft.app's own copy, so Settings ›
 App Store showed "not found" with a Terminal block of curl and Go build
-steps, hid Sign In… and Set Up Decryption…, and Get failed.
+steps, hid Sign in… and Set up decryption…, and Get failed.
 
 Now a missing configured path gives way to the bundled copy, in Graft.app
 only, and `--appstore-status` says so. A configured path that is there
@@ -126,7 +126,7 @@ def test_status_runs_the_bundled_tools_and_offers_no_terminal_steps(tmp_path, bu
     ipa, up = payload["ipatool"], payload["unfairplay"]
     assert (ipa["path"], ipa["source"], ipa["present"]) == (str(bundled.ipatool), tools.SOURCE_BUNDLED, True)
     assert (up["path"], up["source"], up["present"]) == (str(bundled.unfairplay), tools.SOURCE_BUNDLED, True)
-    # Present is what the app's Sign In… and Set Up Decryption… wait for.
+    # Present is what the app's Sign in… and Set up decryption… wait for.
     assert ipa["install"] is None and up["install"] is None
     steps = "\n".join(payload["setup_commands"])
     assert str(gone) not in steps

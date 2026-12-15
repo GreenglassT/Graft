@@ -243,7 +243,8 @@ final class AddAppSearchTests: XCTestCase {
         XCTAssertFalse(AddAppSheet.offersGet(apple))
         XCTAssertFalse(AddAppSheet.getsAfterAddingByDefault(apple))
         XCTAssertTrue(AddAppSheet.offersGet(Self.result(bundleId: "com.applesoft.example")))
-        XCTAssertTrue(AppStoreSearchForm.applesOwn.contains("Apple's own apps"))
+        XCTAssertEqual(AppStoreSearchForm.applesOwn,
+                       "Built-in Apple app: only Apple can sign it, so Graft can't download or build it.")
     }
 
     /// The CLI's table and the app agree: no number is "price unknown",
@@ -253,12 +254,25 @@ final class AddAppSearchTests: XCTestCase {
         XCTAssertEqual(unknown.acquisition, .unknown)
         XCTAssertEqual(AppStoreSearchForm.price(unknown), "Price unknown")
         XCTAssertFalse(AddAppSheet.getsAfterAddingByDefault(unknown))
-        XCTAssertNotNil(AppStoreSearchForm.ownershipNote(unknown))
+        XCTAssertEqual(AppStoreSearchForm.ownershipNote(unknown),
+                       "Price unknown. Graft downloads only apps your Apple ID owns.")
     }
 
     // MARK: VoiceOver and the keyboard
 
-    func test_a_rows_label_says_added_and_the_picked_row_says_selected() async throws {
+    /// A result already in Graft has the device page's Installed apps chip,
+    /// by the one constant both draw (D§5.4), and says it to VoiceOver.
+    func test_a_result_already_in_graft_has_the_device_pages_in_graft_chip() throws {
+        XCTAssertEqual(AppStoreSearchForm.inGraftLabel, "In Graft")
+        XCTAssertEqual(AppStoreSearchForm.inGraftLabel, DeviceAppTile.configuredChipLabel, "one text for both chips")
+        let line = Self.resultLine(1, configuredAs: "example")
+        guard case let .appStoreSearchResult(result)? = line.buildEvents().first else {
+            return XCTFail("fixture did not decode: \(line)")
+        }
+        XCTAssertEqual(AppStoreSearchForm.rowLabel(result), "Example 1, Dev 1, Free, In Graft")
+    }
+
+    func test_a_rows_label_says_in_graft_and_the_picked_row_says_selected() async throws {
         try AccessibilityTree.requireServed()
         let cli = try ScriptCLI(
             "printf '%s\\n' '\(Self.resultLine(1, configuredAs: "example"))' '\(Self.resultLine(2))' '\(Self.endLine("example", count: 2, country: "US"))'",
@@ -277,9 +291,322 @@ final class AddAppSearchTests: XCTestCase {
         let rows = try AccessibilityTree.nodes(in: hosted.window).filter {
             $0.role == kAXButtonRole && $0.name.hasPrefix("Example ")
         }
-        XCTAssertEqual(rows.map(\.name), ["Example 1, Dev 1, Free, Added", "Example 2, Dev 2, Free"])
+        XCTAssertEqual(rows.map(\.name), ["Example 1, Dev 1, Free, In Graft", "Example 2, Dev 2, Free"])
         XCTAssertEqual(rows.map { $0.value as? String }, ["", AppStoreSearchForm.selectedValue])
     }
+
+    /// The picked result has the app's selection fill, as a selected
+    /// sidebar row has, where the others have none: a pick shows at a
+    /// glance, beside its Selected value for VoiceOver.
+    func test_the_picked_result_has_the_selection_fill() async throws {
+        try AccessibilityTree.requireServed()
+        let cli = try ScriptCLI(
+            "printf '%s\\n' '\(Self.resultLine(1))' '\(Self.resultLine(2))' '\(Self.endLine("example", count: 2, country: "US"))'",
+            test: self
+        )
+        let search = AppStoreSearchStore(runner: cli.runner, debounce: .milliseconds(50), region: { "US" })
+        let hosted = hosted(FormHarness(search: search, box: FormBox()), width: 440)
+        search.update(term: "example")
+        await eventually({ !search.isSearching && search.state != .idle }, timeout: 10, "the results")
+        settle(hosted)
+        try clickButton(named: "Example 2, Dev 2, Free", in: hosted.window)
+        settle(hosted)
+
+        let fill = try AppPageLayoutBTests.drawn(Palette.accentSelect)
+        let nodes = try AccessibilityTree.nodes(in: hosted.window)
+        func fillOf(_ name: String) throws -> NSColor {
+            let row = try XCTUnwrap(nodes.first { $0.role == kAXButtonRole && $0.name == name }, name)
+            let frame = try XCTUnwrap(AccessibilityTree.frame(of: row), "\(name) has no frame")
+            let content = try XCTUnwrap(hosted.window.contentView)
+            let screenHeight = NSScreen.screens.first?.frame.height ?? 0
+            // Inside the row's left padding, clear of its icon and words.
+            let onScreen = NSRect(x: frame.minX + 3, y: screenHeight - frame.midY - 1, width: 2, height: 2)
+            let rect = content.convert(hosted.window.convertFromScreen(onScreen), from: nil)
+            let picture = try XCTUnwrap(content.bitmapImageRepForCachingDisplay(in: rect))
+            content.cacheDisplay(in: rect, to: picture)
+            return try XCTUnwrap(picture.colorAt(x: picture.pixelsWide / 2, y: picture.pixelsHigh / 2)?
+                .usingColorSpace(.sRGB), "no pixel in \(name)")
+        }
+        let picked = try fillOf("Example 2, Dev 2, Free")
+        let other = try fillOf("Example 1, Dev 1, Free")
+        XCTAssertTrue(AppPageLayoutBTests.same(picked, fill), "the picked result's fill is the selection's: \(picked)")
+        XCTAssertFalse(AppPageLayoutBTests.same(other, fill), "the other's isn't: \(other)")
+        XCTAssertEqual(AppStoreSearchForm.rowFill(picked: true), Palette.accentSelect)
+        XCTAssertEqual(AppStoreSearchForm.priceColor(Self.result(), picked: true), Palette.onAccentMuted,
+                       "the price reads on the fill")
+    }
+
+    /// Holds a test window's toolbar delegate: one item, so the toolbar is
+    /// as tall as Graft's window's. Remove Graft's Data's test uses it too.
+    final class OneItemToolbar: NSObject, NSToolbarDelegate {
+        let id = NSToolbarItem.Identifier("AddAppSearchTests.add")
+        func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [id] }
+        func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [id] }
+        func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier,
+                     willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+            let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+            item.label = "Add App"
+            item.image = NSImage(systemSymbolName: "plus", accessibilityDescription: "Add App")
+            return item
+        }
+    }
+
+    /// Add App over a window as Graft's opens for a new user, 900 × 612,
+    /// and over one at its smallest, 560 tall, its content under a toolbar:
+    /// in Search's tallest state (five results showing and one picked, with
+    /// its details and the Get offer) and in From IPA's tallest for a new
+    /// app, the sheet's title and its footer's buttons are inside the
+    /// window. Search's list between them scrolls.
+    func test_add_app_fits_a_612_pt_and_a_560_pt_window_with_its_footer_inside() async throws {
+        try AccessibilityTree.requireServed()
+        for height in [612, Metrics.windowMinHeight] {
+            try await assertSearchFits(height: height)
+            try await assertFromIPAFits(height: height)
+        }
+    }
+
+    /// `sheet` over a window `height` tall and 900 wide, as Graft's, its
+    /// content under a one-item toolbar, then a second's settling unless
+    /// `settles` is false. Taken down when the test ends.
+    private func addAppInWindow<Sheet: View>(height: CGFloat, settles: Bool = true,
+                                             _ sheet: @escaping () -> Sheet) async throws
+        -> (box: Hosted, sheet: NSWindow) {
+        let toolbar = OneItemToolbar()
+        let size = NSSize(width: Metrics.windowMinWidth, height: height)
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                              backing: .buffered, defer: false)
+        window.animationBehavior = .none
+        window.isReleasedWhenClosed = false
+        let bar = NSToolbar(identifier: "AddAppSearchTests.toolbar")
+        bar.delegate = toolbar
+        window.toolbar = bar
+        window.toolbarStyle = .unified
+        window.contentView = NSHostingView(rootView: Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
+            .sheet(isPresented: .constant(true), content: sheet))
+        window.setContentSize(size)
+        window.makeKeyAndOrderFront(nil)
+        HostedWindows.track(window)
+        addTeardownBlock { withExtendedLifetime(toolbar) {} }
+        let box = Hosted(window: window, size: size)
+        await eventually({ window.attachedSheet != nil }, "Add App didn't open over the \(Int(height))-pt window")
+        let attached = try XCTUnwrap(window.attachedSheet)
+        if settles { settle(box, seconds: 1) }
+        return (box, attached)
+    }
+
+    /// The sheet, its title and its footer's `buttons` inside `box`'s
+    /// window, and the title and the buttons inside the sheet too: a sheet
+    /// that didn't grow to its content draws them past its own edges. With
+    /// `margin`, the sheet is as tall as what it shows: that much above the
+    /// title and under each button, where a sheet sized for a shorter form
+    /// has less and one sized for a taller form has more.
+    private func assertInside(_ box: Hosted, sheet: NSWindow, title: String = "Add App", buttons: [String],
+                              margin: CGFloat? = nil, _ what: String) throws {
+        let window = box.window
+        let height = Int(box.size.height)
+        let nodes = try AccessibilityTree.nodes(in: window)
+        XCTAssertGreaterThanOrEqual(window.frame.maxY - sheet.frame.maxY, 50,
+                                    "premise: the sheet starts under a toolbar, as over Graft's window: "
+                                    + "\(sheet.frame) in \(window.frame)")
+        XCTAssertGreaterThanOrEqual(sheet.frame.minY, window.frame.minY - 0.5,
+                                    "\(what): the sheet inside the \(height)-pt window: \(sheet.frame) in \(window.frame)")
+        // The tree's frames are top-left based on the primary screen.
+        let screenHeight = NSScreen.screens.first?.frame.height ?? 0
+        let windowTop = screenHeight - window.frame.maxY
+        let windowBottom = screenHeight - window.frame.minY
+        let sheetTop = screenHeight - sheet.frame.maxY
+        let sheetBottom = screenHeight - sheet.frame.minY
+        for name in buttons {
+            let button = try XCTUnwrap(nodes.first { $0.role == kAXButtonRole && $0.name == name },
+                                       "\(what): no \(name): \(nodes.filter { $0.role == kAXButtonRole }.map(\.name))")
+            let read = AccessibilityTree.frame(of: button)
+            let frame = try XCTUnwrap(read, "\(what): \(name) has no frame")
+            XCTAssertLessThanOrEqual(frame.maxY, windowBottom,
+                                     "\(what): \(name) inside the \(height)-pt window: \(frame), bottom \(windowBottom)")
+            XCTAssertLessThanOrEqual(frame.maxY, sheetBottom,
+                                     "\(what): \(name) inside the sheet in the \(height)-pt window: \(frame), "
+                                     + "the sheet's bottom \(sheetBottom)")
+            if let margin {
+                XCTAssertEqual(sheetBottom - frame.maxY, margin, accuracy: 3,
+                               "\(what): the sheet's margin under \(name) in the \(height)-pt window, "
+                               + "the sheet as tall as what it shows: \(frame), the sheet's bottom \(sheetBottom)")
+            }
+        }
+        let titleNode = try XCTUnwrap(
+            nodes.first { $0.role == kAXStaticTextRole && ($0.value as? String) == title }, "\(what): no title"
+        )
+        let read = AccessibilityTree.frame(of: titleNode)
+        let titleFrame = try XCTUnwrap(read, "\(what): the title has no frame")
+        XCTAssertGreaterThanOrEqual(titleFrame.minY, windowTop,
+                                    "\(what): the title inside the \(height)-pt window: \(titleFrame)")
+        XCTAssertGreaterThanOrEqual(titleFrame.minY, sheetTop,
+                                    "\(what): the title inside the sheet in the \(height)-pt window: \(titleFrame), "
+                                    + "the sheet's top \(sheetTop)")
+        if let margin {
+            XCTAssertEqual(titleFrame.minY - sheetTop, margin, accuracy: 3,
+                           "\(what): the sheet's margin above the title in the \(height)-pt window, "
+                           + "the sheet as tall as what it shows: \(titleFrame), the sheet's top \(sheetTop)")
+        }
+    }
+
+    /// The sheet's scroll views whose content is taller than they are.
+    private func scrolling(in sheet: NSWindow) -> [NSScrollView] {
+        (sheet.contentView.map { views(in: $0) } ?? []).compactMap { $0 as? NSScrollView }
+            .filter { ($0.documentView?.frame.height ?? 0) > $0.contentView.bounds.height + 1 }
+    }
+
+    private func assertSearchFits(height: CGFloat) async throws {
+        let lines = (1...6).map { "'\(Self.resultLine($0))'" }.joined(separator: " ")
+        let cli = try ScriptCLI("""
+        case "$*" in
+          *"--appstore-search="*) printf '%s\\n' \(lines) '\(Self.endLine("example", count: 6, country: "US"))' ;;
+          *) exit 0 ;;
+        esac
+        """, test: self)
+        let config = ConfigStore(runner: cli.runner, notify: { _ in })
+        let appStore = AppStoreStore(runner: cli.runner, shell: NoAdminShell())
+        let (box, sheet) = try await addAppInWindow(height: height) { AddAppSheet(store: config, appStore: appStore) }
+        appStore.search.update(term: "example")
+        await eventually({ !appStore.search.isSearching && appStore.search.state != .idle }, timeout: 10, "the results")
+        settle(box, seconds: 1)
+        let results = try AccessibilityTree.nodes(in: box.window)
+        let pick = try XCTUnwrap(results.first { $0.role == kAXButtonRole && $0.name == "Example 2, Dev 2, Free" },
+                                 "no result to pick")
+        AccessibilityTree.press(pick)
+        settle(box, seconds: 1.5)
+
+        let nodes = try AccessibilityTree.nodes(in: box.window)
+        let picked = nodes.first { $0.name == "Example 2, Dev 2, Free" }?.value as? String
+        XCTAssertEqual(picked, AppStoreSearchForm.selectedValue,
+                       "premise: a result is picked in the \(Int(height))-pt window")
+        try assertInside(box, sheet: sheet, buttons: ["Cancel", "Add"], "Search with a pick")
+        let scrolls = scrolling(in: sheet)
+        XCTAssertFalse(scrolls.isEmpty, "Search's middle scrolls in the \(Int(height))-pt window, "
+                       + "holding what's past the room")
+        box.window.endSheet(sheet)
+    }
+
+    /// From IPA with a file read for an app not in Graft, its tallest: the
+    /// file names no app, so a note says the bundle ID is the name, and it's
+    /// encrypted on an Intel Mac, so a note says so and another that Graft
+    /// adds the app without the file. Read as a dropped file is, once the
+    /// sheet is up: the CLI answers after a second.
+    private func assertFromIPAFits(height: CGFloat) async throws {
+        let file = AddAppFromIPATests.file
+        let info = #"{"type":"ipa-info","ok":true,"path":"\#(file.path)","filename":"\#(file.lastPathComponent)","size_bytes":312456789,"bundle_id":"com.example.app","version":"21.16.2","display_name":"com.example.app","name_source":"bundle_id","suggested_name":"com_example_app","minimum_ios":"16.0","device_family":["iphone","ipad"],"encrypted":true,"decrypt_ready":false}"#
+        let cli = try ScriptCLI("""
+        case "$*" in
+          *--inspect-ipa*) sleep 1; printf '%s\\n' '\(info)' ;;
+          *) exit 0 ;;
+        esac
+        """, test: self)
+        let config = ConfigStore(runner: cli.runner, notify: { _ in })
+        let appStore = AppStoreStore(runner: cli.runner, shell: NoAdminShell())
+        let (box, sheet) = try await addAppInWindow(height: height) {
+            AddAppSheet(store: config, appStore: appStore, initialFile: file)
+                .environment(\.macSupport, .intel)
+        }
+        let lines = [FromIPAText.nameFromBundleID, FromIPAText.encryptedNeedsAppleSilicon, FromIPAText.withoutIPA]
+        func shown() -> [String] {
+            ((try? AccessibilityTree.nodes(in: box.window)) ?? []).compactMap { $0.value as? String }
+        }
+        await eventually({ shown().contains(FromIPAText.withoutIPA) }, timeout: 10, "From IPA read the file")
+        settle(box, seconds: 1)
+        let said = shown()
+        for line in lines {
+            XCTAssertTrue(said.contains(line), "premise: From IPA says \"\(line)\" in the \(Int(height))-pt window")
+        }
+        try assertInside(box, sheet: sheet, buttons: ["Cancel", FromIPAText.addWithoutIPA], "From IPA")
+        box.window.endSheet(sheet)
+    }
+
+    /// The sheet's margin above its title and under its footer's buttons:
+    /// the header's top padding and the footer's.
+    private static let sheetMargin: CGFloat = 20
+
+    /// Add App's first layout is the form it opens on, so the sheet is sized
+    /// for that form: over a 612-pt window and a 560-pt one, with nothing
+    /// changing what it shows once it's up, its title and its footer's
+    /// buttons are inside the sheet and the window, at the sheet's margins.
+    /// For a prefilled add (a device page's Add as app), on Manual; where no
+    /// get can run, on From IPA (`openingMode`); and for a file already read
+    /// (`initialOutcome`), on From IPA's form for it.
+    func test_add_app_is_sized_for_the_form_it_opens_on_from_its_first_layout() async throws {
+        try AccessibilityTree.requireServed()
+        let defaults = throwawayDefaults("AddAppSearchTests.opening")
+        let prefill = AddAppSheet.Prefill(
+            staged: try stagedIPARecord(bundleId: "com.example.app", displayName: "Example",
+                                        filename: "com.example.app_1.0.ipa"),
+            installedVersion: "1.1"
+        )
+        let versionLine = try XCTUnwrap(prefill.versionLine, "premise: the device runs another version")
+        let file = AddAppFromIPATests.file
+        let read = IPAInfoRecord(
+            ok: true, path: file.path, filename: file.lastPathComponent, sizeBytes: 312_456_789,
+            bundleId: "com.example.app", version: "21.16.2", displayName: "com.example.app",
+            nameSource: "bundle_id", suggestedName: "com_example_app", minimumIOS: "16.0",
+            deviceFamily: ["iphone", "ipad"], encrypted: true, decryptReady: false
+        )
+        for height in [612, Metrics.windowMinHeight] {
+            let cli = try ScriptCLI("exit 0", test: self)
+            let config = ConfigStore(runner: cli.runner, notify: { _ in })
+            let appStore = AppStoreStore(runner: cli.runner, shell: NoAdminShell())
+            try await assertSizedForItsForm(
+                height: height, "a prefilled add, on Manual", title: "Add Example", buttons: ["Cancel", "Add"],
+                showing: ["Bundle ID", prefill.stagedLine, versionLine]
+            ) {
+                AddAppSheet(store: config, appStore: appStore, prefill: prefill)
+                    .defaultAppStorage(defaults)
+            }
+            try await assertSizedForItsForm(
+                height: height, "no gets, on From IPA", title: "Add App", buttons: ["Cancel", "Add"],
+                showing: [FromIPAText.dropHere]
+            ) {
+                AddAppSheet(store: config, appStore: appStore, macSupport: .intel)
+                    .environment(\.macSupport, .intel)
+                    .defaultAppStorage(defaults)
+            }
+            try await assertSizedForItsForm(
+                height: height, "a read file, on From IPA's form", title: "Add App",
+                buttons: ["Cancel", FromIPAText.addWithoutIPA],
+                showing: [FromIPAText.nameFromBundleID, FromIPAText.encryptedNeedsAppleSilicon, FromIPAText.withoutIPA]
+            ) {
+                AddAppSheet(store: config, appStore: appStore, macSupport: .intel,
+                            initialOutcome: .show(.read(read, file)))
+                    .environment(\.macSupport, .intel)
+                    .defaultAppStorage(defaults)
+            }
+        }
+    }
+
+    /// `sheet` over a window `height` tall, once it's up: attached, and its
+    /// title, `buttons` and the `showing` lines in the tree. No later change
+    /// is waited for, since a sheet SwiftUI sized for another form never
+    /// gets one.
+    private func assertSizedForItsForm<Sheet: View>(
+        height: CGFloat, _ what: String, title: String, buttons: [String], showing lines: [String],
+        _ sheet: @escaping () -> Sheet
+    ) async throws {
+        let (box, attached) = try await addAppInWindow(height: height, settles: false, sheet)
+        func shown() -> (texts: [String], buttons: [String]) {
+            let nodes = (try? AccessibilityTree.nodes(in: box.window)) ?? []
+            return (nodes.compactMap { $0.value as? String }, nodes.filter { $0.role == kAXButtonRole }.map(\.name))
+        }
+        await eventually({
+            let seen = shown()
+            return attached.isVisible && ([title] + lines).allSatisfy(seen.texts.contains)
+                && buttons.allSatisfy(seen.buttons.contains)
+        }, timeout: 10, "\(what): the sheet never came up over the \(Int(height))-pt window")
+        let said = shown().texts
+        for line in lines {
+            XCTAssertTrue(said.contains(line), "premise: \(what) says \"\(line)\" in the \(Int(height))-pt window")
+        }
+        try assertInside(box, sheet: attached, title: title, buttons: buttons, margin: Self.sheetMargin, what)
+        box.window.endSheet(attached)
+    }
+
+    private func views(in view: NSView) -> [NSView] { [view] + view.subviews.flatMap { views(in: $0) } }
 
     func test_the_arrow_keys_move_the_pick_and_return_picks_the_first() async throws {
         let cli = try ScriptCLI(
@@ -351,9 +678,7 @@ final class AddAppSearchTests: XCTestCase {
         let paid = Self.result(price: 4.99, formatted: "$4.99")
         XCTAssertEqual(AppStoreSearchForm.price(paid), "$4.99")
         let note = try XCTUnwrap(AppStoreSearchForm.ownershipNote(paid))
-        XCTAssertTrue(note.hasPrefix("$4.99 on the App Store."), note)
-        XCTAssertTrue(note.contains("Graft can only download apps the Apple ID you sign in with "
-                                    + "(Settings › App Store) already owns"), note)
+        XCTAssertEqual(note, "$4.99. Graft downloads only apps your Apple ID owns: buy it in the App Store first.")
         // Where this Mac can't get apps from the App Store, buying it first
         // gets nothing: the note doesn't say to (2.4).
         XCTAssertEqual(AppStoreSearchForm.ownershipNote(paid, appStoreGets: false), "$4.99 on the App Store.")
@@ -429,15 +754,18 @@ final class AddAppSearchTests: XCTestCase {
         let row = "Example 1, Dev 1, Free"
         try clickButton(named: row, in: box.window)
         settle(box)
-        XCTAssertTrue(try isPicked(row, in: box.window), "premise: the click picked it")
+        let picked = try isPicked(row, in: box.window)
+        XCTAssertTrue(picked, "premise: the click picked it")
 
         try typeSearch(" ", in: box.window)
         settle(box, seconds: 1)
-        XCTAssertTrue(try isPicked(row, in: box.window), "a trailing space dropped the pick")
+        let pickedAfterSpace = try isPicked(row, in: box.window)
+        XCTAssertTrue(pickedAfterSpace, "a trailing space dropped the pick")
 
         try typeSearch("x", in: box.window)
         settle(box, seconds: 1)
-        XCTAssertFalse(try isPicked(row, in: box.window), "a new term kept the old pick")
+        let pickedAfterLetter = try isPicked(row, in: box.window)
+        XCTAssertFalse(pickedAfterLetter, "a new term kept the old pick")
     }
 
     /// Types into the search field through its field editor, so SwiftUI's
@@ -462,12 +790,33 @@ final class AddAppSearchTests: XCTestCase {
         return (node?.value as? String) == AppStoreSearchForm.selectedValue
     }
 
+    func test_the_get_offer_says_download_and_its_timeout_names_the_page() {
+        XCTAssertEqual(AddAppSheet.getToggleLabel, "Download from the App Store after adding")
+        XCTAssertEqual(AddAppSheet.getTimedOut,
+                       "Couldn't check the App Store setup in time. After adding the app, use Get on its page.")
+    }
+
+    /// The Store picker names the store, so a list doesn't repeat it.
+    func test_results_have_no_storefront_line() async throws {
+        try AccessibilityTree.requireServed()
+        let cli = try ScriptCLI("""
+        printf '%s\\n' '\(Self.resultLine(1))' '\(Self.endLine("example", count: 1, country: "US"))'
+        """, test: self)
+        let search = AppStoreSearchStore(runner: cli.runner, debounce: .milliseconds(50), region: { "US" })
+        let hosted = hosted(FormHarness(search: search, box: FormBox()), width: 440)
+        search.update(term: "example")
+        await eventually({ !search.isSearching && search.state != .idle }, timeout: 10, "the results")
+        settle(hosted)
+        let texts = try AccessibilityTree.texts(in: hosted.window)
+        XCTAssertFalse(texts.contains { $0.hasPrefix("From the ") }, "\(texts)")
+    }
+
     func test_each_state_says_what_it_is() {
         XCTAssertEqual(AppStoreSearchForm.idle, "Type at least 2 letters of an app's name.")
         XCTAssertEqual(AppStoreSearchForm.noResults(term: "zzzz", country: "GB"),
                        "No iPhone apps on the GB App Store match “zzzz”.")
         XCTAssertEqual(AppStoreSearchForm.offline, AppStoreSearchOffline.message)
-        XCTAssertEqual(AppStoreSearchForm.failed("HTTP 503"), "The search didn't work: HTTP 503")
+        XCTAssertEqual(AppStoreSearchForm.failed("HTTP 503"), "The search failed: HTTP 503")
     }
 }
 

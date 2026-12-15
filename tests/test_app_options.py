@@ -162,9 +162,9 @@ def test_no_note_claims_what_phase_0_didnt_see() -> None:
 
 
 @pytest.mark.parametrize("key, says", [
-    ("CFBundleIdentifier", "Graft sets this itself: use Keep bundle id."),
-    ("CFBundleName", "Graft sets this itself: use Display name."),
-    ("CFBundleVersion", "Graft sets this itself: use Version."),
+    ("CFBundleIdentifier", "Graft sets this itself: use Keep bundle ID."),
+    ("CFBundleName", "Graft sets this itself: use Name."),
+    ("CFBundleVersion", "Graft sets this itself: use Version number."),
     ("MinimumOSVersion", "Graft sets this itself: use Minimum iOS."),
     ("CFBundleIcons~ipad", "Graft sets this itself: use Icon."),
     ("UISupportedDevices", "Graft sets this itself: use Strip supported devices."),

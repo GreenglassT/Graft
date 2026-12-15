@@ -179,10 +179,12 @@ def env(udid: str | None, major: int | None = None, *, bundle_id: str = "the app
     return {"SSH_USERNAME": tunnel.ssh_user(), "SSH_PASSWORD": password}
 
 
-#: The note for a major bagbak hasn't dumped against on a real device
-#: (`compat.PROVEN`): still tried, and said plainly.
-UNPROVEN = ("unproven against frida-server {major}: it didn't dump on the device Graft "
-            "was tested with. The proven setup is frida-server 16.6.6 with frida-ios-dump")
+#: The note for a major with no bagbak dump on a real device
+#: (`compat.PROVEN`): still tried, and said plainly. `{tested}` is
+#: `compat.PROVEN_SERVER`. The constant's name stays: it is used across the
+#: dump package.
+UNPROVEN = ("untested against frida-server {major}: it didn't dump on the device Graft "
+            "was tested with. The tested setup is frida-server {tested} with frida-ios-dump")
 
 #: The note when frida-server couldn't be checked from this Mac.
 FRIDA_SERVER_UNCHECKED = ("frida-server not checked: Graft couldn't ask it from this Mac (the frida "
@@ -219,9 +221,9 @@ def status(facts: DeviceFacts) -> BackendStatus:
     frida must still match the best major known for the phone's frida-server.
     """
     if installed() is None:
-        return BackendStatus(NAME, False, "bagbak is not installed")
+        return BackendStatus(NAME, False, "not installed")
     if not compat.supports(facts.frida_major, NAME):
-        return BackendStatus(NAME, False, f"bagbak can't dump against frida-server {facts.frida_major}")
+        return BackendStatus(NAME, False, f"can't dump against frida-server {facts.frida_major}")
     if not facts.frida_ok and not facts.frida_unchecked:
         return BackendStatus(NAME, False, "frida-server is not reachable")
     # Its frida against the phone's major before SSH: a major is known for
@@ -232,14 +234,14 @@ def status(facts: DeviceFacts) -> BackendStatus:
         need = compat.needs(facts.frida_major, only=NAME)
         return BackendStatus(
             NAME, False,
-            f"bagbak bundles frida {ours}, and the device runs frida-server "
+            f"bundles frida {ours}, and the device runs frida-server "
             f"{facts.frida_major}: "
             + (f"install {need}" if need else "no bagbak Graft knows dumps against it"),
         )
     if ours_major is not None and facts.frida_major is None and ours_major == facts.frida_major_not:
         return BackendStatus(
             NAME, False,
-            f"bagbak bundles frida {ours}, and the device's frida-server runs another "
+            f"bundles frida {ours}, and the device's frida-server runs another "
             f"major: install the bagbak for it ("
             + compat.each_major(besides=ours_major, only=NAME) + ")",
         )
@@ -278,7 +280,7 @@ def status(facts: DeviceFacts) -> BackendStatus:
     if facts.frida_major is not None and not proven:
         # First: whether it has ever worked here matters more than how the
         # check got its answer.
-        unproven = UNPROVEN.format(major=facts.frida_major)
+        unproven = UNPROVEN.format(major=facts.frida_major, tested=compat.PROVEN_SERVER)
         note = f"{unproven}. {note}" if note else unproven
     return BackendStatus(NAME, True, note=note,
                          proven=proven or facts.frida_major is None)

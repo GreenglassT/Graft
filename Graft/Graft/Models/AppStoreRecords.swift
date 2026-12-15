@@ -359,12 +359,12 @@ struct UnverifiedDecrypt: LocalizedError, Equatable {
         + "Apple's own hashes, so it wasn't staged."
 
     /// The confirmation "Use it anyway…" opens.
-    static let confirmTitle = "Use this decrypt anyway?"
+    static let confirmTitle = "Use this decrypted copy anyway?"
     static let confirmMessage = "UnfairPlay decrypted the app but couldn't check it "
         + "against Apple's own hashes. Older apps often report this. If the app "
-        + "crashes at launch, this decrypt is the likely cause."
-    static let confirmButton = "Use It Anyway"
-    static let offerButton = "Use it anyway…"
+        + "crashes at launch, this decrypted copy is the likely cause."
+    static let confirmButton = "Use anyway"
+    static let offerButton = "Use anyway…"
 
     /// The refusal, when a failed run's events carry it.
     static func refusal(in events: [BuildEvent]) -> UnverifiedDecrypt? {
@@ -670,6 +670,9 @@ struct UncheckedHelper: LocalizedError, Equatable {
     /// The CLI's own sentence.
     let message: String
 
+    /// The sentence for a CLI that sent none.
+    static let fallbackMessage = "The copy of UnfairPlay this setup runs as root is unverified."
+
     var errorDescription: String? { message }
 
     static func refusal(in events: [BuildEvent]) -> UncheckedHelper? {
@@ -678,7 +681,7 @@ struct UncheckedHelper: LocalizedError, Equatable {
             return UncheckedHelper(
                 kind: record.kind ?? "",
                 helper: record.helper ?? "",
-                message: record.message ?? "Nothing checks the copy of UnfairPlay this setup runs as root."
+                message: record.message ?? Self.fallbackMessage
             )
         }
         return nil
@@ -692,7 +695,7 @@ extension UncheckedHelper {
         self.init(
             kind: command.unverifiedKind ?? "",
             helper: command.helper ?? "",
-            message: command.unverifiedReason ?? "Nothing checks the copy of UnfairPlay this setup runs as root."
+            message: command.unverifiedReason ?? Self.fallbackMessage
         )
     }
 }
@@ -768,9 +771,9 @@ struct NeedsLicense: LocalizedError, Equatable {
     var errorDescription: String? {
         if price == 0 { return Self.freeMessage }
         if let formattedPrice {
-            return "This Apple ID hasn't bought this app (\(formattedPrice)). Buy it in the App Store with the same Apple ID, then get it here."
+            return "This Apple ID hasn't bought this app (\(formattedPrice)). Buy it in the App Store with the same Apple ID, then download it in Graft."
         }
-        return "This Apple ID doesn't own this app yet. Get it in the App Store with the same Apple ID, then get it here."
+        return "This Apple ID doesn't own this app yet. Get it in the App Store with the same Apple ID, then download it in Graft."
     }
 
     static func refusal(in events: [BuildEvent]) -> NeedsLicense? {
@@ -786,14 +789,14 @@ extension NeedsLicense {
     /// The get after a claim that said the Apple ID already owns the app,
     /// refused for want of a license all the same (review part 4, #9).
     /// Another Get (free) can't fix that, so the row offers Open in App Store.
-    static let ownedButRefusedMessage = "Apple reports that this Apple ID already owns this app, but it still won't hand over a download. Try installing it once on an iPhone or iPad signed in to the same Apple ID, or check this Apple ID's purchases in the App Store, then get it here again."
+    static let ownedButRefusedMessage = "Apple reports that this Apple ID already owns this app, but the App Store still won't provide a download. Try installing it once on an iPhone or iPad signed in to the same Apple ID, or check this Apple ID's purchases in the App Store, then download it in Graft again."
 
     /// The get after a claim that said it worked (not already owned),
     /// refused for want of a license all the same (fix-check #14). Apple took
     /// the request and hasn't added the app: with Family Sharing's Ask to Buy
     /// on, a parent approves it first. Another Get (free) would only ask
     /// again, so the row offers Open in App Store.
-    static let requestedButRefusedMessage = "Apple accepted the request, but this app isn't on this Apple ID yet. If Ask to Buy is on for this Apple ID, a parent may need to approve it first. Once it's in this Apple ID's purchases, get it here again."
+    static let requestedButRefusedMessage = "Apple accepted the request, but this app isn't on this Apple ID yet. If Ask to Buy is on for this Apple ID, a parent may need to approve it first. Once it's in this Apple ID's purchases, download it in Graft again."
 }
 
 /// `--appstore-claim` refused because the app isn't free
@@ -808,7 +811,7 @@ struct ClaimRefusedPaid: LocalizedError, Equatable {
     var errorDescription: String? {
         let cost = formattedPrice ?? price.map { String(format: "%.2f", $0) }
         return "This app isn't free" + (cost.map { " (\($0))" } ?? "")
-            + ", and Graft gets only free apps. Buy it in the App Store with the same Apple ID, then get it here."
+            + ", and Graft gets only free apps. Buy it in the App Store with the same Apple ID, then download it in Graft."
     }
 
     static func refusal(in events: [BuildEvent]) -> ClaimRefusedPaid? {

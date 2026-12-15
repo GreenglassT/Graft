@@ -174,10 +174,10 @@ LOGIN_HINT = (
 )
 #: The hint for a sign-in that expired and needs a code to renew. Status
 #: still reads it signed in (`auth info` only reads the keychain), so the
-#: Settings row shows "Sign In Again…" beside Sign Out, not "Sign In…" (the
+#: Settings row shows "Sign in again…" beside Sign out, not "Sign in…" (the
 #: fix re-check's problem 13).
 RENEW_HINT = (
-    "sign in again in Graft (Settings › App Store › Sign In Again…), or in Terminal: "
+    "sign in again in Graft (Settings › App Store › Sign in again…), or in Terminal: "
     f"{LOGIN_COMMAND}"
 )
 #: The same, with what a first sign-in looks like.
@@ -703,7 +703,7 @@ def _expired(error: str) -> AppStoreError | None:
     """The error for ipatool's "password token is expired", else None.
 
     Signed in still, as far as Settings can tell (`auth info` reads only the
-    keychain), which shows Sign In Again… for it: so that's the advice, not a
+    keychain), which shows Sign in again… for it: so that's the advice, not a
     first sign-in's (`SIGN_IN_HINT`, the 2.3.1 review's T2-A2)."""
     lower = error.lower()
     if "token" not in lower or "expired" not in lower:

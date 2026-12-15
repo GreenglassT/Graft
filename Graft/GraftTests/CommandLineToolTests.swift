@@ -2,7 +2,7 @@ import SwiftUI
 import XCTest
 @testable import Graft
 
-/// Settings › Command-line tool: a link at `~/.local/bin/graft` to the app's
+/// Settings › Other's Command-line tool row: a link at `~/.local/bin/graft` to the app's
 /// own CLI, and Help › Licenses.
 ///
 /// **No test here touches the real `~/.local/bin`.** The logic runs against a
@@ -413,6 +413,47 @@ final class CommandLineToolTests: XCTestCase {
         XCTAssertFalse(AppLocation.isReadOnly(try scratchHome().path))
     }
 
+    // MARK: - Settings › Other's row (D§6.3)
+
+    /// In Settings, the tool is a row under Other: "Installed at
+    /// ~/.local/bin/graft" with Reinstall, and the other states in the tone
+    /// sweep's words (tone §2 #14, #52, #53, #95, #96).
+    func test_the_row_says_where_it_is_installed_under_other() async throws {
+        XCTAssertEqual(CommandLineToolSection.statusLine(.installed, link: "~/.local/bin/graft"),
+                       "Installed at ~/.local/bin/graft")
+        XCTAssertEqual(CommandLineToolSection.statusLine(.notInstalled, link: "~/.local/bin/graft"),
+                       "Not installed. Installing links ~/.local/bin/graft to this app's graft.")
+        XCTAssertEqual(CommandLineToolSection.statusLine(.broken("/x/graft"), link: "~/.local/bin/graft"),
+                       "The link at ~/.local/bin/graft is broken: it points to /x/graft, which doesn't exist. "
+                       + "Graft.app may have moved. Reinstall to link this copy.")
+        XCTAssertEqual(CommandLineToolSection.statusLine(.blockedByNonFile, link: "~/.local/bin/graft"),
+                       "A folder is at ~/.local/bin/graft, so Graft can't create the link. Move the folder, then "
+                       + "check again.")
+        XCTAssertEqual(CommandLineToolSection.replaceLabel, "Replace…")
+        XCTAssertEqual(CommandLineToolSection.checkAgainCaption,
+                       "After adding the line, open a new Terminal window to use graft, then click Check again.")
+
+        try AccessibilityTree.requireServed()
+        let fake = FakeFS([link: .symlink(to: target)])
+        let context = CommandLineTool.Context(
+            home: home, target: target, shell: "/bin/zsh", fs: fake.fs,
+            loginPATH: { _ in "/usr/bin:/Users/x/.local/bin" }, askedTooRecently: { false }, location: .settled
+        )
+        let sh = CLIRunner(executable: URL(fileURLWithPath: "/bin/sh"))
+        let page = SettingsView(
+            store: SettingsStore(runner: sh), devicesStore: DevicesStore(runner: sh),
+            appStore: AppStoreStore(runner: sh, shell: NoAdminShell()), account: .paid, commandLineTool: context
+        )
+        let pane = hosted(page, size: NSSize(width: 1000, height: 1600))
+        let nodes = try await shown(pane)
+        let texts = nodes.filter { $0.role == kAXStaticTextRole }.compactMap { $0.value as? String }
+        let other = try XCTUnwrap(texts.firstIndex(of: SettingsView.otherTitle.uppercased()), "\(texts)")
+        let rest = Array(texts[other...])
+        XCTAssertTrue(rest.contains(CommandLineToolSection.rowLabel.uppercased()), "\(rest)")
+        XCTAssertTrue(rest.contains("Installed at ~/.local/bin/graft"), "\(rest)")
+        XCTAssertTrue(nodes.contains { $0.role == kAXButtonRole && $0.name == CommandLineToolSection.reinstallLabel })
+    }
+
     // MARK: - The section
 
     private func section(
@@ -454,9 +495,7 @@ final class CommandLineToolTests: XCTestCase {
         XCTAssertTrue(nodes.contains {
             $0.role == kAXButtonRole && $0.name == CommandLineToolSection.installLabel
         }, "\(Self.strings(nodes))")
-        // Clicked through the window, not `AccessibilityTree.press`: that
-        // performs the action on the query's background thread, and a
-        // SwiftUI Button traps off the main actor (see `clickButton`).
+        // Clicked through the window, as a person clicks it (`clickButton`).
         try clickButton(named: CommandLineToolSection.installLabel, in: pane.window)
         let after = try await shown(pane)
 

@@ -667,7 +667,7 @@ final class TerminationHoldTests: XCTestCase {
 
     /// A logout's, restart's or shutdown's quit, with nothing held: Graft
     /// quits at once, and offers nothing to the handover, so no install
-    /// helper is started for the session's end to kill (U1).
+    /// helper is started for the session's end to kill.
     func test_a_logout_restart_or_shutdown_hands_nothing_over() {
         for (name, reason) in Self.sessionEndings {
             let h = QuitHarness()
@@ -716,13 +716,13 @@ final class TerminationHoldTests: XCTestCase {
             (TerminationHold.building, "building and installing an app"),
             (TerminationHold.buildingOnly, "building an app"),
             (TerminationHold.exporting, "exporting an IPA"),
-            (TerminationHold.gettingFromAppStore, "getting an app from the App Store"),
+            (TerminationHold.gettingFromAppStore, "downloading an app from the App Store"),
             (TerminationHold.staging, "staging an IPA for a build"),
-            (TerminationHold.claiming, "getting a free app for your Apple ID"),
+            (TerminationHold.claiming, "adding a free app to your Apple ID's purchases"),
             (TerminationHold.settingUp, "setting up your signing account"),
             (TerminationHold.enrolling, "setting up App Store decryption"),
             (TerminationHold.liveContainer, "changing LiveContainer on a device"),
-            (TerminationHold.reinstalling, "re-installing a build on a device"),
+            (TerminationHold.reinstalling, "reinstalling a build on a device"),
             (TerminationHold.decrypting, "decrypting an app from a device"),
         ]
         for (reason, phrase) in words {
@@ -737,7 +737,7 @@ final class TerminationHoldTests: XCTestCase {
                 TerminationHold.gettingFromAppStore, TerminationHold.building,
                 TerminationHold.gettingFromAppStore, TerminationHold.decrypting,
             ]).title,
-            "Quit while Graft is getting an app from the App Store, building and installing an app, "
+            "Quit while Graft is downloading an app from the App Store, building and installing an app, "
                 + "and decrypting an app from a device?",
             "each once, in order"
         )

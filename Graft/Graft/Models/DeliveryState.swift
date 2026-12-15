@@ -10,7 +10,7 @@ import Foundation
 /// membership guard plus a two-way ternary. Adding a third risky stage let the
 /// guard admit it while the ternary silently gave it the sideload sentence.
 ///
-/// Same reasoning as `DeliveryKind.stateLabel` one type below: the copy the GUI
+/// Same reasoning as `DeliveryKind.statusLabel` one type below: the copy the GUI
 /// authors lives on a model where a test can see it, and the decision is made
 /// exactly once. `CLIContract.Stage.dependedOn` derives from `allCases`, so
 /// membership and wording cannot disagree either.
@@ -35,16 +35,15 @@ enum DeviceRisk: CaseIterable {
         }
     }
 
-    /// Future tense, for the confirmation shown before the kill.
+    /// Future tense, for the confirmation shown before the kill (D§6.1 item
+    /// 12): the risk sentence and nothing else.
     var warning: String {
         switch self {
         case .liveContainerPush:
-            return "It is writing the .ipa into LiveContainer right now. Stopping "
-                + "mid-write leaves a partial file in its Documents folder — delete "
-                + "that before you import anything."
+            return "Graft is writing the IPA into LiveContainer. Stopping now can leave a partial "
+                + "file in its Documents folder: delete it before importing."
         case .sideloadInstall:
-            return "It is installing on the device right now. Stopping mid-install "
-                + "can leave the app half-written — re-install before opening it."
+            return "Stopping now can leave the app partially installed: reinstall it before opening it."
         }
     }
 
@@ -55,10 +54,10 @@ enum DeviceRisk: CaseIterable {
     var aftermath: String {
         switch self {
         case .liveContainerPush:
-            return "The .ipa in LiveContainer's Documents may be incomplete — "
+            return "The IPA in LiveContainer's Documents folder may be incomplete: "
                 + "delete it before importing."
         case .sideloadInstall:
-            return "The app on the device may be half-installed — re-install "
+            return "The app on the device may be partially installed: reinstall it "
                 + "before opening it."
         }
     }
@@ -147,20 +146,22 @@ enum DeviceExposure: Equatable {
 
     /// What stopping right now costs, in the future tense the confirmation
     /// needs. Exhaustive: a fifth case is a decision, not a default.
-    var cancelWarning: String {
+    var cancelWarning: String { cancelWarning(device: nil) }
+
+    /// `cancelWarning`, naming the device the build goes to when the bar
+    /// named one as it started: "Nothing has reached iPhone 15 Pro yet."
+    /// ("yet" is a time fact here, not a status).
+    func cancelWarning(device: String?) -> String {
         switch self {
         case let .neverWill(reason):
-            return "\(reason) — nothing is being sent to the device on this run, "
-                + "so this only discards the work in progress."
+            return "\(reason): nothing reaches a device on this run. Stopping discards this build."
         case .notYet:
-            return "Nothing has reached the device yet, so this only discards the "
-                + "work in progress."
+            return "Nothing has reached \(device ?? "the device") yet. Stopping discards this build."
         case let .inProgress(risk):
             return risk.warning
         case .delivered:
-            return "The build already finished sending to the device. Stopping now "
-                + "stops Graft before it records that, so the app will show as "
-                + "not sent to a device even though the file is there."
+            return "The build already reached the device. Stopping now stops Graft before it "
+                + "records the delivery, so the app's status won't show it, though the file is there."
         }
     }
 
@@ -172,8 +173,8 @@ enum DeviceExposure: Equatable {
         case .neverWill, .notYet: return nil
         case let .inProgress(risk): return risk.aftermath
         case .delivered:
-            return "The file did reach the device, but Graft was stopped before "
-                + "recording it, so the app will show it as not sent to a device."
+            return "The file reached the device, but Graft stopped before recording "
+                + "the delivery, so the app's status doesn't show it."
         }
     }
 }
@@ -195,30 +196,27 @@ enum DeliveryKind: String, Decodable {
     case unknown
 
     /// What this state is called, in a word or three — for every kind, not only
-    /// the two that earn a badge.
+    /// the two that earn a badge: the app page's status line and the device
+    /// page's app rows.
     ///
     /// This is the GUI's own vocabulary; every other word the user reads about
     /// a delivery comes from the CLI. It lives here rather than inline in a
     /// view so a test can see it, and so there is one set of words rather than
     /// one per surface.
     ///
-    /// The app pane's meta strip is why all four are spelled: a `MetaCell` has
-    /// to print *something* under DELIVERY STATE, where a mark is free to be
-    /// absent. `current` and `unknown` therefore get words here and still no
-    /// mark — see `needsAttention`, which is the decision, not the wording.
+    /// All four are spelled, though a mark is free to be absent: `current`
+    /// and `unknown` get words here and still no mark — see
+    /// `needsAttention`, which is the decision, not the wording.
     ///
-    /// "up to date" and "out of date" are deliberately the same phrase in two
+    /// "Up to date" and "Out of date" are deliberately the same phrase in two
     /// polarities: the pair is read at a glance, and two unrelated adjectives
     /// would have to be read.
-    ///
-    /// `never` says what comes next rather than what is missing (2.3.2): it
-    /// is where every new app starts, not something wrong with it.
-    var stateLabel: String {
+    var statusLabel: String {
         switch self {
-        case .never: return "not yet"
-        case .stale: return "out of date"
-        case .current: return "up to date"
-        case .unknown: return "unknown"
+        case .never: return "Not delivered"
+        case .stale: return "Out of date"
+        case .current: return "Up to date"
+        case .unknown: return "Status unknown"
         }
     }
 
@@ -237,14 +235,14 @@ enum DeliveryKind: String, Decodable {
     /// became this `switch`, and the wording stopped deciding anything.
     ///
     /// `badgeLabel` itself is gone. Once it stopped being the decision, nothing
-    /// rendered it: all three marks in the app are dots driven straight off
-    /// this property (`AppsListView`, `AppDetailView`, `DeviceAppsSection`),
-    /// and the one surface that prints a *word* for this — the app pane's meta
-    /// strip, via `AppDetailView.deliveryStateValue` — prints `stateLabel` for
-    /// all four states rather than a nullable label for two. (This said "the
+    /// rendered it: all three marks in the app are driven straight off this
+    /// property (`AppsListView`'s Out of date chip, and the dots of
+    /// `AppDetailView` and `DeviceAppsSection`),
+    /// and the surfaces that print a *word* for this print one for all four
+    /// states rather than a nullable label for two. (This said "the
     /// two surfaces" and there is one: `DeviceAppsSection`'s row renders the
     /// CLI's own `summary`, and its own doc says why.) `badgeLabel` survived a
-    /// while as a pre-written `needsAttention ? stateLabel : nil` for a badging
+    /// while as a pre-written `needsAttention ? label : nil` for a badging
     /// surface that never arrived; a composition of two tested members, with no
     /// callers, is cheaper to write when it is wanted than to carry until then.
     ///
@@ -259,14 +257,15 @@ enum DeliveryKind: String, Decodable {
         }
     }
 
-    /// What a mark for this kind means, for VoiceOver: the dot is a shape
-    /// with no words of its own (`AppSidebarRow`, `DeviceAppsSection`).
+    /// What a mark for this kind means, for VoiceOver: the device page's dot
+    /// is a shape with no words of its own (`DeviceAppsSection`). The
+    /// sidebar's chip says `statusLabel` (`AppSidebarRow`).
     var markLabel: String {
         switch self {
-        case .never: return "Not sent to a device yet"
-        case .stale: return "Changed since it was sent to a device"
+        case .never: return "Not delivered"
+        case .stale: return "Changed since it was delivered"
         case .current: return "Up to date on the device"
-        case .unknown: return "Delivery state unknown"
+        case .unknown: return "Status unknown"
         }
     }
 
@@ -316,6 +315,11 @@ struct DeliveryStateRecord: Decodable, Hashable {
         pushedAt = try c.decodeIfPresent(String.self, forKey: .pushedAt)
     }
 
+    /// `pushedAt` as a date; nil when absent or unparseable.
+    var pushedDate: Date? {
+        pushedAt.flatMap(DateHelpers.parseISO8601)
+    }
+
     /// What the CLI blamed, as one line — nil when it named nothing.
     ///
     /// The reasons arrive already capped and phrased for a badge
@@ -346,7 +350,7 @@ struct DeliveryStateRecord: Decodable, Hashable {
     /// spelling of one sentence about one fact is how two surfaces drift.
     ///
     /// **Absence, not a state.** `DeliveryKind.unknown` is a state the CLI does
-    /// report and `stateLabel` spells it "unknown"; this is the CLI having said
+    /// report and `statusLabel` spells it "Status unknown"; this is the CLI having said
     /// nothing at all, which is why it is a sentence rather than a word and why
     /// it lives beside the record rather than on the kind.
     ///

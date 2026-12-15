@@ -20,7 +20,8 @@ import SwiftUI
 /// the app's 900pt minimum width.** Counted with "iPhone 15 Pro" and "iPad Air"
 /// where a sentence names a device: `.fallback` 85 characters, `.noDevice` 81,
 /// `.overrideUnreadable` 80, `.thisBuild` 77, `.overrideMissing` 72,
-/// `.defaultUnreadable` 71, `.liveContainerMissing` 36 (and 41 on a second line),
+/// `.defaultUnreadable` 71, `.liveContainerMissing` 36 (and 49 on a second line,
+/// with Switch to Sideload after it),
 /// `.fallback` with no default set 65, `.unreadable` 64 at two phones and one
 /// more per decimal digit of the count, `.notDelivering` up to 63 when it
 /// speaks up about several devices, `.defaultMissing` 60, `.noDefault` 60,
@@ -47,7 +48,7 @@ import SwiftUI
 ///
 /// It also makes the decision testable without touching a view. Asserting on a
 /// rendered SwiftUI body is expensive and brittle — the same reason
-/// `DeviceSidebarRow.subtitle(for:)` and `DeliveryKind.stateLabel` are
+/// `DeviceSidebarRow.subtitle(for:)` and `DeliveryKind.statusLabel` are
 /// members of a type — and the part worth pinning here is a pure function of
 /// what the last scan saw and what the next build will carry.
 enum BuildTarget: Equatable {
@@ -192,6 +193,20 @@ enum BuildTarget: Equatable {
     /// skipped installs included, before it looks for a device.
     case needsPaidAccount
 
+    /// The device a build started on this answer goes to, by name, or nil
+    /// when it goes nowhere this bar can name: what a Sideload build's status
+    /// line and Stop's question call the device.
+    var deliveryDevice: String? {
+        switch self {
+        case let .device(name, _), let .thisBuild(name, _, _), let .fallback(name, _, _),
+             let .defaultUnreadable(name):
+            return name
+        case .defaultMissing, .liveContainerMissing, .noDefault, .noDevice, .overrideMissing,
+             .overrideUnreadable, .scanning, .unreadable, .notDelivering, .needsPaidAccount:
+            return nil
+        }
+    }
+
     /// Whether this answer wants something done about it — amber on the bar
     /// rather than muted — and the one place that decision is written.
     ///
@@ -205,7 +220,7 @@ enum BuildTarget: Equatable {
     /// normally nothing to fix — it is what the user asked for — but a **dry
     /// run still resolves a device**, so a dry run against an empty bench is a
     /// build that is already certain to die in `select_device`. Reassuring the
-    /// user in muted gray that "this build won't be sent to a device" is, for
+    /// user in muted gray that "nothing reaches a device on this build" is, for
     /// that run, a lie of omission about a failure that has already been
     /// decided. The usual argument for silence — a false alarm costs more than
     /// a silence, because it is the one that sends someone looking for a cable
@@ -257,7 +272,7 @@ enum BuildTarget: Equatable {
         switch self {
         case .noDevice: return "no device is connected."
         case .overrideMissing: return "the chosen device isn't connected."
-        case .noDefault, .defaultMissing: return "several devices are connected and none was picked."
+        case .noDefault, .defaultMissing: return "several devices are connected and none was chosen."
         case .device, .overrideUnreadable, .scanning, .unreadable, .notDelivering,
              .needsPaidAccount, .thisBuild, .fallback, .defaultUnreadable, .liveContainerMissing:
             return nil
@@ -303,9 +318,9 @@ enum BuildTarget: Equatable {
         return "device"
     }
 
-    /// The bar's sentence for `.noDevice` (B4): both ways forward, in one
-    /// line; the tooltip says it in two.
-    static let noDeviceLine = "Connect your iPhone or iPad to install, or turn on Skip install in Build options."
+    /// The bar's sentence for `.noDevice` (D§6.1 item 9), beside Build
+    /// without installing (`NoDeviceLine`).
+    static let noDeviceLine = NoDeviceLine.text(.ios)
 
     /// The bar's sentences for the devices the CLI couldn't read (B1): what
     /// to do, on the line, not only on a tooltip.
@@ -318,27 +333,29 @@ enum BuildTarget: Equatable {
         "\(name), your default, couldn't be read: unlock it and tap Trust."
     }
 
-    static let overrideUnreadableLine = "The device picked for Build & Install couldn't be read: "
+    static let overrideUnreadableLine = "The device chosen for Build & Install couldn't be read: "
         + "unlock it and tap Trust."
 
     /// The bar's sentence for `.needsPaidAccount`: short, because the bar is
-    /// one line; the tooltip has the rest.
-    static let needsPaidAccountLine = "Sideload needs a paid Apple Developer account. "
-        + "Switch this app to LiveContainer with Edit…"
+    /// one line; the tooltip has the rest. Switch to LiveContainer beside it
+    /// is the way on (`BuildTargetBar.switchOffer`), but for an Apple TV app.
+    static let needsPaidAccountLine = "Sideload needs a paid Apple Developer account."
 }
 
-/// One line under the app pane's header saying where Build & Install will put
-/// what it makes.
+/// The line saying where Build & Install will put what it makes: a band under
+/// the app pane's header, or the first line of the page's build card
+/// (`inCard`, D§6.1 set 2).
 ///
 /// The pane's oldest defect was that the build target is a setting you cannot
 /// see from the screen that acts on it: `default_device_udid` lives in
 /// Settings, the button lives here, and with two phones on the bench nothing
 /// on this pane said which one was about to receive a 130 MB IPA.
 ///
-/// Pinned above the `ScrollView` rather than placed inside it, because it
-/// annotates Build & Install, which is itself pinned in the header — a
+/// As a band, it's pinned above the `ScrollView` rather than placed inside
+/// it, because it annotates Build & Install, pinned in the header there — a
 /// destination label that scrolls away from the button it describes is no
-/// better than no label.
+/// better than no label. In the build card it's beside Build & Install, and
+/// the two scroll together. What follows is about the band.
 ///
 /// **Which axis that puts at risk was predicted wrong and then measured, so the
 /// measurement is what is recorded here.** The rule this pane's other sections
@@ -392,29 +409,30 @@ struct BuildTargetBar: View {
     /// isn't on …": `ContentView` presents the sheet over the app pane. Nil
     /// offers no button.
     var onSetUpLiveContainer: ((String) -> Void)? = nil
-    /// What the menu's Open Settings does — in the app, select the Settings section.
+    /// What the menu's last item does (`settingsRow(platform:)`): in the
+    /// app, select the Settings section at that row.
     ///
     /// A closure rather than a `Binding<SidebarItem?>` reached for from here:
     /// `ContentView` owns `selection`, and this bar has no other reason to know
     /// that a sidebar exists.
     ///
-    /// Open Settings *navigates*; the menu deliberately does not lift Settings'
-    /// picker into a popover. That picker is bound to `SettingsStore`'s
-    /// **draft** (`$store.draft.edited.defaultDeviceUDID`), which has its own
-    /// edit-and-save lifecycle — so an inline copy would mean either driving
-    /// another pane's draft from here or building a second save path to the
-    /// same config key. "Make … the default" is the one exception, and it
-    /// writes that one key and leaves an edited draft alone
-    /// (`SettingsStore.makeDefaultDevice`).
+    /// The item *navigates*; the menu deliberately does not lift Settings'
+    /// picker into a popover. That picker writes the moment it changes, with
+    /// its own failure line and its own ordering of writes
+    /// (`SettingsStore.AtOnce`), so an inline copy would mean a second write
+    /// path to the same config key with neither. "Make … the default" is the
+    /// one exception, and it writes that one key and leaves an edited draft
+    /// alone (`SettingsStore.makeDefaultDevice`).
     let onChange: () -> Void
-    /// The device the next Build & Install goes to has Developer Mode off,
-    /// by Graft's last reading of it, and this app needs it
-    /// (`developerModeNote`): its name, for a line under the sentence. Nil
-    /// for no line.
-    var developerModeOff: String? = nil
     /// An Apple TV app's bar (2.6): its words name Apple TVs and Settings ›
     /// Apple TV, never a cable (`line(for:platform:)`).
     var platform: AppPlatform = .ios
+    /// `ConfigStore.account`, passed by the page as it passes the delivery
+    /// and the platform: it names the LiveContainer button beside
+    /// "LiveContainer isn't on …" by the device page's rule
+    /// (`setUpButton(account:)`). Nil, not known yet, is named as a paid
+    /// account is, as on the device page.
+    var account: AccountMode? = nil
     /// The Apple TV the build goes to isn't answering on the network, by
     /// the last listing (`unreachableNote`): its name, for a line under the
     /// sentence. Nil for no line.
@@ -422,6 +440,30 @@ struct BuildTargetBar: View {
     /// Why Change has none of the devices around (`otherPlatformNote`): a
     /// line under the sentence, or nil for none.
     var otherPlatformNote: String? = nil
+    /// Connected devices the CLI couldn't read, beside readable ones
+    /// (`moreUnreadableNote`): a line under the sentence, or nil for none.
+    var moreUnreadable: String? = nil
+    /// Build without installing, beside `.noDevice`'s sentence
+    /// (`NoDeviceLine`); nil shows the sentence alone.
+    var buildWithoutInstalling: WithoutInstalling? = nil
+    /// The device line in the app page's build card (D§6.1 set 2), rather
+    /// than the band across the page: no band of its own, Change right after
+    /// the sentence, and every line wraps rather than cutting a long device
+    /// name short. The card sits in the page's scroll view, which takes the
+    /// height; the band sits above it, where a line that wrapped would push
+    /// the header off the top.
+    var inCard = false
+
+    /// Build without installing's state and press, which the page owns.
+    struct WithoutInstalling {
+        let isDisabled: Bool
+        let help: String
+        let action: () -> Void
+    }
+    /// The page's Switch to LiveContainer or Switch to Sideload: drawn on
+    /// the line that offers that switch (`switchOffer`), and nowhere else.
+    /// Nil draws none.
+    var deliverySwitch: DeliverySwitch? = nil
     /// Says the bar's new line to VoiceOver when its answer changes
     /// (`announcement`): a device plugged in or picked moves the destination
     /// with nothing else on screen saying so. A test listens.
@@ -490,7 +532,7 @@ struct BuildTargetBar: View {
     /// `select_device` every time. This used to be recorded here as a known
     /// omission and defended with "a false alarm on a status line costs more
     /// than a silence". That defense is about *speculative* device problems;
-    /// this one is certain, and a muted "this build won't be sent to a device"
+    /// this one is certain, and a muted "nothing reaches a device on this build"
     /// over a build that is already guaranteed to fail is not a silence but a
     /// reassurance. So the ordering is unchanged — `notDelivering` still wins —
     /// and the case now carries `device`, the answer this guard suppressed,
@@ -648,112 +690,179 @@ struct BuildTargetBar: View {
     /// others and none is the default.
     static let noDefaultReason = "no default device is set"
 
-    /// Settings' "Ask each time", as the bar's "· then …" says it.
+    /// Settings' "Ask each time", as the bar's "· later builds: …" says it.
     static let askEachTime = "Ask each time"
 
-    /// Where the build after a picked one goes: "back to" the default by name
-    /// when it's connected, "back to the default rules" when it isn't, or
-    /// Settings' Ask each time.
+    /// Where the builds after a chosen one go: the default by name when it's
+    /// connected, "default device" when it isn't, or Settings' Ask each time.
     static func afterwards(devices: [DeviceRecord], remembered: [SeenDeviceRecord]) -> String {
-        if let marked = devices.first(where: \.isDefault) { return "back to \(marked.name)" }
+        if let marked = devices.first(where: \.isDefault) { return marked.name }
         // The default is unplugged: the build after doesn't go "back to" it
         // but wherever the table says then.
         if remembered.contains(where: \.isDefault) { return backToTheRules }
         return askEachTime
     }
 
-    /// The "· then …" for a default that isn't connected: the next build
-    /// goes wherever nothing picked goes (`noPickLabel`).
-    static let backToTheRules = "back to the default device"
-
-    /// Build options' Device with nothing picked: one name for it, where
-    /// it was "Auto" there and "the default rules" on the bar.
-    static let noPickLabel = "Default device"
+    /// The "· later builds: …" for a default that isn't connected: the next
+    /// build goes wherever nothing chosen goes.
+    static let backToTheRules = "default device"
 
     var body: some View {
-        HStack(spacing: Metrics.controlGap) {
+        // In the card a sentence may wrap, so the glyph and the controls
+        // keep to its first line.
+        //
+        // The bar's tooltip (`explanation`) is on each of its pieces rather
+        // than on the whole row, because an outer `.help` wins over a
+        // control's own: the line's switch and its failure, which say their
+        // own (why it waits, the failure whole), are left out of it.
+        // Everything else shows the bar's tooltip, as on the whole row.
+        HStack(alignment: inCard ? .firstTextBaseline : .center, spacing: Metrics.controlGap) {
             symbol.image(size: 12)
                 .foregroundStyle(tint)
                 // The sentence beside it says the same thing in words.
                 .accessibilityHidden(true)
+                .help(explanation)
             // One element for VoiceOver: the split `Text`s are for truncation,
             // not for reading word by word.
             VStack(alignment: .leading, spacing: 2) {
-                sentence
-                    .accessibilityElement(children: .combine)
-                if let otherPlatformNote {
-                    // Muted, as `sideloadOffer` is: a reason, not a problem.
-                    Text(otherPlatformNote)
-                        .font(AppFont.body)
-                        .foregroundStyle(Palette.textMuted)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                Group {
+                    spokenSentence
+                    if let otherPlatformNote {
+                        // Muted, as `sideloadOffer` is: a reason, not a problem.
+                        Text(otherPlatformNote)
+                            .font(AppFont.body)
+                            .foregroundStyle(Palette.textMuted)
+                            .modifier(BarLine(wraps: inCard))
+                    }
+                    if let moreUnreadable {
+                        Text(moreUnreadable)
+                            .font(AppFont.body)
+                            .foregroundStyle(Palette.warn)
+                            .modifier(BarLine(wraps: inCard))
+                            .help(Self.unreadableHelp(count: 1))
+                    }
+                    if let unreachable {
+                        Text(Self.unreachableLine(name: unreachable))
+                            .font(AppFont.body)
+                            .foregroundStyle(Palette.warn)
+                            .modifier(BarLine(wraps: inCard))
+                            .help(DeviceSidebarRow.notReachableHelp)
+                    }
                 }
-                if let unreachable {
-                    Text(Self.unreachableLine(name: unreachable))
-                        .font(AppFont.body)
-                        .foregroundStyle(Palette.warn)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .help(DeviceSidebarRow.notReachableHelp)
+                .help(explanation)
+                if case .liveContainerMissing(_, _, _, true) = target {
+                    // The paid account's other way on, under the fact, with
+                    // its Switch to Sideload at the end of the line. Its own
+                    // element: the sentence above reads as one, and a button
+                    // inside it would be read as text.
+                    HStack(alignment: .firstTextBaseline, spacing: Metrics.controlGap) {
+                        // Muted: a reason, not a problem.
+                        Text(Self.sideloadOffer)
+                            .font(AppFont.body)
+                            .foregroundStyle(Palette.textMuted)
+                            .modifier(BarLine(wraps: inCard))
+                            .help(explanation)
+                        switchButton(to: .sideload)
+                    }
                 }
-                if let developerModeOff {
-                    // Before the build, not when it stops on it (2.4): from
-                    // the last reading, so the tooltip has the whole of it.
-                    Text(Self.developerModeLine(name: developerModeOff))
-                        .font(AppFont.body)
-                        .foregroundStyle(Palette.warn)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .help(Self.developerModeHelp)
+                // Where the button is, as Edit App says a failed save: the
+                // banner, whole in its tooltip.
+                if let failure = shownSwitch?.failure {
+                    ErrorBanner(message: failure)
                 }
             }
-            // A pick is for one Build & Install, and says so: the ✕ takes it
-            // back now (spec §5b). Mid-build too: the build already carries
-            // its own `--device`, and the cleanup leaves a changed pick alone.
-            if pick != nil {
-                Button { onPick(nil) } label: {
-                    Symbols.clearOption.image(size: 8)
+            Group {
+                // A pick is for one Build & Install, and says so: the ✕ takes
+                // it back at once (spec §5b). Mid-build too: the build already
+                // carries its own `--device`, and the cleanup leaves a changed
+                // pick alone.
+                if pick != nil {
+                    Button { onPick(nil) } label: {
+                        Symbols.clearOption.image(size: 8)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Palette.textMuted)
+                    .help("Clear the device chosen for Build & Install")
+                    .accessibilityLabel("Clear the device chosen for Build & Install")
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(Palette.textMuted)
-                .help("Clear the device picked for Build & Install")
-                .accessibilityLabel("Clear the device picked for Build & Install")
+                // On the band, the controls keep to its right edge. In the
+                // card, Change follows the sentence: Build & Install's buttons
+                // hold the row's right end (`DeviceRowLayout`).
+                if !inCard {
+                    Spacer(minLength: Metrics.controlGap)
+                }
+                action
             }
-            Spacer(minLength: Metrics.controlGap)
-            action
+            .help(explanation)
+            // Beside a free Apple ID's refusal of Sideload, the way on.
+            if target == .needsPaidAccount {
+                switchButton(to: .livecontainer)
+            }
             changeMenu
+                .help(explanation)
         }
-        .padding(.horizontal, Metrics.paneGutter)
-        .padding(.vertical, Metrics.controlGap)
+        // The card has its own padding.
+        .padding(.horizontal, inCard ? 0 : Metrics.paneGutter)
+        .padding(.vertical, inCard ? 0 : Metrics.controlGap)
         // Explicit rather than left to the `Spacer` above, which yields to
         // `minLength` under pressure — and the fill has to reach both edges
         // whatever the sentence does, or the band stops looking like one.
         .frame(maxWidth: .infinity, alignment: .leading)
         // A band rather than a card: it spans the pane edge to edge between two
         // dividers, so it reads as part of the header's chrome instead of as
-        // the first item in the scrolling column below it.
-        .background(Palette.surface.opacity(0.5))
-        .help(explanation)
+        // the first item in the scrolling column below it. In the build card,
+        // the card is the background.
+        .background(inCard ? Color.clear : Palette.surface.opacity(0.5))
         .onChangeWithPrevious(of: target) { old, new in
             if let line = Self.announcement(from: old, to: new, platform: platform) { announce(line) }
         }
     }
 
     /// The one button a state offers beside the menu: for a device without
-    /// LiveContainer, Set Up LiveContainer…, which opens the sheet for it
-    /// over this pane. It replaced Plan E's "Open the iPad's Page", which
-    /// sent the person away from the build they were about to make.
+    /// LiveContainer, the LiveContainer button, named as the device's page
+    /// names it (`setUpButton(account:)`), which opens the sheet for it over
+    /// this pane. It replaced Plan E's "Open the iPad's Page", which sent the
+    /// person away from the build they were about to make.
+    ///
+    /// Its tooltip is the bar's `explanation`, from the `.help` on the Group
+    /// around it in `body`, which names the button as it reads.
     @ViewBuilder
     private var action: some View {
-        if case let (udid, kind)? = Self.setUpTarget(target), let onSetUpLiveContainer {
-            Button(DeviceLiveContainerSection.setUpLabel) { onSetUpLiveContainer(udid) }
+        if case let (udid, _)? = Self.setUpTarget(target), let onSetUpLiveContainer {
+            Button(Self.setUpButton(account: account).label) { onSetUpLiveContainer(udid) }
                 .controlSize(.small)
-                .help(Self.setUpHelp(kind: kind))
         }
     }
 
-    /// The device the bar's Set Up LiveContainer… sets up, and its kind
+    /// The LiveContainer button beside "LiveContainer isn't on …": the
+    /// device page's rule (`DeviceLiveContainerSection.setUpButton`) for a
+    /// device without LiveContainer, so the two pages always agree. Install
+    /// LiveContainer…, or Set up LiveContainer… on a free Apple ID.
+    static func setUpButton(account: AccountMode?) -> DeviceLiveContainerSection.SetUpButton {
+        DeviceLiveContainerSection.setUpButton(installed: false, updateAvailable: false, account: account)
+    }
+
+    /// The page's switch, when it's the one this line offers.
+    private var shownSwitch: DeliverySwitch? {
+        guard let deliverySwitch, deliverySwitch.delivery == Self.switchOffer(target, platform: platform)
+        else { return nil }
+        return deliverySwitch
+    }
+
+    /// Switch to `delivery`, small as the bar's other buttons, when the page
+    /// offers that switch here. It waits while it runs and while the app
+    /// builds, with the build's reason as its tooltip.
+    @ViewBuilder
+    private func switchButton(to delivery: DeliveryMode) -> some View {
+        if let shown = shownSwitch, shown.delivery == delivery {
+            Button(Self.switchLabel(to: delivery), action: shown.action)
+                .controlSize(.small)
+                .disabled(shown.isDisabled)
+                .paidOnly(shown.help)
+        }
+    }
+
+    /// The device the bar's LiveContainer button sets up, and its kind
     /// ("iPad"), or nil when the target doesn't lack one.
     /// `liveContainerMissing(on:delivery:)` makes that case only when the
     /// scan could read the device's apps (`livecontainerKnown`), so a locked
@@ -763,29 +872,59 @@ struct BuildTargetBar: View {
         return nil
     }
 
-    /// The bar's line for `.liveContainerMissing`. The Set Up LiveContainer…
-    /// button beside it is the way on.
+    /// The bar's line for `.liveContainerMissing`. The LiveContainer button
+    /// beside it is the way on.
     static func liveContainerMissingLine(name: String) -> String { "LiveContainer isn't on \(name)" }
 
-    /// The other way on, for a paid account: switch the app to Sideload with
-    /// the pane's Edit… (2.3.1 B2). A line of its own under the one above: the
-    /// two as one sentence, beside Set Up LiveContainer… and Change, were cut
-    /// at the minimum width (`AppDetailLayoutTests`).
-    static let sideloadOffer = "Or switch this app to Sideload with Edit…"
+    /// The other way on, for a paid account: Sideload (2.3.1 B2), with
+    /// Switch to Sideload at the line's end. A line of its own under the one
+    /// above: the two as one sentence, beside Set Up LiveContainer… and
+    /// Change, were cut at the minimum width (`AppDetailLayoutTests`).
+    static let sideloadOffer = "Sideload installs this app without LiveContainer."
 
-    /// The line under the sentence when the build's device has Developer
-    /// Mode off: short, because the bar is narrow; the tooltip says where
-    /// the switch is.
-    static func developerModeLine(name: String) -> String {
-        "Developer Mode is off on \(name): turn it on before installing"
+    /// The page's Switch to LiveContainer or Switch to Sideload, on the line
+    /// that names the switch (`switchOffer`): the change Edit App's Delivery
+    /// makes, in one click (`ConfigStore.switchDelivery`).
+    struct DeliverySwitch {
+        let delivery: DeliveryMode
+        /// While the switch runs, and while a build of the app does.
+        let isDisabled: Bool
+        /// Why it waits, as its tooltip: a build of the app
+        /// (`ConfigStore.deliverySwitchWait`). Nil for none.
+        let help: String?
+        /// The last switch's failure, shown under the line; the next switch
+        /// clears it (`ConfigStore.deliverySwitchFailures`).
+        let failure: String?
+        let action: () -> Void
     }
 
-    static let developerModeHelp = DeviceDeveloperModeRow.turnOn + " " + DeviceDeveloperModeRow.notListed
+    /// The button's name: "Switch to LiveContainer", "Switch to Sideload".
+    static func switchLabel(to delivery: DeliveryMode) -> String {
+        "Switch to \(delivery.displayName)"
+    }
 
-    /// The device whose Developer Mode the bar warns about, by name, or nil:
+    /// The delivery a line offers to switch the app to, or nil for none:
+    /// LiveContainer beside a free Apple ID's refusal of Sideload, and
+    /// Sideload under a paid account's missing LiveContainer. Never
+    /// LiveContainer for an Apple TV app: LiveContainer runs on iPhone and
+    /// iPad.
+    static func switchOffer(_ target: BuildTarget, platform: AppPlatform) -> DeliveryMode? {
+        switch target {
+        case .needsPaidAccount:
+            return platform == .tvos ? nil : .livecontainer
+        case .liveContainerMissing(_, _, _, true):
+            return .sideload
+        default:
+            return nil
+        }
+    }
+
+    /// The device whose Developer Mode the page warns about, by name, or nil:
     /// an app that needs it (`AppRecord.needsDeveloperMode`, a Sideload app
     /// signed with a development profile), a bar that names where the build
-    /// goes, and that device's last reading off. Unknown is never off.
+    /// goes, and that device's last reading off. Unknown is never off. The
+    /// page says it once, in its problem card (`AppDetailView.nextStepCard`),
+    /// not on this bar.
     static func developerModeNote(
         target: BuildTarget, devices: [DeviceRecord], pick: String?, needsDeveloperMode: Bool?
     ) -> String? {
@@ -801,22 +940,40 @@ struct BuildTargetBar: View {
         return device.name
     }
 
-    /// Set Up LiveContainer…'s tooltip. The bar doesn't know the account, and
-    /// a free Apple ID's sheet installs nothing (SideStore or iloader does),
-    /// so it promises no install and no certificate.
-    /// What Build & Install does on a device, in a tooltip's sentence: "sends
-    /// this app to LiveContainer on", or "installs this app on" (`lead`).
+    /// What Build & Install does on a device, in a tooltip's sentence:
+    /// "delivers this app to LiveContainer on", or "installs this app on"
+    /// (`lead`).
     static func does(mode: String) -> String {
-        mode == DeliveryMode.livecontainer.displayName ? "sends this app to LiveContainer on" : "installs this app on"
+        mode == DeliveryMode.livecontainer.displayName ? "delivers this app to LiveContainer on" : "installs this app on"
     }
 
-    static func setUpHelp(kind: String) -> String {
-        "Set up LiveContainer on this \(kind), in one sheet over this pane"
+    /// The line under the sentence for devices the CLI couldn't read beside
+    /// readable ones (D§6.1 item 11): "1 more connected device couldn't be
+    /// read." Nil when there are none, when no readable device is listed (the
+    /// sentence counts them itself, `.unreadable`), or when the sentence is
+    /// about the unreadable device the build goes to.
+    static func moreUnreadableNote(target: BuildTarget, devices: [DeviceRecord], errors: Int) -> String? {
+        guard errors > 0, !devices.isEmpty else { return nil }
+        switch target {
+        case .unreadable, .overrideUnreadable, .defaultUnreadable, .scanning: return nil
+        default: return "\(pluralized(errors, "more connected device")) couldn't be read."
+        }
+    }
+
+    /// The tooltip for devices the CLI couldn't read (D§7.18, "Locked
+    /// device").
+    static func unreadableHelp(count: Int) -> String {
+        count == 1
+            ? "A connected device couldn't be read: unlock the device and tap Trust. Retry from the sidebar. "
+                + "A build may still install on it."
+            : "\(count) connected devices couldn't be read: unlock the devices and tap Trust. Retry from the "
+                + "sidebar. A build may still install on one."
     }
 
     /// Change: every connected device, the next Build & Install's target
     /// checked (picking one targets that build only; an update doesn't take
-    /// it), then "Make … the default" and "Open Settings" (spec §5b). An
+    /// it), then "Make … the default" and the way to the default's row in
+    /// Settings (`settingsRow(platform:)`, spec §5b). An
     /// inline picker, so the current target carries the menu's own checkmark
     /// and VoiceOver reads it as selected. Nothing waits for a build: the
     /// build in flight already carries its device (spec §11.5).
@@ -839,15 +996,22 @@ struct BuildTargetBar: View {
             if let candidate = Self.makeDefaultCandidate(devices: devices, pick: pick) {
                 Button("Make \(candidate.name) the default") { onMakeDefault(candidate.udid) }
             }
-            Button("Open Settings") { onChange() }
+            Button(Self.settingsRow(platform: platform).openLabel) { onChange() }
         } label: {
             Text("Change")
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
         .controlSize(.small)
-        .help("Pick the device for the next Build & Install, or set the default device")
+        .help("Choose the device for the next Build & Install, or set the default device")
         .accessibilityLabel("Change the device for Build & Install")
+    }
+
+    /// The Settings row the menu's last item opens: Default device for an
+    /// iPhone or iPad app, and for an Apple TV app the Apple TV row, which
+    /// holds the Default Apple TV.
+    static func settingsRow(platform: AppPlatform) -> SettingsRow {
+        platform == .tvos ? .appleTV : .defaultDevice
     }
 
     /// The device the menu checks: the pick when it's connected, else the
@@ -890,13 +1054,12 @@ struct BuildTargetBar: View {
     }
 
     /// What the bar says before the device's name, by what a build does
-    /// there: a LiveContainer build is sent into LiveContainer's Documents,
-    /// where the person imports it, so it "Sends to LiveContainer on"; only a
-    /// Sideload build "Installs on" the device. "Installs to … via
-    /// LiveContainer" promised an install that a LiveContainer build never
-    /// makes. `mode` is `DeliveryMode.displayName`, as the cases carry it.
+    /// there: a LiveContainer build is delivered into LiveContainer's
+    /// Documents, where the person imports it, so it "Delivers to
+    /// LiveContainer on"; only a Sideload build "Installs on" the device.
+    /// `mode` is `DeliveryMode.displayName`, as the cases carry it.
     static func lead(mode: String) -> String {
-        mode == DeliveryMode.livecontainer.displayName ? "Sends to LiveContainer on " : "Installs on "
+        mode == DeliveryMode.livecontainer.displayName ? "Delivers to LiveContainer on " : "Installs on "
     }
 
     /// The bar's sentence as one line of plain text: what VoiceOver is told
@@ -907,22 +1070,22 @@ struct BuildTargetBar: View {
         case let .device(name, mode):
             return lead(mode: mode) + name
         case let .thisBuild(name, mode, then):
-            return "Next Build & Install: \(name) via \(mode) · then \(then)"
+            return "Next Build & Install: \(name) via \(mode) · later builds: \(then)"
         case let .fallback(name, mode, because):
             return lead(mode: mode) + name + (because.map { " (\($0))" } ?? "")
         case let .defaultMissing(name):
-            return "\(name), your default, isn't connected: pick a device."
+            return "\(name), your default, isn't connected: choose a device."
         case let .defaultUnreadable(name):
             return BuildTarget.defaultUnreadableLine(name: name)
         case let .liveContainerMissing(name, _, _, sideload):
             return liveContainerMissingLine(name: name) + (sideload ? ". " + sideloadOffer : "")
         case .noDefault:
-            return "Several devices are connected: pick one for Build & Install."
+            return "Several devices are connected: choose one for Build & Install."
         case .noDevice:
             return BuildTarget.noDeviceLine
         case let .overrideMissing(_, name):
-            return name.map { "\($0), picked for Build & Install, isn't connected: plug it in, or ✕." }
-                ?? "The device picked for Build & Install isn't connected: plug it in, or ✕."
+            return name.map { "\($0), chosen for Build & Install, isn't connected. Connect it, or clear with ✕." }
+                ?? "The device chosen for Build & Install isn't connected. Connect it, or clear with ✕."
         case .overrideUnreadable:
             return BuildTarget.overrideUnreadableLine
         case let .unreadable(count):
@@ -936,7 +1099,7 @@ struct BuildTargetBar: View {
             if target.needsAttention, let clause = device.certainFailureClause {
                 return "\(reason), and \(clause)"
             }
-            return "\(reason) — this build won't be sent to a device."
+            return "\(reason): nothing reaches a device on this build."
         }
     }
 
@@ -958,40 +1121,47 @@ struct BuildTargetBar: View {
         case .noDevice:
             return noTVLine
         case let .overrideMissing(_, name):
-            return "\(name ?? "The Apple TV picked for Build & Install") isn't paired now: pair it again, or ✕."
+            return "\(name ?? "The Apple TV chosen for Build & Install") isn't paired. Pair it again, or clear with ✕."
         case let .defaultMissing(name):
-            return "\(name), your default Apple TV, isn't paired now: pick one."
+            return "\(name), your default Apple TV, isn't paired: choose one."
         case .noDefault:
-            return "Several Apple TVs are paired: pick one for Build & Install."
+            return "Several Apple TVs are paired: choose one for Build & Install."
         default:
             return line(for: target)
         }
     }
 
-    static let noTVLine = "Pair an Apple TV in Settings › Apple TV, or turn on Skip install in Build options."
+    static let noTVLine = NoDeviceLine.text(.tvos)
 
-    /// `explanation(for:)` for an app of `platform` (2.6).
-    static func explanation(for target: BuildTarget, platform: AppPlatform) -> String {
-        guard platform == .tvos else { return explanation(for: target) }
+    /// `explanation(for:account:)` for an app of `platform` (2.6).
+    static func explanation(for target: BuildTarget, platform: AppPlatform, account: AccountMode? = nil) -> String {
+        guard platform == .tvos else { return explanation(for: target, account: account) }
         switch target {
         case .noDevice:
-            return "No Apple TV is paired with this Mac. Pair one in Settings › Apple TV. "
-                + "To build without installing, turn on Skip install in Build options."
+            return "No Apple TV is paired with this Mac. Pair one in Settings › Apple TV, or use "
+                + "Build without installing."
         case let .overrideMissing(udid, name):
             let named = name.map { "\($0) (\(udid))" } ?? "Apple TV \(udid)"
-            return "Build & Install is set to \(named), which isn't paired with this Mac now, so it "
-                + "waits. Pair it again in Settings › Apple TV, or clear the pick with ✕."
+            return "Build & Install is set to \(named), which isn't paired with this Mac, so it "
+                + "waits. Pair it again in Settings › Apple TV, or clear the selection with ✕."
         case let .defaultMissing(name):
-            return "Settings' default Apple TV, \(name), isn't paired with this Mac now, and more than "
-                + "one other Apple TV is, so Graft won't guess which gets the build. Pick one with "
+            return "Settings' default Apple TV, \(name), isn't paired with this Mac, and more than "
+                + "one other Apple TV is, so Graft can't choose a target. Choose one with "
                 + "Change, or pair \(name) again in Settings › Apple TV."
         case .noDefault:
-            return "Several Apple TVs are paired and none is the default, so Graft won't guess which "
-                + "gets the build. Pick one for Build & Install with Change, or make one the default."
+            return "Several Apple TVs are paired and none is the default, so Graft can't choose a "
+                + "target. Choose one for Build & Install with Change, or make one the default."
+        // No switch to offer: LiveContainer runs on iPhone and iPad.
+        case .needsPaidAccount:
+            return needsPaidAccountTVHelp
         default:
-            return explanation(for: target)
+            return explanation(for: target, account: account)
         }
     }
+
+    /// `.needsPaidAccount`'s tooltip on an Apple TV app's bar.
+    static let needsPaidAccountTVHelp = "Sideload needs a paid Apple Developer account, so every build "
+        + "of this app stops. Apple TV apps install by Sideload only."
 
     /// The Apple TV the bar names, by name, when the last listing found it
     /// not answering; nil otherwise, and for an iPhone or iPad.
@@ -1030,6 +1200,18 @@ struct BuildTargetBar: View {
     static let appleTVsOnlyLine = "Apple TVs install Apple TV apps only."
     static let iPhonesOnlyLine = "iPhones and iPads install iPhone and iPad apps only."
 
+    /// The sentence as one element for VoiceOver: the split `Text`s are for
+    /// truncation, not for reading word by word. Not with Build without
+    /// installing beside it, which is a button of its own.
+    @ViewBuilder
+    private var spokenSentence: some View {
+        if target == .noDevice, buildWithoutInstalling != nil {
+            sentence
+        } else {
+            sentence.accessibilityElement(children: .combine)
+        }
+    }
+
     /// The sentence, in the three shapes it comes in.
     ///
     /// Separate `Text` views inside an `HStack` rather than one concatenated
@@ -1042,9 +1224,27 @@ struct BuildTargetBar: View {
     /// into Settings on the phone), so it is the one that shrinks.
     ///
     /// The words are `line(for:)`'s, in pieces.
+    ///
+    /// In the build card (`inCard`) the pieces are one `Text` instead,
+    /// joined, which wraps as a sentence does: in an `HStack` each piece
+    /// would wrap in its own column, and the last ones, given what width
+    /// was left, one character a line.
     @ViewBuilder
     private var sentence: some View {
         switch target {
+        case let .device(name, mode) where inCard:
+            (muted(Self.lead(mode: mode)) + named(name))
+                .font(AppFont.body)
+                .modifier(BarLine(wraps: true))
+        case let .thisBuild(name, mode, then) where inCard:
+            (muted("Next Build & Install: ") + named(name) + muted(" via \(mode)")
+                + muted(" · later builds: \(then)"))
+                .font(AppFont.body)
+                .modifier(BarLine(wraps: true))
+        case let .fallback(name, mode, because) where inCard:
+            (muted(Self.lead(mode: mode)) + named(name) + muted(because.map { " (\($0))" } ?? ""))
+                .font(AppFont.body)
+                .modifier(BarLine(wraps: true))
         case let .device(name, mode):
             HStack(spacing: 0) {
                 Text(Self.lead(mode: mode))
@@ -1059,10 +1259,10 @@ struct BuildTargetBar: View {
             .font(AppFont.body)
             .lineLimit(1)
         case let .thisBuild(name, mode, then):
-            // "Next Build & Install: iPad Air via LiveContainer · then back to
-            // iPhone 15 Pro" (spec §5b): visibly temporary, and visibly Build
-            // & Install's, since an update doesn't take the pick. The
-            // "· then" gives first.
+            // "Next Build & Install: iPad Air via LiveContainer · later
+            // builds: iPhone 15 Pro" (spec §5b, tone #31): visibly temporary,
+            // and visibly Build & Install's, since an update doesn't take the
+            // selection. The "· later builds" gives first.
             HStack(spacing: 0) {
                 Text("Next Build & Install: ")
                     .foregroundStyle(Palette.textMuted)
@@ -1074,7 +1274,7 @@ struct BuildTargetBar: View {
                 Text(" via \(mode)")
                     .foregroundStyle(Palette.textMuted)
                     .layoutPriority(1)
-                Text(" · then \(then)")
+                Text(" · later builds: \(then)")
                     .foregroundStyle(Palette.textMuted)
                     .truncationMode(.tail)
                     .layoutPriority(-2)
@@ -1100,25 +1300,22 @@ struct BuildTargetBar: View {
             }
             .font(AppFont.body)
             .lineLimit(1)
-        case let .liveContainerMissing(name, _, _, sideload):
+        case let .liveContainerMissing(name, _, _, _):
             // The button beside it says what to do (`action`), and on a paid
-            // account the line under it says the other way.
-            if sideload {
-                VStack(alignment: .leading, spacing: 2) {
-                    missing(Self.liveContainerMissingLine(name: name))
-                    Text(Self.sideloadOffer)
-                        .font(AppFont.body)
-                        .foregroundStyle(Palette.textMuted)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-            } else {
-                missing(Self.liveContainerMissingLine(name: name))
-            }
+            // account the line under the sentence says the other way, with
+            // its own button (`body`).
+            missing(Self.liveContainerMissingLine(name: name))
         // Muted, not amber: `needsAttention` is false for these. `.noDevice`
         // since B4; `.scanning` in the sidebar's words
         // (`DevicesStore.scanningLine`).
-        case .noDevice, .scanning:
+        case .noDevice:
+            if let buildWithoutInstalling {
+                NoDeviceLine(platform: platform, isDisabled: buildWithoutInstalling.isDisabled,
+                             help: buildWithoutInstalling.help, onBuild: buildWithoutInstalling.action)
+            } else {
+                pending(Self.line(for: target, platform: platform))
+            }
+        case .scanning:
             pending(Self.line(for: target, platform: platform))
         case .notDelivering:
             // Gated on `needsAttention`, the same property `tint` and `symbol`
@@ -1147,8 +1344,7 @@ struct BuildTargetBar: View {
         Text(text)
             .font(AppFont.body)
             .foregroundStyle(Palette.warn)
-            .lineLimit(1)
-            .truncationMode(.tail)
+            .modifier(BarLine(wraps: inCard))
     }
 
     /// The two states that are not a problem: a scan still running, and a build
@@ -1163,8 +1359,17 @@ struct BuildTargetBar: View {
         Text(text)
             .font(AppFont.body)
             .foregroundStyle(Palette.textMuted)
-            .lineLimit(1)
-            .truncationMode(.tail)
+            .modifier(BarLine(wraps: inCard))
+    }
+
+    /// A piece of the card's joined sentence, muted.
+    private func muted(_ text: String) -> Text {
+        Text(text).foregroundColor(Palette.textMuted)
+    }
+
+    /// The device's name in the card's joined sentence, as the band sets it.
+    private func named(_ name: String) -> Text {
+        Text(name).foregroundColor(Palette.text).fontWeight(.medium)
     }
 
     /// A `Symbol` rather than the glyph name this used to return.
@@ -1246,114 +1451,93 @@ struct BuildTargetBar: View {
     /// sentences for `.noDefault`, where the CLI behaves differently depending
     /// on which of the two causes applies and only the user can tell them
     /// apart, and the dry-run caveat under `.notDelivering`.
-    private var explanation: String { Self.explanation(for: target, platform: platform) }
+    private var explanation: String { Self.explanation(for: target, platform: platform, account: account) }
 
-    /// `explanation`, as a value a test can read.
-    static func explanation(for target: BuildTarget) -> String {
+    /// `explanation`, as a value a test can read. The D§7.18 tooltips word
+    /// for word where it gives one; the rest follow tone §2 #137–#141.
+    /// `account` names the LiveContainer button as the bar shows it
+    /// (`setUpButton(account:)`).
+    static func explanation(for target: BuildTarget, account: AccountMode? = nil) -> String {
         switch target {
         case let .device(name, mode):
             return "Build & Install \(Self.does(mode: mode)) \(name), your default device. "
-                + "Change picks another device for one Build & Install."
-        case let .thisBuild(name, mode, then):
-            let after = then == askEachTime
-                ? "the one after follows Settings' Ask each time"
-                : then == backToTheRules
-                ? "the one after goes to the default when it's connected, else to the only "
-                    + "device connected"
-                : "the one after goes \(then)"
-            return "The next Build & Install sends this app to \(name) via \(mode), picked for "
-                + "that build only. The pick clears when that build ends, if it started installing or "
-                + "succeeded, and \(after). A build that fails or is stopped before installing keeps "
-                + "it, for the retry. An update doesn't use the pick. The ✕ clears it now."
+                + "Change chooses another device for one Build & Install."
+        case let .thisBuild(name, _, then):
+            let later = then == askEachTime
+                ? "later builds follow Settings' Ask each time"
+                : then == backToTheRules ? "later builds target the default device" : "later builds target \(then)"
+            return "Only the next Build & Install targets \(name); \(later). A failed or stopped build "
+                + "keeps the selection. Update doesn't use it. Click ✕ to clear it."
         case let .fallback(name, mode, because):
             return "\(name) is the only device connected\(because.map { " (\($0))" } ?? ""), so Build & "
-                + "Install \(Self.does(mode: mode)) it. Change picks another device for one "
+                + "Install \(Self.does(mode: mode)) it. Change chooses another device for one "
                 + "Build & Install, or makes this one the default."
         case let .defaultMissing(name):
             return "Settings' default device, \(name), isn't connected, and more than one other "
-                + "device is, so Graft won't guess which gets the build. Pick one for Build & "
-                + "Install with Change, or plug \(name) in."
+                + "device is, so Graft can't choose a target. Choose one for Build & Install with "
+                + "Change, or connect \(name)."
         case .noDefault:
             return "Several devices are connected and Settings is set to Ask each time, so Graft "
-                + "won't guess which gets the build. Pick one for Build & Install with Change, or "
-                + "make one the default."
+                + "can't choose a target. Choose one for Build & Install with Change, or make one "
+                + "the default."
         case let .defaultUnreadable(name):
-            return "Settings' default device, \(name), is connected but couldn't be described: "
-                + "usually it's passcode-locked, or hasn't been told to trust this Mac. The build "
-                + "still goes to it, since a locked iPhone or iPad still counts as connected, and "
-                + "may then fail at the install. Unlock it, or pick another device with Change."
+            return "Settings' default device, \(name), is connected but couldn't be read: it's "
+                + "usually locked or doesn't trust this Mac. The build still goes to it, since a "
+                + "locked iPhone or iPad still counts as connected, and may then fail at the "
+                + "install. Unlock it, or choose another device with Change."
         case let .liveContainerMissing(name, _, kind, sideload):
-            let waits = "This app is delivered into LiveContainer, and \(name)'s apps don't include "
-                + "it, so Build & Install waits. Set Up LiveContainer… opens its setup for this "
-                + "\(kind) without leaving this pane, or pick another device with Change."
+            let waits = "This app is delivered into LiveContainer, and \(name) doesn't have "
+                + "LiveContainer, so Build & Install waits. \(setUpButton(account: account).label) sets "
+                + "it up on this \(kind), or choose another device with Change."
             guard sideload else { return waits }
-            return waits + " Or switch this app to Sideload with Edit…, and Graft installs it on "
-                + "\(name) as a normal app."
+            return waits + " Alternatively, \(switchLabel(to: .sideload)) changes this app's delivery, "
+                + "and Graft installs it on \(name) as a standalone app."
         case .noDevice:
-            return "Connect your iPhone or iPad to install. To build without installing, turn on "
-                + "Skip install in Build options."
+            return "Connect an iPhone or iPad to install. Build without installing makes the IPA "
+                + "without a device."
         case let .overrideMissing(udid, name):
-            let named = name.map { "\($0) (\(udid))" } ?? "device \(udid)"
-            return "Build & Install is set to \(named), which isn't connected, so it waits. A "
-                + "pick replaces the default rather than narrowing it, so the build would fail "
-                + "with \"requested device … not connected\" instead of going to another "
-                + "device. Plug that iPhone or iPad in, or clear the pick with ✕ to go back to "
-                + "the default rules."
+            return "\(name ?? "Device \(udid)"), chosen for the next Build & Install, isn't connected. "
+                + "The build waits rather than go to another device. Connect it, or click ✕ to "
+                + "clear the selection."
         case let .overrideUnreadable(udid):
             return "Build & Install is set to a device that's connected but couldn't be read: "
-                + "usually it's locked, or hasn't been told to trust this Mac. The build still goes "
-                + "to it, and may then fail at the install. Unlock it and tap Trust, or clear the "
-                + "pick with ✕. (Its UDID is \(udid).)"
+                + "it's usually locked or doesn't trust this Mac. The build still goes to it, and "
+                + "may then fail at the install. Unlock the device and tap Trust, or click ✕ to "
+                + "clear the selection. (Its UDID is \(udid).)"
         case let .unreadable(count):
-            // `pluralized` carries the whole noun phrase rather than leaving a
-            // verb outside it: "2 devices is connected" is what the obvious
-            // spelling produces.
-            return "\(pluralized(count, "connected device")) couldn't be read: usually because "
-                + "\(count == 1 ? "it's" : "they're") locked, or not yet told to trust this Mac. Unlock "
-                + "\(count == 1 ? "it" : "them") and tap Trust; the Devices section in the sidebar has a "
-                + "row and a retry for each. A build may still reach one, but Graft can't say which "
-                + "device it is, so the bar names none."
+            return unreadableHelp(count: count)
         case .needsPaidAccount:
-            return PaidOnly.sideloadApp + " Graft is set up for a free Apple ID, and Sideload "
-                + "signs the app with a paid account's certificate and profile, so every build "
-                + "of it stops, dry runs included. With LiveContainer, Graft signs nothing: "
-                + "LiveContainer signs the app when you import it."
+            return "Sideload needs a paid Apple Developer account, so every build of this app "
+                + "stops. \(switchLabel(to: .livecontainer)) changes this app's delivery: LiveContainer "
+                + "signs the app when you import it."
         case .scanning:
             return "Graft is still looking for connected devices, which takes about a second "
                 + "for each. Until it's done, an empty list doesn't mean nothing is connected."
         case let .notDelivering(option, device):
             let reason = option.suppressesDelivery ?? option.defaultLabel
-            let opening = "\(reason) is set under Build options, so this build makes the "
-                + "IPA and stops — nothing is sent to any device, whatever is plugged in. "
+            let opening = "\(reason) is set under Build options, so this build makes the IPA and "
+                + "stops: nothing is installed on a device, even if a device is connected. "
             guard option.stillResolvesDevice else {
                 return opening
-                    + "No device is looked for either: Skip install skips the device lookup "
-                    + "and the preflight's device checks alike, so nothing about what is on "
-                    + "the bench can make this build fail."
+                    + "Skip install also skips device lookup and the device checks, so no "
+                    + "connected device can make this build fail."
             }
             // The dry-run caveat, answered against the device state this
             // build actually faces: the difference between a footnote and a
             // prediction.
             switch device {
             case .noDevice:
-                return opening
-                    + "But a dry run is not Skip install: it still resolves a device "
-                    + "first, and nothing is connected — so this build will not do "
-                    + "nothing quietly, it will stop with \"no iOS devices connected\". "
-                    + "Plug an iPhone or iPad in, or use Skip install instead, which never looks."
+                return "Dry run still looks up a device and stops when none is connected. Connect "
+                    + "one, or use Build without installing, which skips device lookup."
             case let .overrideMissing(udid, _):
-                return opening
-                    + "But a dry run is not Skip install: it still resolves a device "
-                    + "first, and this build names device \(udid), which is not "
-                    + "connected — so this build will stop with \"requested device … not "
-                    + "connected\". Clear it with ✕, plug that device in, or use Skip "
-                    + "install instead, which never looks."
+                return "Dry run still looks up a device, and this build names device \(udid), "
+                    + "which isn't connected, so it stops with \"requested device … not connected\". "
+                    + "Clear it with ✕, connect that device, or use Skip install, which skips "
+                    + "device lookup."
             case .noDefault, .defaultMissing:
-                return opening
-                    + "But a dry run is not Skip install: it still resolves a device "
-                    + "first, and with several connected and none picked it stops there, "
-                    + "with \"several devices are connected: pick one\". Pick one with "
-                    + "Change, or use Skip install instead, which never looks."
+                return "Dry run still looks up a device, and with several connected and none "
+                    + "chosen it stops there, with \"several devices are connected: pick one\". "
+                    + "Choose one with Change, or use Skip install, which skips device lookup."
             // `.needsPaidAccount` never sits under `.notDelivering`: `target`
             // returns it ahead of the options. Listed so the switch stays
             // exhaustive without a `default:` that would hide a new case.
@@ -1361,11 +1545,23 @@ struct BuildTargetBar: View {
                  .needsPaidAccount, .thisBuild, .fallback, .defaultUnreadable,
                  .liveContainerMissing:
                 return opening
-                    + "One caveat worth knowing: a dry run still resolves a device "
-                    + "before deciding to do nothing, so it can still fail with \"no iOS "
-                    + "devices connected\" on an empty bench. Skip install does not — it "
-                    + "never looks."
+                    + "Note: a dry run still looks up a device, so it can fail with \"no iOS "
+                    + "devices connected\" when none is connected. Skip install skips device lookup."
             }
+        }
+    }
+}
+
+/// One of the bar's lines: on the band, one line, cut short at its end
+/// (the tooltip has it whole); in the build card, as many lines as it takes.
+private struct BarLine: ViewModifier {
+    let wraps: Bool
+
+    func body(content: Content) -> some View {
+        if wraps {
+            content.fixedSize(horizontal: false, vertical: true)
+        } else {
+            content.lineLimit(1).truncationMode(.tail)
         }
     }
 }

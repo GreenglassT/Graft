@@ -493,8 +493,8 @@ def test_a_crash_no_rule_knows_is_never_shown_as_its_traceback(returncode):
     checkbox, Terminal's the flag."""
     e = diagnose.explain(FRIDA, APP, returncode, UNKNOWN_CRASH)
     assert e.failure is None
-    assert e.hint == ("frida-ios-dump stopped with an error. Turn on Verbose on the Decrypt card "
-                      "and dump again to see what it printed")
+    assert e.hint == ("frida-ios-dump stopped with an error. Turn on Verbose in Dump an app's ⋯ "
+                      "menu and dump again to see what it printed")
     assert e.cli_hint == ("frida-ios-dump stopped with an error. Run the dump again with "
                           "--verbose to see what it printed")
     for shown in (e.message, e.hint, e.cli_hint):
@@ -534,8 +534,8 @@ def test_a_stalled_dump_names_the_next_step_in_the_app_s_words_and_terminal_s():
     for shown in (e.hint, e.cli_hint):
         assert shown.startswith(
             "unlock the device and keep it awake, open the app on it, then dump again"), shown
-    assert "Verbose on the Decrypt card" in e.hint and "--" not in e.hint
-    assert "--verbose" in e.cli_hint and "Decrypt card" not in e.cli_hint
+    assert "Verbose in Dump an app's ⋯ menu" in e.hint and "--" not in e.hint
+    assert "--verbose" in e.cli_hint and "Dump an app" not in e.cli_hint
 
 
 def test_a_dump_that_went_quiet_after_a_failure_a_rule_knows_is_that_failure():
@@ -557,3 +557,31 @@ def test_a_stall_lets_the_other_backend_try():
     assert e.failure == "dump-stalled"
     assert flow.next_backend(e, BAGBAK, {BAGBAK}, [BAGBAK, FRIDA]) == (
         FRIDA, f"{e.message} — trying {FRIDA}")
+
+
+#: The app's hints that send the person to a control, by rule: the control
+#: as 2.7 names it (the device page's Dump an app and its Check again, the
+#: IPAs page, an app page's IPA section). Terminal's hints (`cli_hint`) name
+#: commands and flags.
+APP_CONTROLS = {
+    "extension-reaped": "add a decrypted IPA from elsewhere yourself, in the app's IPA section",
+    "frida-device-unseen": "(Check again in Dump an app)",
+    "launch-died-once": "(Check again in Dump an app)",
+    "pull-no-space": "(IPAs, in Graft's sidebar, lists the IPAs Graft keeps and their sizes)",
+    "dump-stalled": "turn on Verbose in Dump an app's ⋯ menu",
+}
+
+
+@pytest.mark.parametrize("key", sorted(APP_CONTROLS))
+def test_the_app_hints_name_the_controls_as_the_app_does(key):
+    hint = diagnose.rule(key).hint
+    assert APP_CONTROLS[key] in hint, hint
+    for retired in ("Decrypt card", "Re-check", "Cache", "pane", "staged IPAs", "Source IPA"):
+        assert retired not in hint, (retired, hint)
+
+
+def test_a_refused_root_password_names_where_the_app_sets_it():
+    assert diagnose._SET_THE_PASSWORD == (
+        "set the device's root password again with Set root password… in Dump an app on the "
+        "device's page"
+    )

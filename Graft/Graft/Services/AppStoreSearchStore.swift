@@ -19,7 +19,7 @@ private typealias Flag = CLIContract.Flag
 ///
 /// Owned by `AppStoreStore` (`search`), whose runner it shares. The sheet
 /// resets it when it opens and when it closes, which also empties the cache:
-/// an add changes which results say "Added".
+/// an add changes which results say "In Graft".
 @MainActor
 final class AppStoreSearchStore: ObservableObject {
     /// What the sheet shows under the search field (`AppStoreSearchForm`'s copy).

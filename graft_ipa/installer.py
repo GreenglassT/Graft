@@ -31,8 +31,8 @@ _PLUG_IN = (
     "plug the iPhone or iPad in via USB and tap 'Trust this Computer', or enable Wi-Fi sync in Finder"
 )
 _PICK = (
-    "Pass --device <UDID> (graft --devices lists them), or pick one with Change on the "
-    "app's pane in Graft.app"
+    "Pass --device <UDID> (graft --devices lists them), or choose one with Change on the "
+    "app's page in Graft.app"
 )
 
 
@@ -82,17 +82,68 @@ def _same_udid(a: str, b: str) -> bool:
     return a.casefold() == b.casefold()
 
 
-def _by_service_name(listed: str, udid: str, state_dir: Path | None) -> str | None:
-    """The UDID `udid` is when usbmux lists it as `listed`, a network service
-    name (`devices.service_name_mac`): a locked phone on Wi-Fi comes through
-    as `<Wi-Fi MAC>@<IPv6>` (the 2.6 hands-on's F3), and is the phone
-    `state_dir`'s `devices_seen` remembers with that MAC
-    (`devices_seen.known_udid`). None for a UDID, a name tied to another
-    device or to none, and with no `state_dir` to ask."""
+def _service_name_udid(listed: str, state_dir: Path | None) -> str | None:
+    """The UDID of the phone `state_dir`'s `devices_seen` remembers with the
+    Wi-Fi MAC `listed`, a network service name (`devices.service_name_mac`)
+    carries: a locked phone on Wi-Fi comes through usbmux as
+    `<Wi-Fi MAC>@<IPv6>` (the 2.6 hands-on's F3). None for a UDID, a name no
+    remembered phone has, and with no `state_dir` to ask."""
     if state_dir is None or service_name_mac(listed) is None:
         return None
     known = devices_seen.known_udid(state_dir, listed)
-    return known if _same_udid(known, udid) else None
+    return None if known == listed else known
+
+
+def _by_service_name(listed: str, udid: str, state_dir: Path | None) -> str | None:
+    """The UDID `udid` is when usbmux lists it as `listed`, a network service
+    name (`_service_name_udid`). None for a UDID, a name tied to another
+    device or to none, and with no `state_dir` to ask."""
+    known = _service_name_udid(listed, state_dir)
+    return known if known is not None and _same_udid(known, udid) else None
+
+
+def canonical_udid(listed: str, state_dir: Path | None) -> str:
+    """The UDID `listed` stands for: the remembered phone a service name is
+    (`_service_name_udid`), else `listed` as it is."""
+    known = _service_name_udid(listed, state_dir)
+    return listed if known is None else known
+
+
+def found_by_service_name(
+    udid: str, devices: list[tuple[str, str]], state_dir: Path | None
+) -> bool:
+    """Whether `udid` is in `devices` only as a service name: not listed by
+    its UDID, but found (`_find`) through the name a locked phone on Wi-Fi
+    comes through as."""
+    if any(_same_udid(found, udid) for found, _ in devices):
+        return False
+    return _find(udid, devices, state_dir) is not None
+
+
+def locked_on_wifi(udid: str, state_dir: Path | None) -> bool:
+    """`found_by_service_name` against what usbmux lists now; False when
+    usbmux can't be asked."""
+    try:
+        return found_by_service_name(udid, list_connected_devices_with_transport(), state_dir)
+    except Exception:
+        # Broad on purpose: usbmuxd's failures come in pymobiledevice3's own
+        # classes as well as OSError. Any of them is "can't tell", and the
+        # failure being worded already has its say.
+        return False
+
+
+def not_found(output: str) -> bool:
+    """Whether `output` names the failure a phone locked on Wi-Fi shows as:
+    lockdown can't find it by its UDID."""
+    return "DeviceNotFoundError" in output or "NoDeviceConnectedError" in output
+
+
+def connection_hint_for(output: str, udid: str, state_dir: Path | None) -> str | None:
+    """`connection_hint(output)` for a failure reaching `udid`: usbmux is
+    asked whether the phone is listed only by its service name just when a
+    not-found failure makes that matter, and `state_dir` is given."""
+    locked = state_dir is not None and not_found(output) and locked_on_wifi(udid, state_dir)
+    return connection_hint(output, locked_on_wifi=locked)
 
 
 def _find(
@@ -184,6 +235,7 @@ def resolve_target(
         return Target(udid, devices_seen.name_of(state_dir, udid), transport)
     if len(devices) == 1:
         udid, transport = devices[0]
+        udid = canonical_udid(udid, state_dir)
         name = devices_seen.name_of(state_dir, udid)
         reason = (
             f"{devices_seen.label(state_dir, default)}, the default, isn't connected: "
@@ -268,7 +320,7 @@ def select_device(
     if preferred_udid:
         return _require_connected(preferred_udid, devices, state_dir=state_dir)
     udid, transport = devices[0]
-    return udid, transport
+    return canonical_udid(udid, state_dir), transport
 
 
 def install(
@@ -299,7 +351,7 @@ def install(
         # An Apple TV (2.6): over its userspace tunnel (`appletv.locate`).
         return _install_on_tv(ipa, udid, app=app, device=device, state_dir=state_dir)
     if udid is None:
-        udid, _ = select_device(None)
+        udid, _ = select_device(None, state_dir=state_dir)
     try:
         device_install.install_ipa(ipa, udid=udid)
     except device_install.DeviceInstallError as e:
@@ -310,7 +362,9 @@ def install(
                 min_ios.too_old(app or "This app", need, device or "the device", have),
                 hint=min_ios.hint(need),
             ) from e
-        raise refusal(e.output) from e
+        raise refusal(
+            e.output, locked_on_wifi=not_found(e.output) and locked_on_wifi(udid, state_dir),
+        ) from e
     return InstallResult(udid=udid, stdout="Install: Complete", stderr="")
 
 
@@ -355,16 +409,18 @@ def _install_on_tv(ipa: Path, udid: str | None, *, app: str | None, device: str 
     return InstallResult(udid=udid, stdout="Install: Complete", stderr="")
 
 
-def refusal(output: str) -> InstallError:
+def refusal(output: str, *, locked_on_wifi: bool = False) -> InstallError:
     """The `InstallError` for an install the device (or pymobiledevice3)
     refused in `output`: its hint, and the words themselves, which a build
-    reads again (`refused_identifiers`)."""
-    err = InstallError("installing on the device failed", hint=_install_hint(output))
+    reads again (`refused_identifiers`). `locked_on_wifi` is a phone usbmux
+    lists only by its service name (`found_by_service_name`)."""
+    err = InstallError("installing on the device failed",
+                       hint=_install_hint(output, locked_on_wifi=locked_on_wifi))
     err.output = output
     return err
 
 
-def connection_hint(output: str) -> str | None:
+def connection_hint(output: str, *, locked_on_wifi: bool = False) -> str | None:
     """What to do about a failure to reach or pair with the phone, named in
     `output` by its pymobiledevice3 exception (`<ExceptionName>: …`), or None
     when `output` names none of them.
@@ -372,9 +428,14 @@ def connection_hint(output: str) -> str | None:
     Matched by name rather than by class: `output` is text by the time it
     gets here (`DeviceInstallError`, or an error's message), and the names are
     the same in every pymobiledevice3 release graft supports.
+
+    `locked_on_wifi` is a phone usbmux lists only by its service name
+    (`found_by_service_name`): lockdown can't find it then, which isn't the
+    phone being unplugged, so "not found" gets the locked wording.
     """
+    locked = "the device is locked or hasn't trusted this Mac — unlock it, tap Trust if asked, and re-run."
     if "PasswordRequiredError" in output:
-        return "the device is locked or hasn't trusted this Mac — unlock it, tap Trust if asked, and re-run."
+        return locked
     # Before the generic pairing case: both names end in "PairingError", or
     # nearly, and each has a remedy of its own.
     if "PairingDialogResponsePendingError" in output:
@@ -389,7 +450,9 @@ def connection_hint(output: str) -> str | None:
         )
     if "NotPairedError" in output or "PairingError" in output:
         return "this Mac isn't trusted by the device — unlock it, tap Trust on the prompt, and re-run."
-    if "DeviceNotFoundError" in output or "NoDeviceConnectedError" in output:
+    if not_found(output):
+        if locked_on_wifi:
+            return locked
         return "the device is not connected — plug it in by USB (or keep it on the same Wi-Fi) and re-run."
     # The phone went away mid-transfer: a cable pulled, a Wi-Fi-synced phone
     # asleep or off the network. pymobiledevice3 raises the first; a socket
@@ -466,8 +529,8 @@ def refused_identifiers(output: str) -> tuple[str, str] | None:
     return (m.group(1), m.group(2)) if m else None
 
 
-def _install_hint(output: str) -> str:
-    connection = connection_hint(output)
+def _install_hint(output: str, *, locked_on_wifi: bool = False) -> str:
+    connection = connection_hint(output, locked_on_wifi=locked_on_wifi)
     if connection is not None:
         return connection
     # Before the generic codes below: this reason may arrive wrapped in one.
@@ -503,7 +566,7 @@ def installed_copy_hint(app_name: str, *, keep_bundle_id: bool, terminal: bool) 
     a copy with the bundle id it was signed as is known to be installed:
     installd upgrades an app only with one of the same application-identifier.
 
-    With Keep bundle id on, turning it off signs the app as `<id>.plus` (or
+    With Keep bundle ID on, turning it off signs the app as `<id>.plus` (or
     `new_bundle_id`), which installs alongside that copy, as it did on a
     device. Edit App's words for the app and for JSON; the command for
     Terminal (`terminal`), the 2.4 split. With it already off there's no
@@ -514,12 +577,12 @@ def installed_copy_hint(app_name: str, *, keep_bundle_id: bool, terminal: bool) 
     if terminal:
         return (f"{head}: delete it, or run `graft --set-app-options --app "
                 f"{shlex.quote(app_name)} --no-keep-bundle-id` to install alongside it")
-    return f"{head}: delete it, or turn off Keep bundle id in Edit App to install alongside it"
+    return f"{head}: delete it, or turn off Keep bundle ID in Edit App to install alongside it"
 
 
 def earlier_build_hint(*, was_team: str, now_team: str) -> str:
     """The hint when that copy is Graft's own earlier build, signed by
-    another team (the delivery log says so). Keep bundle id isn't offered:
+    another team (the delivery log says so). Keep bundle ID isn't offered:
     a second copy of the person's own app is no fix."""
     return (
         f"an earlier build of this app from Graft, signed with team {was_team}, is installed "

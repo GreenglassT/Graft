@@ -115,8 +115,8 @@ final class PlayCoverNoticeTests: XCTestCase {
         XCTAssertTrue(text.contains(MacBuildSection.missingMessage), "\(text)")
         XCTAssertEqual(
             MacBuildSection.missingMessage,
-            "PlayCover isn't installed. Graft hands a build for this Mac to PlayCover, "
-                + "a free app you install yourself."
+            "PlayCover isn't installed. Graft installs builds for this Mac with PlayCover, "
+                + "a free app installed separately."
         )
         let get = try XCTUnwrap(button("Get PlayCover", in: nodes), "no Get PlayCover button: \(text)")
         XCTAssertEqual(get.help, "Open PlayCover's releases page on GitHub")
@@ -179,18 +179,7 @@ final class PlayCoverNoticeTests: XCTestCase {
     /// An element's frame, in the top-left-based screen coordinates the
     /// accessibility API uses, turned into the window's bottom-left ones.
     private func frame(of node: AccessibilityTree.Node) -> CGRect? {
-        let element = node.element
-        let onScreen = AccessibilityTree.offMain { () -> CGRect? in
-            guard let position = AccessibilityTree.attribute(element, kAXPositionAttribute),
-                  let size = AccessibilityTree.attribute(element, kAXSizeAttribute)
-            else { return nil }
-            var origin = CGPoint.zero
-            var extent = CGSize.zero
-            AXValueGetValue(position as! AXValue, .cgPoint, &origin)
-            AXValueGetValue(size as! AXValue, .cgSize, &extent)
-            return CGRect(origin: origin, size: extent)
-        } ?? nil
-        guard let onScreen else { return nil }
+        guard let onScreen = AccessibilityTree.frame(of: node) else { return nil }
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
         return CGRect(
             x: onScreen.minX, y: primaryHeight - onScreen.maxY,

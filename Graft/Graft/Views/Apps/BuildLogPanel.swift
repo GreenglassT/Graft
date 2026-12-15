@@ -5,14 +5,24 @@ struct LogLine: Identifiable, Hashable {
     enum Kind { case arrow, ok, warn, dim, plain }
     let kind: Kind
     let text: String
+    /// Which step of an update a line says (`UpdateLog`): a step's ✓ line
+    /// takes the place of its → line.
+    var step: String? = nil
+    /// The step's detail: what a → line started with, and what its end
+    /// reported.
+    var detail: String? = nil
+    /// The error an end carried, if it did.
+    var failure: String? = nil
+    /// An end that says its device is waiting, not failing.
+    var waiting = false
 }
 
 struct BuildLogPanel: View {
     let lines: [LogLine]
-    /// What the panel says while it has no lines. The app pane passes a
-    /// sentence about the last recorded build (`AppDetailView.emptyLogMessage`),
-    /// because "No build yet" under a tile reading "21h ago" contradicted it.
-    var emptyMessage: String = "No build yet for this app."
+    /// What the panel says while it has no lines. The app page shows no
+    /// panel then, only a line (`BuildLogSection`); the update sheet's
+    /// transcript starts empty.
+    var emptyMessage: String = "No builds for this app."
 
     var body: some View {
         ScrollViewReader { proxy in

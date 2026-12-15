@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 enum AppFont {
@@ -9,7 +10,10 @@ enum AppFont {
 
     // JetBrains Mono for identifiers, filenames, logs
     static let mono = Font.system(size: 12, design: .monospaced)
-    static let monoSmall = Font.system(size: 11, design: .monospaced)
+    static let monoSmall = Font.system(size: monoSmallSize, design: .monospaced)
+    static let monoSmallSize: CGFloat = 11
+    /// `monoSmall` as AppKit has it, to measure text set in it.
+    static let monoSmallNSFont = NSFont.monospacedSystemFont(ofSize: monoSmallSize, weight: .regular)
 }
 
 extension View {

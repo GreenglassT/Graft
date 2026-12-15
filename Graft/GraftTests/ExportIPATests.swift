@@ -107,7 +107,7 @@ final class ExportIPATests: XCTestCase {
         )
         XCTAssertEqual(exposure, .neverWill(reason: "Exported to a file"))
         XCTAssertNil(exposure.advanced(stage: "lc-push", status: "start").cancelAftermath)
-        XCTAssertTrue(exposure.cancelWarning.hasPrefix("Exported to a file — nothing is being sent"))
+        XCTAssertTrue(exposure.cancelWarning.hasPrefix("Exported to a file: nothing reaches a device"))
     }
 
     func test_the_banner_for_a_finished_export() {
@@ -116,7 +116,7 @@ final class ExportIPATests: XCTestCase {
             delivery: BuildOptions().exporting(to: path, replacing: false)
                 .effectiveDelivery(for: .sideload)
         )
-        XCTAssertEqual(note?.body.hasSuffix("Exported to a file — nothing was sent to the device."), true)
+        XCTAssertEqual(note?.body.hasSuffix("Exported to a file: nothing reached a device."), true)
     }
 
     // MARK: - the event

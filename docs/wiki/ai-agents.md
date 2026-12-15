@@ -74,20 +74,20 @@ It tells the agent to ask you first before:
 - getting a free app your Apple ID doesn't have yet. Graft never buys
   anything: the agent asks before it adds a free app to your Apple ID's
   purchases, and a paid app is yours to buy in the App Store;
-- getting the latest version of an app that's held at an older one, or at a
-  preferred version you set in Edit App: that lets go of the hold (see
+- getting the latest version of an app that's held at an older one, or at an
+  App Store version you set in Edit App: that ends the hold (see
   [Get an older version](app-store.md#get-an-older-version));
 - updating a tweak from a source Graft can't verify (it doesn't know where
   the tweak came from, the source doesn't use HTTPS, or it lists no
   checksum);
-- removing anything: an app, a tweak, a staged IPA or old builds.
+- removing anything: an app, a tweak, an IPA or old builds.
 
 And it tells the agent never to:
 
 - sign in to the App Store for you, or ask for your Apple ID password or the
   code Apple sends. You sign in in Graft.app;
 - set up decryption, which needs your administrator password in macOS's own
-  dialog. You press **Set Up Decryption…** yourself;
+  dialog. You click **Set up decryption…** yourself;
 - ask for or type any other password: your Mac's, your `.p12`'s or your
   device's SSH password;
 - answer a keychain or password dialog for you. If one appears while the

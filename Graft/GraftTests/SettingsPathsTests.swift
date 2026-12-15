@@ -49,10 +49,10 @@ final class SettingsPathsTests: XCTestCase {
         XCTAssertEqual(rows, [
             .init(label: "Config", path: "C"),
             .init(label: "Tweaks", path: "T"),
-            .init(label: "IPA cache", path: "IPA"),
+            .init(label: SidebarView.IPAsName, path: "IPA"),
             .init(label: "Built IPAs", path: "B"),
             .init(label: "State", path: "S"),
-        ])
+        ], "IPAs by the sidebar's name for them (D§5.3)")
     }
 
     // MARK: - The Tweaks pane's empty state
@@ -61,14 +61,14 @@ final class SettingsPathsTests: XCTestCase {
     /// names the CLI's folder, and before that is known, no folder at all.
     func test_the_empty_tweaks_list_names_the_clis_folder() {
         XCTAssertEqual(
-            TweaksView.emptyText(libraryIsEmpty: true, orphansOnly: false, tweaksDir: "/x/debs"),
+            TweaksView.emptyText(libraryIsEmpty: true, unusedOnly: false, tweaksDir: "/x/debs"),
             "No tweaks in /x/debs."
         )
-        let unknown = TweaksView.emptyText(libraryIsEmpty: true, orphansOnly: false, tweaksDir: nil)
+        let unknown = TweaksView.emptyText(libraryIsEmpty: true, unusedOnly: false, tweaksDir: nil)
         XCTAssertFalse(unknown.contains("/"), "no guessed path: \(unknown)")
         XCTAssertFalse(unknown.contains("~"), unknown)
         XCTAssertEqual(
-            TweaksView.emptyText(libraryIsEmpty: false, orphansOnly: false, tweaksDir: "/x/debs"),
+            TweaksView.emptyText(libraryIsEmpty: false, unusedOnly: false, tweaksDir: "/x/debs"),
             "No tweaks match the filter."
         )
     }
@@ -145,7 +145,7 @@ final class SettingsPathsTests: XCTestCase {
 
         store.reseedDraftIfIdle()
         store.draft.edited.signingTeamId = "TEAM9"
-        await store.saveDraft()
+        await store.saveDraft(.signing)
         XCTAssertNil(store.lastError)
         XCTAssertEqual(store.settings?.signingTeamId, "TEAM9", "premise: the save landed")
         XCTAssertNil(store.settings?.paths, "premise: the echo carried no paths")
@@ -191,18 +191,18 @@ final class SettingsPathsTests: XCTestCase {
         XCTAssertFalse(store.pathsAreDefaults)
     }
 
-    /// Never "saving replaces it" over a file no save can write.
+    /// Never "… replaces it" over a file no write can change.
     func test_the_retention_caption_never_offers_a_save_that_cannot_land() {
         let broken = SettingsView.archiveKeepNote(parseError: "bad", archiveKeep: nil)
-        XCTAssertFalse(broken.text.contains("saving replaces it"), broken.text)
+        XCTAssertFalse(broken.text.contains("replaces it"), broken.text)
         XCTAssertTrue(broken.warns)
         XCTAssertEqual(
             SettingsView.archiveKeepNote(parseError: nil, archiveKeep: nil).text,
-            "config.yaml's value can't be read — saving replaces it",
-            "a value the CLI refuses in a file that parses is one a save does replace"
+            "config.yaml's value can't be read — changing the number replaces it",
+            "a value the CLI refuses in a file that parses is one a step does replace"
         )
         XCTAssertEqual(SettingsView.archiveKeepNote(parseError: nil, archiveKeep: 2).text,
-                       "per app, pruned after each build")
+                       "per app version; older builds move to the Trash")
     }
 
     /// A save is not attempted at all: `--set-settings` exits 2 on that file.
@@ -225,10 +225,14 @@ final class SettingsPathsTests: XCTestCase {
         let store = SettingsStore(runner: CLIRunner(executable: cli))
         _ = try await store.loadSettings()
         store.reseedDraftIfIdle()
-        store.draft.edited.archiveKeep = 5
-        await store.saveDraft()
+        await store.apply(.archiveKeep(5))
+        store.draft.edited.signingTeamId = "TEAM9"
+        await store.saveDraft(.signing)
         let log = (try? String(contentsOf: calls, encoding: .utf8)) ?? ""
         XCTAssertFalse(log.contains("--set-settings"), log)
+        XCTAssertNil(store.atOnceFailure[.archiveKeep], "nothing was tried, so nothing failed")
+        XCTAssertEqual(store.shownArchiveKeep, SettingsStore.defaultArchiveKeep,
+                       "the stepper shows a value that isn't saved")
     }
 
     /// The pane says it, at the top, and labels the paths.
@@ -249,6 +253,6 @@ final class SettingsPathsTests: XCTestCase {
         let lines = SettingsView.parseErrorLines("mapping values are not allowed here (line 3, column 9)")
         XCTAssertTrue(shown.contains(lines.title), "\(shown)")
         XCTAssertTrue(shown.contains(SettingsView.pathsAreDefaultsNote), "\(shown)")
-        XCTAssertFalse(shown.contains { $0.contains("saving replaces it") }, "\(shown)")
+        XCTAssertFalse(shown.contains { $0.contains("replaces it") }, "\(shown)")
     }
 }

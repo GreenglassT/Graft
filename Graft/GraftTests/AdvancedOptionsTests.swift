@@ -40,40 +40,59 @@ final class AdvancedOptionsTests: XCTestCase {
                                            "Allow 120 Hz on ProMotion iPhones", "Allow Game Mode",
                                            "Screen orientations"])
         XCTAssertEqual(menu.filter { !$0.enabled }.map(\.label), ["Full screen only on iPad", "Allow Game Mode"])
-        XCTAssertEqual(menu[0].condition, AdvancedOptions.noEffectInLiveContainer)
-        XCTAssertEqual(menu[1].condition, AdvancedOptions.onlyWithCompatibilityMode)
+        XCTAssertEqual(menu[0].condition, "no effect in LiveContainer")
+        XCTAssertEqual(menu[1].condition, "needs Compatibility Mode")
         XCTAssertTrue(menu[1].enabled)
         XCTAssertEqual(menu[3].keys, ["GCSupportsGameMode", "LSSupportsGameMode", "LSApplicationCategoryType"])
+        XCTAssertEqual(menu[4].condition, "limited in LiveContainer")
     }
 
     func test_the_sideload_menu_offers_everything() {
         XCTAssertTrue(AdvancedOptions.menu(for: .sideload).allSatisfy(\.enabled))
     }
 
-    /// Phase 0: what Graft hasn't tried on a delivery says so in the menu
-    /// (the iPad rows and 120 Hz on Sideload, 120 Hz in LiveContainer).
+    /// Phase 0: what Graft hasn't tried on a delivery says so in the menu,
+    /// in the words of the row's tag (the iPad rows and 120 Hz on Sideload,
+    /// 120 Hz in LiveContainer).
     func test_a_menu_entry_graft_hasnt_tried_says_untested() {
         XCTAssertEqual(AdvancedOptions.menu(for: .sideload).map(\.condition),
-                       [AdvancedOptions.untested, AdvancedOptions.untested, AdvancedOptions.untested, nil, nil])
-        XCTAssertEqual(AdvancedOptions.menu(for: .livecontainer)[2].condition, AdvancedOptions.untested)
+                       ["untested on iPad", "untested on iPad", "untested", nil, nil])
+        XCTAssertEqual(AdvancedOptions.menu(for: .livecontainer)[2].condition, "untested")
         XCTAssertEqual(AdvancedOptions.menu(for: .livecontainer)[2].title,
                        "Allow 120 Hz on ProMotion iPhones — CADisableMinimumFrameDurationOnPhone (untested)")
     }
 
+    /// The refusals name Edit App's controls by their 2.7 names (D§5.3).
     func test_a_refused_key_and_a_prefix_name_the_option() {
         XCTAssertEqual(AdvancedOptions.reservedReason("CFBundleIdentifier"),
-                       "Graft sets this itself: use Keep bundle id.")
+                       "Graft sets this itself: use Keep bundle ID.")
+        XCTAssertEqual(AdvancedOptions.reservedReason("CFBundleDisplayName"), "Graft sets this itself: use Name.")
+        XCTAssertEqual(AdvancedOptions.reservedReason("CFBundleVersion"),
+                       "Graft sets this itself: use Version number.")
         XCTAssertEqual(AdvancedOptions.reservedReason("LCPatchRevision"),
                        "LiveContainer uses keys that start with LC for itself.")
         XCTAssertNil(AdvancedOptions.reservedReason("LSApplicationCategoryType"))
     }
 
+    /// Tone §2 #38 and #39, in the notes the rows' tooltips show.
+    func test_the_notes_say_untested_on_ipad_and_more_reliable() {
+        XCTAssertEqual(AdvancedOptions.knownKeys["UIRequiresFullScreen"]?.notes["sideload"],
+                       "On iPad only. Untested on iPad.")
+        XCTAssertEqual(AdvancedOptions.knownKeys["UIDeviceFamily"]?.notes["sideload"],
+                       "The app's layout may not fit an iPad. Untested on iPad.")
+        XCTAssertEqual(AdvancedOptions.knownKeys["UISupportedInterfaceOrientations"]?.notes["livecontainer"],
+                       "In LiveContainer, LiveContainer's own list limits what iOS allows on iPhone. Its "
+                        + "Orientation Lock is more reliable.")
+    }
+
     func test_no_string_the_app_shows_names_a_cli_flag() {
-        let shown = [AdvancedOptions.versionHelp, AdvancedOptions.minimumIOSHelp, AdvancedOptions.minimumIOSLock,
+        let shown = [AdvancedOptions.versionHelp, AdvancedOptions.minimumOSHelp(.ios),
+                     AdvancedOptions.minimumOSWarning(.ios), AdvancedOptions.minimumIOSLock,
                      AdvancedOptions.iconHelp, AdvancedOptions.documentsHelp, AdvancedOptions.documentsLock,
-                     AdvancedOptions.removeWatchLock, AdvancedOptions.infoPlistHelp, AdvancedOptions.exportNote,
-                     AdvancedOptions.sideloadEntitlements, AdvancedOptions.thinHelp,
-                     AdvancedOptions.versionProblem, AdvancedOptions.minimumIOSProblem]
+                     AdvancedOptions.removeWatchLock, AdvancedOptions.infoPlistHelp, AdvancedOptions.infoPlistWarning,
+                     AdvancedOptions.exportHelp, AdvancedOptions.sideloadEntitlements, AdvancedOptions.thinHelp,
+                     AdvancedOptions.stripExtensionsHelp, AdvancedOptions.stripSupportedDevicesHelp,
+                     AdvancedOptions.compressionHelp, AdvancedOptions.versionProblem, AdvancedOptions.minimumIOSProblem]
             + AdvancedOptions.reserved.map(\.reason)
             + AdvancedOptions.knownKeys.values.flatMap { $0.notes.values.compactMap { $0 } }
             + AdvancedOptions.otherKeyNotes.values.compactMap { $0 }
@@ -111,31 +130,17 @@ final class AdvancedOptionsTests: XCTestCase {
     func test_a_2_4_cli_reports_no_advanced_options() throws {
         let app = try Self.record(advanced: nil)
         XCTAssertFalse(app.reportsAdvancedOptions)
-        XCTAssertFalse(AdvancedOptions.anySet(app))
     }
 
     func test_a_2_5_cli_reports_them_unset_or_set() throws {
         let unset = try Self.record(advanced: [:])
         XCTAssertTrue(unset.reportsAdvancedOptions)
-        XCTAssertFalse(AdvancedOptions.anySet(unset))
         let set = try Self.record(advanced: ["app_version": "99.0", "icon": "/x/icons/example-1a2b3c4d.png",
                                              "info_plist": ["UIDeviceFamily": [1, 2]], "thin": true])
         XCTAssertEqual(set.appVersion, "99.0")
         XCTAssertEqual(set.icon, "/x/icons/example-1a2b3c4d.png")
         XCTAssertEqual(set.infoPlist, ["UIDeviceFamily": .list([.integer(1), .integer(2)])])
-        XCTAssertTrue(set.thin && AdvancedOptions.anySet(set))
-    }
-
-    /// Each field alone opens the section: none is left out of `anySet`.
-    func test_any_one_advanced_option_counts_as_set() throws {
-        let each: [String: Any] = [
-            "app_version": "99.0", "minimum_ios": "15.0", "icon": "/x/icons/example-1a2b3c4d.png",
-            "info_plist": ["UIRequiresFullScreen": true], "export_entitlements": ["get-task-allow": true],
-            "remove_watch_app": true, "enable_documents": true, "export_fakesign": true, "thin": true,
-        ]
-        for (field, value) in each {
-            XCTAssertTrue(AdvancedOptions.anySet(try Self.record(advanced: [field: value])), field)
-        }
+        XCTAssertTrue(set.thin)
     }
 
     // MARK: - Rows and lists
@@ -191,7 +196,7 @@ final class AdvancedOptionsTests: XCTestCase {
     }
 
     func test_each_row_problem_is_named() {
-        XCTAssertEqual(problem("CFBundleIdentifier", .text("x")), "Graft sets this itself: use Keep bundle id.")
+        XCTAssertEqual(problem("CFBundleIdentifier", .text("x")), "Graft sets this itself: use Keep bundle ID.")
         XCTAssertNil(problem("CFBundleIdentifier", .text("x"), refusing: false), "entitlements refuse nothing")
         XCTAssertEqual(problem(""), AdvancedOptions.keyEmpty)
         XCTAssertEqual(problem(" A"), AdvancedOptions.keySpaces)
@@ -292,13 +297,57 @@ final class AdvancedOptionsTests: XCTestCase {
                        "UIRequiresFullScreen, On, No effect in LiveContainer: iOS uses LiveContainer's own setting.")
     }
 
-    /// Phase 0: 120 Hz is untested on both iPhone deliveries; Game Mode is
-    /// tested on Sideload; a key Edit App doesn't know claims nothing.
-    func test_a_key_graft_hasnt_tried_on_a_delivery_is_untested() {
-        XCTAssertTrue(AdvancedOptions.isUntested("CADisableMinimumFrameDurationOnPhone", on: .sideload))
-        XCTAssertTrue(AdvancedOptions.isUntested("CADisableMinimumFrameDurationOnPhone", on: .livecontainer))
-        XCTAssertFalse(AdvancedOptions.isUntested("GCSupportsGameMode", on: .sideload))
-        XCTAssertFalse(AdvancedOptions.isUntested("UIStatusBarHidden", on: .sideload))
+    /// D§6.4: each key's note has a short tag, from its effect on the
+    /// delivery (phase 0: 120 Hz is untested on both iPhone deliveries; Game
+    /// Mode is tested on Sideload). A key with no note has no tag, and every
+    /// key with a note has one.
+    func test_a_key_s_tag_is_its_note_s_short_form() {
+        let tag = AdvancedOptions.tag(forKey:delivery:)
+        XCTAssertEqual(tag("UIRequiresFullScreen", .livecontainer), "no effect in LiveContainer")
+        XCTAssertEqual(tag("GCSupportsGameMode", .livecontainer), "no effect in LiveContainer")
+        XCTAssertEqual(tag("UIDeviceFamily", .livecontainer), "needs Compatibility Mode")
+        XCTAssertEqual(tag("UISupportedInterfaceOrientations", .livecontainer), "limited in LiveContainer")
+        XCTAssertEqual(tag("CADisableMinimumFrameDurationOnPhone", .livecontainer), "untested")
+        XCTAssertEqual(tag("CADisableMinimumFrameDurationOnPhone", .sideload), "untested")
+        XCTAssertEqual(tag("UIRequiresFullScreen", .sideload), "untested on iPad")
+        XCTAssertEqual(tag("UIDeviceFamily", .sideload), "untested on iPad")
+        XCTAssertNil(tag("GCSupportsGameMode", .sideload))
+        XCTAssertNil(tag("UISupportedInterfaceOrientations", .sideload))
+        XCTAssertEqual(tag("UIStatusBarHidden", .livecontainer), "untested in LiveContainer")
+        XCTAssertNil(tag("UIStatusBarHidden", .sideload))
+        for key in Array(AdvancedOptions.knownKeys.keys) + ["UIStatusBarHidden"] {
+            for delivery in DeliveryMode.allCases {
+                XCTAssertEqual(tag(key, delivery) == nil, AdvancedOptions.note(forKey: key, delivery: delivery) == nil,
+                               "\(key), \(delivery): a tag without a note, or a note without a tag")
+            }
+        }
+    }
+
+    /// D§6.4: a locked control shows its lock's short form beside it; the
+    /// lock is its tooltip.
+    func test_each_lock_has_its_tag() {
+        let tag = AdvancedOptionsSection.tag(forLock:)
+        XCTAssertEqual(tag(AdvancedOptionsSection.minimumIOSLock(.livecontainer)), "no effect in LiveContainer")
+        XCTAssertEqual(tag(AdvancedOptionsSection.documentsLock(.livecontainer)), "already on in LiveContainer")
+        XCTAssertEqual(tag(AdvancedOptionsSection.watchLock(keepBundleId: false)), "always on with a new bundle ID")
+        XCTAssertEqual(tag(AdvancedOptionsSection.tvosLock(.tvos)), "Not for Apple TV apps")
+        XCTAssertNil(tag(AdvancedOptionsSection.minimumIOSLock(.sideload)))
+        XCTAssertNil(tag(nil))
+    }
+
+    /// D§6.4's App Store version: "latest" is the placeholder, and an
+    /// emptied field is latest again.
+    func test_app_store_version_shows_latest_as_empty() throws {
+        var draft = AppOptionsDraft(app: try Self.record(advanced: [:]))
+        XCTAssertEqual(draft.edited.preferredVersion, "latest", "premise")
+        XCTAssertEqual(draft.edited.appStoreVersion, "")
+        draft.edited.appStoreVersion = "4.1.0"
+        XCTAssertEqual(draft.changed(\.preferredVersion), "4.1.0")
+        draft.edited.appStoreVersion = "  "
+        XCTAssertEqual(draft.edited.preferredVersion, "latest")
+        XCTAssertNil(draft.changed(\.preferredVersion), "back to latest: no change")
+        draft.edited.appStoreVersion = ""
+        XCTAssertFalse(draft.hasChanges)
     }
 
     func test_versions_are_checked_as_the_cli_checks_them() {

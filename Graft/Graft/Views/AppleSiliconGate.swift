@@ -56,10 +56,10 @@ struct WrongDownloadView: View {
     static let message = "This download is for Macs with Apple silicon. For this Mac, "
         + "download Graft-Intel.zip from Graft's releases page."
     static func mixedUpMessage(_ why: String) -> String {
-        "This copy of Graft.app is mixed up: \(why). Download Graft again from its releases "
+        "This copy of Graft.app is inconsistent: \(why). Download Graft again from its releases "
             + "page and replace this copy."
     }
-    static let buttonLabel = "Open the Releases Page"
+    static let buttonLabel = "Open the releases page"
     /// The latest release, which carries both downloads.
     static let releasesURL = URL(string: "https://github.com/GreenglassT/Graft/releases/latest")!
 

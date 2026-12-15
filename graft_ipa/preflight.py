@@ -412,7 +412,7 @@ def check_bundle_ids_covered(cfg: Config, app: AppConfig | None) -> list[CheckRe
     will have (`cyan_runner.written_bundle_ids`): its `application-identifier`
     fnmatched against each.
 
-    A profile for one App ID, a renamed bundle id (Keep bundle id off), an
+    A profile for one App ID, a renamed bundle id (Keep bundle ID off), an
     app extension, an `exact_app_id` auto profile beside a rename, a per-app
     profile kept after a rename: each built for minutes before the device
     refused it with a hint about something else.
@@ -457,7 +457,7 @@ def check_bundle_ids_covered(cfg: Config, app: AppConfig | None) -> list[CheckRe
     if not uncovered:
         return [CheckResult(name=BUNDLE_IDS_CHECK_NAME, ok=True,
                             detail=f"{pattern} covers {', '.join(ids)}")]
-    # Only what would fix it. Keep bundle id, when Graft's own rename is
+    # Only what would fix it. Keep bundle ID, when Graft's own rename is
     # what the profile doesn't cover and the app's own id is covered (a `-b`
     # in extra_args would still win); making the automatic profile for a
     # wildcard App ID, when it's being made for this app's exact id.
@@ -466,7 +466,7 @@ def check_bundle_ids_covered(cfg: Config, app: AppConfig | None) -> list[CheckRe
         app.cyan.extra_args, "-b"
     )
     if ids[0] in uncovered and renamed_by_graft and mobileprovision.covers(pattern, app.bundle_id):
-        fixes.append("turn on Keep bundle id")
+        fixes.append("turn on Keep bundle ID")
     if any(i in uncovered for i in ids[1:]):
         fixes.append("turn on Strip extensions")
     if plan.source == PROFILE_SOURCE_AUTO:
@@ -562,6 +562,20 @@ def not_in_profile(cfg: Config, udids: Iterable[str]) -> str:
     return f"none of {', '.join(names[:-1])} or {names[-1]} is in this provisioning profile"
 
 
+def _device_names(cfg: Config, listed: list[str]) -> list[str]:
+    """The devices row's words for what usbmux `listed`: a UDID as it is, and
+    a phone locked on Wi-Fi, listed by its service name, as the name
+    `devices_seen` remembers it by (else its UDID) and "(locked)"."""
+    from .installer import canonical_udid
+
+    names = []
+    for item in listed:
+        udid = canonical_udid(item, cfg.state_dir)
+        names.append(item if udid == item
+                     else f"{devices_seen.label(cfg.state_dir, udid)} (locked)")
+    return names
+
+
 def check_devices(
     cfg: Config,
     *,
@@ -587,7 +601,7 @@ def check_devices(
             CheckResult(
                 name=DEVICES_CHECK_NAME,
                 ok=bool(udids),
-                detail=", ".join(udids) if udids else "none",
+                detail=", ".join(_device_names(cfg, udids)) if udids else "none",
                 hint="plug an iPhone or iPad in via USB and trust this Mac",
             )
         )
@@ -694,10 +708,10 @@ def check_devices(
                     hint = (
                         "auto-provisioning covers app_store_connect.device_udids "
                         "and the default device, and this device is neither. Once "
-                        "it is registered at developer.apple.com -> Devices, press "
-                        "Save and test in Settings › App Store Connect (or run "
-                        "`graft --set-portal` again) to refresh the list, or make "
-                        "it the default device"
+                        "it is registered at developer.apple.com -> Devices, click "
+                        "Replace… on Settings › Account and signing › App Store "
+                        "Connect key, then Save and test (or run `graft --set-portal` "
+                        "again), to refresh the list, or make it the default device"
                     )
             results.append(
                 CheckResult(
@@ -913,17 +927,17 @@ def run_export_checks() -> list[CheckResult]:
 
 #: The `action_key` of a row that waits for the person to do something on
 #: the device, not for a fix: a locked device (`check_livecontainer`), and
-#: Developer Mode off (`check_developer_mode`). Settings › Preflight shows
+#: Developer Mode off (`check_developer_mode`). Settings › Checks shows
 #: them as waiting, not failed. `--check` still fails on them: a build would.
 WAITS_FOR_UNLOCK = "unlock-device"
 WAITS_FOR_DEVELOPER_MODE = "developer-mode"
 DEVELOPER_MODE_CHECK_NAME = "Developer Mode"
 
-#: The line the device's page says too (`DeviceDeveloperModeRow.notListed`):
+#: The line the device's page says too (`DeviceStatStrip.notListed`):
 #: iOS hides the switch until a development app is installed, and a build
 #: that's refused for it has the device show it.
 DEVELOPER_MODE_NOT_LISTED = (
-    "If Developer Mode isn't listed there, press Build & Install once: Graft makes it appear."
+    "If it isn't listed, use Build & Install on any app's page once to show it."
 )
 
 

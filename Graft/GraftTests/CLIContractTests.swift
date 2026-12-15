@@ -411,7 +411,7 @@ final class CLIContractTests: XCTestCase {
                       "every targeted field is one the app requests")
     }
 
-    /// The thirteen flags Edit App's Advanced section sends, each one the
+    /// The thirteen flags Edit App's advanced option rows send, each one the
     /// CLI takes, and each one in `Flag.all`.
     func test_the_advanced_option_flags_are_the_clis() throws {
         typealias Flag = CLIContract.Flag

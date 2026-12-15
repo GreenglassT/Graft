@@ -162,7 +162,8 @@ enum AdvancedOptions {
         let allowed: [PlistValue]?
         /// Per target: "works", "untested", "conditional", "partial" or "none".
         let effects: [String: String]
-        /// Per target, the note on the key's row.
+        /// Per target, the note on the key's row: the tooltip of the row's
+        /// tag (`tag(forKey:delivery:)`).
         let notes: [String: String?]
     }
 
@@ -188,14 +189,14 @@ enum AdvancedOptions {
         "UIRequiresFullScreen": KnownKey(
             kind: .boolean, allowed: nil, effects: perTarget("none", "untested", "untested"),
             notes: notesPerTarget("No effect in LiveContainer: iOS uses LiveContainer's own setting.",
-                                  "On iPad only. Graft hasn't tried it on one yet.", playCoverUntested)),
+                                  "On iPad only. Untested on iPad.", playCoverUntested)),
         "UIDeviceFamily": KnownKey(
             kind: .numberList, allowed: [.integer(1), .integer(2)],
             effects: perTarget("conditional", "untested", "untested"),
             notes: notesPerTarget(
                 "In LiveContainer, only with the app's Compatibility Mode on. With it off, every app "
                     + "already runs at LiveContainer's size.",
-                "The app's layout may not fit an iPad. Graft hasn't tried it on one yet.",
+                "The app's layout may not fit an iPad. Untested on iPad.",
                 "Untested with PlayCover, which has its own window settings.")),
         "CADisableMinimumFrameDurationOnPhone": KnownKey(
             kind: .boolean, allowed: nil, effects: perTarget("untested", "untested", "none"),
@@ -211,7 +212,7 @@ enum AdvancedOptions {
             effects: perTarget("partial", "works", "untested"),
             notes: notesPerTarget(
                 "In LiveContainer, LiveContainer's own list limits what iOS allows on iPhone. Its "
-                    + "Orientation Lock is the sure way.", nil, playCoverUntested)),
+                    + "Orientation Lock is more reliable.", nil, playCoverUntested)),
     ]
 
     struct MenuEntry: Equatable {
@@ -255,9 +256,9 @@ enum AdvancedOptions {
 
     /// `info_plist_reserved`, in the CLI's order.
     static let reserved: [Reserved] =
-        refusing(["CFBundleIdentifier"], setsIt + "Keep bundle id.")
-        + refusing(["CFBundleDisplayName", "CFBundleName"], setsIt + "Display name.")
-        + refusing(["CFBundleShortVersionString", "CFBundleVersion"], setsIt + "Version.")
+        refusing(["CFBundleIdentifier"], setsIt + "Keep bundle ID.")
+        + refusing(["CFBundleDisplayName", "CFBundleName"], setsIt + "Name.")
+        + refusing(["CFBundleShortVersionString", "CFBundleVersion"], setsIt + "Version number.")
         + refusing(["MinimumOSVersion"], setsIt + "Minimum iOS.")
         + refusing(["CFBundleIcons", "CFBundleIcons~ipad", "CFBundleIconFiles", "CFBundleIconFile",
                     "CFBundleIconName"], setsIt + "Icon.")
@@ -272,7 +273,8 @@ enum AdvancedOptions {
         reserved.first { $0.key == key || ($0.prefix.map { key.hasPrefix($0) } ?? false) }?.reason
     }
 
-    /// The note on a row of `key`, for the delivery the sheet shows.
+    /// The note on a row of `key`, for the delivery the sheet shows: the
+    /// tooltip of the row's tag.
     static func note(forKey key: String, delivery: DeliveryMode) -> String? {
         if let known = knownKeys[key] { return known.notes[delivery.rawValue] ?? nil }
         return otherKeyNotes[delivery.rawValue] ?? nil
@@ -283,80 +285,118 @@ enum AdvancedOptions {
         let label: String
         let keys: [String]
         let enabled: Bool
-        /// Why it's off, when it works, or that Graft hasn't tried it; nil otherwise.
+        /// Its keys' tag (`tag(forKey:delivery:)`), or nil.
         let condition: String?
         var title: String {
             "\(label) — \(keys.joined(separator: ", "))" + (condition.map { " (\($0))" } ?? "")
         }
     }
 
+    // The short tags a key's row and its menu entry show (D§6.4): each
+    // stands for the key's note, which is the tag's tooltip.
     static let noEffectInLiveContainer = "no effect in LiveContainer"
-    static let onlyWithCompatibilityMode = "only with Compatibility Mode on"
+    static let needsCompatibilityMode = "needs Compatibility Mode"
+    static let limitedInLiveContainer = "limited in LiveContainer"
     static let untested = "untested"
+    static let untestedOnIPad = "untested on iPad"
+    static let untestedInLiveContainer = "untested in LiveContainer"
 
-    /// The menu for `delivery`: an entry that does nothing there is off with
-    /// its reason; the iPad entry says its condition (spec §7), and one Graft
-    /// hasn't tried there says so (phase 0).
-    static func menu(for delivery: DeliveryMode) -> [MenuItem] {
-        addMenu.map { entry in
-            let effect = entry.adds.first.flatMap { knownKeys[$0.key]?.effects[delivery.rawValue] }
-            let condition: String?
-            switch effect {
-            case "none": condition = noEffectInLiveContainer
-            case "conditional": condition = onlyWithCompatibilityMode
-            case "untested": condition = untested
-            default: condition = nil
-            }
-            return MenuItem(label: entry.label, keys: entry.adds.map(\.key), enabled: effect != "none",
-                            condition: condition)
+    /// The keys that only do something on an iPad: their untested tag says so.
+    private static let iPadKeys: Set<String> = ["UIRequiresFullScreen", "UIDeviceFamily"]
+
+    /// The tag on a row of `key` for the delivery the sheet shows, or nil
+    /// when the key works there and has nothing to say. From the key's
+    /// effect (`info_plist_keys`); a key Edit App doesn't know is tagged
+    /// wherever it has a note.
+    static func tag(forKey key: String, delivery: DeliveryMode) -> String? {
+        guard let known = knownKeys[key] else {
+            return note(forKey: key, delivery: delivery) == nil ? nil : untestedInLiveContainer
+        }
+        switch known.effects[delivery.rawValue] {
+        case "none": return noEffectInLiveContainer
+        case "conditional": return needsCompatibilityMode
+        case "partial": return limitedInLiveContainer
+        case "untested": return iPadKeys.contains(key) ? untestedOnIPad : untested
+        default: return nil
         }
     }
 
-    // MARK: - What the section says
+    /// The menu for `delivery`: an entry that does nothing there is off, and
+    /// each says its keys' tag, as the row it adds will (spec §7, phase 0).
+    static func menu(for delivery: DeliveryMode) -> [MenuItem] {
+        addMenu.map { entry in
+            let first = entry.adds.first?.key
+            let effect = first.flatMap { knownKeys[$0]?.effects[delivery.rawValue] }
+            return MenuItem(label: entry.label, keys: entry.adds.map(\.key), enabled: effect != "none",
+                            condition: first.flatMap { tag(forKey: $0, delivery: delivery) })
+        }
+    }
 
-    static let sectionTitle = "Advanced"
-    static let versionLabel = "Version"
+    // MARK: - What the rows say (D§6.4)
+
+    // Edit App's option rows. Each explanation is the row's tooltip; what
+    // stays on the sheet is a short tag, a warning, or a problem Save waits on.
+
+    static let versionLabel = "Version number"
     static func versionPlaceholder(staged: String?) -> String { staged.map { "App's own (\($0))" } ?? "" }
-    static let versionHelp = "Replaces the version the app reports, in every build, App Store updates "
-        + "included. Leave empty to keep the app's own."
+    static let versionHelp = "Replaces the app's own version number in every build, App Store updates "
+        + "included. Leave empty to keep it."
     static let minimumIOSLabel = "Minimum iOS"
-    static let minimumIOSHelp = "Lets iOS install the app on an older version. The app may crash there "
-        + "if it uses something newer."
+    /// Minimum iOS's tooltip on LiveContainer, which doesn't use it.
     static let minimumIOSLock = "LiveContainer doesn't check an app's minimum iOS, so this has no effect there."
     /// The field's label by platform: an Apple TV app's minimum is tvOS's (2.6).
     static func minimumOSLabel(_ platform: AppPlatform) -> String {
         platform == .tvos ? "Minimum tvOS" : minimumIOSLabel
     }
+    /// The field's tooltip where it applies.
     static func minimumOSHelp(_ platform: AppPlatform) -> String {
-        platform == .tvos
-            ? "Lets tvOS install the app on an older version. The app may crash there if it uses something newer."
-            : minimumIOSHelp
+        "Lets \(platform == .tvos ? "tvOS" : "iOS") install the app on an older version."
+    }
+    /// The warning under the field where it applies (D§6.4, a D§11 warning).
+    static func minimumOSWarning(_ platform: AppPlatform) -> String {
+        let os = platform == .tvos ? "tvOS" : "iOS"
+        return "The app may crash on older \(os) if it uses newer features."
     }
     static let iconLabel = "Icon"
-    static let iconHelp = "A square PNG or JPEG, at least 180 by 180 pixels. Graft keeps its own copy, "
-        + "so the file can move."
+    static let iconHelp = "A square PNG or JPEG, at least 180 by 180 pixels. Graft keeps its own copy."
     static let chooseIcon = "Choose…"
     static let removeIcon = "Remove"
     static let removeWatchLabel = "Remove the Apple Watch app"
-    static let removeWatchLock = "A new bundle id always removes the Apple Watch app."
+    /// The switch's tooltip and tag while Keep bundle ID is off.
+    static let removeWatchLock = "A new bundle ID always removes the Apple Watch app."
+    static let removeWatchTag = "always on with a new bundle ID"
     static let documentsLabel = "Show its Documents in Files"
     static let documentsHelp = "Shows the app's Documents folder in the Files app. The folder appears "
         + "there once the app saves a file in it."
+    /// The switch's tooltip and tag on LiveContainer.
     static let documentsLock = "In LiveContainer, iOS uses LiveContainer's own Files setting, which is already on."
+    static let documentsTag = "already on in LiveContainer"
     static let thinLabel = "Keep only arm64 code"
     static let thinHelp = "Leaves out code for other processors, so the IPA is smaller."
+    static let stripExtensionsLabel = "Strip extensions"
+    static let stripExtensionsHelp = "Leave out the app's extensions, such as its widgets and share "
+        + "options. Use when the app won't install or open with them."
+    static let stripSupportedDevicesLabel = "Strip supported devices"
+    static let stripSupportedDevicesHelp = "Remove the app's supported-devices list, so iOS doesn't refuse "
+        + "it on unlisted devices."
+    static func compressionLabel(_ level: Int) -> String { "Compression level: \(level)" }
+    static let compressionHelp = "How much the IPA is compressed: 0 is the fastest to build and the "
+        + "largest, 9 the smallest and the slowest."
     static let infoPlistLabel = "Info.plist keys"
-    static let infoPlistHelp = "Added to the app's Info.plist on every build. Graft can set a key but not remove one."
+    static let infoPlistHelp = "Added to the app's Info.plist on every build."
+    /// Under Info.plist keys, always (a D§11 warning).
+    static let infoPlistWarning = "Graft adds keys; it can't remove them."
     static let addKey = "Add key"
     static let otherKey = "Other key…"
-    static let exportHeader = "For Export IPA…"
-    static let exportNote = "Graft uses these only when you export an IPA."
+    static let modificationsHeader = "Modifications"
+    static let exportHeader = "Export options"
+    static let exportHelp = "Used only by Export IPA…."
     static let fakesignLabel = "Fakesign (for TrollStore)"
     static let entitlementsLabel = "Entitlements"
     static let addEntitlement = "Add entitlement"
-    static let sideloadEntitlements = "Sideload builds are signed with the entitlements your provisioning "
-        + "profile grants. To add one, turn on its capability for this app's App ID at developer.apple.com; "
-        + "a wildcard App ID can't have any."
+    /// Under Export options for a Sideload app (a D§11 warning).
+    static let sideloadEntitlements = "Sideload builds get only the entitlements your provisioning profile "
+        + "grants. Turn them on for this app's App ID at developer.apple.com; a wildcard App ID can't have any."
     static let versionProblem = "A version is one to three whole numbers with periods between, such as 99.0."
     static let minimumIOSProblem = "Minimum iOS is a version from 9 to 40, such as 15.0."
 }
@@ -485,7 +525,6 @@ extension AdvancedOptions {
     static let keyLabel = "Key"
     static let typeLabel = "Type"
     static let valueLabel = "Value"
-    static let untestedLabel = "Untested"
     static func removeLabel(_ key: String) -> String { key.isEmpty ? "Remove this key" : "Remove \(key)" }
 
     /// The CLI's `check_key`: empty, a space at either end, a control
@@ -585,12 +624,6 @@ extension AdvancedOptions {
         return size(.dictionary(mapping))
     }
 
-    /// Whether Graft hasn't tried `key` on `delivery` (phase 0): its row says
-    /// so beside its type, and the Add key menu beside its entry.
-    static func isUntested(_ key: String, on delivery: DeliveryMode) -> Bool {
-        knownKeys[key]?.effects[delivery.rawValue] == "untested"
-    }
-
     /// A menu entry's keys, each as a new row unless the list has it already.
     static func rows(adding label: String, to list: PlistList) -> [PlistEntry] {
         let entry = addMenu.first { $0.label == label }
@@ -643,13 +676,5 @@ extension AdvancedOptions {
         guard trimmed.range(of: #"^[0-9]{1,2}(\.[0-9]{1,2}){0,2}$"#, options: .regularExpression) != nil,
               let major = Int(trimmed.split(separator: ".")[0]) else { return false }
         return (9...40).contains(major)
-    }
-
-    /// Whether any advanced option is set: the section opens with it, so a
-    /// saved change is never out of sight (spec §6).
-    static func anySet(_ app: AppRecord) -> Bool {
-        app.appVersion != nil || app.minimumIOS != nil || app.icon != nil || app.removeWatchApp
-            || app.enableDocuments || app.thin || !app.infoPlist.isEmpty || app.exportFakesign
-            || !app.exportEntitlements.isEmpty
     }
 }

@@ -124,7 +124,8 @@ NO_PASSWORD_CLI_FIX = (
     "a password you didn't enter"
 )
 LOGIN_REJECTED_FIX = (
-    "set the device's root password again with Set root password… on the device's Decrypt card"
+    "set the device's root password again with Set root password… in Dump an app on the "
+    "device's page"
 )
 #: The frida check's detail when frida-server doesn't answer, said plainly.
 #: frida's own words for it are its fallback, "this feature requires an iOS
@@ -140,7 +141,7 @@ FRIDA_SERVER_DOWN_SHORT_FIX = (
 
 LOGIN_REJECTED_CLI_FIX = (
     "set the device's root password again: `graft --set-ssh-password` (or GRAFT_SSH_PASS), or "
-    "Set root password… on the device's Decrypt card in Graft"
+    "Set root password… in Dump an app on the device's page in Graft"
 )
 
 #: `SSH_NO_SERVER`'s fix, plain enough for the app, where "pass --device"
@@ -237,16 +238,22 @@ class Readiness:
                 # and "Ready" would promise what it may not do.
                 return _card_line(
                     f"Ready to try with {first.name}",
-                    f"unproven against frida-server {self.frida_server_major}",
+                    f"untested against frida-server {self.frida_server_major}",
                 )
             return "Ready"
         for c in self.checks:
             if not c.ok and c.blocking and c.key != "foreground":
-                return _card_line(c.detail, c.short_fix or c.fix)
+                # The row is "frida: not reachable: …", the label naming the tool;
+                # said alone on the card, the line names it itself.
+                what = f"frida-server is {c.detail}" if c.key == "frida" and c.detail.startswith("not reachable") else c.detail
+                return _card_line(what, c.short_fix or c.fix)
         ranked = backends.ordered([b.name for b in self.backends], frida_major=self.frida_server_major)
         for b in sorted(self.backends, key=lambda b: ranked.index(b.name) if b.name in ranked else len(ranked)):
             if not b.usable:
-                return _card_line("No dump tool can run here", b.reason)
+                # The row says "<name>: <reason>", so the reason leaves its name out;
+                # said alone on the card, the name goes back in front.
+                said = b.reason if not b.reason or b.reason.startswith(b.name) else f"{b.name}: {b.reason}"
+                return _card_line("No dump tool can run here", said)
         return "No dump tool can run here"
 
 
@@ -310,9 +317,10 @@ def _other_major_fix(
         if not any(compat.proven(major, b) for b in compat.order_for(major)):
             where = ("" if brief or not steps
                      else " with the steps below" if cli else f" with {SET_UP_LABEL}")
-            proven = f"install frida-server {compat.PROVEN_SERVER}{where}, or try {need} (unproven)"
-            return proven if brief else (
-                f"the device runs frida-server {major}, which Graft hasn't proven: {proven}")
+            if brief:
+                return f"install frida-server {compat.PROVEN_SERVER}, or try {need} (untested)"
+            return (f"This device runs frida-server {major}. Graft is tested with {compat.PROVEN_SERVER}: "
+                    f"install it{where}, or try {need} (untested).")
         return f"the device runs frida-server {major}: " + (f"install {need}" if brief else f"dump it with {need}")
     each = compat.each_major(besides=refused, pip=pip, brief=brief)
     if brief:
@@ -421,7 +429,7 @@ def check(udid: str | None = None, device_name: str | None = None) -> Readiness:
         # it is not: see the note in `check` — frida answers on stock iOS 17+
         # devices too, so a green line here says the phone is reachable, not
         # that it can be dumped. SSH below is the line that gates every backend.
-        label="frida reachable",
+        label="frida",
         ok=frida_ok,
         detail=frida_detail,
         fix=frida_fix,
@@ -562,7 +570,7 @@ def _check_frida(udid: str | None) -> FridaCheck:
         if _ON_THIS_MAC.search(text):
             # Read as this Mac's failure (`check`), and frida's words are all
             # that says which.
-            return FridaCheck(False, f"frida-server is not reachable: {text[:90]}", said=text)
+            return FridaCheck(False, f"not reachable: {text[:90]}", said=text)
         return FridaCheck(False, FRIDA_SERVER_DOWN, said=text)
     over_ssh = frida_client.ssh_read(udid)
     return FridaCheck(True, f"reachable, {count} processes",

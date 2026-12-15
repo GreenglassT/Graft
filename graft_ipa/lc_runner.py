@@ -68,6 +68,7 @@ def push_ipa_to_livecontainer(
     ours: Mapping[str, Collection[str]] | None = None,
     archives: Iterable[Path] = (),
     dry_run: bool = False,
+    state_dir: Path | None = None,
 ) -> LCDeliveryResult:
     """Push `ipa` into LiveContainer's Documents folder over usbmux.
 
@@ -126,16 +127,16 @@ def push_ipa_to_livecontainer(
         target_bid, others = device_session.run(_push_async(
             ipa, target_name, udid,
             pinned=lc_bundle_id, team=team, free_account=free_account, ours=ours or {},
-            archives=list(archives),
+            archives=list(archives), state_dir=state_dir,
         ))
     except LiveContainerError:
         raise
     except Exception as e:
-        from .installer import connection_hint
+        from .installer import connection_hint_for
 
         raise LiveContainerError(
             f"failed to push {ipa.name} into LiveContainer: {e}",
-            hint=connection_hint(f"{type(e).__name__}: {e}") or (
+            hint=connection_hint_for(f"{type(e).__name__}: {e}", udid, state_dir) or (
                 "is the device unlocked, trusted and connected (USB or Wi-Fi)? "
                 f"`graft --lc-status --device {udid}` lists the LiveContainers Graft can see"
             ),
@@ -401,6 +402,7 @@ async def _push_async(
     ipa: Path, target_name: str, udid: str, *,
     pinned: str | None, team: str | None, free_account: bool,
     ours: Mapping[str, Collection[str]], archives: list[Path],
+    state_dir: Path | None = None,
 ) -> tuple[str, list[str]]:
     # Import lazily so test runs without pymobiledevice3 don't blow up at collection.
     from pymobiledevice3.services.house_arrest import HouseArrestService
@@ -422,14 +424,14 @@ async def _push_async(
             ha = await _answered(HouseArrestService.create(lockdown=lock, bundle_id=target_bid),
                                  "when Graft opened LiveContainer's Documents")
         except Exception as e:
-            from .installer import connection_hint
+            from .installer import connection_hint_for
 
             # Not "set LiveContainer up": discovery just found it installed. A
             # connection that dropped here (a cable pulled as the vend runs)
             # gets the hint every other step gives for that, not this one.
             raise LiveContainerError(
                 f"could not open sandbox for {target_bid} on {udid}: {e}",
-                hint=connection_hint(f"{type(e).__name__}: {e}") or (
+                hint=connection_hint_for(f"{type(e).__name__}: {e}", udid, state_dir) or (
                     f"{target_bid} is installed, but iOS would not open its Documents: "
                     "unlock the device, open LiveContainer once, and try again"
                 ),

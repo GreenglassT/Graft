@@ -337,7 +337,7 @@ final class DevicesStoreTests: XCTestCase {
     /// the device's name when Graft has seen it before.
     func test_an_unreadable_row_says_what_to_do_under_the_name_graft_knows() {
         let failure = DeviceErrorRecord(udid: "00008030-0000000000000009", error: "locked")
-        XCTAssertEqual(UndescribableDeviceRow.subtitle, "Unlock it and tap Trust")
+        XCTAssertEqual(UndescribableDeviceRow.subtitle, "Unlock the device and tap Trust")
         XCTAssertEqual(UndescribableDeviceRow.title(failure, remembered: Self.seen(failure.udid, name: "Example iPad")),
                        "Example iPad")
         XCTAssertEqual(UndescribableDeviceRow.title(failure, remembered: nil), "00008030-0000000000000009")
@@ -712,6 +712,107 @@ final class DevicesStoreTests: XCTestCase {
         task.cancel()
         await task.value
     }
+    // MARK: - overlapping listings
+    //
+    // Listings overlap: a poll's escalation, Refresh, and the reload after
+    // Forget or a pairing each start one, and they land in the order they
+    // finish. A full listing started before Forget, and slow, landed after the
+    // reload Forget started and brought the TV's row back until the next poll.
+
+    private static let phoneLine = #"{"type":"device","udid":"0000XXXX-XXXXXXXXXXXXXX01","name":"Example iPhone","model":"iPhone14,2","ios_version":"26.0","connection_type":"USB","livecontainer_bundle_id":null}"#
+    private static let tvLine = #"{"type":"device","udid":"0000XXXX-XXXXXXXXXXXXXX0A","name":"Living Room","model":"AppleTV14,1","ios_version":null,"os_version":"26.0","connection_type":"Network","livecontainer_bundle_id":null,"device_class":"appletv","reachable":true}"#
+    private static let lockedLine = #"{"type":"device-error","udid":"0000XXXX-XXXXXXXXXXXXXX02","error":"locked"}"#
+
+    /// A listing that starts at once, then waits for `go` in `dir` before it
+    /// answers with `lines` (or exits 1 with none).
+    private static func held(_ dir: URL, _ lines: [String], exit code: Int = 0) -> [String] {
+        let printed = lines.map { "printf '%s\\n' '\($0)'" }.joined(separator: "; ")
+        return ["-c", """
+            touch '\(dir.path)/started'
+            while [ ! -e '\(dir.path)/go' ]; do sleep 0.02; done
+            \(printed.isEmpty ? ":" : printed)
+            exit \(code)
+            """]
+    }
+
+    private static func now(_ lines: [String]) -> [String] {
+        ["-c", lines.map { "printf '%s\\n' '\($0)'" }.joined(separator: "; ")]
+    }
+
+    private func scratch() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "devices-order-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        return dir
+    }
+
+    /// The C9 case: a slow listing that still saw the TV started first; the
+    /// listing after Forget, which leaves it out, started later and landed
+    /// first. The older one lands last and is dropped.
+    @MainActor
+    func test_an_older_listing_that_lands_after_a_newer_one_is_dropped() async throws {
+        let dir = try scratch()
+        let store = DevicesStore(runner: CLIRunner(executable: URL(fileURLWithPath: "/bin/sh")))
+        let end2 = #"{"type":"devices-end","count":2}"#
+        let end1 = #"{"type":"devices-end","count":1}"#
+        let older = Task { @MainActor in
+            try await store.load(argsOverride: Self.held(dir, [Self.phoneLine, Self.tvLine, end2]),
+                                 clearingDeviceErrorsOnFailure: false, showingProgress: false)
+        }
+        await eventually({ FileManager.default.fileExists(atPath: dir.appending(path: "started").path) },
+                         "the older listing to start")
+        try await store.load(argsOverride: Self.now([Self.phoneLine, end1]))
+        XCTAssertEqual(store.devices.map(\.name), ["Example iPhone"], "premise: the newer listing left the TV out")
+
+        FileManager.default.createFile(atPath: dir.appending(path: "go").path, contents: nil)
+        let answered = try await older.value
+        XCTAssertEqual(store.devices.map(\.name), ["Example iPhone"],
+                       "the older listing, landing last, brought the TV's row back")
+        XCTAssertEqual(answered.map(\.name), ["Example iPhone"], "a dropped listing answers with what's shown")
+    }
+
+    /// A listing that lands in the order it started is applied as before:
+    /// the newer one wins either way.
+    @MainActor
+    func test_listings_that_land_in_order_are_each_applied() async throws {
+        let dir = try scratch()
+        let store = DevicesStore(runner: CLIRunner(executable: URL(fileURLWithPath: "/bin/sh")))
+        let end2 = #"{"type":"devices-end","count":2}"#
+        let end1 = #"{"type":"devices-end","count":1}"#
+        try await store.load(argsOverride: Self.now([Self.phoneLine, Self.tvLine, end2]))
+        XCTAssertEqual(store.devices.map(\.name), ["Example iPhone", "Living Room"])
+        let later = Task { @MainActor in
+            try await store.load(argsOverride: Self.held(dir, [Self.phoneLine, end1]))
+        }
+        await eventually({ FileManager.default.fileExists(atPath: dir.appending(path: "started").path) },
+                         "the second listing to start")
+        FileManager.default.createFile(atPath: dir.appending(path: "go").path, contents: nil)
+        _ = try await later.value
+        XCTAssertEqual(store.devices.map(\.name), ["Example iPhone"], "the newer listing, landing last, is applied")
+    }
+
+    /// An older listing that fails after a newer one landed doesn't clear the
+    /// newer one's unreadable phones: its failure is about a bus that's gone.
+    @MainActor
+    func test_an_older_failed_listing_leaves_a_newer_one_s_unreadable_phones() async throws {
+        let dir = try scratch()
+        let store = DevicesStore(runner: CLIRunner(executable: URL(fileURLWithPath: "/bin/sh")))
+        let older = Task { @MainActor in
+            try await store.load(argsOverride: Self.held(dir, [], exit: 1))
+        }
+        await eventually({ FileManager.default.fileExists(atPath: dir.appending(path: "started").path) },
+                         "the older listing to start")
+        try await store.load(argsOverride: Self.now([Self.lockedLine, #"{"type":"devices-end","count":0,"failed":1}"#]))
+        XCTAssertEqual(store.deviceErrors.map(\.udid), ["0000XXXX-XXXXXXXXXXXXXX02"], "premise")
+
+        FileManager.default.createFile(atPath: dir.appending(path: "go").path, contents: nil)
+        do {
+            _ = try await older.value
+            XCTFail("premise: the older listing fails")
+        } catch {}
+        XCTAssertEqual(store.deviceErrors.map(\.udid), ["0000XXXX-XXXXXXXXXXXXXX02"],
+                       "the older listing's failure cleared the newer one's locked phone")
+    }
 }
 
 /// VoiceOver hears a device connect and go (2.4).
@@ -752,7 +853,7 @@ final class DeviceConnectionAnnouncementTests: XCTestCase {
         let gone = DevicesStore.Bus(named: ["00008030-0000000000000001": "Example iPhone"])
         let locked = DevicesStore.Bus(unreadable: ["00008030-0000000000000009"])
         XCTAssertEqual(DevicesStore.connectionAnnouncements(from: gone, to: locked),
-                       ["A device connected. Unlock it and tap Trust.", "Example iPhone disconnected."])
+                       ["A device connected. Unlock the device and tap Trust.", "Example iPhone disconnected."])
         XCTAssertEqual(DevicesStore.connectionAnnouncements(from: locked, to: locked), [])
     }
 
@@ -771,7 +872,8 @@ final class DeviceConnectionAnnouncementTests: XCTestCase {
 
         XCTAssertEqual(
             DevicesStore.connectionAnnouncements(from: DevicesStore.Bus(), to: bus, remembered: [remembered]),
-            ["Example iPhone connected. Unlock it and tap Trust."]
+            ["Example iPhone connected. Unlock the device and tap Trust."]
         )
     }
+
 }

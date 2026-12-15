@@ -162,7 +162,8 @@ final class DeviceVitalsPollTests: XCTestCase {
                 // No sidebar to navigate in this harness — it exists to
                 // watch the vitals poll's timing, not row selection.
                 onSelectApp: { _ in },
-                onSetUpLiveContainer: {},
+                onSetUpLiveContainer: { _ in },
+                pasteboard: nil,
                 vitalsPollInterval: interval
             )
             .environment(\.controlActiveState, active)
@@ -266,10 +267,7 @@ final class DeviceVitalsPollTests: XCTestCase {
     /// A suite named for this one case, removed when it ends: the pane reads
     /// Settings' dumping switch through `@AppStorage`.
     private func throwawayDefaults() -> UserDefaults {
-        let name = "DeviceVitalsPollTests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: name)!
-        addTeardownBlock { UserDefaults(suiteName: name)?.removePersistentDomain(forName: name) }
-        return defaults
+        throwawayDefaults("DeviceVitalsPollTests")
     }
 
     /// Poll a condition to a deadline. Polled rather than slept on a fixed
@@ -672,7 +670,8 @@ final class DeviceVitalsPollTests: XCTestCase {
             // No sidebar to navigate — this case only reads back
             // `vitalsPollInterval`.
             onSelectApp: { _ in },
-            onSetUpLiveContainer: {}
+            onSetUpLiveContainer: { _ in },
+            pasteboard: nil
         )
 
         XCTAssertEqual(

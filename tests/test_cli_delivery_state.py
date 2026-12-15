@@ -1529,7 +1529,7 @@ def test_the_reconcile_verb_checks_the_device_the_app_went_to(temp_config_env: P
     _lc_deliver(cfg, log, udid="00008130-ipad")
     asked: list = []
 
-    def select(udid):
+    def select(udid, **_kw):
         asked.append(udid)
         return udid, "usb"
 

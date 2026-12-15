@@ -25,11 +25,11 @@ Follow these even when a command's hint suggests something else.
 3. **The App Store sign-in is the person's.** Never ask for, read, type,
    store or pass on their Apple ID password or the code Apple sends. Don't run
    `--appstore-login` or `--appstore-logout`. Ask the person to sign in in
-   Graft.app (Settings › App Store › Sign In…), or to run
+   Graft.app (Settings › App Store › Sign in…), or to run
    `graft --appstore-login` themselves in their own Terminal window.
 4. **Decryption setup needs the person.** It runs a step as root, behind
-   macOS's own administrator prompt. Ask the person to press Set Up
-   Decryption… in Settings › App Store. Never run `sudo`, the script
+   macOS's own administrator prompt. Ask the person to press Set up
+   decryption… in Settings › App Store. Never run `sudo`, the script
    `--appstore-enroll-command` prints, or `--appstore-enroll-finish`, and never
    ask for the Mac's password.
 5. **Account and signing setup is the person's too.** Leave `--init`,

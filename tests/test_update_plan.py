@@ -403,12 +403,13 @@ def test_an_app_never_delivered_is_left_to_build_and_install(world) -> None:
     assert plan["nothing_to_do"] is False
 
 
-# --- what Install Update covers (spec §11.1) ------------------------------------
+# --- what the offered Build & Install covers (spec §11.1) -----------------------
 
 
 def test_a_reinstalled_older_build_is_offered_not_installed(world) -> None:
-    """A deliberate Re-install of an archived build: nothing to compare, and
-    the person chose it, so it waits for them to press Install Update."""
+    """A deliberate Reinstall of an archived build: nothing to compare, and
+    the person chose it, so it waits for them to click the offered Build &
+    Install."""
     world.deliver("example", origin="reinstall")
 
     plan = plan_of(world, ["example"])["example"]

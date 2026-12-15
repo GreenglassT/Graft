@@ -68,8 +68,8 @@ CERT_NAME = "AppleDevelopment.p12"
 CERT_STAYS_NOTE = (
     "The certificate stays in LiveContainer's Documents, readable by its guest "
     "apps, until you remove it: import it, then run --lc-clean --cert-only "
-    "(in the app: select I imported the certificate in Set Up LiveContainer, or "
-    "press Remove it on the device's pane)."
+    "(in the app: select Certificate imported in Set up LiveContainer, or "
+    "click Remove certificate on the device's page)."
 )
 #: AltStore's and SideStore's own bundle ids, matched on dot boundaries
 #: *anywhere* in an installed id. Not a prefix: on the iPhone AltStore is
@@ -701,7 +701,7 @@ def require_app_store_connect(cfg: Any) -> Any:
     if asc is None:
         raise ConfigError(
             "installing LiveContainer needs an App Store Connect key",
-            hint="set one up in Graft.app's Settings › App Store Connect, or run "
+            hint="add one in Graft.app's Settings › Account and signing, or run "
             "`graft --setup-portal`",
         )
     return asc
@@ -1011,7 +1011,7 @@ def install(
                     unrecorded.append(
                         f"Graft couldn't forget the certificate it pushed to {prepared.bundle_id} "
                         f"on {udid} before this install replaced it ({e}): --lc-clean --cert-only "
-                        "clears that (Remove it, on the device's pane)"
+                        "clears that (Remove certificate, on the device's page)"
                     )
             result = {"udid": udid, "bundle_id": prepared.bundle_id, "instance": n,
                       "version": release.version, "channel": release.channel}

@@ -517,10 +517,7 @@ final class LoginShellTests: XCTestCase {
 
     /// Preferences of the test's own, removed afterwards: never the app's.
     private func scratchDefaults() throws -> UserDefaults {
-        let suite = "LoginShellTests.roots.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
-        return defaults
+        throwawayDefaults("LoginShellTests.roots")
     }
 
     /// A launch whose shell times out keeps the config folder the last

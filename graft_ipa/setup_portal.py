@@ -210,7 +210,7 @@ def refresh_registered_tvs(cfg_path: Path) -> list[str]:
     if asc is None:
         raise ConfigError(
             "no App Store Connect key is set, so the registered devices can't be read",
-            hint="add one in Settings › App Store Connect, or run `graft --setup-portal`",
+            hint="add one in Settings › Account and signing, or run `graft --setup-portal`",
         )
     client = apple_portal.ASCClient(apple_portal.PortalCredentials(
         key_id=asc.key_id, issuer_id=asc.issuer_id, key_path=asc.key_file,
@@ -240,7 +240,7 @@ def refresh_registered_devices(cfg_path: Path) -> list[str]:
     if asc is None:
         raise ConfigError(
             "no App Store Connect key is set, so the registered devices can't be read",
-            hint="add one in Settings › App Store Connect, or run `graft --setup-portal`",
+            hint="add one in Settings › Account and signing, or run `graft --setup-portal`",
         )
     if asc.device_udids_pinned:
         return list(asc.device_udids)

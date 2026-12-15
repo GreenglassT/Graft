@@ -32,9 +32,9 @@ def test_a_purchase_whose_renewal_needs_a_code_says_sign_in_again(fakes: FakeToo
         ipatool.purchase(fakes.ipatool, "com.example.app")
     assert "signing in again" in e.value.message and "2FA code" in e.value.message
     assert e.value.hint == ipatool.RENEW_HINT
-    # Still "signed in" by status, so Settings shows "Sign In Again…" beside
-    # Sign Out (the fix re-check's problem 13), and Terminal keeps its command.
-    assert "Settings › App Store › Sign In Again…" in e.value.hint
+    # Still "signed in" by status, so Settings shows "Sign in again…" beside
+    # Sign out (the fix re-check's problem 13), and Terminal keeps its command.
+    assert "Settings › App Store › Sign in again…" in e.value.hint
     assert "graft --appstore-login" in e.value.hint
 
 
@@ -46,7 +46,7 @@ def test_a_download_whose_renewal_needs_a_code_says_sign_in_again(fakes: FakeToo
         ipatool.download(fakes.ipatool, "com.example.app", out)
     assert "2FA code" in e.value.message
     assert e.value.hint == ipatool.RENEW_HINT
-    assert "Settings › App Store › Sign In Again…" in e.value.hint
+    assert "Settings › App Store › Sign in again…" in e.value.hint
     assert "Terminal may say more" not in e.value.hint
 
 

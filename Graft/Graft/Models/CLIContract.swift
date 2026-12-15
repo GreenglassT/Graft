@@ -124,8 +124,9 @@ enum CLIContract {
         /// toggle sends one or the other.
         static let autoProfile = "--auto-profile"
         static let noAutoProfile = "--no-auto-profile"
-        /// The advanced options (`app_options.FIELDS`), each from Edit App's
-        /// Advanced section. A text field's "" and a JSON field's "{}" clear it.
+        /// The advanced options (`app_options.FIELDS`), each from a row of Edit
+        /// App's General, Modifications or Export options group. A text
+        /// field's "" and a JSON field's "{}" clear it.
         static let appVersion = "--app-version"
         static let minimumIOS = "--minimum-ios"
         static let icon = "--icon"
@@ -688,7 +689,7 @@ enum CLIContract {
         static let keychainNoAnswer = "keychain-no-answer"
         /// Graft.app's own ipatool made this sign-in, and the ipatool status
         /// ran (one set in config.yaml, or found on PATH) can't read it without
-        /// Keychain dialogs, so the CLI didn't ask it. Sign In… gives that
+        /// Keychain dialogs, so the CLI didn't ask it. Sign in… gives that
         /// ipatool its own sign-in (the CLI clears Graft's items first).
         static let graftIpatoolSignin = "graft-ipatool-signin"
     }
@@ -696,18 +697,19 @@ enum CLIContract {
     /// Settings › App Store's button labels that the CLI's hints name, so a
     /// hint and the button it sends the user to can be pinned to one spelling
     /// (the fix-check's #9 and #13: a hint naming a button that isn't on
-    /// screen). Each ends in the ellipsis character, never three full stops.
+    /// screen). Sentence case (D§5.2), each ending in the ellipsis
+    /// character, never three full stops.
     enum SettingsLabel {
-        /// Beside the ipatool row when nobody is signed in, or only Graft
+        /// Beside the sign-in row when nobody is signed in, or only Graft
         /// 1.x's ipatool is.
-        static let signIn = "Sign In…"
-        /// Beside Sign Out while signed in: the same sheet, for a sign-in
+        static let signIn = "Sign in…"
+        /// Beside Sign out while signed in: the same sheet, for a sign-in
         /// that has expired but still reads as signed in.
-        static let signInAgain = "Sign In Again…"
-        /// Beside the UnfairPlay row with no model this user can use.
-        static let setUpDecryption = "Set Up Decryption…"
-        /// Beside the UnfairPlay row on an enrolled Mac.
-        static let setUpAgain = "Set Up Again…"
+        static let signInAgain = "Sign in again…"
+        /// Beside Decrypt downloads with no model this user can use.
+        static let setUpDecryption = "Set up decryption…"
+        /// Beside Decrypt downloads on an enrolled Mac.
+        static let setUpAgain = "Set up again…"
     }
 
     /// `decrypt-failed`'s `retry` values (`dump.base.RETRY_*`): what a
@@ -718,7 +720,7 @@ enum CLIContract {
     /// `DecryptRetryContractTests` reads the Python.
     enum DecryptRetry {
         /// App extensions left encrypted, which the dump was told to keep or
-        /// which the app can't work without: Drop them anyway and retry runs
+        /// which the app can't work without: Retry without the extensions runs
         /// it again with `--strip-encrypted-extensions`.
         static let stripExtensions = "strip-extensions"
     }
@@ -733,7 +735,7 @@ enum CLIContract {
         /// frida-server 16.6.6 when the device needs them.
         static let setUp = "Set up…"
         /// Under a failed dump's error, for `DecryptRetry.stripExtensions`.
-        static let dropAndRetry = "Drop them anyway and retry"
+        static let dropAndRetry = "Retry without the extensions"
     }
 
     /// `appstore-search-failed`'s `reason` values the app branches on. Pinned
@@ -826,8 +828,8 @@ enum CLIContract {
         /// The hints that end the two untested notices' warning lines
         /// (`diagnose.py`'s `universal-untested` and `ios-untested`): a
         /// notice, never why a run ended as it did (`JITStore.endingLine`).
-        static let universalUntestedHint = "Graft answers it all the same, and says whether it worked."
-        static let iosUntestedHint = "Graft tries all the same, and says whether it worked."
+        static let universalUntestedHint = "Graft attempts it anyway and reports the result."
+        static let iosUntestedHint = "Graft attempts it anyway and reports the result."
     }
 
 
@@ -925,11 +927,14 @@ enum CLIContract {
         static let statusStart = "start"
         static let statusEnd = "end"
         static let statusSkipped = "skipped"
+        /// A build step's end when every device it would install on was
+        /// unplugged since the plan: each waits (`update_run.NONE_CONNECTED`).
+        static let noneConnected = "none of its devices is connected"
         static let readinessChecked = "checked"
         static let readinessLikely = "likely"
         static let needsAppleSilicon = "needs Apple silicon"
         /// The get can't run on this Mac yet (`update_plan.setup_missing`):
-        /// the pane says to set up the App Store, with Open Settings.
+        /// the pane says to set up the App Store, with Open App Store settings.
         static let decryptionNotSetUp = "decryption isn't set up on this Mac"
         static let notSignedIn = "not signed in to the App Store"
         /// The App Store lookup itself failed (`update_plan.LOOKUP_FAILED`):

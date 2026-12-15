@@ -69,13 +69,13 @@ final class TerminationHold: @unchecked Sendable {
     /// Build for this Mac (`reason(forBuild:)`).
     static let buildingOnly = "Graft is building an app"
     static let exporting = "Graft is exporting an IPA"
-    static let gettingFromAppStore = "Graft is getting an app from the App Store"
+    static let gettingFromAppStore = "Graft is downloading an app from the App Store"
     static let staging = "Graft is staging an IPA"
-    static let claiming = "Graft is getting a free app for this Apple ID"
+    static let claiming = "Graft is adding a free app to this Apple ID's purchases"
     static let settingUp = "Graft is setting up the signing account"
     static let enrolling = "Graft is setting up App Store decryption"
     static let liveContainer = "Graft is changing LiveContainer on a device"
-    static let reinstalling = "Graft is re-installing a build on a device"
+    static let reinstalling = "Graft is reinstalling a build on a device"
     static let decrypting = "Graft is decrypting an app from a device"
     /// Open with JIT (`JITStore`): its Stop lets go of the app on the device.
     static let openingWithJIT = "Graft is opening an app with JIT"
@@ -99,13 +99,13 @@ final class TerminationHold: @unchecked Sendable {
         building: "building and installing an app",
         buildingOnly: "building an app",
         exporting: "exporting an IPA",
-        gettingFromAppStore: "getting an app from the App Store",
+        gettingFromAppStore: "downloading an app from the App Store",
         staging: "staging an IPA for a build",
-        claiming: "getting a free app for your Apple ID",
+        claiming: "adding a free app to your Apple ID's purchases",
         settingUp: "setting up your signing account",
         enrolling: "setting up App Store decryption",
         liveContainer: "changing LiveContainer on a device",
-        reinstalling: "re-installing a build on a device",
+        reinstalling: "reinstalling a build on a device",
         decrypting: "decrypting an app from a device",
         openingWithJIT: "opening an app with JIT",
         removingDiskImage: "removing the developer disk image from a device",
@@ -651,7 +651,7 @@ enum SessionEndingQuit {
 /// without asking the app's delegate, and without a sound. SwiftUI leaves that
 /// default on a `.sheet`'s window and a `.confirmationDialog`'s; NSAlert sets
 /// it false on its own panel, so an `.alert` never had this. So with any sheet
-/// open (an update's progress, Edit…, a confirmation), ⌘Q, Graft › Quit Graft,
+/// open (an update's progress, Edit App…, a confirmation), ⌘Q, Graft › Quit Graft,
 /// a logout's or restart's quit, and Remove Graft's Data's own Quit Graft all
 /// stopped inside `terminate:`, and QuitGuard never ran. Not a modal session
 /// (`NSApp.modalWindow` is nil while a sheet is up), and not the menu: its

@@ -60,7 +60,7 @@ struct AppDetailView: View {
     /// been a second place that assembles it, which is the thing
     /// `StagedIPAStore.installArgs` exists to be the only one of.
     @ObservedObject var staged: StagedIPAStore
-    /// `ContentView`'s App Store store, shared with Settings: the Source IPA
+    /// `ContentView`'s App Store store, shared with Settings: the IPA
     /// section's version line and **Get latest from App Store** read it. A
     /// get's progress is kept per app on the store, not in this view's
     /// `@State`, because a get takes minutes and this view is reused across
@@ -73,14 +73,21 @@ struct AppDetailView: View {
     /// `ContentView`'s settings, for the Edit sheet's auto-provisioning
     /// toggle, which needs to know whether an App Store Connect key is set.
     @ObservedObject var settings: SettingsStore
-    /// What the build-target bar's Change control does: in the app, select the
-    /// Settings section.
+    /// What this page's buttons that open Settings do: in the app, select
+    /// the Settings section, scrolled to the row (`SettingsRow`) and the row
+    /// highlighted. The Change menu's, Edit App's and the App Store lines'.
     ///
     /// A closure passed in rather than a `Binding<SidebarItem?>` taken from
     /// here — `ContentView` owns `selection`, and this pane has no other reason
     /// to know the sidebar exists. See `BuildTargetBar.onChange` for why Change
     /// navigates instead of showing the picker inline.
-    let showSettings: () -> Void
+    let showSettings: (SettingsRow) -> Void
+    /// Open in Builds, under a page with no build log this session: select
+    /// the Builds section, where the app's saved logs are.
+    let showBuilds: () -> Void
+    /// After Edit App's Remove app… removed this app: the window clears its
+    /// selection, as the sidebar's Remove does.
+    let appRemoved: () -> Void
     /// Whether PlayCover is installed, and the way to its releases page, for
     /// Build options' "This Mac" section (`MacBuildSection`). `ContentView`
     /// passes `GraftApp`'s, which asks LaunchServices and opens the browser.
@@ -97,11 +104,15 @@ struct AppDetailView: View {
     /// `ContentView` passes `GraftApp`'s, which are Finder and the panel; the
     /// default, `inert`, shows nothing and saves nothing.
     let files: StagedIPAFiles
-    /// Open with JIT (spec §7): the header's button or Build options' entry,
+    /// Open with JIT (spec §7): the build card's link or Build options' entry,
     /// the sheet, and the session line under the header. Observed (B5), so
     /// the pane redraws as its checks and its session change. Nil, in a test
     /// of something else, offers no Open with JIT.
     @ObservedOptionalObject var jit: JITStore?
+    /// The menu bar's App menu (`MainWindowCommands`): what its items may do
+    /// while this page shows, said in a task. Nil, in a test of something
+    /// else, says nothing.
+    @PassedThrough private var commands: MainWindowCommands?
 
     /// Whether App Store gets run here: what a missing IPA's wait suggests
     /// (`missingIPA`).
@@ -110,7 +121,8 @@ struct AppDetailView: View {
     @State private var buildState: BuildState = .idle
     /// True from a build's good finish until the delivery refresh after it
     /// lands: until then `store.deliveryStates` still holds the record from
-    /// before the build, which `headerBuildState` mustn't read as stale.
+    /// before the build, which the status line mustn't read as stale
+    /// (`AppStatusRow.moment`).
     @State private var deliveryRefreshPending = false
     @State private var logLines: [LogLine] = []
     @State private var lastBuild: BuildRecord?
@@ -120,13 +132,17 @@ struct AppDetailView: View {
     @State private var tweakError: String?
     @State private var buildOptions = BuildOptions()
     /// The options the running build launched with (`runBuild`): what the
-    /// header's pills show while it runs, so a pick changed meanwhile, for
+    /// build card's pills show while it runs, so a pick changed meanwhile, for
     /// the next Build & Install, doesn't relabel the build in flight.
     @State private var launchedOptions: BuildOptions?
     @State private var showingOptions = false
     @State private var showingEditSheet = false
     /// Get an older version…'s sheet (`AppStoreVersionsSheet`).
     @State private var showingOlderVersions = false
+    /// Get again's question, from ⋯ (`AppStoreMoreMenu`).
+    @State private var confirmingGetAgain = false
+    /// A file dragged over the IPA section.
+    @State private var ipaDropTargeted = false
     @State private var deviceCheck: DeviceCheck?
     @State private var pendingCancel: AppRecord?
     /// The app whose unverified decrypt the user is being asked about, while
@@ -135,9 +151,13 @@ struct AppDetailView: View {
     /// What the last export from this pane wrote, for its confirmation and
     /// Show in Finder. Goes when the next build starts or the app changes.
     @State private var exported: IPAExportedRecord?
-    /// The last build's push into LiveContainer, for its next-step card;
+    /// Where the last build of this app delivered, for the status line:
     /// gone when the next build starts or another app is shown.
-    @State private var sentToLiveContainer: LiveContainerSent?
+    @State private var delivered: Delivered?
+    /// The device the bar named as Build & Install started: where a Sideload
+    /// build's status line says it went, since the CLI's install stage names
+    /// none.
+    @State private var launchedDevice: String?
     /// The app whose Save IPA… is writing, for its spinner. What keeps a
     /// second save from starting is `saveIPAPending`.
     @State private var savingIPA: String?
@@ -187,12 +207,15 @@ struct AppDetailView: View {
         appStore: AppStoreStore,
         liveContainer: LiveContainerStore,
         settings: SettingsStore,
-        showSettings: @escaping () -> Void,
+        showSettings: @escaping (SettingsRow) -> Void,
+        showBuilds: @escaping () -> Void = {},
+        appRemoved: @escaping () -> Void = {},
         playCover: PlayCover,
         appUpdates: AppUpdatesStore? = nil,
         setUpLiveContainer: ((String) -> Void)? = nil,
         files: StagedIPAFiles = .inert,
-        jit: JITStore? = nil
+        jit: JITStore? = nil,
+        commands: MainWindowCommands? = nil
     ) {
         self.app = app
         self.runner = runner
@@ -205,18 +228,20 @@ struct AppDetailView: View {
         self.liveContainer = liveContainer
         self.settings = settings
         self.showSettings = showSettings
+        self.showBuilds = showBuilds
+        self.appRemoved = appRemoved
         self.playCover = playCover
         self._appUpdates = ObservedOptionalObject(wrappedValue: appUpdates)
         self.setUpLiveContainer = setUpLiveContainer
         self.files = files
         self._jit = ObservedOptionalObject(wrappedValue: jit)
+        self._commands = PassedThrough(wrappedValue: commands)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             head
                 .padding(.horizontal, Metrics.paneGutter).padding(.vertical, Metrics.sectionGap)
-            updateLine
             // A hidden Open with JIT session of this app: one line, with
             // Show and Stop (spec §7.2).
             if let jit, let s = jit.session, s.key.app == app.name, s.hidden {
@@ -225,35 +250,26 @@ struct AppDetailView: View {
             }
             Divider().background(Palette.line)
 
-            // Above the ScrollView, not inside it, so it stays beside the
-            // button it describes: Build & Install is pinned in the header, and
-            // a destination label that scrolls out of view answers "where is
-            // this going" only until you scroll. What that costs is measured in
-            // `BuildTargetBar`'s own comment — an unbounded string on a
-            // single-row bar escapes as *width*, not as the height this pane's
-            // scrolling sections risk — which is why everything on it is
-            // `lineLimit(1)`.
-            buildTargetBar
-            Divider().background(Palette.line)
-
+            // The build card is the column's first part, in the scroll view
+            // with the rest: the device line sits beside the button it
+            // describes, and what wraps in the card (a long device name, an
+            // out-of-date app's reasons) takes the scroll view's height, never
+            // the header's place.
             ScrollView {
                 VStack(alignment: .leading, spacing: Metrics.sectionGap) {
-                    metaStrip
-                    encryptedBinariesCard
-                    lastBuildFailureCard
-                    nextStepCard
-                    exportedCard
-                    liveContainerSentCard
-                    deliverySection
-                    ipaSection
-                    tweaksSection
-                    logSection
+                    ForEach(Self.column, id: \.self) { part in
+                        columnPart(part)
+                    }
                 }
                 .padding(.horizontal, Metrics.paneGutter).padding(.vertical, Metrics.sectionGap)
             }
         }
         .background(Palette.bg)
+        // The window keeps the app's name (the Window menu, Mission Control),
+        // and the toolbar stops repeating the header's (D§6.1 item 8), where
+        // SwiftUI can remove it: macOS 15 and later.
         .navigationTitle(app.shownName)
+        .modifier(HidesToolbarTitle())
         .task(id: app.id) {
             await refreshLastBuild()
         }
@@ -311,7 +327,8 @@ struct AppDetailView: View {
             deliveryRefreshPending = false
             logLines = []
             exported = nil
-            sentToLiveContainer = nil
+            delivered = nil
+            confirmingGetAgain = false
             // The note belongs to the app it was run for, so it goes. The
             // *spinner* deliberately does not live here any more: it is
             // `store.checkingApp`, because a view-local flag reset on every
@@ -328,8 +345,8 @@ struct AppDetailView: View {
         .onChangeWithPrevious(of: app.id) { left, _ in
             appStore.cancelClaim(app: left)
         }
-        // Keyed on the version pin as well as the app, because the Source IPA
-        // card answers "which IPA will the next build use", and `preferred_version`
+        // Keyed on the version pin as well as the app, because the IPA
+        // section answers "which IPA will the next build use", and `preferred_version`
         // is exactly what decides that. `app.id` is `app.name`, which an options
         // edit can never change, so a `latest` → `20.1` edit used to leave the
         // card confidently naming the IPA resolved for the old pin — directly
@@ -454,8 +471,18 @@ struct AppDetailView: View {
                 stagedVersion: cachedIPA.flatMap { $0.exists ? $0.version : nil },
                 // The bundle id's artwork, not `image(for: app)`: it's the
                 // app's own icon, which Remove previews, never the custom one.
-                appIcon: artwork.image(for: app.bundleId)
-            ) { showingEditSheet = false }
+                appIcon: artwork.image(for: app.bundleId),
+                onClose: { showingEditSheet = false },
+                // The way the page's other Settings buttons go: the sheet
+                // closes, and the window shows the Settings page at the App
+                // Store Connect key. The sheet asks first while its changes
+                // aren't saved.
+                onOpenSettings: {
+                    showingEditSheet = false
+                    showSettings(.appStoreConnectKey)
+                },
+                onRemoved: appRemoved
+            )
         }
         // Confirmed rather than immediate, because what a cancel costs depends
         // on where the build has got to and the user cannot see that from the
@@ -468,28 +495,24 @@ struct AppDetailView: View {
         ) { store.cancelBuild(appName: $0.name) }
     }
 
+    /// The header: the app's icon, name and bundle ID, and Edit App… at its
+    /// right end. Building is the build card's, under it (`buildCard`).
     private var head: some View {
         HStack(spacing: 12) {
             AppIcon(name: app.name, size: 44, image: artwork.image(for: app))
 
             VStack(alignment: .leading, spacing: 2) {
-                // One line, like the bundle id below it. The control cluster to
-                // the right holds priority, so this column is where a narrow
-                // header's shortfall lands — and the widest that cluster ever
-                // gets is mid-build, when the button reads "Sending to
-                // LiveContainer…" and a Stop button appears beside it. Unlimited, "Example+"
-                // wrapped to "YouT / ube+" for the whole build and the header
-                // grew a line while it ran.
+                // One line, like the bundle id below it. Edit App… beside
+                // it holds priority, so this column is where a narrow
+                // header's shortfall lands.
                 Text(app.shownName)
                     .tightTitle()
                     .lineLimit(1)
                     .truncationMode(.tail)
                 // The header's shock absorber. Everything to the right of the
-                // Spacer is now pinned to its intrinsic width, so this is what
+                // Spacer is pinned to its intrinsic width, so this is what
                 // gives when the window narrows — and a truncated bundle id is
-                // the cheapest thing on this row to lose. `.middle` is what
-                // makes that true, and `identityLine` orders the three tokens
-                // around it.
+                // the cheapest thing on this row to lose, from the middle.
                 Text(Self.identityLine(app))
                     .font(AppFont.mono)
                     .foregroundStyle(Palette.textDim)
@@ -499,179 +522,321 @@ struct AppDetailView: View {
 
             Spacer(minLength: Metrics.controlGap)
 
-            // Two sizes on this row, and only two: the primary action at its
-            // own size, every secondary control at `.small`. It used to be
-            // three — Edit… at 20pt beside a 30pt Build & Install and a 30pt
-            // options chevron — with the chevron the odd one out, a secondary
-            // affordance drawn at the primary's height.
-            //
-            // Levelling *up* to 30pt was the other option and is worse in both
-            // directions: it flattens the hierarchy on the one row where the
-            // app has a clear primary, and the extra width pushes the cluster
-            // past the pane at 1000pt, truncating "Edit…" to "E…".
-            HStack(spacing: Metrics.controlGap) {
-                Button("Edit…") { showingEditSheet = true }
-                    .controlSize(.small)
-
-                // Open with JIT, when the check gives a reason to think the
-                // app can use JIT here (`JITStore.placement`).
-                if let jit, let device = jitDevice, let check = jitCheck,
-                   JITStore.placement(check: check) == .header {
-                    let why = jitDisabled(check: check, device: device, jit: jit)
-                    Button(JITStore.buttonLabel) { openWithJIT(jit, device: device) }
-                        .controlSize(.small)
-                        .disabled(why != nil)
-                        .help(why ?? JITStore.buttonHelp(appName: app.shownName))
-                        // Below Build & Install, above the option pills (spec §7.1).
-                        .layoutPriority(-0.5)
-                }
-
-                ForEach(headerOptions.activeOptions, id: \.self) { option in
-                    Button {
-                        clear(option)
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(label(for: option)).font(AppFont.monoSmall).lineLimit(1)
-                            Symbols.clearOption.image(size: 8)
-                        }
-                        .padding(.horizontal, 7).padding(.vertical, 3)
-                        .background(Palette.warn.opacity(0.18))
-                        .clipShape(Capsule())
-                        .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Palette.warn)
-                    .help("Clear \(label(for: option))")
-                    .disabled(isBuilding)
-                    // Lowest priority in the cluster, so the pills are what
-                    // give when the header runs out of room. Up to five of
-                    // these can be showing at once — and one of them is named
-                    // after the device, so its width is a phone's name — which
-                    // is enough to overrun the header at any window size. Left
-                    // at the cluster's own priority they took that space from
-                    // Build & Install, truncating the primary action to "B…"
-                    // while a pill sat beside it at full width. Each pill keeps
-                    // `lineLimit(1)` and a `.help` with its full label, so what
-                    // it loses is recoverable.
-                    .layoutPriority(-1)
-                }
-
-                // Gated on the *shared* flag, not the local `buildState`: after
-                // an app switch `buildState` is reset (see the per-app task) so
-                // this button would otherwise happily start a second concurrent
-                // build, and there is exactly one `buildingApp` slot and one log
-                // panel to hold it.
-                // Launched through the store, not a local `Task {}`, so
-                // something other than this pane can stop it: the pane is torn
-                // down by any sidebar-section change, and a build that wedges
-                // after the user clicks away used to be unstoppable short of
-                // quitting the app. See `ConfigStore.launchBuild`.
-                BuildButton(
-                    title: "Build & Install",
-                    state: Self.headerBuildState(
-                        buildState, delivery: store.deliveryStates[app.name],
-                        refreshPending: deliveryRefreshPending
-                    )
-                ) {
-                    startBuild()
-                }
-                // Gated on the build slot only, not `isBusy`. A device check
-                // has no Stop button, no cancellation handle and no timeout,
-                // so a phone wedged in a bad USB state would leave
-                // `checkingApp` set forever and disable Build & Install for
-                // *every* app with no way to clear it short of quitting. The
-                // check is short and read-mostly; letting a build start
-                // alongside one is the lesser risk, and `beginDeviceCheck`
-                // still refuses the reverse order.
-                // Nor while this app's source IPA is being replaced: a build
-                // started mid-get would read whichever file happened to sit at
-                // the canonical name.
-                // Nor while an update runs, for any app: the slot is one
-                // (spec 4.5), and its tooltip says so (`Busy.updating`).
-                // And while the bar waits for a pick, or the target has no
-                // LiveContainer (spec §5b): the build could only fail. And
-                // while the cache has said there's no IPA (B3).
-                // Nor while this app is open with JIT (S6): the install
-                // would close it. `startBuild` refuses it too.
-                .disabled(store.buildingApp != nil || store.updatingApps != nil || appStore.isBusy(app.name)
-                          || buildRefusal != nil || barTarget.blocksBuild || ipaWait != nil
-                          || jitWait != nil)
-                .help(buildButtonHelp)
-
-                if store.buildingApp == app.name {
-                    Button("Stop") { pendingCancel = app }
-                        .controlSize(.small)
-                        .help("Stop this build")
-                }
-
-                Button {
-                    showingOptions = true
-                } label: {
-                    Symbols.buildOptions.image(size: 10)
-                }
-                .controlSize(.small)
-                .help("Build options")
-                // The glyph's own name is "Go Down", which is what VoiceOver
-                // read for this button; `.help` is a tooltip, not a name.
-                .accessibilityLabel("Build options")
-                .disabled(isBuilding)
-                .popover(isPresented: $showingOptions, arrowEdge: .bottom) {
-                    buildOptionsPopover
-                }
-            }
-            // Satisfy this cluster before the name/bundle-id column beside it.
-            // Without it SwiftUI splits the shortfall between the two, and the
-            // half that lands here truncates the primary action to "B…" while
-            // the bundle id above still has room to give. Priority rather than
-            // `fixedSize()`: fixing the size makes this HStack rigid, which
-            // makes the whole detail pane rigid — the pane's outer VStack takes
-            // the header's width — and the pane then overflows its column
-            // instead of the label overflowing the button.
-            .layoutPriority(1)
+            EditAppButton { showingEditSheet = true }
+                // Satisfied before the name and bundle id beside it, so a
+                // narrow header cuts those rather than "Edit App…" to "E…".
+                .layoutPriority(1)
+        }
+        // The sidebar's Edit App… for this app: it selects this page and
+        // asks for the sheet (`ConfigStore.editAppRequest`), here whether
+        // the page was showing or not.
+        .task(id: "\(app.id)\u{0}\(store.editAppRequest ?? "")") {
+            guard store.editAppRequest == app.name else { return }
+            store.editAppRequest = nil
+            showingEditSheet = true
+        }
+        // The sidebar's Update chip for this app, the same way
+        // (`ConfigStore.updateRequest`): the update opens when the update
+        // line's Update… would, with the same checks. Otherwise the click
+        // only showed this page, as a click on the row does.
+        .task(id: "\(app.id)\u{0}\(store.updateRequest ?? "")") {
+            guard store.updateRequest == app.name else { return }
+            store.updateRequest = nil
+            if updateOpens { openUpdate() }
+        }
+        // The App menu's Build & Install for this app, the same way
+        // (`ConfigStore.buildRequest`): the build starts when the page's
+        // Build & Install would start it.
+        .task(id: "\(app.id)\u{0}\(store.buildRequest ?? "")") {
+            guard store.buildRequest == app.name else { return }
+            store.buildRequest = nil
+            if !buildWaits { startBuild() }
+        }
+        // What the App menu's items may do, while this page shows and says
+        // it: taken back as the page goes or says something else.
+        .task(id: menuCommands) {
+            guard let commands else { return }
+            let shown = commands.show(menuCommands)
+            while !Task.isCancelled { try? await Task.sleep(for: .seconds(60)) }
+            commands.hide(shown)
         }
     }
 
-    /// The header's second line: how this app is delivered, what it is, and
-    /// which version is pinned.
+    /// The build card (D§6.1 set 2): the device line with Change and Build &
+    /// Install's buttons on one row, the status under it, then the option
+    /// pills and the links.
+    private var buildCard: some View {
+        BuildCard {
+            buildTargetBar
+        } build: {
+            buildButtons
+        } status: {
+            statusRow
+        } options: {
+            optionPills
+        } links: {
+            buildLinks
+        }
+    }
+
+    /// A pill for each option the build carries (`BuildOptionPills`), named
+    /// as `label(for:)` names it; they wait while this app builds.
+    private var optionPills: some View {
+        BuildOptionPills(
+            pills: headerOptions.activeOptions.map { BuildOptionPills.Pill(option: $0, label: label(for: $0)) },
+            isDisabled: isBuilding,
+            onClear: { clear($0) }
+        )
+    }
+
+    /// Build & Install, Stop while this app builds and ⌄ for Build options:
+    /// the right end of the build card's device row, which places each one
+    /// (`DeviceRowLayout`). While this app doesn't build, Stop's room takes
+    /// Stop's place: the row counts it, so the buttons sit where they will
+    /// while it builds. Beside the device line, Stop shows left of Build &
+    /// Install, in that room; under the line, right after Build & Install.
     ///
-    /// **The delivery mode is here because it had stopped being anywhere on
-    /// this pane.** No single change removed it; three did, each defensible on
-    /// its own:
+    /// Two sizes on this row, and only two: the primary action at its own
+    /// size, every secondary control at `.small`. A chevron at Build &
+    /// Install's 30pt would be a secondary affordance drawn at the primary's
+    /// height.
+    private var buildButtons: some View {
+        // A group, not a stack: each button is the row's to place.
+        Group {
+            // Gated on the *shared* flag, not the local `buildState`: after
+            // an app switch `buildState` is reset (see the per-app task) so
+            // this button would otherwise happily start a second concurrent
+            // build, and there is exactly one `buildingApp` slot and one log
+            // panel to hold it.
+            // Launched through the store, not a local `Task {}`, so
+            // something other than this pane can stop it: the pane is torn
+            // down by any sidebar-section change, and a build that wedges
+            // after the user clicks away would otherwise be unstoppable short
+            // of quitting the app. See `ConfigStore.launchBuild`.
+            // Its label stays "Build & Install" whatever the last build
+            // did; the status line says how that went (D§6.1 item 1).
+            buildAndInstall
+                .disabled(buildWaits)
+                .help(buildButtonHelp)
+
+            if store.buildingApp == app.name {
+                stopButton { pendingCancel = app }
+                    .deviceRowStop()
+            } else {
+                stopButton {}
+                    .deviceRowReserve()
+            }
+
+            Button {
+                showingOptions = true
+            } label: {
+                Symbols.buildOptions.image(size: 10)
+            }
+            .controlSize(.small)
+            .help("Build options")
+            // The glyph's own name is "Go Down", which is what VoiceOver
+            // read for this button; `.help` is a tooltip, not a name.
+            .accessibilityLabel("Build options")
+            .disabled(isBuilding)
+            .popover(isPresented: $showingOptions, arrowEdge: .bottom) {
+                buildOptionsPopover
+            }
+        }
+    }
+
+    /// Build & Install: the page's filled button, or bordered while the app
+    /// has no IPA (`filledButton`), so the page has one filled button at a
+    /// time, or none.
+    @ViewBuilder
+    private var buildAndInstall: some View {
+        if filled == .buildAndInstall {
+            BuildButton(title: Self.buildLabel, state: buildState) {
+                startBuild()
+            }
+        } else {
+            Button(Self.buildLabel) { startBuild() }
+                .buttonStyle(Self.waitingBuildStyle)
+        }
+    }
+
+    static let buildLabel = "Build & Install"
+
+    /// Whether Build & Install waits: what disables the page's button, and
+    /// the App menu's Build & Install with it (`menuCommands`).
     ///
-    ///  1. The meta strip's first cell used to be the mode. It became delivery
-    ///     *state*, justified — see `metaStrip` — by the build-target bar four
-    ///     points above saying the same thing in a sentence.
-    ///  2. That was true when `BuildTarget` had four cases. It has eight, and
-    ///     only `.device` renders the mode. `.scanning` is the first second of
-    ///     every launch and stays indefinitely after a cmd-tab mid-scan;
-    ///     `.notDelivering` is every Dry run and every Skip install, and does
-    ///     not print the mode even though it carries the resolved `.device`
-    ///     answer inside it.
-    ///  3. The sidebar chip's `"LC"` became `Marks.liveContainer`, with the
-    ///     word hidden underneath for VoiceOver (`TagChip.content`).
+    /// Gated on the build slot only, not `isBusy`. A device check has no
+    /// Stop button, no cancellation handle and no timeout, so a phone wedged
+    /// in a bad USB state would leave `checkingApp` set forever and disable
+    /// Build & Install for *every* app with no way to clear it short of
+    /// quitting. The check is short and read-mostly; letting a build start
+    /// alongside one is the lesser risk, and `beginDeviceCheck` still
+    /// refuses the reverse order.
+    /// Nor while this app's source IPA is being replaced: a build started
+    /// mid-get would read whichever file happened to sit at the canonical
+    /// name.
+    /// Nor while an update runs, for any app: the slot is one (spec 4.5),
+    /// and its tooltip says so (`Busy.updating`).
+    /// And while the bar waits for a pick, or the target has no
+    /// LiveContainer (spec §5b): the build could only fail. And while the
+    /// cache has said there's no IPA (B3).
+    /// Nor while this app is open with JIT (S6): the install would close
+    /// it. `startBuild` refuses it too.
+    /// `BuildButton` also waits on its own while `buildState` is `.running`.
+    /// The two can't split: every build that runs holds the build slot, so
+    /// `store.buildingApp != nil` covers it here, and the App menu with it.
+    private var buildWaits: Bool {
+        store.buildingApp != nil || store.updatingApps != nil || appStore.isBusy(app.name)
+            || buildRefusal != nil || barTarget.blocksBuild || ipaWait != nil
+            || jitWait != nil
+    }
+
+    /// What the App menu's items may do while this page shows
+    /// (`MainWindowCommands`): Build & Install as the page's own waits
+    /// (`buildWaits`), and Update… as the update line's, which shows only
+    /// when the line offers it (`updateOpens`).
+    private var menuCommands: AppPageCommands {
+        AppPageCommands(app: app.name, canBuild: !buildWaits, canUpdate: updateOpens)
+    }
+
+    /// Build & Install while it isn't the filled button: bordered, not
+    /// prominent. A value, so a test can say which.
+    static let waitingBuildStyle = BorderedButtonStyle()
+
+    /// The page's one filled button, or none: Build & Install, or the App
+    /// Store row's Get latest from App Store or Get (free).
+    enum FilledButton: Equatable {
+        case buildAndInstall, getLatest, getFree, none
+
+        /// The App Store row's button this is, for the row to fill
+        /// (`AppStoreSourceRow.filled`), or nil when it isn't one of the
+        /// row's.
+        var rowButton: AppStoreSourceRow.GetButton? {
+            switch self {
+            case .getLatest: return .getLatest
+            case .getFree: return .getFree
+            case .buildAndInstall, .none: return nil
+            }
+        }
+    }
+
+    /// Which button is filled: Build & Install while the app has an IPA.
+    /// While the cache has said there's none (`missingIPA`), whatever else
+    /// Build & Install waits for, the button the App Store row shows for
+    /// getting the app (`rowButton`, `AppStoreSourceRow.getButton`), when
+    /// it's the next step: Get latest from App Store, or Get (free) for a
+    /// free app the Apple ID doesn't have yet. Open in App Store is never
+    /// filled: Graft doesn't steer anyone toward buying. With it, or with no
+    /// App Store row on the page (an Apple TV app), no button is filled.
+    /// Build & Install is bordered whenever it isn't the one.
+    static func filledButton(missingIPA: String?, rowButton: AppStoreSourceRow.GetButton?) -> FilledButton {
+        guard missingIPA != nil else { return .buildAndInstall }
+        switch rowButton {
+        case .getLatest?: return .getLatest
+        case .getFree?: return .getFree
+        case .openInStore?, nil: return .none
+        }
+    }
+
+    /// `filledButton` for this page: what Build & Install and the App Store
+    /// row both read.
+    private var filled: FilledButton {
+        Self.filledButton(missingIPA: ipaWait, rowButton: rowGetButton)
+    }
+
+    /// Stop, beside Build & Install while this app builds. The rest of the
+    /// time the device row keeps its room (`buildButtons`).
+    private func stopButton(_ action: @escaping () -> Void) -> some View {
+        Button("Stop", action: action)
+            .controlSize(.small)
+            .help("Stop this build")
+    }
+
+    /// The links at the foot of the build card (`BuildLinks`), each waiting
+    /// for what it waits for where else it's offered.
+    private var buildLinks: some View {
+        BuildLinks(
+            // Build without installing: one build with Skip install (D§6.1
+            // item 9). It waits for what Build & Install waits for, a device
+            // aside.
+            withoutInstalling: BuildLinks.Entry(
+                isDisabled: store.buildingApp != nil || store.updatingApps != nil || appStore.isBusy(app.name)
+                    || buildRefusal != nil || ipaWait != nil || jitWait != nil,
+                help: jitWait ?? buildRefusal ?? store.busy?.explanation ?? ipaWait ?? NoDeviceLine.buildHelp,
+                action: { startBuild(installing: false) }
+            ),
+            // Where Build options offers it, with Build options' gate and
+            // tooltip (`MacBuildSection` there).
+            macBuild: Self.offersMacBuild(app.platform)
+                ? BuildLinks.Entry(
+                    isDisabled: store.buildingApp != nil || appStore.isBusy(app.name)
+                        || popoverWait(.macBuild) != nil,
+                    help: popoverWait(.macBuild) ?? Self.macBuildHelp,
+                    action: { startMacBuild() }
+                )
+                : nil,
+            playCover: playCover,
+            openWithJIT: jitLink
+        )
+    }
+
+    /// Open with JIT… in the link row, under the rule the header's button
+    /// had (`BuildLinks.offersOpenWithJIT`); nil where it had none.
+    private var jitLink: BuildLinks.Entry? {
+        guard let jit, let device = jitDevice, let check = jitCheck, BuildLinks.offersOpenWithJIT(check) else {
+            return nil
+        }
+        let why = jitDisabled(check: check, device: device, jit: jit)
+        return BuildLinks.Entry(isDisabled: why != nil, help: why ?? JITStore.buttonHelp(appName: app.shownName),
+                               action: { openWithJIT(jit, device: device) })
+    }
+
+    /// The page's column under the header, top to bottom (D§6.1 set 2): the
+    /// build card, then what's said about the build (the update line, then
+    /// the problem cards), then the IPA card and the Tweaks card under it,
+    /// each the column's full width, then the build log. A value, so a test
+    /// reads the order.
+    enum ColumnPart: Hashable {
+        case buildCard, updateLine, cards, ipa, tweaks, log
+    }
+
+    static let column: [ColumnPart] = [.buildCard, .updateLine, .cards, .ipa, .tweaks, .log]
+
+    @ViewBuilder
+    private func columnPart(_ part: ColumnPart) -> some View {
+        switch part {
+        case .buildCard:
+            buildCard
+        case .updateLine:
+            updateLine
+        case .cards:
+            encryptedBinariesCard
+            lastBuildFailureCard
+            nextStepCard
+            exportedCard
+        case .ipa:
+            // The drop on the card, so all of it takes a dropped IPA, not
+            // only the part the section's content covers. The card is as
+            // tall as what it holds, however long the tweaks under it run.
+            ipaSection.droppableInputCard(isTargeted: $ipaDropTargeted) { providers in
+                IPADrop.accept(providers, onPick: { stageIPA($0) }, onError: { ipaError = $0 })
+            }
+        case .tweaks:
+            // A long list grows down the column.
+            tweaksSection.inputCard()
+        case .log:
+            logSection
+        }
+    }
+
+    /// The header's second line: the bundle ID, and nothing else (D§6.1 item
+    /// 7). The delivery mode is the bar's ("Delivers to LiveContainer on …")
+    /// and Edit App…'s; the version builds use is the IPA line's, with a "Held at
+    /// 1.2.0" chip when the app is held. "latest" meant nothing to a new user.
     ///
-    /// So for a LiveContainer app in seven of the bar's eight states, the word
-    /// appeared nowhere on screen — only in the sidebar chip's tooltip, and in
-    /// the Edit… sheet's picker. This line is drawn in every one of those
-    /// states, because it is part of the header rather than of anything that
-    /// depends on what is plugged in.
-    ///
-    /// `DeliveryMode.displayName` rather than a fourth spelling: it is the one
-    /// the two delivery pickers show, and the one the bar's sentence ends with.
-    ///
-    /// **The mode leads and the bundle id sits in the middle**, which is the
-    /// truncation order rather than a reading order. This `Text` is
-    /// `.truncationMode(.middle)` — head and tail survive, the middle is what
-    /// goes — and the bundle id is the token this row's own comment calls the
-    /// cheapest thing to lose. Trailing the mode instead ("id · version ·
-    /// mode") costs two tokens rather than one at the same width: the head
-    /// keeps the start of the id and the tail keeps the mode, so the version
-    /// disappears *and* the id is cut anyway.
-    ///
-    /// A static function taking the record, for the reason `deliveryStateValue`
-    /// is one: a test can read what this line says without hosting the pane.
+    /// A static function taking the record: a test can read what this line
+    /// says without hosting the pane.
     static func identityLine(_ app: AppRecord) -> String {
-        "\(app.delivery.displayName) · \(app.bundleId) · \(app.preferredVersion)"
+        app.bundleId
     }
 
     /// Where Build & Install would send this app, resolved from the polled
@@ -724,12 +889,10 @@ struct AppDetailView: View {
                 Task { app.platform == .tvos ? await makeDefaultTV(udid) : await makeDefault(udid) }
             },
             onSetUpLiveContainer: setUpLiveContainer,
-            onChange: showSettings,
-            developerModeOff: BuildTargetBar.developerModeNote(
-                target: barTarget, devices: appDevices, pick: store.devicePick(for: app.name),
-                needsDeveloperMode: app.needsDeveloperMode
-            ),
+            onChange: { showSettings(BuildTargetBar.settingsRow(platform: app.platform)) },
             platform: app.platform,
+            // Names the LiveContainer button as the device's page does.
+            account: store.account,
             unreachable: BuildTargetBar.unreachableNote(
                 target: barTarget, devices: appDevices, pick: store.devicePick(for: app.name)
             ),
@@ -737,12 +900,43 @@ struct AppDetailView: View {
             // ones Change leaves out.
             otherPlatformNote: BuildTargetBar.otherPlatformNote(
                 target: barTarget, platform: app.platform, devices: devices.devices
-            )
+            ),
+            // Under the device (D§6.1 item 11): devices the CLI couldn't read,
+            // beside readable ones.
+            moreUnreadable: BuildTargetBar.moreUnreadableNote(
+                target: barTarget, devices: appDevices, errors: appDeviceErrors.count
+            ),
+            // Build without installing is in the card's links, with or
+            // without a device (`buildLinks`), so the line names none.
+            buildWithoutInstalling: nil,
+            inCard: true,
+            deliverySwitch: deliverySwitch
+        )
+    }
+
+    /// The device line's Switch to LiveContainer or Switch to Sideload
+    /// (`BuildTargetBar.switchOffer`), where Edit App could make the same
+    /// change (`EditAppSheet.deliverySwitch`); nil where the line has none.
+    /// It waits while it runs and while this app builds or updates.
+    private var deliverySwitch: BuildTargetBar.DeliverySwitch? {
+        guard let delivery = BuildTargetBar.switchOffer(barTarget, platform: app.platform),
+              EditAppSheet.deliverySwitch(app, to: delivery, account: store.account) != nil
+        else { return nil }
+        let wait = store.deliverySwitchWait(app.name)
+        let record = app
+        return BuildTargetBar.DeliverySwitch(
+            delivery: delivery,
+            isDisabled: wait != nil || store.switchingDelivery.contains(app.name),
+            help: wait,
+            failure: store.deliverySwitchFailures[app.name]?.message,
+            // Not tied to this page: a switch outlives a click elsewhere,
+            // as a build does, and its failure waits on the store.
+            action: { [store] in Task { await store.switchDelivery(of: record, to: delivery) } }
         )
     }
 
     /// Build & Install's press, and through `installOffered` the offered
-    /// Install Update's (spec §11.1), which picks its device first. The
+    /// Build & Install's (spec §11.1), which picks its device first. The
     /// store claims the slot synchronously and refuses a second launch, so a
     /// double-click cannot start two builds.
     ///
@@ -750,22 +944,30 @@ struct AppDetailView: View {
     /// the install would close it and end the session. Both buttons wait
     /// for it already; this refuses whatever press reaches here anyway (one
     /// that came before the pane redrew), and makes no pick.
-    private func startBuild(picking offered: AppUpdateText.PaneLine.Offered? = nil) {
+    ///
+    /// `installing` false is Build without installing (D§6.1 item 9): one
+    /// build with Skip install on, set on a copy, so Build options' switch
+    /// stays as it was.
+    private func startBuild(picking offered: AppUpdateText.PaneLine.Offered? = nil, installing: Bool = true) {
         guard jitWait == nil else { return }
         if let offered {
             store.pickDevice(offered.udid, for: app.name, name: deviceName(offered.udid) ?? offered.deviceName)
         }
-        let options = runOptions
+        let options = installing ? runOptions : runOptions.installSkipped()
+        launchedDevice = barTarget.deliveryDevice
         store.launchBuild(
             appName: app.name,
             delivery: options.effectiveDelivery(for: app.delivery),
             // The pick was for this build: it goes when it ends.
-            clearingDevicePick: options.usesDevicePick
+            clearingDevicePick: options.usesDevicePick,
+            // Stop's question names it.
+            deviceName: launchedDevice
         ) { await runBuild(options: options) }
     }
 
-    /// The update line under the header (spec 4.2), or, with the switch off
-    /// and nothing checked yet, Check for updates now (spec §11.4).
+    /// The update line under the build card (spec 4.2, D§6.1 set 2), or,
+    /// with the switch off and nothing checked yet, Check for updates now
+    /// (spec §11.4). The column's gutters and spacing are its own.
     @ViewBuilder
     private var updateLine: some View {
         if let appUpdates, let plan = appUpdates.plans[app.name],
@@ -780,11 +982,10 @@ struct AppDetailView: View {
                     jitWait ?? offeredInstallBlock(udid, name: line.offered.first { $0.udid == udid }?.deviceName)
                 },
                 onInstallOffered: installOffered,
-                onOpenSettings: showSettings
-            ) {
-                appUpdates.openConfirmation(apps: [app.name])
-            }
-            .padding(.horizontal, Metrics.paneGutter).padding(.bottom, Metrics.innerPadding)
+                onOpenSettings: { showSettings(.appStoreGroup) },
+                hasPick: store.devicePick(for: app.name) != nil,
+                onUpdate: openUpdate
+            )
         } else if let appUpdates, !appUpdates.checkApps {
             HStack {
                 Spacer()
@@ -801,8 +1002,29 @@ struct AppDetailView: View {
                     .controlSize(.small)
                     .disabled(appUpdates.isChecking)
             }
-            .padding(.horizontal, Metrics.paneGutter).padding(.bottom, Metrics.innerPadding)
         }
+    }
+
+    /// Whether the IPA section's message is the free app's offer, which the
+    /// section says as plain text rather than in an error banner: a get
+    /// refused because the Apple ID doesn't have a free app, with Get
+    /// (free) on offer (`NeedsLicense.freeMessage`).
+    static func isFreeOffer(_ message: String, license: AppStoreStore.LicenseNeed?) -> Bool {
+        message == NeedsLicense.freeMessage && license?.offersClaim == true
+    }
+
+    /// Update…: the confirmation for this app.
+    private func openUpdate() {
+        appUpdates?.openConfirmation(apps: [app.name])
+    }
+
+    /// Whether Update… is on the update line and doesn't wait
+    /// (`updateIsBusy`): what the sidebar's Update chip checks before it
+    /// opens the update (`ConfigStore.updateRequest`).
+    private var updateOpens: Bool {
+        guard let appUpdates, let plan = appUpdates.plans[app.name],
+              AppUpdateText.paneLine(plan, title: app.shownName, mac: mac)?.action != nil else { return false }
+        return !updateIsBusy
     }
 
     /// An offered install's press (spec §11.1): pick its device for the
@@ -829,17 +1051,17 @@ struct AppDetailView: View {
             remembered: appRemembered,
             overrideName: name
         )
-        return Self.offeredBlock(target, device: name)
+        return Self.offeredBlock(target, device: name, account: store.account)
     }
 
     /// `offeredInstallBlock`'s words: a device that isn't connected says so;
     /// anything else that stops a build says what the bar would.
-    static func offeredBlock(_ target: BuildTarget, device: String?) -> String? {
+    static func offeredBlock(_ target: BuildTarget, device: String?, account: AccountMode? = nil) -> String? {
         guard target.blocksBuild else { return nil }
         if case .overrideMissing = target {
             return "\(device ?? "That device") isn't connected. Connect it to install the update there."
         }
-        return BuildTargetBar.explanation(for: target)
+        return BuildTargetBar.explanation(for: target, account: account)
     }
 
     /// The update line's button waits (review S9): for the busy slot (a
@@ -876,20 +1098,65 @@ struct AppDetailView: View {
 
     /// Why a build waits for an IPA, or nil (B3): only once the cache has said
     /// there's none. Nil while the read runs, or when it failed, which are no
-    /// answer. `appStore`: App Store gets run here, so Get latest is a way to
-    /// one; where they don't (`MacSupport.unavailableLine`), it's disabled,
-    /// and the wait doesn't name it.
-    static func missingIPA(_ cached: CachedIPARecord?, appStore: Bool = true) -> String? {
+    /// answer. `use`: the button on the App Store row that gets the app, by
+    /// its label, as the row shows it (`AppStoreSourceRow.GetButton
+    /// .namedByIPAWait`): Get latest from App Store, or Get (free) for a free
+    /// app the Apple ID doesn't have yet. Nil names none: Open in App Store
+    /// (Graft never buys; that button says the rest), and no App Store on
+    /// this page.
+    static func missingIPA(_ cached: CachedIPARecord?, use: String?) -> String? {
         guard cached?.exists == false else { return nil }
-        return appStore
-            ? "Add a decrypted IPA first: drop one on Source IPA below, or use Get latest from App Store."
-            : "Add a decrypted IPA first: drop one on Source IPA below."
+        guard let use else { return "Add a decrypted IPA first: drop one on the IPA section below." }
+        return "Add a decrypted IPA first: drop one on the IPA section below, or use \(use)."
     }
 
-    /// `missingIPA` for this pane's app, on this Mac. An Apple TV app's page
-    /// has no Get latest from App Store, so its wait doesn't name it.
+    /// `missingIPA` for this pane's app, on this Mac, naming the button the
+    /// App Store row shows (`ipaWaitNames`).
     private var ipaWait: String? {
-        Self.missingIPA(cachedIPA, appStore: mac.unavailableLine == nil && app.platform != .tvos)
+        Self.missingIPA(cachedIPA, use: ipaWaitNames)
+    }
+
+    /// The button every wait for a missing IPA names, from the App Store
+    /// row's own choice (`getButton`): the status line, Build & Install's
+    /// tooltip and the popover's waits all say this one.
+    private var ipaWaitNames: String? { getButton?.namedByIPAWait }
+
+    /// The button the App Store row shows for getting this app, as the row
+    /// chooses it (`AppStoreSourceRow.getButton`, with the same facts the row
+    /// is given), or nil where this page has no App Store: an Apple TV app,
+    /// or a Mac where App Store gets don't run (`getsFromAppStore`).
+    private var getButton: AppStoreSourceRow.GetButton? {
+        guard getsFromAppStore else { return nil }
+        return rowGetButton
+    }
+
+    /// The button the App Store row draws for getting this app
+    /// (`AppStoreSourceRow.getButton`), or nil where the page has no App
+    /// Store row: an Apple TV app. On a Mac without Apple silicon the row
+    /// still draws Get latest from App Store, disabled, which `getButton`
+    /// leaves out: no wait names a get that can't run there.
+    private var rowGetButton: AppStoreSourceRow.GetButton? {
+        guard app.platform != .tvos else { return nil }
+        return AppStoreSourceRow.getButton(
+            license: appStore.licenseNeeded[app.name], version: appStore.versions[app.name],
+            showsGetLatest: showsGetLatest
+        )
+    }
+
+    /// Whether the App Store row shows Get latest from App Store as a
+    /// button (`AppStoreSourceRow.showsGetLatest`): the row's and the
+    /// waits' one answer.
+    private var showsGetLatest: Bool {
+        AppStoreSourceRow.showsGetLatest(
+            license: appStore.licenseNeeded[app.name], version: appStore.versions[app.name],
+            downloaded: cachedIPA?.exists == true, updateLine: updateLineShows
+        )
+    }
+
+    /// This page offers Get latest from App Store: not for an Apple TV app,
+    /// and not on a Mac without Apple silicon (`MacSupport.unavailableLine`).
+    private var getsFromAppStore: Bool {
+        mac.unavailableLine == nil && app.platform != .tvos
     }
 
     /// The two actions that build without installing (`popoverWait`): Build
@@ -902,9 +1169,9 @@ struct AppDetailView: View {
     /// Mac build, never an export, which signs nothing; a missing IPA stops
     /// both.
     static func popoverWait(_ action: PopoverAction, refusal: String?, cached: CachedIPARecord?,
-                            appStore: Bool, platform: AppPlatform = .ios) -> String? {
+                            use: String?, platform: AppPlatform = .ios) -> String? {
         if action == .macBuild, platform == .tvos { return tvosNotOnMac }
-        return (action == .macBuild ? refusal : nil) ?? missingIPA(cached, appStore: appStore)
+        return (action == .macBuild ? refusal : nil) ?? missingIPA(cached, use: use)
     }
 
     /// Why an Apple TV app has no Mac build (2.6): the CLI's own refusal
@@ -981,12 +1248,11 @@ struct AppDetailView: View {
         _ = try? await devices.load()
     }
 
-    /// `popoverWait` for this pane's app, on this Mac: for an Apple TV app,
-    /// without Get latest from App Store, as `ipaWait`.
+    /// `popoverWait` for this pane's app, on this Mac, naming the button
+    /// `ipaWait` names.
     private func popoverWait(_ action: PopoverAction) -> String? {
         Self.popoverWait(action, refusal: buildRefusal, cached: cachedIPA,
-                         appStore: mac.unavailableLine == nil && app.platform != .tvos,
-                         platform: app.platform)
+                         use: ipaWaitNames, platform: app.platform)
     }
 
     /// Why a build or an install of this app waits while it's open with
@@ -995,9 +1261,13 @@ struct AppDetailView: View {
         JITStore.buildWait(appName: app.shownName, running: jit?.isRunning(app: app.name) == true)
     }
 
+    /// Build & Install's tooltip: why it waits, in the status line's order
+    /// (`AppStatusLine.wait`), an IPA being added in the line's own words,
+    /// or what it does.
     private var buildButtonHelp: String {
-        jitWait ?? buildRefusal ?? store.busy?.explanation ?? ipaWait
-            ?? (barTarget.blocksBuild ? BuildTargetBar.explanation(for: barTarget) : nil)
+        jitWait ?? buildRefusal ?? store.busy?.explanation
+            ?? (appStore.isBusy(app.name) ? AppStatusLine.text(.addingIPA) : nil) ?? ipaWait
+            ?? (barTarget.blocksBuild ? BuildTargetBar.explanation(for: barTarget, account: store.account) : nil)
             ?? "Build and install \(app.shownName)"
     }
 
@@ -1038,19 +1308,20 @@ struct AppDetailView: View {
     /// build of it (`PaidAccountRequiredError`), so Build & Install and Build
     /// for this Mac are disabled with this as their tooltip, and the build
     /// target bar beneath says the same, rather than offering a press that
-    /// can only fail. The way out is Edit…, whose picker stays live for it.
+    /// can only fail. The way out is the bar's Switch to LiveContainer, or
+    /// Edit App…, whose picker stays live for it; an Apple TV app has none.
     private var buildRefusal: String? {
-        Self.buildRefusal(delivery: app.delivery, account: store.account)
+        Self.buildRefusal(delivery: app.delivery, account: store.account, platform: app.platform)
     }
 
-    static func buildRefusal(delivery: DeliveryMode, account: AccountMode?) -> String? {
-        account.isFree && delivery == .sideload ? PaidOnly.sideloadApp : nil
+    static func buildRefusal(delivery: DeliveryMode, account: AccountMode?, platform: AppPlatform) -> String? {
+        account.isFree && delivery == .sideload ? PaidOnly.sideloadRefusal(platform) : nil
     }
 
-    /// Pills and the options chevron freeze while a build runs, so the header
-    /// never describes a build other than the one in flight — clearing a pill
-    /// mid-build would otherwise make a running --dry-run look like a normal
-    /// build to anyone glancing at the header.
+    /// Pills and the options chevron freeze while a build runs, so the build
+    /// card never describes a build other than the one in flight — clearing a
+    /// pill mid-build would otherwise make a running --dry-run look like a
+    /// normal build to anyone glancing at the card.
     private var isBuilding: Bool {
         if case .running = buildState { return true }
         return false
@@ -1064,7 +1335,7 @@ struct AppDetailView: View {
         buildOptions.picking(store.devicePick(for: app.name))
     }
 
-    /// What the header's pills describe: the running build's options while
+    /// What the build card's pills describe: the running build's options while
     /// it runs, else the next one's.
     private var headerOptions: BuildOptions {
         isBuilding ? (launchedOptions ?? runOptions) : runOptions
@@ -1081,152 +1352,56 @@ struct AppDetailView: View {
                 .labelCaps()
 
             Toggle("Dry run", isOn: $buildOptions.dryRun)
-                .help("Show what the build would run and where it would send the "
-                      + "IPA, without doing any of it")
+                .help("Show the build's commands and the IPA's destination without running them")
             // Not "build and sign": a LiveContainer build signs nothing —
-            // LiveContainer signs the app when it is imported.
+            // LiveContainer signs the app when it is imported. On for every
+            // build of the app until it's cleared; the bar's Build without
+            // installing is one build with it on.
             Toggle("Skip install", isOn: $buildOptions.skipInstall)
-                .help("Build the IPA only — don't send it to the device")
+                .help("Build the IPA without installing it on a device, for every build until it's turned off")
             Toggle("Skip decryption check", isOn: $buildOptions.skipDecryptCheck)
-                .help("Skip checking that the IPA is decrypted. Only if the check is "
-                      + "wrong about an IPA you know is decrypted: adding tweaks to an "
-                      + "encrypted app builds one that won't open on the device.")
+                .help(Self.skipDecryptCheckHelp)
 
-            Divider().background(Palette.line)
+            // The device is the bar's Change, not a second picker here, and
+            // the devices it couldn't read are a line on the bar (D§6.1
+            // item 11).
+            if Self.offersMacBuild(app.platform) {
+                Divider().background(Palette.line)
 
-            // The same pick the bar's Change menu sets, for the next Build &
-            // Install (spec §5b).
-            Picker("Device", selection: Binding(
-                get: { store.devicePick(for: app.name) },
-                set: { store.pickDevice($0, for: app.name, name: deviceName($0)) }
-            )) {
-                // Nothing picked: the default device, as the bar's
-                // "· then back to the default device" says.
-                Text(BuildTargetBar.noPickLabel).tag(String?.none)
-                ForEach(appDevices) { device in
-                    Text(device.name).tag(String?.some(device.udid))
-                }
+                // Behind a rule of its own, because it is not one of the
+                // options above. They *modify* the build the card's primary
+                // action starts; this **is** an action, and what it makes only
+                // this Mac can run.
+                //
+                // Not a checkbox: one left ticked would turn the next Build &
+                // Install into a build for the wrong machine, with
+                // `--skip-install` implied, so nothing would reach the phone
+                // and nothing would say why. `startMacBuild` sets the flag on
+                // a copy for one launch, which keeps that impossible.
+                //
+                // Not for an Apple TV app (2.6): PlayCover runs iPhone and
+                // iPad apps only.
+                MacBuildSection(
+                    playCover: playCover,
+                    // The same gate as Build & Install, and for the same
+                    // reason: there is one build slot. Not `isBuilding`, which
+                    // is this pane's own state and says nothing about a build
+                    // running for another app. Also not while this app's
+                    // source IPA is being replaced, as Build & Install.
+                    isBuildDisabled: store.buildingApp != nil || appStore.isBusy(app.name)
+                        || popoverWait(.macBuild) != nil,
+                    // A Mac build of a sideload app is refused too: the
+                    // refusal is the build's first step, whatever its target.
+                    // And it waits for an IPA, as Build & Install does (B3).
+                    buildHelp: popoverWait(.macBuild) ?? Self.macBuildHelp,
+                    onBuild: { startMacBuild() }
+                )
             }
-            .pickerStyle(.menu)
-
-            if devices.isLoading {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    Text(DevicesStore.scanningLine)
-                        .font(AppFont.monoSmall)
-                        .foregroundStyle(Palette.textDim)
-                }
-            } else if let deviceError = devices.lastError {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(deviceError)
-                        .font(AppFont.monoSmall)
-                        .foregroundStyle(Palette.danger)
-                        .textSelection(.enabled)
-                    refreshDevicesButton(title: "Retry")
-                }
-            } else {
-                VStack(alignment: .leading, spacing: 4) {
-                    // The refresh affordance has to exist here, not just in
-                    // the error branch: "no devices" is the state you're in
-                    // when you open the popover, notice the phone isn't
-                    // plugged in, plug it in, and look again. The poll picks
-                    // it up on its own within five seconds, but this button is
-                    // what makes it not feel like waiting.
-                    HStack(spacing: 8) {
-                        Text(devices.devices.isEmpty
-                             ? "No devices connected."
-                             : "\(devices.devices.count) connected")
-                            .font(AppFont.monoSmall)
-                            .foregroundStyle(Palette.textDim)
-                        Spacer(minLength: 0)
-                        refreshDevicesButton(title: "Refresh")
-                    }
-                    // A phone usbmux enumerated but couldn't describe is
-                    // missing from the picker above with no other trace: the
-                    // scan exits 0, so `lastError` is nil and the branch above
-                    // reads "No devices connected" about a plugged-in phone.
-                    // The Devices tab carries the detail; this says enough to
-                    // stop the user hunting for a cable.
-                    //
-                    // **The same words the build-target bar uses**, which is
-                    // one gesture away on this same pane: "N connected phones
-                    // couldn't be read." The two said the same thing in two
-                    // vocabularies — this line's own, and the bar's — and they
-                    // are read seconds apart. Same `pluralized` helper too,
-                    // which is what the hand-written singular branch here was.
-                    //
-                    // **"more" is the one word that stays, and it carries the
-                    // difference in what is being counted.** The bar reaches
-                    // its sentence only with `devices` empty, so its N is the
-                    // whole bench; this line sits under a count of the phones
-                    // that *did* answer, so its N is additive to that. Dropping
-                    // "more" would put "2 connected phones couldn't be read"
-                    // directly under "3 connected" with nothing saying whether
-                    // three is the total or the readable ones.
-                    if !devices.deviceErrors.isEmpty {
-                        Text("\(pluralized(devices.deviceErrors.count, "more connected device")) "
-                             + "couldn't be read — see Devices.")
-                            .font(AppFont.monoSmall)
-                            .foregroundStyle(Palette.warn)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
-
-            HStack {
-                Spacer()
-                Button("Reset") {
-                    buildOptions = BuildOptions()
-                    store.pickDevice(nil, for: app.name)
-                }
-                .controlSize(.small)
-                .disabled(runOptions.isDefault)
-            }
-
-            Divider().background(Palette.line)
-
-            // Below everything above and behind a rule of its own, because it
-            // is not one of them. The options above *modify* the build the
-            // header's primary action starts; this **is** an action, and the
-            // artifact it produces is one only this Mac can run — the tweak's
-            // dylib is retargeted at a bundled stub Preferences.framework that
-            // iOS has for real.
-            //
-            // The two shapes it is deliberately not:
-            //
-            //  - a fourth control on the header row. See `head`'s own comment,
-            //    "Two sizes on this row, and only two", and the width it
-            //    records: the extra control pushes the cluster past the pane
-            //    at 1000pt and truncates "Edit…" to "E…".
-            //  - a fifth checkbox up there. A checkbox is a modifier the user
-            //    can leave ticked, and the next Build & Install would then
-            //    quietly build for the wrong machine — with `--skip-install`
-            //    implied, so nothing would reach the phone and nothing would
-            //    say why. `startMacBuild` sets the flag on a copy for one
-            //    launch, which is what keeps that impossible.
-            //
-            // When PlayCover isn't installed, the section says so above the
-            // button and offers Get PlayCover (`MacBuildSection`).
-            MacBuildSection(
-                playCover: playCover,
-                // The same gate as Build & Install, and for the same
-                // reason: there is one build slot. Not `isBuilding`, which
-                // is this pane's own state and says nothing about a build
-                // running for another app. Also not while this app's
-                // source IPA is being replaced, as Build & Install.
-                isBuildDisabled: store.buildingApp != nil || appStore.isBusy(app.name)
-                    || popoverWait(.macBuild) != nil,
-                // A Mac build of a sideload app is refused too: the
-                // refusal is the build's first step, whatever its target.
-                // And it waits for an IPA, as Build & Install does (B3).
-                buildHelp: popoverWait(.macBuild) ?? Self.macBuildHelp,
-                onBuild: { startMacBuild() }
-            )
 
             // Open with JIT for an app with no reason yet to think it can
             // use JIT here (Decided 2: the universal protocol alone is here
             // until its phone test passes). Export IPA… isn't here: it's on
-            // the IPA line under Source IPA, beside Save IPA….
+            // the IPA line in the IPA section, beside Save IPA….
             if let jit, let device = jitDevice, let check = jitCheck,
                JITStore.placement(check: check) == .buildOptions {
                 Divider().background(Palette.line)
@@ -1247,11 +1422,19 @@ struct AppDetailView: View {
         .frame(width: 300)
     }
 
-    /// Build for this Mac's tooltip: what it does, and what to expect of any
-    /// app under PlayCover (spec 5d item 4).
-    static let macBuildHelp = "Build with the stub framework PlayCover needs, then hand it to "
-        + "PlayCover to install here. Nothing is sent to the device, and the artifact is not "
-        + "one an iPhone or iPad can use. " + PlayCover.expectations
+    /// Build for this Mac's tooltip (D§7.18): what it does, and what to
+    /// expect of any app under PlayCover.
+    static let macBuildHelp = "Builds a copy and installs it on this Mac with PlayCover. Nothing is "
+        + "installed on a device. Some apps don't run under PlayCover: if one fails, try it without "
+        + "tweaks (Install on Mac… in IPAs)."
+
+    /// Skip decryption check's tooltip (D§7.18).
+    static let skipDecryptCheckHelp = "Use only when the decryption check is wrong. An encrypted app with "
+        + "tweaks won't open."
+
+    /// Whether Build options offers Build for this Mac: never for an Apple
+    /// TV app, which PlayCover can't run.
+    static func offersMacBuild(_ platform: AppPlatform) -> Bool { platform != .tvos }
 
     /// Under a drop builds won't use (`AppStoreStore.Staged.holdOffer`):
     /// what they use instead, and why. `pin` is the app's
@@ -1280,7 +1463,7 @@ struct AppDetailView: View {
     /// would turn a one-press action into a mode, and the next Build & Install
     /// would build for the wrong machine with `--skip-install` implied — a
     /// press that reaches no phone and says nothing about why. The copy also
-    /// keeps the header's pills honest: they iterate
+    /// keeps the build card's pills honest: they iterate
     /// `buildOptions.activeOptions`, which never contains this.
     ///
     /// Everything else the user set still applies. A Mac build with the
@@ -1303,11 +1486,16 @@ struct AppDetailView: View {
         ) { await runBuild(options: options) }
     }
 
+    /// The IPA section's title: A's section and B's card alike (D§5.3).
+    static let ipaTitle = "IPA"
+
     static let exportLabel = "Export IPA…"
     static let exportBlurb = "The IPA with its tweaks injected, unsigned, for an on-device "
         + "signer or TrollStore. For your own devices."
-    static let exportHelp = "Build as far as injecting the tweaks, then save the IPA, "
-        + "unsigned. Nothing is signed or sent to a device."
+    /// Export IPA…'s tooltip (D§6.1 item 3): what the file holds, and what
+    /// to do with it. The warning not to share it is on the page.
+    static let exportHelp = "Adds your tweaks and Edit App options, unsigned. Sign it on your device, "
+        + "or install it with TrollStore."
     static let exportedNote = "Unsigned, with its tweaks injected. Sign it on your device "
         + "with an on-device signer, or install it with TrollStore."
 
@@ -1325,8 +1513,8 @@ struct AppDetailView: View {
     static func exportHelp(fakesigned: Bool, withEntitlements: Bool) -> String {
         let signing = IPAExportedRecord.signing(fakesigned: fakesigned, withEntitlements: withEntitlements)
         guard signing != "unsigned" else { return exportHelp }
-        return "Build as far as injecting the tweaks, then save the IPA \(signing), as this app's "
-            + "export options ask. No certificate is used and nothing is sent to a device."
+        return "Adds your tweaks and Edit App options, \(signing) as this app's export options ask. "
+            + "Install it with TrollStore, or sign it on your device."
     }
     static let showInFinderLabel = "Show in Finder"
 
@@ -1520,17 +1708,30 @@ struct AppDetailView: View {
         }.last
     }
 
-    /// The next step, which is the person's: Graft can't see the import. Said
-    /// on the pane, since the CLI's own reminder goes to stderr and the
-    /// button only says "Done"; VoiceOver hears it from the store as the
-    /// build ends (`BuildNotifier.announcement`).
-    static func sentLine(device: String?, app: String) -> String {
-        "Sent to LiveContainer on \(device ?? "your iPhone or iPad"). Open LiveContainer and import "
-            + "\(app) to finish."
+    /// Where a finished build delivered, off its stream, or nil: a
+    /// LiveContainer push the CLI says went (`liveContainerSent(in:)`), or a
+    /// Sideload install of a build that installs (`deliverySuppressor` nil),
+    /// which the bar named as it started (`device`). A dry run, a skipped
+    /// install, an export and a Mac build delivered nothing.
+    static func delivery(in events: [BuildEvent], options: BuildOptions, device: String?) -> Delivered? {
+        if let sent = liveContainerSent(in: events) { return .intoLiveContainer(sent) }
+        guard options.deliverySuppressor == nil else { return nil }
+        let installed = events.contains { event in
+            if case let .stage(name, status, _) = event {
+                return name == CLIContract.Stage.sideloadInstall && status == "end"
+            }
+            return false
+        }
+        return installed ? .sideload(device: device) : nil
     }
 
-    static func sentFileLine(_ filename: String) -> String {
-        "It's \(filename) in LiveContainer's Documents."
+    /// What the last build of this app delivered (`delivery(in:)`).
+    enum Delivered: Equatable {
+        /// Named apart from the `liveContainer` store, which a scan of
+        /// what the page reads while drawing looks for (`ObservableStoresTests`).
+        case intoLiveContainer(LiveContainerSent)
+        /// The device the bar named as the build started, or nil.
+        case sideload(device: String?)
     }
 
     /// The device's name: the push's own, else the device list's for its
@@ -1541,33 +1742,6 @@ struct AppDetailView: View {
         if let name = sent.deviceName, !name.isEmpty { return name }
         guard let udid = sent.udid else { return nil }
         return devices.first { $0.udid == udid }?.name ?? remembered.first { $0.udid == udid }?.name
-    }
-
-    /// Re-run the full scan directly, the same call the sidebar's own retry
-    /// makes on `devices` — there is no "already fetched" guard to clear any
-    /// more, because there is no per-popover fetch: the store this reads is
-    /// kept current by `ContentView`'s poll regardless of whether this popover
-    /// has ever been opened.
-    ///
-    /// `lastError` is still cleared before the round-trip, not after: `load()`
-    /// itself never touches it on a success, only this call site does, and
-    /// left standing a stale message from the *previous* attempt would outlive
-    /// a Retry that actually worked — the error branch has priority over the
-    /// "N connected" branch below, so the popover would keep reporting a
-    /// failure the scan had already recovered from.
-    private func refreshDevicesButton(title: String) -> some View {
-        Button(title) {
-            devices.lastError = nil
-            Task {
-                do {
-                    _ = try await devices.load()
-                } catch {
-                    devices.lastError = error.localizedDescription
-                }
-            }
-        }
-        .controlSize(.small)
-        .help("Re-scan for connected devices")
     }
 
     /// Prefer the device's friendly name over the raw UDID when we have it —
@@ -1599,42 +1773,89 @@ struct AppDetailView: View {
         }
     }
 
-    /// Four facts about this app, one glance wide.
-    ///
-    /// The first cell used to be the delivery *mode* — the `livecontainer` /
-    /// `sideload` token out of config.yaml. Delivery *state* — what the sidebar
-    /// dot and the amber card below are about — had no cell at all, and it is
-    /// the fact that changes between visits, so it took the slot.
-    ///
-    /// **The reason given for evicting the mode has since stopped being true,
-    /// and this doc kept asserting it.** It read: `buildTargetBar`, four points
-    /// above this strip, now says the same thing in a sentence with the phone's
-    /// name in it (then "Installs to iPhone 15 Pro via LiveContainer"), so the cell
-    /// was repeating a neighbour. That held while `BuildTarget` had four cases.
-    /// It has eight, and only `.device` names the mode — so on any launch
-    /// before the first scan lands, and on every build with Dry run or Skip
-    /// install ticked, the sentence above says nothing about how this app is
-    /// delivered.
-    ///
-    /// The cell is still delivery state, and the mode is now on the header's
-    /// identity line, which is drawn in every bar state — see `identityLine`.
-    /// A fifth cell was the other option and is worse: these four are
-    /// `frame(maxWidth: .infinity)` and split the row evenly, so a fifth
-    /// narrows all of them, and the narrowest cell is already what
-    /// `test_the_longest_meta_label_does_not_wrap_at_the_narrowest_cell` pins.
-    private var metaStrip: some View {
-        HStack(spacing: Metrics.controlGap) {
-            MetaCell(
-                label: Self.deliveryStateLabel,
-                value: Self.deliveryStateValue(store.deliveryStates[app.name])
-            )
-            MetaCell(label: "Tweaks", value: "\(app.tweaks.count)")
-            MetaCell(label: "Profile", value: Self.profileValue(app, account: store.account))
-            MetaCell(label: "Last build", value: Self.lastBuildSummary(lastBuild))
+    /// The status, said once (D§6.1 item 1): `AppStatusRow`, from what the
+    /// page and the store hold. See `AppStatusRow.moment` for the order.
+    private var statusRow: some View {
+        let state = store.deliveryStates[app.name]
+        let moment = AppStatusRow.moment(
+            stage: store.buildingApp == app.name ? (store.buildStage ?? "starting") : nil,
+            updating: store.isUpdating(app.name),
+            delivered: deliveredMoment, refreshPending: deliveryRefreshPending,
+            failed: failureCard.reason != nil, lastBuild: lastBuild, delivery: state,
+            overtaken: deliveryOvertaken
+        )
+        var help: String?
+        if case .builtLiveContainer = moment, case let .intoLiveContainer(sent)? = delivered,
+           let filename = sent.filename {
+            help = AppStatusRow.fileHelp(filename)
+        }
+        return AppStatusRow(
+            moment: moment,
+            reasons: state?.kind.needsAttention == true ? state?.reasonLine : nil,
+            profile: Self.profileShown(app, account: store.account),
+            help: help,
+            wait: buildWait,
+            // A Sideload app has nothing on the device to look for, so it has
+            // no Check device.
+            checkDevice: app.delivery == .livecontainer
+                ? AppStatusRow.CheckDevice(
+                    isChecking: store.checkingApp == app.name,
+                    isDisabled: store.busy != nil,
+                    help: Self.checkDeviceHelp(busy: store.busy?.explanation),
+                    action: { Task { await checkDevice() } }
+                )
+                : nil,
+            notes: deviceCheckNotes
+        )
+    }
+
+    /// Whether something has overtaken an up to date delivery, so the status
+    /// line says when it was delivered and never Up to date
+    /// (`AppStatusRow.moment`): the update line has an update to name, or
+    /// the bar's device hasn't the LiveContainer this app is delivered into
+    /// (the bar says "LiveContainer isn't on …").
+    private var deliveryOvertaken: Bool {
+        if appUpdates?.plans[app.name]?.hasUpdate == true { return true }
+        if case .liveContainerMissing = barTarget { return true }
+        return false
+    }
+
+    /// Why Build & Install waits, for the status line to say in place of the
+    /// status (`AppStatusLine.wait`), from what disables the button.
+    private var buildWait: AppStatusLine.Wait? {
+        AppStatusLine.wait(
+            app: app.name, appName: app.shownName,
+            building: store.buildingApp.map { (app: $0, name: store.shownName(of: $0)) },
+            updating: store.updatingApps,
+            openWithJIT: jitWait != nil,
+            addingIPA: appStore.isBusy(app.name),
+            missingIPA: ipaWait != nil,
+            use: ipaWaitNames
+        )
+    }
+
+    /// The status line's moment for this session's delivery, if any.
+    private var deliveredMoment: AppStatusLine.Moment? {
+        let someDevice = app.platform == .tvos ? "your Apple TV" : "your iPhone or iPad"
+        switch delivered {
+        case let .intoLiveContainer(sent)?:
+            return .builtLiveContainer(app: app.shownName, device: sentDeviceName(sent) ?? someDevice)
+        case let .sideload(device)?:
+            return .builtSideload(device: device ?? someDevice)
+        case nil:
+            return nil
         }
     }
 
-    /// The Profile cell's value. A free Apple ID has no provisioning profile
+    /// The profile a Sideload build signs with, beside the status, or nil:
+    /// a LiveContainer app, and any app on a free Apple ID, signs with none
+    /// Graft chooses.
+    static func profileShown(_ app: AppRecord, account: AccountMode?) -> String? {
+        guard app.delivery == .sideload, !account.isFree else { return nil }
+        return profileValue(app, account: account)
+    }
+
+    /// The profile's value. A free Apple ID has no provisioning profile
     /// at all (LiveContainer signs the app on import), and a LiveContainer
     /// app on a paid one is never signed by Graft either, so "manual" or
     /// "auto" there would name a setting that does nothing.
@@ -1647,67 +1868,6 @@ struct AppDetailView: View {
         }
         return app.autoProfile ? "auto" : "manual"
     }
-
-    /// What the header's button shows. A finished build reads "Done" only
-    /// while the device has what it sent: once an edit makes the delivery
-    /// stale, pressing the button builds again, so it says Build & Install.
-    /// While the refresh after a build is pending, the record is the one from
-    /// before the build, so it doesn't count. Display only: `buildState`
-    /// itself, which gates the build slot and the log, is unchanged.
-    static func headerBuildState(
-        _ state: BuildState, delivery: DeliveryStateRecord?, refreshPending: Bool
-    ) -> BuildState {
-        if state == .ok, !refreshPending, delivery?.kind == .stale { return .idle }
-        return state
-    }
-
-    /// The delivery-state cell's value.
-    ///
-    /// **This is "delivered *anywhere*", not "delivered to the phone the bar
-    /// above names."** `ConfigStore.deliveryStates` is `--list`'s unscoped
-    /// answer: the CLI compares an inputs digest against its own record of the
-    /// last push, and that record names no device. So this cell can read "up to
-    /// date" for an app that has never been near the phone in the sentence four
-    /// points above it, and that is correct rather than a bug to fix here. The
-    /// per-device answer exists — `DeviceDeliveryStore`, scoped by udid — and
-    /// belongs to the device pane, which is forbidden from reading this map at
-    /// all (`DeviceDeliveryStoreTests` source-scans `Views/Devices/` for the
-    /// identifier). The scan does not cover `Views/Apps/`, deliberately: the
-    /// unscoped map is the *right* one here, where nothing on screen claims a
-    /// phone.
-    ///
-    /// A static function taking the record rather than a computed property
-    /// reading the store, for the same reason `DeviceStatStrip`'s cell values
-    /// are: a test can then pin what the cell says without hosting a view, and
-    /// a cell quietly reduced to a dash fails something.
-    ///
-    /// Absent is the em dash the device pane's stat strip uses for a reading it
-    /// doesn't have — not "unknown", which is a state the CLI actually reports
-    /// and which this cell spells out. Absent means the CLI said nothing at
-    /// all; `deliveryState` below words that case in full.
-    static func deliveryStateValue(_ state: DeliveryStateRecord?) -> String {
-        state?.kind.stateLabel ?? "—"
-    }
-
-    /// The delivery-state cell's label: whether the device has this app's
-    /// latest build, in words a new user reads without knowing what a
-    /// "delivery" is (2.3.2).
-    static let deliveryStateLabel = "On device"
-
-    /// The Last build cell's value. Static for `deliveryStateValue`'s reason:
-    /// a test pins what the tile says without hosting the pane.
-    static func lastBuildSummary(_ lastBuild: BuildRecord?, now: Date = .now) -> String {
-        guard let lb = lastBuild else { return "—" }
-        // Stopped at the person's step (D1): what it needs, not "failed",
-        // beside the card that says it.
-        if !lb.success, BuildNextStep(kind: lb.nextStep, said: lb.error) != nil { return Self.needsDeveloperMode }
-        let date = lb.date ?? .distantPast
-        let rel = DateHelpers.relativeToNow(date, now: now)
-        return lb.success ? rel : "failed \(rel)"
-    }
-
-    /// The Last build cell for a build that stopped for Developer Mode.
-    static let needsDeveloperMode = "needs Developer Mode"
 
     /// The build succeeded and produced an app that will not launch.
     ///
@@ -1736,7 +1896,7 @@ struct AppDetailView: View {
             HStack(alignment: .top, spacing: 10) {
                 Circle().fill(Palette.danger).frame(width: 9, height: 9).padding(.top, 5)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(record.summary)
+                    Text(record.summary(appName: app.shownName))
                         .font(AppFont.bodyMedium)
                         .foregroundStyle(Palette.text)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1753,6 +1913,16 @@ struct AppDetailView: View {
                     }
                 }
                 Spacer(minLength: 0)
+                // The advice's first half as an action (D§6.1 item 13), on
+                // a Mac that gets from the App Store. Never for an Apple TV
+                // app, which has no App Store steps.
+                if app.platform != .tvos, mac.unavailableLine == nil {
+                    let blocked = appStore.getBlockedReason
+                    Button(AppStoreSourceRow.getLatestButton) { appStore.startGet(app: app.name) }
+                        .controlSize(.small)
+                        .disabled(appStore.isBusy(app.name) || store.buildingApp == app.name || blocked != nil)
+                        .help(blocked ?? AppStoreSourceRow.getLatestHelp(held: appStore.versions[app.name]?.heldVersion))
+                }
             }
             .padding(Metrics.cardPadding)
             .cardStyle()
@@ -1800,8 +1970,8 @@ struct AppDetailView: View {
         }
     }
 
-    /// Which failure card the pane shows. Static and pure, for
-    /// `deliveryStateValue`'s reason: a test pins it without hosting the pane.
+    /// Which failure card the pane shows. Static and pure, so a test pins it
+    /// without hosting the pane.
     ///
     /// A build that stopped at the person's step (D1) is no failure, whether
     /// this session saw it or the history row says so: `nextStepCard` says
@@ -1877,7 +2047,7 @@ struct AppDetailView: View {
     /// row is the build before this session's latest run of the app, one
     /// that was stopped (a stop writes no row) or one whose own row isn't
     /// read yet, and its step came back as that run ended (2.3.2 release
-    /// review). Static and pure, for `deliveryStateValue`'s reason: a test
+    /// review). Static and pure, so a test
     /// pins which card shows without hosting the pane.
     static func nextStep(
         session: BuildNextStep?, sessionFailure: String?, lastBuild: BuildRecord?, running: Bool = false,
@@ -1898,37 +2068,63 @@ struct AppDetailView: View {
                       since: store.latestRunOrStop(of: app.name))
     }
 
-    /// What the last build left for the person to do (D1): Developer Mode is
-    /// off on the device, and the build has made its switch appear. A step,
-    /// not a failure: no red dot, no amber text, no "failed" and no Copy
-    /// error, which the failure card above has. The CLI's own words, then
-    /// what to press after. It goes when the next build or update of the app
-    /// starts (`nextStep`'s `running`, and `ConfigStore.beginUpdate`).
+    /// The problem card for Developer Mode, the one place the page says it is
+    /// off (D§6.1 item 1): what the last build left for the person to do
+    /// (D1), or, before a build stops on it, what Graft last read on the
+    /// device the build would go to (`developerModeDevice`). A step, not a
+    /// failure: no red dot, no amber text, no "failed" and no Copy error,
+    /// which the failure card above has. It goes when the next build or
+    /// update of the app starts (`nextStep`'s `running`, and
+    /// `ConfigStore.beginUpdate`), or once the device reads on.
     @ViewBuilder
     private var nextStepCard: some View {
         if let step = nextStep {
-            HStack(alignment: .top, spacing: 10) {
-                Symbols.advisory.image(size: 14)
-                    .foregroundStyle(Palette.accent)
-                    .padding(.top, 1)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(step.title)
-                        .font(AppFont.bodyMedium)
-                        .foregroundStyle(Palette.text)
-                    ForEach(step.lines, id: \.self) { line in
-                        Text(line)
-                            .font(AppFont.body)
-                            .foregroundStyle(Palette.textMuted)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(Metrics.cardPadding)
-            .cardStyle()
+            stepCard(title: step.title, lines: step.lines)
+        } else if let device = developerModeDevice, store.buildingApp != app.name {
+            stepCard(title: BuildNextStep.developerModeTitle, lines: Self.developerModeLines(device: device))
         }
+    }
+
+    private func stepCard(title: String, lines: [String]) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Symbols.advisory.image(size: 14)
+                .foregroundStyle(Palette.accent)
+                .padding(.top, 1)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                    .font(AppFont.bodyMedium)
+                    .foregroundStyle(Palette.text)
+                ForEach(lines, id: \.self) { line in
+                    Text(line)
+                        .font(AppFont.body)
+                        .foregroundStyle(Palette.textMuted)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(Metrics.cardPadding)
+        .cardStyle()
+    }
+
+    /// The device the next Build & Install goes to, by name, when Graft's
+    /// last reading of it has Developer Mode off and this app needs it
+    /// (`BuildTargetBar.developerModeNote`); nil otherwise.
+    private var developerModeDevice: String? {
+        BuildTargetBar.developerModeNote(
+            target: barTarget, devices: appDevices, pick: store.devicePick(for: app.name),
+            needsDeveloperMode: app.needsDeveloperMode
+        )
+    }
+
+    /// The card's lines before a build stops on it: the fact, then where the
+    /// switch is. iOS shows the switch only once a development app was
+    /// installed, and a build refused for it does that.
+    static func developerModeLines(device: String) -> [String] {
+        ["Developer Mode is off on \(device).", BuildNextStep.turnOnDeveloperMode,
+         "If it isn't listed, click Build & Install once to show it."]
     }
 
     /// An export's short confirmation, and the way to the file.
@@ -1972,208 +2168,31 @@ struct AppDetailView: View {
         Self.sentDeviceName(sent, devices: devices.devices, remembered: devices.remembered)
     }
 
-    /// A LiveContainer build's next step, which only the person can take on
-    /// the device. A card, like the export's, because it says how the last
-    /// run ended; it goes when the next one starts.
-    @ViewBuilder
-    private var liveContainerSentCard: some View {
-        if let sent = sentToLiveContainer {
-            HStack(alignment: .top, spacing: 10) {
-                Symbols.ok.image(size: 14)
-                    .foregroundStyle(Palette.success)
-                    .padding(.top, 1)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(Self.sentLine(device: sentDeviceName(sent), app: app.shownName))
-                        .font(AppFont.bodyMedium)
-                        .foregroundStyle(Palette.text)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if let filename = sent.filename {
-                        Text(Self.sentFileLine(filename))
-                            .font(AppFont.monoSmall)
-                            .foregroundStyle(Palette.textDim)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(Metrics.cardPadding)
-            .cardStyle()
-        }
+    /// The Check device tooltip. No internal tool names: it says what happens.
+    static func checkDeviceHelp(busy: String?) -> String {
+        busy ?? "Look on the connected device for the file this app last delivered"
     }
 
-    /// What we believe about the phone, and the one control that can test it.
-    ///
-    /// The state line and the Check-device button have to share a section
-    /// because they answer the same question from two sources, and because of
-    /// where each is needed: the amber card below renders only when the state
-    /// `needsAttention`, so a button living inside it would be missing in
-    /// precisely the case the check exists for — a confident "Up to date with
-    /// the last delivery" that the device would contradict.
-    ///
-    /// Titled, like Source IPA and Tweaks, rather than a bare card: this now
-    /// holds an action, and every other action in the pane sits under a
-    /// section title beside it.
-    private var deliverySection: some View {
-        VStack(alignment: .leading, spacing: Metrics.titleGap) {
-            HStack {
-                SectionTitle(text: "Delivery")
-                Spacer()
-                checkDeviceButton
-            }
-            deliveryState
-            deviceCheckNote
-        }
-    }
-
-    /// Whether a build right now would ship something other than what was last
-    /// delivered. Same card vocabulary as the failure above it, for the same
-    /// reason: this is a record read back out of the delivery log rather than
-    /// anything that happened in this session, so there is no X on it — the
-    /// next refresh decides it again from scratch.
-    ///
-    /// Both lines are the CLI's own words, deliberately not paraphrased. Even
-    /// after a device check they are the CLI's: `--reconcile` re-reports the
-    /// state through the same `delivery-state` event, so a demote arrives here
-    /// already phrased ("Our record says delivered; the file is not on the
-    /// device"), and this view never has to describe a phone it cannot see.
-    ///
-    /// A wide card rather than a third line in `head`: a stale app's reasons
-    /// run past a hundred characters ("Changed since the last delivery. …
-    /// rebuilt since delivery; app version changed: 21.16.2 → 21.17.1"), and
-    /// in the header's leading VStack that text competes for width with the
-    /// Build & Install cluster. Here it has the pane. This is the first thing
-    /// under `metaStrip`, so it is on screen without scrolling either way.
-    ///
-    /// The quiet branch is new, and is not a badge: `DeliveryKind.needsAttention`
-    /// is still false for `current` and `unknown`, so the sidebar stays as
-    /// silent about them as it was. One dim line in the pane the user has
-    /// deliberately opened is what gives the button above it something to
-    /// refer to — a bare "Check device" over nothing says neither what is
-    /// being checked nor against what.
-    @ViewBuilder
-    private var deliveryState: some View {
-        let state = store.deliveryStates[app.name]
-        if let state, state.kind.needsAttention {
-            HStack(alignment: .top, spacing: 10) {
-                Circle().fill(Palette.warn).frame(width: 9, height: 9).padding(.top, 5)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(state.summary)
-                        .font(AppFont.bodyMedium)
-                        .foregroundStyle(Palette.text)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if let reasons = state.reasonLine {
-                        Text(reasons)
-                            .font(AppFont.monoSmall)
-                            .foregroundStyle(Palette.warn)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(Metrics.cardPadding)
-            .cardStyle()
-        } else {
-            // Absent means the CLI said nothing about this app — an older CLI,
-            // or a state it declined to compute. Deliberately not defaulted to
-            // a made-up state: see `ConfigStore.deliveryStates`. The sentence
-            // is shared with the device pane's rows, which say the same thing
-            // about the same absence — see `DeliveryStateRecord.noneReported`.
-            //
-            // No padding of its own. It used to carry `.horizontal, 10`, which
-            // put it 11pt to the right of every other element in this pane —
-            // including the amber *card* branch above, which says the same kind
-            // of thing about the same app. The line moved sideways depending on
-            // what the delivery state happened to be.
-            Text(state?.summary ?? DeliveryStateRecord.noneReported)
-                .font(AppFont.body)
-                .foregroundStyle(Palette.textMuted)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    /// Ask the phone whether the last delivery is still there.
-    ///
-    /// Disabled for a sideload rather than hidden, so the explanation has
-    /// somewhere to live: the check is a permanent skip there, not an
-    /// oversight, and a user who cannot see the control cannot find out why.
-    private var checkDeviceButton: some View {
-        Button {
-            Task { await checkDevice() }
-        } label: {
-            if store.checkingApp == app.name {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    Text("Checking…")
-                }
-            } else {
-                Symbols.device.label("Check device")
-            }
-        }
-        .controlSize(.small)
-        .disabled(app.delivery != .livecontainer || store.busy != nil)
-        .help(checkDeviceHelp)
-    }
-
-    private var checkDeviceHelp: String {
-        if app.delivery != .livecontainer {
-            return "Only LiveContainer apps can be checked. A sideload is installed "
-                + "under a bundle id cyan rewrites at build time and nothing records, "
-                + "so there is nothing on the device to look for."
-        }
-        if let busy = store.busy { return busy.explanation }
-        return "Look on the connected device for the file this app last delivered"
-    }
-
-    /// What the last check had to say, beyond whatever it changed above.
+    /// What the last check had to say, beyond whatever it changed in the
+    /// status, under the status line.
     ///
     /// The all-clear is worded as weakly as it is on purpose. `--reconcile`
-    /// demotes only on evidence, and it returns without a word in three cases:
-    /// a delivery row written before the feature (no container or filename to
-    /// look for), a row pushed to a *different* phone than the one attached,
-    /// and the sideload arm it skips outright. In all three nothing on the
-    /// device was consulted, and the run still ends clean — so "the file is
-    /// there" or "the device confirms this" would be false exactly when the
-    /// user most needs it not to be. "The record still stands" claims only
-    /// what this side actually knows: the check raised no objection. A check
+    /// demotes only on evidence, and it returns without a word when nothing
+    /// on the device was consulted (a delivery row written before the
+    /// feature, or one pushed to a different phone), so "the file is there"
+    /// would be false exactly when the user most needs it not to be. A check
     /// that did ask a device names it (`reconcile-checked`), and says so when
-    /// the file was gone (2.3.1 §3.5, `ReconcileOutcome.cleanLine`).
-    @ViewBuilder
-    private var deviceCheckNote: some View {
-        // While the check waits on the phone, what it is waiting for, in the
-        // color of information: "tap Trust" is an instruction, not a fault.
+    /// the file was gone (2.3.1 §3.5, `ReconcileOutcome.cleanLine`). While
+    /// the check waits on the phone, what it is waiting for, in the color of
+    /// information: "tap Trust" is an instruction, not a fault.
+    private var deviceCheckNotes: [AppStatusRow.Note] {
         if store.checkingApp == app.name, let live = store.deviceCheckStatus {
-            Text(live)
-                .font(AppFont.monoSmall)
-                .foregroundStyle(Palette.textDim)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-        } else {
-            deviceCheckResult
+            return [AppStatusRow.Note(text: live, warns: false)]
         }
-    }
-
-    @ViewBuilder
-    private var deviceCheckResult: some View {
         switch deviceCheck {
-        case .none:
-            EmptyView()
-        case let .some(.clean(line)):
-            Text(line)
-                .font(AppFont.monoSmall)
-                .foregroundStyle(Palette.textDim)
-        case let .some(.warned(lines)):
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(lines, id: \.self) { line in
-                    Text(line)
-                        .font(AppFont.monoSmall)
-                        .foregroundStyle(Palette.warn)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
+        case nil: return []
+        case let .clean(line)?: return [AppStatusRow.Note(text: line, warns: false)]
+        case let .warned(lines)?: return lines.map { AppStatusRow.Note(text: $0, warns: true) }
         }
     }
 
@@ -2245,11 +2264,6 @@ struct AppDetailView: View {
         )
     }
 
-    /// Replace IPA… (2.6): an Apple TV app's way to a newer version.
-    static let replaceIPALabel = "Replace IPA…"
-    static let tvosSourceNote = "Apple TV apps come from a decrypted IPA, not the App Store. "
-        + "Drop a newer one above, or choose it, and Graft builds it again."
-
     /// Whether staging an IPA on this pane builds the app again: an Apple TV
     /// app's Replace IPA… and drop do (spec §2.5), since its newer version
     /// comes no other way. An iPhone app's drop stages only.
@@ -2260,7 +2274,7 @@ struct AppDetailView: View {
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         panel.allowedContentTypes = [UTType(filenameExtension: "ipa") ?? .data]
-        panel.message = "Choose a newer decrypted IPA of \(app.shownName)"
+        panel.message = "Choose a decrypted IPA of \(app.shownName)"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         stageIPA(url)
     }
@@ -2272,100 +2286,72 @@ struct AppDetailView: View {
         appStore.startProvide(app: app.name, fileURL: url, config: store, then: then)
     }
 
+    /// Whether the update line has an update to offer: Get latest from App
+    /// Store then waits in ⋯ (D§6.1 item 4), since Update… gets it too.
+    private var updateLineShows: Bool {
+        guard let appUpdates, let plan = appUpdates.plans[app.name] else { return false }
+        return AppUpdateText.paneLine(plan, title: app.shownName, mac: mac)?.headline != nil
+    }
+
+    /// The Source IPA section (D§6.1 items 2–4, set 2): the IPA in B's card
+    /// (`IPACard`, over the facts `IPALine` is given), the App Store's part
+    /// of it, and how the last get, drop or save went. The whole section
+    /// takes a dropped IPA.
     @ViewBuilder
     private var ipaSection: some View {
+        let downloaded = cachedIPA?.exists == true
+        let record = appStore.versions[app.name]
+        let license = appStore.licenseNeeded[app.name]
+        let isTV = app.platform == .tvos
         VStack(alignment: .leading, spacing: Metrics.titleGap) {
-            SectionTitle(text: "Source IPA")
+            SectionTitle(text: Self.ipaTitle)
             // Drops and gets both run on `appStore`, keyed by app, rather than
             // in this view: the view is reused across sidebar clicks and a get
             // takes minutes, so an outcome held here landed on whichever app was
             // open when it finished. Read for `app.name`, they cannot. One slot
             // per app, too — a drop and a get stage the same cache file, so the
-            // drop zone reads busy while a get runs and the other way round.
-            IPADropZone(
-                title: "",
+            // line reads busy while a get runs and the other way round.
+            IPACard(line: IPALine(
                 cached: cachedIPA,
-                isWorking: appStore.isBusy(app.name),
+                // An Apple TV app (2.6): no App Store part and no ⋯. Its newer
+                // version comes as a decrypted IPA, dropped or chosen; the CLI
+                // checks it's the same bundle id and platform.
+                storePart: isTV ? nil : AppStoreSourceRow.storePart(record),
+                heldChip: isTV ? nil : AppStoreSourceRow.heldChip(record),
+                storeDetail: isTV ? nil : AppStoreSourceRow.storeDetail(record),
+                platform: app.platform,
+                isBusy: appStore.isBusy(app.name),
+                progress: appStore.activity[app.name] == .providing
+                    ? (appStore.stages[app.name]?.label ?? "Staging…") : nil,
                 onPick: { url in stageIPA(url) },
-                workingLabel: appStore.stages[app.name]?.label,
-                // On the "IPA:" line, for the file builds would use, and only
-                // from a CLI that can save it (`SaveIPA.offers`).
-                onSave: SaveIPA.offers(cachedIPA) ? { saveIPA() } : nil,
-                isSaving: savingIPA == app.name,
-                // A get or a drop is about to replace the file, or a save
-                // is under way (`SaveIPA.isDisabled`).
-                saveDisabled: SaveIPA.isDisabled(
-                    appBusy: appStore.isBusy(app.name), saving: saveIPAPending
-                ),
-                // Left of Save IPA…, for a staged file. It's an action, not
-                // an option: a toggle left on would turn the next Build &
-                // Install into a file on disk. It waits for the build slot,
-                // as Build for this Mac does (there is one), for a get or a
-                // drop replacing the file, and for an IPA (B3). Not gated on
-                // `buildRefusal`: an export uses no certificate (fakesigning
-                // and an ad hoc signature need none), so a sideload app on a
-                // free Apple ID can still have one.
-                onExport: cachedIPA?.exists == true ? { chooseExportDestination() } : nil,
+                onReplace: chooseReplacementIPA,
+                replaceDisabled: store.buildingApp == app.name,
+                // An action, not an option: a toggle left on would turn the
+                // next Build & Install into a file on disk. It waits for the
+                // build slot, as Build for this Mac does (there is one), for a
+                // get or a drop replacing the file, and for an IPA (B3). Not
+                // gated on `buildRefusal`: an export uses no certificate
+                // (fakesigning and an ad hoc signature need none), so a
+                // sideload app on a free Apple ID can still have one.
+                onExport: downloaded ? { chooseExportDestination() } : nil,
                 exportDisabled: store.buildingApp != nil || appStore.isBusy(app.name)
                     || popoverWait(.export) != nil,
                 exportHelp: popoverWait(.export) ?? Self.exportHelp(
                     // The CLI never fakesigns an Apple TV app's export.
                     fakesigned: app.exportFakesign && app.platform != .tvos,
                     withEntitlements: !app.exportEntitlements.isEmpty
-                )
-            )
+                ),
+                // For the file builds would use, and only from a CLI that can
+                // save it (`SaveIPA.offers`).
+                onSave: SaveIPA.offers(cachedIPA) ? { saveIPA() } : nil,
+                isSaving: savingIPA == app.name,
+                // A get or a drop is about to replace the file, or a save is
+                // under way (`SaveIPA.isDisabled`).
+                saveDisabled: SaveIPA.isDisabled(appBusy: appStore.isBusy(app.name), saving: saveIPAPending),
+                more: isTV ? nil : moreMenu(record: record, license: license, downloaded: downloaded),
+                appStore: isTV ? nil : appStoreRow(record: record, license: license, downloaded: downloaded)
+            ))
             saveIPALines
-            if app.platform == .tvos {
-                // An Apple TV app (2.6): no App Store row. Its newer version
-                // comes as a decrypted IPA, dropped above or chosen here; the
-                // CLI checks it's the same bundle id and platform.
-                HStack(spacing: Metrics.controlGap) {
-                    Button(Self.replaceIPALabel, action: chooseReplacementIPA)
-                        .disabled(appStore.isBusy(app.name) || store.buildingApp == app.name)
-                    Text(Self.tvosSourceNote)
-                        .font(AppFont.monoSmall)
-                        .foregroundStyle(Palette.textDim)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            } else {
-            AppStoreSourceRow(
-                version: appStore.versions[app.name],
-                isGetting: appStore.isGetting(app.name),
-                stage: appStore.stages[app.name],
-                isBlocked: appStore.activity[app.name] == .providing
-                    || store.buildingApp == app.name || store.isUpdating(app.name),
-                onGet: { appStore.startGet(app: app.name) },
-                onStop: { appStore.stopGet(app: app.name) },
-                onRefresh: {
-                    Task {
-                        await appStore.checkVersion(
-                            app: app.name, context: versionContext, force: true
-                        )
-                    }
-                },
-                onGetAgain: { appStore.startGet(app: app.name, again: true) },
-                license: appStore.licenseNeeded[app.name],
-                isClaiming: appStore.isClaiming(app.name),
-                isCheckingClaim: appStore.checkingClaim.contains(app.name),
-                claimConfirmation: appStore.claimConfirmations[app.name],
-                onCheckClaim: { Task { await appStore.checkBeforeClaim(app: app.name) } },
-                onClaim: { appStore.startClaim(app: app.name, confirmed: $0) },
-                onCancelClaim: { appStore.cancelClaim(app: app.name) },
-                onOpenInStore: {
-                    if let url = appStore.licenseNeeded[app.name]?.storeURL {
-                        NSWorkspace.shared.open(url)
-                    } else {
-                        MacAppStore.open()
-                    }
-                },
-                appName: app.shownName,
-                claimBlockedReason: appStore.claimBlockedReason,
-                getBlockedReason: appStore.getBlockedReason,
-                onOlderVersions: { showingOlderVersions = true },
-                setUpReason: appStore.setUpReason,
-                onOpenSettings: showSettings
-            )
-            }
             // What the last get or drop staged, until the next action — a
             // drop that worked used to look exactly like one that did nothing.
             if let staged = Self.stagedConfirmation(
@@ -2410,14 +2396,26 @@ struct AppDetailView: View {
                 ErrorBanner(message: ipaError, onDismiss: { self.ipaError = nil })
             }
             if let failed = appStore.errors[app.name] {
-                ErrorBanner(message: failed, onDismiss: { appStore.dismissError(app: app.name) })
-                if appStore.unverifiedRetry[app.name] != nil {
-                    Button(UnverifiedDecrypt.offerButton) { confirmingUnverified = app.name }
-                        .controlSize(.small)
-                        .disabled(appStore.isBusy(app.name) || store.buildingApp == app.name)
+                if Self.isFreeOffer(failed, license: license) {
+                    // The usual way to a free app, and no failure: said
+                    // plainly, under Get (free), the filled button.
+                    Text(failed)
+                        .font(AppFont.monoSmall)
+                        .foregroundStyle(Palette.textDim)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    ErrorBanner(message: failed, onDismiss: { appStore.dismissError(app: app.name) })
+                    if appStore.unverifiedRetry[app.name] != nil {
+                        Button(UnverifiedDecrypt.offerButton) { confirmingUnverified = app.name }
+                            .controlSize(.small)
+                            .disabled(appStore.isBusy(app.name) || store.buildingApp == app.name)
+                    }
                 }
             }
         }
+        // The whole section takes a dropped IPA (D§6.1 item 2): the card
+        // around it does, padding and all (`columnPart(.ipa)`).
         // Asked first: what it stages is a decrypt nothing could check, and
         // the sentence says what that can cost. The value is passed to the
         // button rather than re-read, for the reason `stopBuildConfirmation`
@@ -2450,18 +2448,83 @@ struct AppDetailView: View {
         }
     }
 
-    /// Under the IPA line: how Export IPA… and Save IPA… differ, while both
-    /// are on it, then how the last save on this page ended ("Saved …" with
-    /// Show in Finder, or why it didn't). An export's outcome is its own
+    /// ⋯ on the IPA line (D§6.1 item 4): Get an older version…, Get again
+    /// and Check the App Store, and Get latest from App Store when it isn't a
+    /// visible button.
+    private func moreMenu(
+        record: AppStoreVersionRecord?, license: AppStoreStore.LicenseNeed?, downloaded: Bool
+    ) -> AppStoreMoreMenu {
+        AppStoreMoreMenu(
+            items: AppStoreSourceRow.moreItems(
+                license: license, version: record, downloaded: downloaded, updateLine: updateLineShows
+            ),
+            // While a get, a claim, a drop or a build owns the file.
+            isDisabled: appStore.isGetting(app.name) || appStore.isClaiming(app.name)
+                || appStore.activity[app.name] == .providing
+                || store.buildingApp == app.name || store.isUpdating(app.name),
+            getBlocked: AppStoreSourceRow.blockedReason(
+                unavailable: mac.unavailableLine, running: appStore.getBlockedReason
+            ),
+            appName: app.shownName,
+            storeVersion: record?.storeVersion,
+            held: record?.heldVersion,
+            onGetLatest: { appStore.startGet(app: app.name) },
+            onOlderVersions: { showingOlderVersions = true },
+            onGetAgain: { appStore.startGet(app: app.name, again: true) },
+            onCheck: {
+                Task { await appStore.checkVersion(app: app.name, context: versionContext, force: true) }
+            },
+            confirmingGetAgain: $confirmingGetAgain
+        )
+    }
+
+    /// The App Store's row under the IPA line: Get latest from App Store
+    /// when it's a visible button, Get (free) or Open in App Store, a get or
+    /// a claim in progress, and why a get can't run here.
+    private func appStoreRow(
+        record: AppStoreVersionRecord?, license: AppStoreStore.LicenseNeed?, downloaded: Bool
+    ) -> AppStoreSourceRow {
+        AppStoreSourceRow(
+            version: record,
+            isGetting: appStore.isGetting(app.name),
+            stage: appStore.stages[app.name],
+            isBlocked: appStore.activity[app.name] == .providing
+                || store.buildingApp == app.name || store.isUpdating(app.name),
+            onGet: { appStore.startGet(app: app.name) },
+            onStop: { appStore.stopGet(app: app.name) },
+            // The waits' answer too (`getButton`).
+            showsGetLatest: showsGetLatest,
+            // Build & Install's answer too (`filledButton`).
+            filled: filled.rowButton,
+            // With no IPA line above it, the row names the App Store's version.
+            versionText: downloaded ? nil : AppStoreSourceRow.storePart(record),
+            license: license,
+            isClaiming: appStore.isClaiming(app.name),
+            isCheckingClaim: appStore.checkingClaim.contains(app.name),
+            claimConfirmation: appStore.claimConfirmations[app.name],
+            onCheckClaim: { Task { await appStore.checkBeforeClaim(app: app.name) } },
+            onClaim: { appStore.startClaim(app: app.name, confirmed: $0) },
+            onCancelClaim: { appStore.cancelClaim(app: app.name) },
+            onOpenInStore: {
+                if let url = appStore.licenseNeeded[app.name]?.storeURL {
+                    NSWorkspace.shared.open(url)
+                } else {
+                    MacAppStore.open()
+                }
+            },
+            appName: app.shownName,
+            claimBlockedReason: appStore.claimBlockedReason,
+            getBlockedReason: appStore.getBlockedReason,
+            setUpReason: appStore.setUpReason,
+            onOpenSettings: { showSettings(.appStoreGroup) }
+        )
+    }
+
+    /// Under the IPA line: how the last save on this page ended ("Saved …"
+    /// with Show in Finder, or why it didn't). An export's outcome is its own
     /// card (`exportedCard`).
     @ViewBuilder
     private var saveIPALines: some View {
-        if SaveIPA.offers(cachedIPA) {
-            Text(SaveIPA.differs)
-                .font(AppFont.monoSmall)
-                .foregroundStyle(Palette.textDim)
-                .fixedSize(horizontal: false, vertical: true)
-        }
         if let outcome = saveOutcome, SaveIPA.shows(outcome, for: app.name, cached: cachedIPA) {
             switch outcome {
             case let .saved(_, saved):
@@ -2558,290 +2621,29 @@ struct AppDetailView: View {
     /// could start one while the sheet is open).
     static func olderVersionBlockedReason(accountBusy: String?, busy: Bool) -> String? {
         if let accountBusy { return accountBusy }
-        return busy ? "Wait for the get, drop or build running for this app to finish." : nil
+        return busy ? "Wait for this app's download, IPA drop or build to finish." : nil
     }
 
-    /// One row of the attached list: the filename `config.yaml` carries, and
-    /// whatever the library knows about the file it names.
-    ///
-    /// `record` is nil in two different situations that render identically and
-    /// are both correct: a .deb the CLI could not parse (a truncated download,
-    /// a renamed zip), and the second or so before the library load below
-    /// lands. Neither is an error state — the filename is what this list showed
-    /// for its whole life, and it is still the identity `config.yaml`, the
-    /// build log and the CLI all use.
-    struct AttachedTweak: Identifiable {
-        let filename: String
-        let record: TweakRecord?
-        /// Whether another row on this pane renders the same headline. Decided
-        /// by the join, because it is a property of the *list* and no row can
-        /// see the others; see `filenameLine`.
-        let sharesHeadline: Bool
-
-        var id: String { filename }
-
-        /// The headline: the tweak's own name where the library has one.
-        var displayName: String { record?.displayName ?? filename }
-
-        /// `1.2.3 · Tweaks · someone`, or nil when there is nothing to say.
-        var detailLine: String? { record?.detailLine }
-
-        /// Whether the headline above is a filename rather than a name, which
-        /// is what decides the face it is set in. A filename in the body face
-        /// reads as a badly chosen name; in mono it reads as what it is.
-        ///
-        /// **This pane is deliberately the only list that does this**, and it
-        /// is worth saying so because the divergence is one click wide:
-        /// `AttachTweaksSheet` and `TweaksView` both set `displayName` in
-        /// `AppFont.bodyMedium` unconditionally, fallback included, so the same
-        /// unparseable .deb renders in two faces depending on where you look at
-        /// it. Those two lists carry a separate mono filename line under every
-        /// row, so their fallback is already legible as a filename from the line
-        /// below it; this pane moved the filename off the row (see
-        /// `filenameLine`), so the face is the only thing left to say it. The
-        /// alternative — a permanent third line here, matching them — is the
-        /// arrangement this change was made to get rid of.
-        var isUnnamed: Bool { record?.name == nil }
-
-        /// The filename, on screen, for the rows that need it there.
-        ///
-        /// Normally it is not: it lives in the detach button's `.help`, and for
-        /// a named row that is enough, because the headline and version already
-        /// identify the tweak and the filename is only wanted when matching this
-        /// pane against config.yaml or a build log.
-        ///
-        /// It stops being enough the moment two attached rows share a headline,
-        /// which is not hypothetical — this library carries
-        /// `com.example.btweak` at `1.1.8` and `1.1.8-jailed`, and an
-        /// app can have both attached. Then the pane shows two identical rows
-        /// with two identical-looking ⊖ buttons, and the only thing telling
-        /// them apart is a tooltip you have to hover to read, in front of a
-        /// control that removes something. The version in `detailLine` does not
-        /// always separate them either — same package, same version, different
-        /// build.
-        ///
-        /// Suppressed for an unnamed row, where the headline *is* the filename
-        /// and this would print it twice.
-        var filenameLine: String? {
-            guard sharesHeadline, !isUnnamed else { return nil }
-            return filename
-        }
-    }
-
-    /// Join the app's attached filenames against the tweak library.
-    ///
-    /// The app's list is the side that is iterated, and that is the whole
-    /// design: `config.yaml` decides which rows exist, and the library is a
-    /// directory that may hold fifty other .debs — every one of them a row this
-    /// app must not grow. A filename with no matching record keeps its row and
-    /// falls back to itself rather than disappearing; a library that failed to
-    /// load, or a .deb whose control stanza the CLI could not read, must not be
-    /// able to make an attached tweak vanish from the app it is attached to.
-    ///
-    /// A static function taking both lists rather than a computed property
-    /// reading `app` and the store, for the same reason `deliveryStateValue`
-    /// is one: the join is the part with a rule in it, and this way a test can
-    /// pin all three of its answers without hosting a view.
-    static func attachedTweaks(
-        _ filenames: [String], from library: [TweakRecord]
-    ) -> [AttachedTweak] {
-        // Indexed rather than searched per row. A `first(where:)` per filename
-        // is an n×m scan across a library that grows without bound — it is the
-        // whole tweaks directory, not this app's share of it — and this runs on
-        // every evaluation of the pane's body, which a build streams dozens of.
-        //
-        // `uniquingKeysWith` because a duplicate filename is not this view's
-        // problem to report: the library is a directory listing, so two records
-        // under one name would already be a CLI defect, and crashing the pane
-        // — which the `uniqueKeysWithValues` initializer does — is a worse
-        // answer than showing the first.
-        let byFilename = Dictionary(
-            library.map { ($0.filename, $0) }, uniquingKeysWith: { first, _ in first }
-        )
-        let rows = filenames.map {
-            AttachedTweak(filename: $0, record: byFilename[$0], sharesHeadline: false)
-        }
-        // A second pass over the *rows*, not the library: whether a headline
-        // identifies a row is a question about the other rows on this pane, and
-        // two builds of one tweak sitting in the library is not a problem until
-        // an app attaches both. Iterating twice is free at this size — this list
-        // is one app's attached tweaks, not the directory — and reuses
-        // `displayName` rather than restating the fallback rule beside it.
-        let headlines = Dictionary(rows.map { ($0.displayName, 1) }, uniquingKeysWith: +)
-        return rows.map {
-            AttachedTweak(
-                filename: $0.filename, record: $0.record,
-                sharesHeadline: headlines[$0.displayName, default: 0] > 1
-            )
-        }
-    }
-
+    /// The Tweaks section (D§6.1 item 10): `TweaksSection`, over the app's
+    /// attached filenames joined against the library. The Attach sheet is
+    /// this page's.
     private var tweaksSection: some View {
-        VStack(alignment: .leading, spacing: Metrics.titleGap) {
-            HStack {
-                SectionTitle(text: "Tweaks — \(app.tweaks.count) attached")
-                Spacer()
-                Button {
-                    showingAttachSheet = true
-                } label: {
-                    Symbols.add.label("Attach…")
-                }
-                .controlSize(.small)
-                .disabled(Self.attachRefusal(app.platform) != nil)
-                .help(Self.attachRefusal(app.platform) ?? "Attach tweaks from your tweak library")
-            }
-            if let refusal = Self.attachRefusal(app.platform), app.tweaks.isEmpty {
-                Text(refusal)
-                    .font(AppFont.monoSmall)
-                    .foregroundStyle(Palette.textDim)
-            } else if app.tweaks.isEmpty {
-                Text("No tweaks attached. Click Attach… to pick from your tweak library.")
-                    .font(AppFont.monoSmall)
-                    .foregroundStyle(Palette.textDim)
-            } else {
-                VStack(spacing: 4) {
-                    ForEach(Self.attachedTweaks(app.tweaks, from: tweaksStore.tweaks)) { tweak in
-                        HStack(spacing: 10) {
-                            // The row's left column was `Text("::")` — two
-                            // colons standing in for a mark, in a pane whose
-                            // every other list already draws the thing it is
-                            // listing. It is the app's tweak glyph now, the
-                            // same one the sidebar's Tweaks row uses, so a
-                            // tweak looks like a tweak in both places.
-                            //
-                            // 14pt, which is what the `::` it replaces was set
-                            // at and one step up from the first thing tried
-                            // here. At 12 in `textDim` the glyph was the
-                            // faintest mark on a row whose *identity* it
-                            // carries — quieter than the 11pt mono detail line
-                            // under the name — and screenshotting it beside
-                            // the 13pt semibold headline is the only way that
-                            // shows.
-                            Symbols.tweak.image(size: 14)
-                                .foregroundStyle(Palette.textDim)
-                            VStack(alignment: .leading, spacing: 2) {
-                                // What the row used to be was
-                                // `com.example.sometweak_1.7.20_iphoneos-arm64.deb` — a
-                                // string in which the only part the user
-                                // chose is the one they can't read. The name
-                                // and version come out of the .deb's own
-                                // control stanza, which the CLI already sends
-                                // and the Attach sheet already renders; this
-                                // list is where they were still missing.
-                                Text(tweak.displayName)
-                                    .font(tweak.isUnnamed ? AppFont.mono : AppFont.bodyMedium)
-                                    .foregroundStyle(Palette.text)
-                                    // Both lines are pinned to one, and that
-                                    // is load-bearing rather than tidy: these
-                                    // rows sit inside the pane's `ScrollView`,
-                                    // which absorbs their height and passes
-                                    // their *width* demand straight out to the
-                                    // window. A name or an author is whatever
-                                    // the packager typed, and an unwrapped one
-                                    // takes the pane past its own minimum
-                                    // width — measured at 1590–1651pt in a
-                                    // 900pt window when the pane's other
-                                    // unbounded strings were checked. What
-                                    // gets clipped is the right-hand edge:
-                                    // this row's own detach control.
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                if let detail = tweak.detailLine {
-                                    Text(detail)
-                                        .font(AppFont.monoSmall)
-                                        .foregroundStyle(Palette.textMuted)
-                                        .lineLimit(1)
-                                        .truncationMode(.tail)
-                                }
-                                // Only for a row two of these headlines cannot
-                                // tell apart — see `AttachedTweak.filenameLine`.
-                                // Truncated from the middle, like the sheet's
-                                // filename line: what distinguishes two builds
-                                // of one tweak is the version in the middle of
-                                // the name, not either end.
-                                //
-                                // This row draws two marks, one per line, and
-                                // that is deliberate rather than a leak. The
-                                // bullet above is `Symbols.tweak` because the
-                                // row *is* a tweak — the same accessor the
-                                // sidebar's Tweaks destination uses, and that
-                                // pairing is an invariant its doc comment
-                                // states. This line is not the tweak: it is the
-                                // `.deb` the tweak arrived in, shown only when
-                                // two headlines cannot be told apart, which is
-                                // precisely a question about *files*. A tweak
-                                // ships inside a `.deb`, so the two nouns share
-                                // a row honestly.
-                                if let filename = tweak.filenameLine {
-                                    HStack(spacing: 5) {
-                                        Marks.debPackage.image(size: 11)
-                                        Text(filename)
-                                            .lineLimit(1)
-                                            .truncationMode(.middle)
-                                    }
-                                    .font(AppFont.monoSmall)
-                                    .foregroundStyle(Palette.textDim)
-                                }
-                            }
-                            Spacer()
-                            Button {
-                                Task { await detachTweak(tweak.filename) }
-                            } label: {
-                                Symbols.detach.image(size: 14)
-                                    .foregroundStyle(Palette.textDim)
-                            }
-                            .buttonStyle(.plain)
-                            // Names the file, not the tweak, and deliberately:
-                            // for a named row this tooltip is where the
-                            // filename went, and it is what the user needs to
-                            // match this pane against config.yaml or a build
-                            // log. It is *not* asked to carry the case where
-                            // two rows are otherwise identical — a tooltip you
-                            // have to hover to read is a poor last defense in
-                            // front of a destructive control, so that row puts
-                            // its filename on screen instead
-                            // (`AttachedTweak.filenameLine`).
-                            .help("Detach \(tweak.filename)")
-                            .accessibilityLabel("Detach \(tweak.displayName)")
-                        }
-                        .padding(.horizontal, 10).padding(.vertical, 6)
-                        .background(Palette.surface.opacity(0.5))
-                        .clipShape(RoundedRectangle(cornerRadius: Metrics.radius))
-                    }
-                }
-            }
-            if let tweakError {
-                ErrorBanner(message: tweakError, onDismiss: { self.tweakError = nil })
-            }
-        }
+        TweaksSection(
+            tweaks: TweaksSection.attachedTweaks(app.tweaks, from: tweaksStore.tweaks),
+            refusal: Self.attachRefusal(app.platform),
+            error: tweakError,
+            onAttach: { showingAttachSheet = true },
+            onDetach: { filename in Task { await detachTweak(filename) } },
+            onDismissError: { tweakError = nil }
+        )
         .sheet(isPresented: $showingAttachSheet) {
             AttachTweaksSheet(store: store, app: app, tweaksStore: tweaksStore)
         }
     }
 
+    /// The build log (D§6.1 item 6): this session's, or one line.
     private var logSection: some View {
-        VStack(alignment: .leading, spacing: Metrics.titleGap) {
-            SectionTitle(text: "Last build log")
-            BuildLogPanel(lines: logLines, emptyMessage: Self.emptyLogMessage(lastBuild: lastBuild))
-                .frame(minHeight: 160)
-        }
-    }
-
-    /// What the log panel says before this session has built the app.
-    ///
-    /// The panel holds only this session's output, so "No build yet" was true
-    /// of the panel and false of the app whenever the CLI had a build on
-    /// record — the tile beside it said "21h ago". Which sentence is right
-    /// depends on that record: a build run from Terminal without `--json`
-    /// saved no log (`log_path` null), and one that did save a log can be
-    /// replayed from Builds.
-    static func emptyLogMessage(lastBuild: BuildRecord?) -> String {
-        guard let lastBuild else { return "No build yet for this app." }
-        guard lastBuild.logPath != nil else {
-            return "The last build ran from Terminal, so its log wasn't saved. "
-                + "Builds started here keep theirs."
-        }
-        return "Nothing built since Graft opened. The last build's log is in Builds."
+        BuildLogSection(lines: logLines, lastBuild: lastBuild, onOpenBuilds: showBuilds)
     }
 
     /// - Parameter options: the run's own options, passed rather than read off
@@ -2879,12 +2681,11 @@ struct AppDetailView: View {
         if options.exportPath != nil, logOwner == owner {
             exported = events.flatMap(Self.exportedRecord(in:))
         }
-        // A LiveContainer build's next step, only once it finished cleanly.
-        if options.exportPath == nil, logOwner == owner,
-           let sent = events.flatMap(Self.liveContainerSent(in:)) {
-            // On the pane only: VoiceOver has already heard the build end,
-            // and its next step, from the store (`ConfigStore.notify`).
-            sentToLiveContainer = sent
+        // Where it delivered, for the status line, only once it finished
+        // cleanly. On the page only: VoiceOver has already heard the build
+        // end, and its next step, from the store (`ConfigStore.notify`).
+        if options.exportPath == nil, logOwner == owner, let events {
+            delivered = Self.delivery(in: events, options: options, device: launchedDevice)
         }
         // One read of the build log serving both things that want it: the meta
         // strip, and — for a Mac build — the filename PlayCover is handed. Two
@@ -2970,7 +2771,7 @@ struct AppDetailView: View {
     ) async -> [BuildEvent]? {
         logLines = []
         exported = nil
-        sentToLiveContainer = nil
+        delivered = nil
         buildState = .running(stage: "starting")
         // The note describes a check of the *previous* delivery, and this build
         // is about to replace it. Leaving "the record still stands" under a
@@ -3112,7 +2913,7 @@ struct AppDetailView: View {
     /// That matters because PlayCover can't run every app, tweaked or not, and
     /// by the time it is asked the archive has been built, signed, prepared
     /// and written to the build log. A row marked failed is one the user
-    /// rebuilds for nothing; the retry is that row's own Install to Mac,
+    /// rebuilds for nothing; the retry is that row's own Install on Mac…,
     /// against the file already on disk.
     ///
     /// The handoff and the wait it starts are streamed into the log as they
@@ -3133,7 +2934,7 @@ struct AppDetailView: View {
             case .noArchive:
                 return [LogLine(kind: .warn, text:
                     "The build finished, but Graft recorded no Mac archive to "
-                    + "hand over. Check the Builds pane.")]
+                    + "hand over. Check the Builds page.")]
             case let .ended(install, app):
                 return install.endingLines(app: app, retry: .buildsRow)
             case let .refused(filename, complaint):
@@ -3143,8 +2944,8 @@ struct AppDetailView: View {
                     // stop a rebuild: the artifact this run made is still
                     // there, and the row that holds it is where the retry is.
                     LogLine(kind: .warn, text:
-                        "The build is fine and \(filename) is kept — Install to Mac "
-                        + "on its row in Builds is the retry."),
+                        "The build succeeded and \(filename) is saved. To retry, choose "
+                        + "Install on Mac… on its row in Builds."),
                 ]
             }
         }
@@ -3459,5 +3260,38 @@ struct AppDetailView: View {
                 withEntitlements: !app.exportEntitlements.isEmpty
             ))
             : BuildLogView.lines(for: event)
+    }
+}
+
+/// Takes the window's title out of the toolbar where SwiftUI can (macOS 15
+/// and later): the app page's header already says the name (D§6.1 item 8).
+/// The window keeps the title, for the Window menu.
+private struct HidesToolbarTitle: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 15.0, *) {
+            content.toolbar(removing: .title)
+        } else {
+            content
+        }
+    }
+}
+
+/// The app page header's Edit App…: a full-size bordered button with the
+/// pencil, named for the sheet it opens. Plain: Build & Install is the
+/// page's one filled button, and this one isn't the default action, so
+/// Return never opens the sheet.
+struct EditAppButton: View {
+    static let label = "Edit App…"
+    /// Bordered, never prominent: a value, so a test can say which.
+    static let style = BorderedButtonStyle()
+
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Symbols.edit.label(Self.label)
+        }
+        .buttonStyle(Self.style)
+        .labelStyle(.titleAndIcon)
     }
 }

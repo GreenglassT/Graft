@@ -281,8 +281,8 @@ def test_forget_an_apple_tv_removes_its_record_and_what_graft_remembers(temp_con
     (event,) = [json.loads(line) for line in buf.getvalue().splitlines()]
     assert event["type"] == "device-forgotten" and event["udid"] == UDID
     assert event["note"] == flow.FORGET_NOTE
-    assert flow.FORGET_NOTE == ("To remove this Mac from the Apple TV too, open Settings › Remotes "
-                                "and Devices › Remote App and Devices on the TV.")
+    assert flow.FORGET_NOTE == ("Also remove this Mac on the TV: Settings › Remotes and Devices › "
+                                "Remote App and Devices.")
 
 
 def test_forget_an_iphone_says_macos_manages_its_pairing(temp_config_env: Path) -> None:

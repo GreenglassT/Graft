@@ -106,6 +106,19 @@ final class JITStoreTests: XCTestCase {
         XCTAssertEqual(try why(Self.checkLine(), building: true), "Wait for the build to finish.")
     }
 
+    /// LiveContainer not signed for debugging: the way on is the device
+    /// page's LiveContainer button, named by where it is. There it reads Set
+    /// up LiveContainer… or Update LiveContainer…, by account and release,
+    /// so no one label is right on every account.
+    func test_livecontainer_not_signed_for_debugging_names_the_button_by_where_it_is() throws {
+        let reason = JITStore.disabledReason(
+            check: try Self.record(Self.checkLine(gta: "false")), appName: "Example", deviceName: "iPhone 15 Pro",
+            livecontainer: true, running: nil, building: false
+        )
+        XCTAssertEqual(reason, "LiveContainer on iPhone 15 Pro wasn't signed for debugging. Use the LiveContainer "
+                       + "button on iPhone 15 Pro's page to install it again.")
+    }
+
     /// The release review's first should-fix: with one app open with JIT,
     /// another app's button (or this app's, with another device picked)
     /// waits, naming the session that runs, rather than answering a press

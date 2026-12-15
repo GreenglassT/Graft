@@ -6,7 +6,7 @@ import SwiftUI
 /// An app Graft installed directly: what will happen, then Open with JIT.
 /// A LiveContainer app: multitask mode only (T4 failed, T4m passed), so the
 /// person sets Multitask to Yes for it in LiveContainer, closes it there if
-/// it's open, presses Start Watching, and taps it only once Graft says it's
+/// it's open, clicks Start watching, and taps it only once Graft shows it's
 /// watching: Graft takes its baseline after the tunnel and the disk image,
 /// and a tap before that is lost in it (B4). Once running, the sheet shows
 /// one progress line and can be hidden (the pane then shows
@@ -37,20 +37,20 @@ struct OpenWithJITSheet: View {
         case false?:
             return "Graft opens \(appName) with JIT. It takes a few seconds."
         case nil:
-            return "Graft can't tell whether this \(kind) needs apps to ask for JIT, so it waits for \(appName) "
-                + "to ask. If \(appName) doesn't need to ask, it has JIT while Graft waits."
+            return "Graft can't tell whether this \(kind) requires apps to request JIT, so it waits for "
+                + "\(appName)'s request. If none is needed, \(appName) has JIT while Graft waits."
         case true?:
             let seen = check.app?.protocolSeen ?? "none"
             if seen == CLIContract.JIT.protocolUniversal, check.app?.protocolTested == false {
-                return "\(appName) asks for JIT in a way Graft hasn't been tested with yet. Graft answers it, and "
-                    + "says whether it worked. Keep \(deviceName) connected."
+                return "\(appName) asks for JIT in a way Graft hasn't been tested with yet. Graft attempts it "
+                    + "and reports the result. Keep \(deviceName) connected."
             }
             if seen != "none" {
-                return "\(appName) asks for JIT when it needs it. Keep \(deviceName) connected until Graft says "
-                    + "JIT is on."
+                return "\(appName) asks for JIT when it needs it. Keep \(deviceName) connected until Graft "
+                    + "shows JIT is on."
             }
-            return "On this \(kind), an app can use JIT only if it was built to ask for it, and most apps "
-                + "aren't. If \(appName) wasn't, it opens as usual, without JIT."
+            return "Most apps aren't built to request JIT. If \(appName) wasn't, it opens as usual, "
+                + "without JIT."
         }
     }
 
@@ -58,17 +58,35 @@ struct OpenWithJITSheet: View {
         "Graft closes \(appName) if it's open, then opens it again."
     }
 
+    /// The title's tooltip, where the line once sat in the sheet (spec §7.6):
+    /// only when the app's code holds a request, as the line was.
     static func settingLine(appName: String) -> String {
         "If \(appName) has a setting for how it gets JIT, choose the one that waits for a debugger."
     }
 
+    static func titleHelp(check: JITCheckRecord?, appName: String) -> String? {
+        guard let seen = check?.app?.protocolSeen, seen != "none" else { return nil }
+        return settingLine(appName: appName)
+    }
+
+    /// The device page's line, moved here (spec §7.6): only where the
+    /// device gives JIT to apps that request it.
+    static func txmLine(check: JITCheckRecord, kind: String) -> String? {
+        check.txm == true ? "This \(kind) allows JIT only for apps built to request it." : nil
+    }
+
     static func firstTimeLine(check: JITCheckRecord, deviceName: String, kind: String) -> String? {
         guard check.ddi == "not-mounted" else { return nil }
-        let stays = check.ddiPersists == CLIContract.JIT.untilRemoved
-            ? "until you remove it on this \(kind)'s page in Graft" : "until it restarts"
-        return "The first time after \(deviceName) restarts, Graft sets up Apple's developer disk image on it. "
-            + "Graft downloads it from GitHub once (about 18 MB), and Apple approves it for this \(kind), so this "
-            + "Mac needs to be online. It stays on the \(kind) \(stays)."
+        let stays = "until you remove it on this \(kind)'s page in Graft"
+        guard check.ddiPersists == CLIContract.JIT.untilRemoved else {
+            return "After each restart of \(deviceName), Graft sets up Apple's developer disk image on it. "
+                + "Apple approves it for this \(kind) each time, so this Mac must be online. The 18 MB "
+                + "download from GitHub happens once."
+        }
+        // iOS 27 keeps it until it's removed: no restart brings it back.
+        return "Graft sets up Apple's developer disk image on \(deviceName). Apple approves it for this "
+            + "\(kind), so this Mac must be online. The 18 MB download from GitHub happens once. It stays on "
+            + "the \(kind) \(stays)."
     }
 
     /// "Not tested on iOS 27 yet.": the major version, as people say it.
@@ -89,7 +107,7 @@ struct OpenWithJITSheet: View {
     }
 
     static func tapStep(appName: String) -> String {
-        "Press Start Watching. When Graft says it's watching, tap \(appName) in LiveContainer."
+        "Click Start watching. When Graft shows that it's watching, tap \(appName) in LiveContainer."
     }
 
     /// The LiveContainer sheet's numbered steps, in order.
@@ -98,7 +116,7 @@ struct OpenWithJITSheet: View {
          tapStep(appName: appName)]
     }
 
-    static func notYet(appName: String) -> String { "Don't tap \(appName) yet: Graft says when." }
+    static func notYet(appName: String) -> String { "Don't tap \(appName) until Graft prompts you." }
 
     /// A LiveContainer session that isn't watching yet holds the tap back.
     static func holdsTheTap(_ s: JITStore.Session) -> Bool {
@@ -113,11 +131,16 @@ struct OpenWithJITSheet: View {
         "If another JIT tool opens when you tap \(appName), go back to LiveContainer."
     }
 
-    static func primaryButton(livecontainer: Bool) -> String { livecontainer ? "Start Watching" : "Open with JIT" }
+    /// The sheet's own confirm button: Start watching for an app in
+    /// LiveContainer; otherwise Open with JIT, with no "…", since it acts at
+    /// once. The buttons that open this sheet keep `JITStore.buttonLabel`.
+    static func primaryButton(livecontainer: Bool) -> String { livecontainer ? "Start watching" : confirmLabel }
+
+    static let confirmLabel = "Open with JIT"
 
     static let stopTitle = "Stop waiting?"
-    static func stopBody(appName: String) -> String { "If \(appName) asks for JIT after Graft lets go, it closes." }
-    static let keepWaiting = "Keep Waiting"
+    static func stopBody(appName: String) -> String { "If \(appName) requests JIT after Graft stops waiting, \(appName) closes." }
+    static let keepWaiting = "Keep waiting"
     static let stopButton = "Stop"
 
     // MARK: view
@@ -127,6 +150,7 @@ struct OpenWithJITSheet: View {
             Text(Self.title(appName: appName, livecontainer: livecontainer))
                 .font(AppFont.title)
                 .lineLimit(2)
+                .help(Self.titleHelp(check: check, appName: appName) ?? "")
             if let session { running(session) } else { before }
         }
         .padding(Metrics.paneGutter)
@@ -145,9 +169,7 @@ struct OpenWithJITSheet: View {
                 line(Self.openingLine(check: check, appName: appName, deviceName: device.name, kind: kind))
                 line(Self.closesLine(appName: appName))
             }
-            if let check, let seen = check.app?.protocolSeen, seen != "none" {
-                line(Self.settingLine(appName: appName))
-            }
+            if let check, let txm = Self.txmLine(check: check, kind: kind) { line(txm, dim: true) }
             if let check, let first = Self.firstTimeLine(check: check, deviceName: device.name, kind: kind) {
                 line(first, dim: true)
             }
@@ -172,7 +194,7 @@ struct OpenWithJITSheet: View {
             HStack {
                 Spacer()
                 if case .failed = s.ending {
-                    Button("Try Again") {
+                    Button("Try again") {
                         store.start(app: app.name, appName: appName, device: device, livecontainer: livecontainer)
                     }
                 }

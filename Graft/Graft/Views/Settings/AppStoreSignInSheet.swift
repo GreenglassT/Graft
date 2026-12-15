@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Settings › App Store › Sign In…: Apple ID and password, then the 2FA code
+/// Settings › App Store › Sign in…: Apple ID and password, then the 2FA code
 /// if Apple asks for one. It may not: Apple asks only when it doesn't already
 /// trust this Mac (controller decision 8).
 ///
@@ -33,10 +33,13 @@ struct AppStoreSignInSheet: View {
     @State private var code = ""
     @Environment(\.dismiss) private var dismiss
 
-    static let explainer = "Graft passes your Apple ID, your password and, if Apple asks for one, the code it sends to your devices to ipatool, the tool that downloads from the App Store. Graft saves none of them. ipatool, which comes with Graft, keeps your sign-in, including your password, in your login Keychain, as it does when you use it on its own."
+    static let explainer = "Graft passes your Apple ID, password and code to ipatool, which downloads from the App Store, and saves none of them. ipatool keeps your sign-in, password included, in your login keychain."
     /// Controller decision 2: said before the user signs in, when Graft.app's
     /// own ipatool signs in.
-    static let legacyNote = "This also signs out any ipatool you installed yourself; it will need to sign in again if you use it in Terminal. (macOS lets only the ipatool that made a sign-in read it, and another one made this one, so Graft removes it first.)"
+    static let legacyNote = "This signs out any ipatool installed separately. That ipatool needs to sign in again in Terminal."
+    /// The note's tooltip: why Graft removes that sign-in first.
+    static let legacyHelp = "macOS lets only the ipatool that created a sign-in read it. Another ipatool created this one, so Graft removes it first."
+    static let signInLabel = "Sign in"
 
     /// The same, for any other ipatool: the CLI's status line for it
     /// (`appstore.status`, its `elif legacy:` branch).
@@ -59,7 +62,7 @@ struct AppStoreSignInSheet: View {
 
     /// Decision 9: after a wrong password ipatool still asks for a code, and
     /// Apple sends none. So the prompt never promises one.
-    static let codePrompt = "Apple asked for a verification code. Enter the 6-digit code it shows on your iPhone, iPad or other Mac. If no code appears, the password may be wrong: Cancel, check it and sign in again."
+    static let codePrompt = "Enter the 6-digit code Apple shows on your iPhone, iPad or Mac. If no code appears, the password may be wrong: cancel and try again."
     /// While the sheet's own status read runs.
     static let checkingLine = "Checking which ipatool signs in…"
 
@@ -146,6 +149,7 @@ struct AppStoreSignInSheet: View {
                     .font(AppFont.monoSmall)
                     .foregroundStyle(Palette.warn)
                     .fixedSize(horizontal: false, vertical: true)
+                    .help(legacy == Self.legacyNote ? Self.legacyHelp : "")
             }
             TextField("Apple ID (email or phone)", text: $email)
                 .textFieldStyle(.roundedBorder)
@@ -185,7 +189,7 @@ struct AppStoreSignInSheet: View {
                         .keyboardShortcut(.defaultAction)
                         .disabled(Self.codeBytes(code).count != 6)
                 } else {
-                    Button("Sign In", action: submitPassword)
+                    Button(Self.signInLabel, action: submitPassword)
                         .keyboardShortcut(.defaultAction)
                         .disabled(account.isSigningIn || account.blockedBy() != nil
                                   || ipatool == nil || store.isLoadingStatus

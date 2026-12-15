@@ -61,9 +61,10 @@ final class AppStoreAccountStore: ObservableObject {
     /// while saying nothing; with both cached a sign-in took 20–32 s (Task 0).
     static let preparingLine = "Signing in. The first sign-in on this Mac downloads ipatool's App Store components (about 320 MB) and its Unicorn emulator, which can take several minutes; later ones take under a minute."
     static let checkingLine = "Checking the code…"
+    static let noModelLocationLine = "The setup ran but didn't report the model's location."
 
     static func waitingLine(_ seconds: Int) -> String {
-        "Still signing in (\(seconds) s). A first sign-in downloads about 320 MB before Apple answers; that's normal."
+        "Still signing in (\(seconds) s). The first sign-in downloads about 320 MB before Apple responds."
     }
 
     /// `shell` has no default: the real one comes from `GraftApp`, and a test
@@ -450,7 +451,7 @@ final class AppStoreAccountStore: ObservableObject {
             endRootRun(command)
             lastAdminVia = run.via
             guard let folder = AdminShell.lastLine(run.output) else {
-                enrol = .failed("The setup ran but didn't say where it left the model.")
+                enrol = .failed(Self.noModelLocationLine)
                 await onChange()
                 return
             }

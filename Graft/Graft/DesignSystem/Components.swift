@@ -163,16 +163,31 @@ private let fileSizeFormatter: ByteCountFormatter = {
 }()
 
 enum Pasteboard {
+    /// `string` on the general pasteboard. Never in a test host
+    /// (`AdminShell.insideTests`): a test hands a pasteboard of its own to
+    /// whatever copies (`copy(_:to:)`), and a press of a button that calls
+    /// this directly copies nothing there, whatever the code under test
+    /// does. Never mutate the check (`NoRealDefaultsTests`).
     static func copy(_ string: String) {
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        pb.setString(string, forType: .string)
+        guard !AdminShell.insideTests else { return }
+        copy(string, to: NSPasteboard.general)
+    }
+
+    /// `string`, alone, on `pasteboard`: whatever was there goes. A test
+    /// passes a pasteboard of its own (`NSPasteboard(name:)`), never the
+    /// general one.
+    static func copy(_ string: String, to pasteboard: NSPasteboard) {
+        pasteboard.clearContents()
+        pasteboard.setString(string, forType: .string)
     }
 }
 
 struct MetaCell: View {
     let label: String
     let value: String
+    /// The value's color: the text color, or a status color for a reading
+    /// that asks for attention (the device page's Developer Mode "Off").
+    var valueColor: Color = Palette.text
     /// `Metrics.radiusInner` when this cell sits inside another card, which is
     /// the caller's business and not this component's: `DeviceCard` nests a row
     /// of these, but `AppDetailView`'s meta strip puts them straight onto the
@@ -203,7 +218,7 @@ struct MetaCell: View {
             Text(label).labelCaps()
             Text(value)
                 .font(AppFont.mono)
-                .foregroundStyle(Palette.text)
+                .foregroundStyle(valueColor)
                 .lineLimit(1)
                 .truncationMode(.middle)
         }
@@ -469,7 +484,7 @@ struct MacInstallStrip: View {
             if lines == nil, let onStop {
                 Button("Stop", action: onStop)
                     .controlSize(.small)
-                    .help("Stop waiting for PlayCover's install. PlayCover keeps what it was handed.")
+                    .help("Stop waiting for PlayCover's install. PlayCover keeps the build and continues.")
             }
             if lines != nil {
                 Button(action: onDismiss) {
@@ -549,11 +564,44 @@ struct TagChip: View {
     /// describing it: the app row's Update (2.4).
     var accent = false
 
+    /// A status's color, drawn as `accent` draws the accent, for a chip
+    /// that says something needs a look: the app row's Out of date, in
+    /// `Palette.warn`. Nil draws `accent`'s choice.
+    var tint: Color? = nil
+
+    /// On a selected row's fill (`Palette.accentSelect`): `Palette.text` on
+    /// a fill of it at `onSelectionFill`, whatever the chip's color, so every
+    /// chip reads against the selection at 4.5:1 or more (4.76:1), where an
+    /// accent chip on it fell to 1.8:1 and a warn one to 3.2:1. The sidebar's
+    /// app rows use it (`AppSidebarRow`), and Add App's picked result.
+    var onSelection = false
+
+    /// The opacity of `Palette.text` behind an `onSelection` chip's words.
+    static let onSelectionFill = 0.12
+
+    /// What the chip is drawn in: its words' color, and its fill's color
+    /// and opacity. One value, so a test can measure the pair.
+    struct Colors {
+        let text: Color
+        let fill: Color
+        let fillOpacity: Double
+    }
+
+    var colors: Colors {
+        if onSelection { return Colors(text: Palette.text, fill: Palette.text, fillOpacity: Self.onSelectionFill) }
+        // The color the chip is drawn in, if any: `tint`, else the accent.
+        if let color = tint ?? (accent ? Palette.accent : nil) {
+            return Colors(text: color, fill: color, fillOpacity: 0.18)
+        }
+        return Colors(text: Palette.textMuted, fill: Palette.surface, fillOpacity: 1)
+    }
+
     var body: some View {
+        let colors = colors
         content
             .padding(.horizontal, 6).padding(.vertical, 2)
-            .background(accent ? Palette.accent.opacity(0.18) : Palette.surface)
-            .foregroundStyle(accent ? Palette.accent : Palette.textMuted)
+            .background(colors.fill.opacity(colors.fillOpacity))
+            .foregroundStyle(colors.text)
             .clipShape(Capsule())
     }
 
@@ -588,11 +636,12 @@ struct TagChip: View {
 
 // `DeliveryBadge` used to live here — a warn-colored dot plus "not delivered"
 // / "out of date", for the 320pt apps column. When that column merged into the
-// sidebar the label no longer fit, and `AppSidebarRow` carries the dot alone
-// with the CLI's sentence on hover. Deleted rather than left standing: it had
-// no remaining callers, and a second renderer of delivery state is exactly how
-// the sidebar and the detail pane drift apart on what counts as needing
-// attention. `DeliveryKind.needsAttention` is still the single decision.
+// sidebar the label didn't fit, and `AppSidebarRow` carried the dot alone
+// with the CLI's sentence on hover; it carries an Out of date `TagChip`
+// (2.7). Deleted rather than left standing: it had no remaining callers, and
+// a second renderer of delivery state is exactly how the sidebar and the
+// detail pane drift apart on what counts as needing attention.
+// `DeliveryKind.needsAttention` is still the single decision.
 
 /// An app's icon — real artwork when `ArtworkStore` has resolved it, and the
 /// lettered tile when it hasn't.
@@ -693,7 +742,11 @@ struct BuildButton: View {
                 // — a control three times the height of the two beside it.
                 // Pinned, the pressure goes to the header's bundle-id line
                 // instead, which truncates cleanly.
-                Text(label)
+                // Always the title (D§6.1 item 1), never the stage, "Done" or
+                // "Retry": the main button isn't a second status line. The dot
+                // beside it, and the page's status line, say how the build is
+                // going.
+                Text(title)
                     .font(AppFont.bodyMedium)
                     .foregroundStyle(labelColor)
                     .lineLimit(1)
@@ -726,22 +779,6 @@ struct BuildButton: View {
         switch state {
         case .failed: return Palette.danger
         default: return Palette.success
-        }
-    }
-
-    private var label: String {
-        switch state {
-        case .idle: return title
-        // In plain words, not the CLI's stage name (`StageName`), and on its
-        // own: "Building — Sending to LiveContainer" took about 110 pt more
-        // than the wire name did, all of it from the app's name beside it.
-        case .running(let stage): return "\(StageName.plain(stage))…"
-        case .ok: return "Done"
-        case .failed: return "Retry"
-        // Not "Canceled": the button's job is to name what pressing it does,
-        // and the state is already told by the amber dot beside it plus the
-        // log's own last line.
-        case .cancelled: return title
         }
     }
 

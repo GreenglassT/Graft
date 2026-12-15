@@ -114,6 +114,8 @@ def test_several_others_and_the_default_missing_asks(tmp_path: Path, bench) -> N
     assert installer.SEVERAL_CONNECTED == "several devices are connected: pick one"
     assert caught.value.hint.startswith("iPhone 15 Pro, the default, isn't connected.")
     assert "--device <UDID>" in caught.value.hint
+    assert caught.value.hint.endswith(
+        "or choose one with Change on the app's page in Graft.app"), caught.value.hint
 
 
 def test_nothing_connected(tmp_path: Path, bench) -> None:

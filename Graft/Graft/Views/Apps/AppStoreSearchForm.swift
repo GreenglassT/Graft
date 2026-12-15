@@ -34,19 +34,20 @@ struct AppStoreSearchForm: View {
     }
     static let offline = AppStoreSearchOffline.message
     static let rateLimited = AppStoreSearchRateLimited.message
-    static func failed(_ message: String) -> String { "The search didn't work: \(message)" }
+    static func failed(_ message: String) -> String { "The search failed: \(message)" }
     static let storeLabel = "Store"
     static let searchingLabel = "Searching"
-    static let addedLabel = "Added"
+    /// The chip on a result already in Graft: the device page's Installed
+    /// apps chip, by its text (D§5.4), so the two can't drift.
+    static let inGraftLabel = DeviceAppTile.configuredChipLabel
     static let selectedValue = "Selected"
-    static let applesOwn = "One of Apple's own apps. iOS ships it, and only Apple can sign it, "
-        + "so Graft can't get it from the App Store or build it."
-    /// What VoiceOver reads for a row: what the row shows, the "Added" chip
-    /// included. Whether it is the picked row is its value and its selected
+    static let applesOwn = "Built-in Apple app: only Apple can sign it, so Graft can't download or build it."
+    /// What VoiceOver reads for a row: what the row shows, the "In Graft"
+    /// chip included. Whether it is the picked row is its value and its selected
     /// trait (`selectedValue`).
     static func rowLabel(_ result: AppStoreSearchResult) -> String {
         "\(result.name), \(result.developer), \(price(result))"
-            + (result.configuredAs != nil ? ", \(addedLabel)" : "")
+            + (result.configuredAs != nil ? ", \(inGraftLabel)" : "")
     }
 
     /// The pick after an arrow key: `step` rows on from `picked` (down is
@@ -60,7 +61,6 @@ struct AppStoreSearchForm: View {
         }
         return results[min(max(at + step, 0), results.count - 1)]
     }
-    static func storefront(_ country: String) -> String { "From the \(country) App Store" }
     /// A listing with no usable price: never "Free" (the CLI's
     /// `appstore_search.PRICE_UNKNOWN`, pinned by tests/test_appstore_search.py).
     static let priceUnknown = "Price unknown"
@@ -84,13 +84,11 @@ struct AppStoreSearchForm: View {
         case let .paid(price) where !appStoreGets:
             return "\(price) on the App Store."
         case let .paid(price):
-            return "\(price) on the App Store. Graft can only download apps the Apple ID you sign "
-                + "in with (Settings › App Store) already owns, so buy it in the App Store first."
+            return "\(price). Graft downloads only apps your Apple ID owns: buy it in the App Store first."
         case .unknown where !appStoreGets:
-            return "The App Store didn't say what this app costs."
+            return "Price unknown."
         case .unknown:
-            return "The App Store didn't say what this app costs. Graft can only download "
-                + "apps the Apple ID you sign in with (Settings › App Store) already owns."
+            return "Price unknown. Graft downloads only apps your Apple ID owns."
         }
     }
     static func alreadyAdded(_ name: String) -> String { "Already added as “\(name)”." }
@@ -177,13 +175,10 @@ struct AppStoreSearchForm: View {
         case let .failed(message):
             retryLine(Self.failed(message), color: Palette.danger)
         case let .results(results, _, country):
-            VStack(alignment: .leading, spacing: 4) {
-                ScrollView {
-                    LazyVStack(spacing: 2) { ForEach(results) { row($0, country: country) } }
-                }
-                .frame(height: CGFloat(min(results.count, Self.visibleRows)) * Self.rowHeight)
-                line(Self.storefront(country), color: Palette.textDim)
+            ScrollView {
+                LazyVStack(spacing: 2) { ForEach(results) { row($0, country: country) } }
             }
+            .frame(height: CGFloat(min(results.count, Self.visibleRows)) * Self.rowHeight)
         }
     }
 
@@ -198,7 +193,7 @@ struct AppStoreSearchForm: View {
         HStack(alignment: .firstTextBaseline, spacing: Metrics.controlGap) {
             line(text, color: color)
             Spacer(minLength: Metrics.controlGap)
-            Button("Try Again") { search.retry(term: term) }
+            Button("Try again") { search.retry(term: term) }
         }
     }
 
@@ -210,26 +205,40 @@ struct AppStoreSearchForm: View {
                         image: result.iconPath.flatMap(ArtworkStore.image(atPath:)))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(result.name).font(AppFont.bodyMedium).foregroundStyle(Palette.text).lineLimit(1)
-                    Text(result.developer).font(AppFont.monoSmall).foregroundStyle(Palette.textDim).lineLimit(1)
+                    Text(result.developer).font(AppFont.monoSmall)
+                        .foregroundStyle(isPicked ? Palette.onAccentMuted : Palette.textDim).lineLimit(1)
                 }
                 Spacer(minLength: Metrics.controlGap)
-                if result.configuredAs != nil { TagChip(label: Self.addedLabel) }
+                if result.configuredAs != nil { TagChip(label: Self.inGraftLabel, onSelection: isPicked) }
                 Text(Self.price(result))
                     .font(AppFont.monoSmall)
-                    .foregroundStyle(result.acquisition == .free ? Palette.textDim : Palette.warn)
+                    .foregroundStyle(Self.priceColor(result, picked: isPicked))
             }
             .padding(.horizontal, 8).padding(.vertical, 6)
             .frame(height: Self.rowHeight - 2)
-            .background(isPicked ? Palette.surface : Color.clear)
+            .background(Self.rowFill(picked: isPicked))
             .clipShape(RoundedRectangle(cornerRadius: Metrics.radiusInner))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         // The explicit label replaces the one SwiftUI would build from the
-        // content, so it says everything the row shows, "Added" included.
+        // content, so it says everything the row shows, "In Graft" included.
         .accessibilityLabel(Self.rowLabel(result))
         .accessibilityValue(isPicked ? Self.selectedValue : "")
         .accessibilityAddTraits(isPicked ? .isSelected : [])
+    }
+
+    /// A row's fill: the app's selection fill (`Palette.accentSelect`,
+    /// as a selected sidebar row's) for the picked result, so the pick
+    /// shows, and none for the rest.
+    static func rowFill(picked: Bool) -> Color { picked ? Palette.accentSelect : .clear }
+
+    /// A row's price's color: dim for free and amber for paid, and on the
+    /// picked row's fill the selection's quiet text (`Palette.onAccentMuted`),
+    /// which reads there where both don't.
+    static func priceColor(_ result: AppStoreSearchResult, picked: Bool) -> Color {
+        if picked { return Palette.onAccentMuted }
+        return result.acquisition == .free ? Palette.textDim : Palette.warn
     }
 
     private func pickedDetails(_ result: AppStoreSearchResult) -> some View {

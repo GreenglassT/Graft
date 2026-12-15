@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Settings › Command-line tool: `graft` in Terminal, linked to this app's
-/// own CLI (`CommandLineTool`).
+/// Settings › Other's Command-line tool row: `graft` in Terminal, linked to
+/// this app's own CLI (`CommandLineTool`).
 ///
 /// Release builds only (`isOffered`): a Debug build has no
 /// `Contents/Helpers/graft` to link.
@@ -24,13 +24,16 @@ struct CommandLineToolSection: View {
 
     static var isOffered: Bool { GraftExecutable.preferBundledDefault }
 
+    /// The row's name.
+    static let rowLabel = "Command-line tool"
     static let installLabel = "Install graft for Terminal"
     static let reinstallLabel = "Reinstall"
-    static let replaceLabel = "Replace it…"
+    static let replaceLabel = "Replace…"
     static let pipxUninstall = "pipx uninstall graft-ipa"
     /// Beside the PATH advice: ask the login shell again, once the line is in.
     static let checkAgainLabel = "Check again"
-    static let checkAgainCaption = "Added it? Open a new Terminal window to use it there, and check again here."
+    static let checkAgainCaption = "After adding the line, open a new Terminal window to use graft, "
+        + "then click Check again."
 
     /// In place of every action, while the app runs from somewhere a link
     /// would not outlive (`AppLocation`).
@@ -41,21 +44,21 @@ struct CommandLineToolSection: View {
     static func statusLine(_ status: CommandLineTool.Status, link: String, shadowedBy: String? = nil) -> String {
         switch status {
         case .notInstalled:
-            return "Not installed. This puts a link to the app's graft at \(link)."
+            return "Not installed. Installing links \(link) to this app's graft."
         case .installed:
             if let shadowedBy {
                 return "Installed at \(link), but \(shadowedBy) comes first on your shell's PATH, "
                     + "so graft in Terminal runs that one."
             }
-            return "Installed: graft in Terminal runs this app's, through \(link)."
+            return "Installed at \(link)"
         case let .otherGraft(path):
             return "Another graft is at \(link): \(path)."
         case let .broken(path):
-            return "The link at \(link) is broken: it points to \(path), which isn't there any "
-                + "more. Graft.app was probably moved. Reinstall points it at this copy."
+            return "The link at \(link) is broken: it points to \(path), which doesn't exist. "
+                + "Graft.app may have moved. Reinstall to link this copy."
         case .blockedByNonFile:
-            return "A folder is at \(link), so there's no room for the link. "
-                + "Move it out of the way, then come back."
+            return "A folder is at \(link), so Graft can't create the link. "
+                + "Move the folder, then check again."
         }
     }
 
@@ -78,8 +81,7 @@ struct CommandLineToolSection: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Metrics.titleGap) {
-            SectionTitle(text: "Command-line tool")
+        settingRow(Self.rowLabel) {
             VStack(alignment: .leading, spacing: Metrics.rowGap) {
                 if let status {
                     HStack(alignment: .firstTextBaseline) {
@@ -103,7 +105,7 @@ struct CommandLineToolSection: View {
                     }
                     if Self.offersPipxUninstall(status) {
                         CopyLine(
-                            caption: "Optional, if pipx installed it: remove that copy",
+                            caption: "Optional: if pipx installed graft, remove that copy",
                             text: Self.pipxUninstall
                         )
                     }
@@ -141,8 +143,6 @@ struct CommandLineToolSection: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .padding(Metrics.cardPadding)
-            .cardStyle()
         }
         // Each time the section appears: an app moved in Finder, or a link
         // changed in Terminal, shows the next time Settings is opened. The
@@ -228,7 +228,7 @@ private struct CopyLine: View {
                 Spacer()
                 Button("Copy") { Pasteboard.copy(text) }
                     .buttonStyle(.borderless)
-                    .font(AppFont.label)
+                    .controlSize(.small)
                     .foregroundStyle(Palette.accent)
                     .accessibilityLabel("Copy \(text)")
                     .help("Copy \(text)")

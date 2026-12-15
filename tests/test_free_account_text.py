@@ -119,13 +119,13 @@ def test_the_readme_points_at_the_same_places() -> None:
 def test_the_certificate_step_says_what_ios_26_does_without_it() -> None:
     """On iOS 26 a free Apple ID's LiveContainer opens nothing until its
     certificate is imported from SideStore, and iloader does not do that step
-    although its README says it does. The step says both, in the words the
-    phone and LiveContainer use."""
+    although its README says it does. The step says both."""
     step = config.FREE_DEVICE_STEPS[-1]
 
-    assert "open Settings and tap Import Certificate from SideStore" in step
-    assert "iloader doesn't do this for you" in step
-    assert '"JITLess mode is required since iOS 26"' in step
+    assert step == (
+        "In LiveContainer: Settings › Import Certificate from SideStore. iloader doesn't do this "
+        "step. On iOS 26 and later, apps won't open until the certificate is imported."
+    )
 
 
 def test_the_free_device_steps_send_nobody_to_terminal() -> None:

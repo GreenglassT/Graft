@@ -8,16 +8,34 @@ struct RemoveDataSheet: View {
     @ObservedObject var store: RemoveDataStore
     @State private var confirming = false
 
-    static let title = "Remove Graft's Data"
+    static let title = "Remove Graft's data"
     static let menuTitle = "Remove Graft's Data…"
-    static let intro = "Moving Graft.app to the Trash removes only the app. This is what it "
-        + "keeps elsewhere on this Mac. Check what to remove."
+    static let intro = "Moving Graft.app to the Trash removes only the app. Graft also keeps the "
+        + "items below on this Mac. Select the ones to remove."
+    static let confirmTitle = "Remove the selected items?"
+    static let finding = "Finding Graft's data…"
     static let warning = "Removing can't be undone."
     static let afterwards = "Graft.app is still on this Mac. To remove it too, quit Graft, then "
         + "move Graft.app to the Trash."
     static let foldersComeBack = "Until you quit, Graft's background checks may make its "
         + "folders again, empty."
     static let nothingHere = "Graft keeps nothing outside Graft.app on this Mac."
+
+    /// The footer's main action, which asks first (`confirmTitle`).
+    static let removeLabel = "Remove…"
+    /// Remove…'s role, and the color that shows it: it removes what's
+    /// checked for good. The role alone draws nothing in a sheet's footer, so
+    /// Remove… is tinted as Set up decryption's "Run unverified copy as
+    /// root…" is.
+    static let removeRole = ButtonRole.destructive
+    static let removeTint = Palette.danger
+
+    /// The sheet's height: it fits Graft's window at its smallest,
+    /// `Metrics.windowMinHeight` (560 pt), and so at the 612 a new user's
+    /// opens at. A sheet starts under the window's toolbar, 52 to 66 points
+    /// down (measured), which leaves 494 at the least. The title and the
+    /// buttons stay in view, and the list between them scrolls.
+    static let height: CGFloat = 480
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -33,7 +51,7 @@ struct RemoveDataSheet: View {
             footer
         }
         .padding(20)
-        .frame(width: 620, height: 600)
+        .frame(width: 620, height: Self.height)
         .background(Palette.bg)
         // TerminationHold isn't observable: what Graft is doing is read
         // again every second while the sheet is up.
@@ -43,7 +61,7 @@ struct RemoveDataSheet: View {
                 try? await Task.sleep(for: .seconds(1))
             }
         }
-        .alert("Remove what you checked?", isPresented: $confirming) {
+        .alert(Self.confirmTitle, isPresented: $confirming) {
             Button("Remove", role: .destructive) { Task { await store.remove() } }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -53,7 +71,7 @@ struct RemoveDataSheet: View {
 
     static func confirmation(count: Int, bytes: Int) -> String {
         let what = count == 1 ? "1 item" : "\(count) items"
-        return "This removes \(what) (\(fileSize(bytes))) for good. \(warning)"
+        return "This removes \(what) (\(fileSize(bytes))). \(warning)"
     }
 
     // MARK: Content
@@ -62,7 +80,7 @@ struct RemoveDataSheet: View {
     private var content: some View {
         switch store.phase {
         case .loading:
-            busy("Looking for what Graft keeps…")
+            busy(Self.finding)
         case .removing:
             busy("Removing…")
         case let .failed(message):
@@ -260,7 +278,7 @@ struct RemoveDataSheet: View {
                     Symbols.attention.image
                         .foregroundStyle(Palette.warn)
                         .accessibilityHidden(true)
-                    Text("\(Self.warning) Checked: \(fileSize(store.chosenBytes)).")
+                    Text("\(Self.warning) Selected: \(fileSize(store.chosenBytes)).")
                         .font(AppFont.body)
                         .foregroundStyle(Palette.textMuted)
                 }
@@ -268,8 +286,24 @@ struct RemoveDataSheet: View {
                 Button("Cancel") { store.close() }
                     .keyboardShortcut(.cancelAction)
                     .disabled(store.phase == .removing)
-                Button("Remove…", role: .destructive) { confirming = true }
+                Button(Self.removeLabel, role: Self.removeRole) { confirming = true }
+                    .tint(Self.removeTint)
                     .disabled(!store.canRemove)
+            }
+        }
+    }
+}
+
+extension RemoveDataSheet {
+    /// The sheet over the view it's on, while `store` says it's up: the
+    /// main window's content (`GraftApp`), which Help › Remove Graft's
+    /// Data… opens first (`RemoveDataCommand`).
+    struct Presenter: ViewModifier {
+        @ObservedObject var store: RemoveDataStore
+
+        func body(content: Content) -> some View {
+            content.sheet(isPresented: $store.isPresented) {
+                RemoveDataSheet(store: store)
             }
         }
     }

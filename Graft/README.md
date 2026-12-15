@@ -16,7 +16,7 @@ app from source.
   - A Debug build (Xcode's Run, the test suite) looks the CLI up instead, as described below.
 - The app and the CLI share `~/.config/graft/config.yaml` and
   `~/.local/state/graft/log.sqlite`.
-- At launch, and again on Check again or Preflight's Re-run (at most once every 10 seconds), the app reads your login shell's
+- At launch, and again on Check again (at most once every 10 seconds), the app reads your login shell's
   environment (your shell from the user database, run as `-l -i -c`, or
   `-i -c` for csh and tcsh, given 5 seconds), so the CLI sees the same
   `PATH`, `XDG_*` directories, `GRAFT_*` variables and `.p12` password
@@ -24,17 +24,17 @@ app from source.
   carries on without it, and a later re-read that gets no answer keeps the
   last one that did.
 - A Debug build looks for `graft` in `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and `/opt/local/bin`, then on that `PATH`. So for development, the CLI must be installed, for example as the repo's venv on `TEST_RUNNER_PATH` or with pipx.
-- First-run setup happens in the app: Welcome, then "Do you have a paid Apple Developer account?" (`AccountSetupView`, running `graft --init --account …`). A Debug build first shows the commands that install the CLI. Once it is set up, coming back to the window re-reads the app list, so an account change made in Terminal is picked up without a relaunch, and Settings' tool checks run again for the new account. A `config.yaml` that did not parse is read again too, so fixing it in an editor clears Settings' notice.
+- First-run setup happens in the app: Welcome, then "Apple account type", with Free Apple ID and Paid Apple Developer account (`AccountSetupView`, running `graft --init --account …`). A Debug build first shows the commands that install the CLI. Once it is set up, coming back to the window re-reads the app list, so an account change made in Terminal is picked up without a relaunch, and Settings' tool checks run again for the new account. A `config.yaml` that did not parse is read again too, so fixing it in an editor clears Settings' notice.
 - Everything else the CLI does has a place in the app, including the App
-  Store Connect key (Settings, which runs `--set-portal`). What stays in
+  Store Connect key (Settings › Account and signing, which runs `--set-portal`). What stays in
   Terminal: `--config`,
   `--verbose`, `--describe`, and building tools from source for the pipx
-  install. App Store sign-in, Set Up Decryption and Get (free) are in
-  Settings › App Store and the app pane.
+  install. App Store sign-in, Set up decryption… and Get (free) are in
+  Settings › App Store and the app's page.
 
 ## Requirements
 
-- macOS 13 or later. That is `project.yml`'s deployment target, which `LSMinimumSystemVersion` follows; a release sets it for each download, macOS 14 for `Graft.zip` and 13 for `Graft-Intel.zip`. The app's own executable is universal (arm64 and x86_64) in both downloads; Info.plist's `GraftBundleArch` says which download a bundle is (`MacSupport`, checked against the embedded Python's Mach-O header; no key means arm64, as in a Debug build). `Graft.zip` bundles arm64 tools, and on an Intel Mac opens only to a screen that names `Graft-Intel.zip`. `Graft-Intel.zip` runs on either Mac, with App Store sign-in (Sign In… and Sign In Again…), App Store gets and Get an older version…, Set Up Decryption, Build for this Mac, Install to Mac and Get PlayCover disabled (no ipatool App Store request runs at all): on an Intel Mac each says "Needs a Mac with Apple silicon", and on an Apple silicon Mac "Needs the Apple silicon download of Graft (Graft.zip)", under a banner pointing to `Graft.zip`. On macOS 13, where `Graft.zip` doesn't open, both say it needs macOS 14 or later (`MacSupport.macOSMajorVersion`).
+- macOS 13 or later. That is `project.yml`'s deployment target, which `LSMinimumSystemVersion` follows; a release sets it for each download, macOS 14 for `Graft.zip` and 13 for `Graft-Intel.zip`. The app's own executable is universal (arm64 and x86_64) in both downloads; Info.plist's `GraftBundleArch` says which download a bundle is (`MacSupport`, checked against the embedded Python's Mach-O header; no key means arm64, as in a Debug build). `Graft.zip` bundles arm64 tools, and on an Intel Mac opens only to a screen that names `Graft-Intel.zip`. `Graft-Intel.zip` runs on either Mac, with App Store sign-in (Sign in… and Sign in again…), App Store gets and Get an older version…, Set up decryption…, Build for this Mac, Install on Mac… and Get PlayCover disabled (no ipatool App Store request runs at all): on an Intel Mac each says "Needs a Mac with Apple silicon", and on an Apple silicon Mac "Needs the Apple silicon download of Graft (Graft.zip)", under a banner pointing to `Graft.zip`. On macOS 13, where `Graft.zip` doesn't open, both say it needs macOS 14 or later (`MacSupport.macOSMajorVersion`).
 - Xcode, and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`)
 
 Xcode is for building the app. Running a release build needs neither Xcode

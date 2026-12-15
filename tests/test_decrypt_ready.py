@@ -108,7 +108,7 @@ def _check(key, label, ok, detail, fix=None, blocking=True, short_fix=None):
                                blocking=blocking, short_fix=short_fix)
 
 
-FRIDA_OK = _check("frida", "frida reachable", True, "reachable, 113 processes")
+FRIDA_OK = _check("frida", "frida", True, "reachable, 113 processes")
 SSH_OK = _check("ssh", "SSH login", True, "SSH-2.0-OpenSSH_9.6, authenticated as root")
 
 
@@ -120,15 +120,16 @@ class TestTheSummary:
         report = _readiness(
             [FRIDA_OK, SSH_OK, _check("foreground", "App on screen", False, "nothing on screen",
                                       fix="nothing to fix", blocking=False)],
-            [BackendStatus(FRIDA, True), BackendStatus(BAGBAK, False, "bagbak is not installed")],
+            [BackendStatus(FRIDA, True), BackendStatus(BAGBAK, False, "not installed")],
         )
         # Nothing on screen is no obstacle: the dump launches the app itself.
         assert report.summary == "Ready"
 
     def test_the_first_blocking_check_its_detail_and_its_short_fix(self):
         rejected = _check("ssh", "SSH login", False, "SSH-2.0-OpenSSH_9.6, but the login was rejected",
-                          fix="set the device's root password again: Set root password… on the "
-                              "device's Decrypt card, or from Terminal `graft --set-ssh-password`",
+                          fix="set the device's root password again: Set root password… in Dump "
+                              "an app on the device's page, or from Terminal `graft "
+                              "--set-ssh-password`",
                           short_fix="set the root password again")
         report = _readiness([FRIDA_OK, rejected], [BackendStatus(FRIDA, False, "it pulls the app over SSH")])
         assert report.summary == (
@@ -138,7 +139,7 @@ class TestTheSummary:
 
     def test_checks_are_read_in_order(self):
         report = _readiness(
-            [_check("frida", "frida reachable", False, "the frida module is needed to check the jailbreak",
+            [_check("frida", "frida", False, "the frida module is needed to check the jailbreak",
                     fix="git clone …"),
              _check("ssh", "SSH login", False, "no SSH server answered on the device", fix="install OpenSSH")],
             [],
@@ -146,19 +147,19 @@ class TestTheSummary:
         assert report.summary.startswith("the frida module is needed")
 
     def test_a_check_with_no_fix_says_what_is_wrong(self):
-        report = _readiness([_check("frida", "frida reachable", False, "frida-server is not reachable: x")], [])
+        report = _readiness([_check("frida", "frida", False, "frida-server is not reachable: x")], [])
         assert report.summary == "frida-server is not reachable: x"
 
     def test_every_check_passing_with_no_backend_names_the_first_backend(self):
         report = _readiness(
             [FRIDA_OK, SSH_OK],
-            [BackendStatus(FRIDA, False, "frida-ios-dump is not set up"),
-             BackendStatus(BAGBAK, False, "bagbak is not installed")],
+            [BackendStatus(FRIDA, False, "not set up"),
+             BackendStatus(BAGBAK, False, "not installed")],
         )
-        assert report.summary == "No dump tool can run here — frida-ios-dump is not set up"
+        assert report.summary == "No dump tool can run here — frida-ios-dump: not set up"
 
     def test_a_long_detail_gives_way_to_the_fix(self):
-        long = _check("frida", "frida reachable", False, "x" * 400, fix="restart the jailbreak")
+        long = _check("frida", "frida", False, "x" * 400, fix="restart the jailbreak")
         summary = _readiness([long], []).summary
         assert len(summary) <= decrypt_ready.SUMMARY_MAX
         assert summary.endswith("… — restart the jailbreak")
@@ -205,7 +206,7 @@ def test_the_summary_fits_a_card_line_in_every_state(monkeypatch, tmp_path, stat
     monkeypatch.setattr(bagbak, "bundled_frida_version", lambda: None)
     summary = decrypt_ready.check("U").summary
     assert len(summary) <= decrypt_ready.SUMMARY_MAX, (len(summary), summary)
-    assert "\n" not in summary and not summary.startswith(("frida reachable", "SSH login"))
+    assert "\n" not in summary and not summary.startswith(("frida:", "SSH login"))
 
 
 def test_a_device_that_no_longer_trusts_this_mac_is_told_to_trust_it(monkeypatch, tmp_path):

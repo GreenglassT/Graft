@@ -56,7 +56,7 @@ final class DevicesStore: ObservableObject {
     /// build-options popover's device picker, and the app pane's build-target
     /// bar — and they had two copies of the string between them before the bar
     /// existed. Shared here, on the store that owns `hasLoaded` and
-    /// `isLoading`, for the same reason `DeliveryKind.stateLabel` is shared: a
+    /// `isLoading`, for the same reason `DeliveryKind.statusLabel` is shared: a
     /// third spelling of a sentence three surfaces show about the same second
     /// of waiting is how they drift.
     ///
@@ -145,6 +145,18 @@ final class DevicesStore: ObservableObject {
     /// Unpublished: compared, never drawn.
     private var lastBus: Bus?
 
+    /// The number the newest `load` was given as it started. Listings overlap
+    /// (a poll's escalation, Refresh, the reload after Forget or a pairing)
+    /// and land in the order they finish, so a listing that started before
+    /// the newest one applied (`newestApplied`) is dropped: a slow full
+    /// listing started before Forget would bring the TV's row back until the
+    /// next poll.
+    /// Unpublished: bookkeeping, which nothing draws.
+    private var loadsStarted = 0
+    /// The number of the newest `load` whose listing was applied.
+    /// Unpublished: bookkeeping, which nothing draws.
+    private var newestApplied = 0
+
     init(runner: CLIRunner) {
         self.runner = runner
     }
@@ -171,7 +183,7 @@ final class DevicesStore: ObservableObject {
         }
         let connected = new.udids.subtracting(old.udids).sorted().map { udid in
             new.unreadable.contains(udid)
-                ? "\(name(udid, in: new)) connected. Unlock it and tap Trust."
+                ? "\(name(udid, in: new)) connected. Unlock the device and tap Trust."
                 : "\(name(udid, in: new)) connected."
         }
         let gone = old.udids.subtracting(new.udids).sorted().map { "\(name($0, in: old)) disconnected." }
@@ -227,6 +239,8 @@ final class DevicesStore: ObservableObject {
         showingProgress: Bool = true
     ) async throws -> [DeviceRecord] {
         let args = argsOverride ?? [Flag.json, Flag.devices]
+        loadsStarted += 1
+        let mine = loadsStarted
         if showingProgress { setIfChanged(\.isLoading, true) }
         // The attempt is finished the moment we stop awaiting the CLI, whether
         // it exited 0, exited non-zero, or never launched — so both flags are
@@ -287,11 +301,20 @@ final class DevicesStore: ObservableObject {
             // dropping it would clear the install target picked in
             // AppDetailView because an unrelated `--devices` run failed. The
             // banner `lastError` raises is what says the list may be stale.
-            if clearingDeviceErrorsOnFailure, !Task.isCancelled {
+            //
+            // A listing older than the newest one applied leaves the list
+            // alone too: its failure is about a bus that newer listing has
+            // already described.
+            if clearingDeviceErrorsOnFailure, !Task.isCancelled, mine > newestApplied {
                 setIfChanged(\.deviceErrors, [])
             }
             throw error
         }
+        // Older than the newest listing applied: it describes a bus that has
+        // moved on since (`newestApplied`), so it changes nothing, and the
+        // caller gets the devices shown.
+        guard mine > newestApplied else { return devices }
+        newestApplied = mine
         setIfChanged(\.devices, events.compactMap { event in
             if case let .device(record) = event { return record }
             return nil

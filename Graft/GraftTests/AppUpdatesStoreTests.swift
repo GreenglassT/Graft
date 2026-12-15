@@ -25,9 +25,7 @@ final class AppUpdatesStoreTests: XCTestCase {
     private let hold = TerminationHold(control: InertControl())
 
     private func throwawayDefaults() throws -> UserDefaults {
-        let name = "AppUpdatesStoreTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        addTeardownBlock { defaults.removePersistentDomain(forName: name) }
+        let defaults = throwawayDefaults("AppUpdatesStoreTests")
         return defaults
     }
 
@@ -370,7 +368,7 @@ final class AppUpdatesStoreTests: XCTestCase {
         }
     }
 
-    /// The confirmation's full plan, offline, said "Nothing left to update"
+    /// The confirmation's full plan, offline, said "No updates remaining"
     /// and cleared the badges. It shows what Graft knows, and says so.
     func test_the_confirmation_offline_shows_what_graft_knows() async throws {
         for shape in Shape.allCases {
@@ -562,7 +560,7 @@ final class AppUpdatesStoreTests: XCTestCase {
     /// What the confirmation's row says of an App Store answer Graft
     /// couldn't check now (§2.5).
     private static let carriedStoreLine =
-        "App Store 1.0 → 2.0: couldn't check the App Store now; Update gets it once it answers"
+        "App Store 1.0 → 2.0: couldn't reach the App Store; Update downloads it when the App Store responds"
 
     /// The last online answer, from this CLI: the App Store's `store`, and
     /// `tweaks`, each answered.
@@ -983,7 +981,7 @@ final class AppUpdatesStoreTests: XCTestCase {
         XCTAssertEqual(said.last, "Couldn't check canister.me. 1 app has an update.")
         store.openConfirmation(apps: ["example"])
         await eventually { store.confirmation?.plan != nil }
-        XCTAssertEqual(store.confirmation?.sourceNote, "Couldn't check canister.me; showing what Graft knows.")
+        XCTAssertEqual(store.confirmation?.sourceNote, "Couldn't check canister.me; showing the last known results.")
         store.cancelConfirmation()
         let checks = cli.argv().count
         clock.now += AppUpdatesStore.interval - 60 * 60 + 1
@@ -1037,15 +1035,15 @@ final class AppUpdatesStoreTests: XCTestCase {
                             attached: Self.both)
         let offline = note([Self.storeDown(tweaks: [Self.tweakDown()])], checksFailed: true)
 
-        XCTAssertEqual(offline.offlineNote, "Couldn't check online; showing what Graft knows.")
+        XCTAssertEqual(offline.offlineNote, "Couldn't check online; showing the last known results.")
         XCTAssertNil(offline.sourceNote, "offline has its own note")
-        XCTAssertEqual(note([Self.storeDown()]).sourceNote, "Couldn't check the App Store; showing what Graft knows.")
-        XCTAssertEqual(note([Self.canisterDown()]).sourceNote, "Couldn't check canister.me; showing what Graft knows.")
+        XCTAssertEqual(note([Self.storeDown()]).sourceNote, "Couldn't check the App Store; showing the last known results.")
+        XCTAssertEqual(note([Self.canisterDown()]).sourceNote, "Couldn't check canister.me; showing the last known results.")
         XCTAssertEqual(note([Self.storeDown(tweaks: [Self.tweakDown()])]).sourceNote,
-                       "Couldn't check the App Store or canister.me; showing what Graft knows.")
+                       "Couldn't check the App Store or canister.me; showing the last known results.")
         XCTAssertEqual(note([Self.storeDown(), F.app("bravo", tweaks: [Self.tweakDown()], install: false,
                                                      storeLookupFailed: false, attached: Self.both)]).sourceNote,
-                       "Couldn't check the App Store or canister.me; showing what Graft knows.", "across apps")
+                       "Couldn't check the App Store or canister.me; showing the last known results.", "across apps")
         XCTAssertNil(note([notSold]).sourceNote, "not sold: the App Store answered")
         XCTAssertNil(note([Self.canisterDown(tweaks: [stale])]).sourceNote, "a stale index: no source failed")
         XCTAssertNil(note([Self.canisterDown(tweaks: [unusable])]).sourceNote, "canister.me answered")
@@ -1210,7 +1208,7 @@ final class AppUpdatesStoreTests: XCTestCase {
         let plan = try XCTUnwrap(store.plans["example"])
         XCTAssertEqual(plan.showsUpdateChip, true, "premise")
 
-        XCTAssertEqual(AppUpdateText.paneLine(plan)?.action, .button("Update & Install"))
+        XCTAssertEqual(AppUpdateText.paneLine(plan)?.action, .button("Update…"))
         store.openConfirmation(apps: ["example"])
         await eventually { store.confirmation?.plan != nil }
 
@@ -1235,7 +1233,7 @@ final class AppUpdatesStoreTests: XCTestCase {
 
         XCTAssertEqual(rows.first?.changes, [])
         XCTAssertEqual(rows.first?.carried, [
-            "a.deb 1.0 → 1.1 from repo.example.com: couldn't check canister.me now; Update gets it once it answers",
+            "a.deb 1.0 → 1.1 from repo.example.com: couldn't reach canister.me; Update downloads it when canister.me responds",
         ])
     }
 
@@ -1315,7 +1313,7 @@ final class AppUpdatesStoreTests: XCTestCase {
         XCTAssertNil(line.headline, "nothing to confirm until canister.me answers")
         XCTAssertNil(line.action)
         XCTAssertEqual(line.notes, [
-            "a.deb 1.0 → 1.1 from repo.example.com: couldn't check canister.me now; you can confirm it once it answers",
+            "a.deb 1.0 → 1.1 from repo.example.com: couldn't reach canister.me; confirm it when canister.me responds",
         ])
         XCTAssertEqual(AppUpdateText.confirmRows(UpdatePlanRecord(quick: false, apps: [merged]), names: [:]), [],
                        "and no row")
@@ -1328,10 +1326,10 @@ final class AppUpdatesStoreTests: XCTestCase {
         let line = try XCTUnwrap(AppUpdateText.paneLine(merged))
 
         XCTAssertEqual(line.headline, "Update available: App Store 2.0")
-        XCTAssertEqual(line.action, .button("Update & Install"))
+        XCTAssertEqual(line.action, .button("Update…"))
         XCTAssertEqual(line.notes, [
             Self.carriedStoreLine,
-            "a.deb 1.0 → 1.1 from repo.example.com: couldn't check canister.me now; you can confirm it once it answers",
+            "a.deb 1.0 → 1.1 from repo.example.com: couldn't reach canister.me; confirm it when canister.me responds",
         ])
     }
 
@@ -1713,7 +1711,7 @@ final class AppUpdatesStoreTests: XCTestCase {
     private let before = [F.appRecord("bravo"), F.appRecord("charlie"),
                           F.appRecord("example", with: ["preferred_version": "1.2.0"])]
 
-    /// Releasing a hold in Edit… left "Update available" on the pane and
+    /// Releasing a hold in Edit App… left "Update available" on the pane and
     /// "Update All (3)" in the sidebar while the CLI had nothing to do: an
     /// app's config changed and its plan wasn't read again. Now it is, for
     /// that app alone.
@@ -2142,7 +2140,7 @@ final class AppUpdatesStoreTests: XCTestCase {
         let (store, config) = try makeStore(cli)
         store.openConfirmation(apps: ["example"])
         await eventually { store.confirmation?.plan != nil }
-        let getting = "Example+ is getting from the App Store — wait for it to finish"
+        let getting = "Example+ is downloading from the App Store — wait for it to finish"
 
         store.setAppWork(["example": getting])
 
@@ -2176,7 +2174,7 @@ final class AppUpdatesStoreTests: XCTestCase {
         jit.start(app: "example", appName: "Example+", device: try JITStoreTests.device(), livecontainer: false)
         let opening = "Graft is opening Example+ with JIT. Stop it first; an install would close it."
 
-        store.setAppWork(["example": "Example+ is getting from the App Store — wait for it to finish"])
+        store.setAppWork(["example": "Example+ is downloading from the App Store — wait for it to finish"])
 
         XCTAssertEqual(store.waitsFor(["bravo", "example"]), opening)
         XCTAssertNil(store.waitsFor(["bravo"]))
@@ -2184,7 +2182,7 @@ final class AppUpdatesStoreTests: XCTestCase {
         XCTAssertNil(config.busy)
         jit.quitStop()
         await jit.waitForEnd()
-        XCTAssertEqual(store.waitsFor(["example"]), "Example+ is getting from the App Store — wait for it to finish",
+        XCTAssertEqual(store.waitsFor(["example"]), "Example+ is downloading from the App Store — wait for it to finish",
                        "once it's over, the app's own work")
     }
 
@@ -2198,7 +2196,7 @@ final class AppUpdatesStoreTests: XCTestCase {
         XCTAssertEqual(
             AppUpdatesStore.appWork(apps: apps, staging: ["example": .getting, "delta": .providing],
                                     updatingTweak: "a.deb", names: names),
-            ["example": "Example+ is getting from the App Store — wait for it to finish",
+            ["example": "Example+ is downloading from the App Store — wait for it to finish",
              "bravo": "A tweak Bravo+ uses is updating — wait for it to finish",
              "delta": "Delta+ is staging an IPA — wait for it to finish"]
         )
@@ -2224,6 +2222,37 @@ final class AppUpdatesStoreTests: XCTestCase {
         XCTAssertEqual(store.progress?.end?.ok, true)
         XCTAssertEqual(store.lastFinished?.apps, ["example"])
         await eventually { cli.argv().contains("--json --update --all --plan --quick") }
+    }
+
+    /// A download's end names the version it staged, which can differ from
+    /// the planned one: it is a success when the CLI said it staged a file
+    /// (`ipa-provided`), and a failure, with its error, when it didn't.
+    func test_a_download_ends_as_a_check_by_what_the_cli_staged_not_by_its_version() async throws {
+        let provided = #"{"type":"ipa-provided","app":"example","bundle_id":"com.example.app","version":"4.2.1","filename":"com.example.app_4.2.1.ipa","path":"/c/x.ipa","size_bytes":1}"#
+        let lines = [
+            F.planLine([F.app("example", displayName: "Photos", to: "4.2"), F.app("bravo", displayName: "Maps", to: "1.0")],
+                       quick: false),
+            F.step("example", "get", "start", "4.2"),
+            provided,
+            F.step("example", "get", "end", "4.2.1"),
+            F.step("example", "build", "skipped", "nothing newer"),
+            F.appEnd("example", ok: true, done: ["get"], targets: [F.targetEnd(ok: true)]),
+            F.step("bravo", "get", "start", "1.0"),
+            F.step("bravo", "get", "end", "your Apple ID doesn't have this app"),
+            F.appEnd("bravo", ok: false, left: ["get", "build"], error: "your Apple ID doesn't have this app"),
+            F.end(ok: false, updated: ["example"], failed: ["bravo"]),
+        ].joined(separator: "\n")
+        let (store, _) = try makeStore(try fakeCLI(run: lines, runExit: 1))
+        let plan = F.record([F.app("example", displayName: "Photos", to: "4.2"), F.app("bravo", displayName: "Maps", to: "1.0")])
+
+        store.start(apps: ["example", "bravo"], withAffected: false, plan: plan)
+        await eventually { store.lastFinished != nil }
+
+        let texts = store.log.lines.map(\.text)
+        XCTAssertTrue(texts.contains("✓ Photos: Downloading 4.2 from the App Store"), "\(texts)")
+        XCTAssertTrue(texts.contains(
+            "✗ Maps: Downloading 1.0 from the App Store: your Apple ID doesn't have this app"), "\(texts)")
+        XCTAssertFalse(texts.contains { $0.contains("4.2.1") }, "the staged version is no error: \(texts)")
     }
 
     func test_the_rows_follow_the_run_and_end_with_each_apps_result() async throws {
@@ -2258,7 +2287,7 @@ final class AppUpdatesStoreTests: XCTestCase {
                                                       liveContainer: phone.liveContainer),
                        "Open LiveContainer on Example iPhone to import it")
         XCTAssertEqual(store.progress?.unfinished, ["bravo"])
-        await eventually({ store.log.lines.contains { $0.text.contains("→ Example+: Building") } }, "the live log, in the sidebar's name and plain words")
+        await eventually({ store.log.lines.contains { $0.text.contains("Example+: Building") } }, "the live log, in the sidebar's name and plain words")
     }
 
     /// The run passes each build's own events through, its `build-start`
@@ -2299,11 +2328,12 @@ final class AppUpdatesStoreTests: XCTestCase {
         await eventually { store.lastFinished != nil }
 
         let texts = store.log.lines.map(\.text)
-        XCTAssertEqual(texts.filter { $0.hasPrefix("→") }, [
-            "→ Example+: Building for Example iPhone",
-            "→ Example+: Installing on Example iPhone",
+        // Each step's line turned from → to ✓ where it ended: one line per step.
+        XCTAssertEqual(texts.filter { $0.hasPrefix("→") || $0.hasPrefix("✓ Example+") }, [
+            "✓ Example+: Building for Example iPhone",
+            "✓ Example+: Installing on Example iPhone",
             "→ Sending to LiveContainer",
-            "→ Example+: Installing on Example iPad",
+            "✓ Example+: Installing on Example iPad",
             "→ Sending to LiveContainer",
         ], "\(texts)")
         XCTAssertFalse(texts.contains { $0.contains("build start") || $0.contains("example (") }, "\(texts)")
@@ -2747,7 +2777,7 @@ final class AppUpdatesStoreTests: XCTestCase {
         XCTAssertEqual(targets.map(\.canTryAgain), [true, false, false])
         XCTAssertEqual(AppUpdateText.targetResultLine(try XCTUnwrap(targets[0].result), deviceName: "Example iPhone",
                                                       liveContainer: true),
-                       "Developer Mode is off on Example iPhone. Left to do: the install.")
+                       "Developer Mode is off on Example iPhone. Remaining: the install.")
     }
 
     /// The app's end has the last word: a device the plan had waiting whose
@@ -2966,7 +2996,7 @@ final class AppUpdatesStoreTests: XCTestCase {
         XCTAssertEqual(store.confirmation?.count, 2)
         store.setAlsoInstall(true)
         XCTAssertEqual(store.confirmation?.count, 4)
-        XCTAssertEqual(AppUpdateText.confirmButton(count: 4), "Update 4 Apps")
+        XCTAssertEqual(AppUpdateText.confirmButton(count: 4), "Update 4 apps")
     }
 
     // MARK: Try Again and a changed plan (review S11)
@@ -2992,7 +3022,7 @@ final class AppUpdatesStoreTests: XCTestCase {
         await eventually { store.confirmation?.plan != nil }
 
         XCTAssertEqual(store.confirmation?.isNothingLeft, true)
-        XCTAssertEqual(AppUpdateText.nothingLeft, "Nothing left to update")
+        XCTAssertEqual(AppUpdateText.nothingLeft, "No updates remaining")
         XCTAssertEqual(AppUpdateText.confirmButton(count: try XCTUnwrap(store.confirmation?.count)), "Done")
         XCTAssertFalse(store.confirm(), "Done runs nothing")
         XCTAssertNil(store.sheet, "and closes the sheet")

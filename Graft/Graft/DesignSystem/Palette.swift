@@ -54,6 +54,13 @@ enum Palette {
     /// the fill bending to accommodate it. 5.10:1 on `accentSelect`.
     static let onAccentMuted = Color(hex: 0xE0E7FF)
 
+    /// Graft's hover fill: behind something clickable while the pointer is
+    /// over it, such as a row on a device's page under Apps from Graft.
+    /// `surface` at half opacity, so it's lighter than a selected row's fill:
+    /// a hover never reads as a selection. The pointer stays the arrow. Hover
+    /// styles use this one.
+    static let hover = surface.opacity(0.5)
+
     /// The fill behind white text in `ErrorBanner`, and the only reason it is
     /// not `danger`.
     ///
@@ -113,6 +120,12 @@ enum Metrics {
     /// Padding inside a small component that is not itself a card — a meta
     /// cell, a hint box.
     static let innerPadding: CGFloat = 10
+
+    /// The width an inset-style `Table` takes beyond its columns' own widths:
+    /// 17 points for each column, the style's spacing around a column, and 15
+    /// more at the table's edges. Measured 2026-12-09: Repos' package table
+    /// (four columns) takes 83, and Builds' table (five) takes 100.
+    static func insetTableChrome(columns: Int) -> CGFloat { 17 * CGFloat(columns) + 15 }
 
     /// The smallest the window may be resized to.
     ///

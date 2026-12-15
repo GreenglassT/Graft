@@ -212,7 +212,7 @@ def test_not_signed_in_hints_the_login_command(fakes: FakeTools, tmp_path: Path)
 
 
 def test_an_expired_token_says_to_sign_in_again(fakes: FakeTools, tmp_path: Path) -> None:
-    """Settings still shows it signed in, with Sign In Again… (`auth info`
+    """Settings still shows it signed in, with Sign in again… (`auth info`
     reads only the keychain), so "not signed in", and a first sign-in's
     component download, was the wrong advice (the 2.3.1 review's T2-A2)."""
     err = _download_error(fakes, tmp_path, "password token is expired")
@@ -221,7 +221,7 @@ def test_an_expired_token_says_to_sign_in_again(fakes: FakeTools, tmp_path: Path
         "ipatool's App Store sign-in has expired (ipatool: password token is expired)"
     )
     assert err.hint == ipatool.RENEW_HINT
-    assert "Sign In Again…" in err.hint and ipatool.LOGIN_COMMAND in err.hint
+    assert "Sign in again…" in err.hint and ipatool.LOGIN_COMMAND in err.hint
 
 
 def test_an_expired_token_on_a_purchase_says_to_sign_in_again_too() -> None:

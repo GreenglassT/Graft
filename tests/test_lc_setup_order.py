@@ -129,7 +129,7 @@ def test_no_app_store_connect_key_is_refused_before_the_keychain(
         _run(lc_install)
 
     assert err.value.message == "installing LiveContainer needs an App Store Connect key"
-    assert "Settings › App Store Connect" in (err.value.hint or "")
+    assert "Settings › Account and signing" in (err.value.hint or "")
     assert "graft --setup-portal" in (err.value.hint or "")
     assert read == [], "the keychain wasn't read for a refusal"
     assert lc_install.rec.of("lc-install-progress") == []

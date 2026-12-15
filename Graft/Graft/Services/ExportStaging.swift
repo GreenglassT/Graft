@@ -462,7 +462,7 @@ struct ExportStaging {
         let ancestors = (1...max(components.count, 1)).reversed().map {
             NSString.path(withComponents: Array(components.prefix($0)))
         }
-        for (folder, holds) in [(cacheDir, "staged IPAs"), (builtDir, "archived builds")] {
+        for (folder, holds) in [(cacheDir, "IPAs"), (builtDir, "archived builds")] {
             guard let wanted = identity(of: folder) else { continue }
             if ancestors.contains(where: { identity(of: $0) == wanted }) {
                 return (folder, holds)
@@ -517,10 +517,10 @@ enum ExportStagingError: LocalizedError {
                 + underlying.localizedDescription
         case let .appeared(destination):
             return "A file named \(destination.lastPathComponent) appeared in that folder while "
-                + "Graft was building, so Graft left it alone and saved nothing. Export again, "
+                + "Graft was building, so Graft didn't overwrite it and saved nothing. Export again, "
                 + "and choose Replace if you want to replace it."
         case let .notReported(destination):
-            return "The export finished without saying where it wrote the IPA, so nothing "
+            return "The export finished but didn't report where it wrote the IPA, so nothing "
                 + "was saved as \(destination.path)."
         }
     }

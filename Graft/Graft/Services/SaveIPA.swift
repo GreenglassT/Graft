@@ -24,12 +24,9 @@ private typealias Flag = CLIContract.Flag
 enum SaveIPA {
     static let label = StagedIPAFiles.saveLabel
     static let savingLabel = StagedIPAFiles.savingLabel
-    static let help = "Save the IPA builds use, as Graft holds it: decrypted, unsigned, no tweaks."
-    /// Under the IPA line, while Export IPA… and Save IPA… are both on it:
-    /// how the two files differ.
-    static let differs = "Export IPA… adds your tweaks and Edit App options, ready to sign on your "
-        + "device. Save IPA… is the app as Graft holds it: no tweaks, none of your account data. "
-        + "Both are for your own use: don't share them."
+    /// Save IPA…'s tooltip (D§6.1 item 3): what the file holds. The warning
+    /// not to share it is on the page (`IPALine.warning`).
+    static let help = "The decrypted app as Graft holds it: unsigned, with no tweaks and none of your account data."
     static let panelTitle = "Save IPA"
     static let panelMessage = "The decrypted app as Graft holds it: unsigned, no tweaks. For your own use."
     static let panelPrompt = "Save"
@@ -157,7 +154,7 @@ extension ConfigStore {
             return nil
         }).first else {
             throw SaveIPAError(
-                "Saving finished without saying where it wrote the IPA, so nothing was saved as "
+                "Saving finished but didn't report where it wrote the IPA, so nothing was saved as "
                     + "\(destination.path)."
             )
         }

@@ -158,7 +158,10 @@ final class JITStore: ObservableObject {
         }
         if check.app?.getTaskAllow == false {
             return livecontainer
-                ? "LiveContainer on \(deviceName) wasn't signed for debugging. Use Set Up LiveContainer… to install it again."
+                // The device page's button, by where it is: there it reads
+                // Set up or Update LiveContainer…, by account and release.
+                ? "LiveContainer on \(deviceName) wasn't signed for debugging. Use the LiveContainer button on "
+                    + "\(deviceName)'s page to install it again."
                 : "\(appName)'s profile doesn't allow debugging, so it can't use JIT. Sign it with a "
                     + "development profile in Edit App, then Build & Install."
         }
@@ -203,7 +206,7 @@ final class JITStore: ObservableObject {
         return Self.buildWait(appName: s.appName, running: true)
     }
 
-    static let buttonLabel = "Open with JIT"
+    static let buttonLabel = "Open with JIT…"
     static let menuLabel = "Open with JIT…"
     static func buttonHelp(appName: String) -> String {
         "Open \(appName) on the device with JIT on, over the USB cable."
@@ -353,16 +356,16 @@ extension JITStore {
         case .approving: return "Asking Apple to approve the developer disk image…"
         case .mounting: return "Setting up the developer disk image…"
         case .opening: return "Opening \(s.appName)…"
-        case .watching: return "Watching for \(s.appName) to start. Tap \(s.appName) in LiveContainer now."
+        case .watching: return "Watching for \(s.appName) to start. Tap \(s.appName) in LiveContainer."
         case .attaching: return "Turning on JIT…"
         case .waiting:
-            return "Waiting for \(s.appName) to ask for JIT. Start what needs it in the app, such as a game or "
-                + "a virtual machine. Keep \(s.deviceName) connected."
+            return "Waiting for \(s.appName) to request JIT. Open the part of the app that needs it, such as a "
+                + "game or a virtual machine. Keep \(s.deviceName) connected."
         case let .preparing(bytes): return "Preparing \(size(bytes)) for JIT…"
         case .attachedAfterAsking:
-            return "JIT is on. Graft stays connected while \(s.appName) runs; close the app or press Stop when "
+            return "JIT is on. Graft stays connected while \(s.appName) runs; close the app or click Stop when "
                 + "you're done."
-        case .stopping: return "Letting go of \(s.appName)…"
+        case .stopping: return "Detaching from \(s.appName)…"
         }
     }
 
@@ -375,12 +378,12 @@ extension JITStore {
             // What went wrong, not an untested notice said before it.
             if s.mode == "wait", s.regions == 0 {
                 return s.warnings.first(where: { !isUntestedNotice($0) })
-                    ?? "Graft let go when \(s.appName) asked. It didn't ask for JIT memory."
+                    ?? "Graft detached when \(s.appName) requested JIT; \(s.appName) didn't request JIT memory."
             }
             return "JIT is on for \(s.appName) until you close it."
         case .closedAfterAsking: return "\(s.appName) closed."
-        case .stopped(asked: false): return "Stopped. Graft let go of \(s.appName) without turning on JIT."
-        case .stopped(asked: true): return "Stopped. Graft let go of \(s.appName)."
+        case .stopped(asked: false): return "Stopped. Graft detached from \(s.appName) without turning on JIT."
+        case .stopped(asked: true): return "Stopped. Graft detached from \(s.appName)."
         case let .closedWithoutAsking(txm):
             return "\(s.appName) closed." + (txm == false ? "" : " It may not support JIT on \(s.deviceName).")
         case let .nextStep(message, _), let .failed(message, _): return message
@@ -409,15 +412,15 @@ extension JITStore {
         if new.ending != nil { return old?.ending == nil ? endingLine(new) : nil }
         guard old?.phase != new.phase else { return nil }
         switch new.phase {
-        case .watching: return "Tap \(new.appName) in LiveContainer now."
-        case .waiting: return "Waiting for \(new.appName) to ask for JIT."
+        case .watching: return "Tap \(new.appName) in LiveContainer."
+        case .waiting: return "Waiting for \(new.appName) to request JIT."
         case .attachedAfterAsking: return "JIT is on for \(new.appName)."
         default: return nil
         }
     }
 
     static func quitLine(appName: String) -> String {
-        "If \(appName) asks for JIT after Graft quits, it closes."
+        "If \(appName) requests JIT after Graft quits, \(appName) closes."
     }
 }
 

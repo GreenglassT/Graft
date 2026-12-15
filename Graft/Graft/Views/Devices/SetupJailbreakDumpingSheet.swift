@@ -20,21 +20,35 @@ struct SetupJailbreakDumpingSheet: View {
         let commands: [String]
         /// Whether Set root password… goes under it.
         var offersPassword = false
+        /// Said behind a disclosure under the commands: what a failed step
+        /// leaves, and the way out.
+        var recovery: String? = nil
+        /// The disclosure's title.
+        var recoveryTitle: String? = nil
     }
 
     static let title = "Set up jailbreak dumping"
     static let rootPasswordTitle = "Root password"
     static let toolsTitle = "Dump tools"
-    static let notReadyTitle = "Nothing can dump yet"
+    static let notReadyTitle = "No dump tool is ready"
     static let nothingMissing = "Nothing is missing."
     static let untestedCaveat = "untested on a rootful device"
+    /// The sheet's intro (spec §7.8).
+    static let intro = "Graft doesn't run these steps. Run them in Terminal, then click Check again."
+    static let noAnswer = "The check returned no result. Click Check again."
     /// The frida-server row's account of a failed `dpkg -i` (spec 2.4 §3.3,
     /// the release session's review of the steps): what state that leaves,
-    /// and the two ways out.
-    static let dpkgFailed = "If dpkg -i fails, frida-server is left unheld and the old one is still "
-        + "installed and running. Read dpkg's message (most often a broken apt state, fixed by "
-        + "apt-get -f install), then run the last step again, or put the hold back with "
+    /// and the two ways out. Behind the disclosure `dpkgTitle`.
+    static let dpkgTitle = "If dpkg -i fails"
+    static let dpkgFailed = "The old frida-server stays installed and running, but unheld. Fix apt (often "
+        + "apt-get -f install), then run the last step again, or hold it again with "
         + "apt-mark hold re.frida.server."
+
+    /// The frida-server row's line above its commands, naming the device.
+    static func fridaLine(deviceName: String) -> String {
+        "Run these in Terminal on this Mac, in order. They check the file's SHA-256, then install it as "
+            + "root on \(deviceName)."
+    }
 
     /// "frida-server 16.6.6", from the deb's own name
     /// (`frida_16.6.6_iphoneos-arm64.deb`), so the version is the CLI's.
@@ -44,16 +58,16 @@ struct SetupJailbreakDumpingSheet: View {
         return "frida-server \(parts[1])"
     }
 
-    static func rows(checks: [DecryptCheckRecord.Check], setup: FridaServerSetup?) -> [Row] {
+    static func rows(checks: [DecryptCheckRecord.Check], setup: FridaServerSetup?,
+                     deviceName: String = "this device") -> [Row] {
         var out: [Row] = []
         if let setup {
             out.append(Row(
                 title: fridaTitle(deb: setup.deb),
-                detail: "\(setup.deb), checked against SHA-256 \(setup.sha256) before anything is "
-                    + "copied. Run these on this Mac, in order: they install it as root on the device. "
-                    + dpkgFailed,
+                detail: fridaLine(deviceName: deviceName),
                 caveat: setup.tested ? nil : untestedCaveat,
-                commands: setup.steps
+                commands: setup.steps,
+                recovery: dpkgFailed, recoveryTitle: dpkgTitle
             ))
         }
         let ssh = checks.first { $0.key == CLIContract.DecryptCheck.ssh && !$0.ok }
@@ -87,8 +101,8 @@ struct SetupJailbreakDumpingSheet: View {
     /// (`DeviceDecryptSection.backendLines`). A check can pass and the setup
     /// name nothing while every tool is still blocked (frida-ios-dump not set
     /// up, bagbak without Node): those reasons are what's missing then.
-    static func rows(for readiness: DecryptCheckRecord) -> [Row] {
-        var out = rows(checks: readiness.checks, setup: readiness.fridaServerSetup)
+    static func rows(for readiness: DecryptCheckRecord, deviceName: String = "this device") -> [Row] {
+        var out = rows(checks: readiness.checks, setup: readiness.fridaServerSetup, deviceName: deviceName)
         guard !readiness.canDumpFromList else { return out }
         let lines = DeviceDecryptSection.backendLines(readiness.backends.filter { !$0.usable })
         if !lines.isEmpty {
@@ -120,7 +134,7 @@ struct SetupJailbreakDumpingSheet: View {
 
     var body: some View {
         let readiness = deviceApps.readiness[device.udid]
-        let rows = readiness.map(Self.rows(for:)) ?? []
+        let rows = readiness.map { Self.rows(for: $0, deviceName: device.name) } ?? []
         // The rows scroll and the buttons stay pinned below them, as
         // `SetUpLiveContainerSheet`'s do: eight frida-server steps and every
         // check failing is taller than a laptop's sheet, and Done must stay
@@ -132,15 +146,14 @@ struct SetupJailbreakDumpingSheet: View {
                         Text(Self.title)
                             .font(AppFont.bodyMedium)
                             .foregroundStyle(Palette.text)
-                        Text("What \(device.name) still needs, each with what to do. Graft shows the "
-                             + "steps; it doesn't run them.")
+                        Text(Self.intro)
                             .font(AppFont.monoSmall)
                             .foregroundStyle(Palette.textDim)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     if readiness == nil {
                         Text(deviceApps.isChecking ? "Checking the \(device.kindName)…"
-                                                   : "No answer from the check yet. Press Check again.")
+                                                   : Self.noAnswer)
                             .font(AppFont.monoSmall)
                             .foregroundStyle(Palette.textDim)
                     } else if let readiness, Self.saysNothingIsMissing(readiness) {
@@ -193,6 +206,17 @@ struct SetupJailbreakDumpingSheet: View {
             }
             if !row.commands.isEmpty {
                 AppStoreSettingsSection.SetupCommands(commands: row.commands)
+            }
+            if let recovery = row.recovery, let title = row.recoveryTitle {
+                DisclosureGroup(title) {
+                    Text(recovery)
+                        .font(AppFont.monoSmall)
+                        .foregroundStyle(Palette.textDim)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .foregroundStyle(Palette.textDim)
             }
             if row.offersPassword {
                 Button("Set root password…", action: onSetSSHPassword)

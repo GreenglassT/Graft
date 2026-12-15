@@ -45,8 +45,7 @@ if TYPE_CHECKING:
 ROUNDS = 6
 
 FORGET_NOTE = (
-    "To remove this Mac from the Apple TV too, open Settings › Remotes and Devices › "
-    "Remote App and Devices on the TV."
+    "Also remove this Mac on the TV: Settings › Remotes and Devices › Remote App and Devices."
 )
 
 _KINDS: dict[type, str] = {

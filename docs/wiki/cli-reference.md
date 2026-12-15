@@ -343,7 +343,7 @@ to do, such as "Unlock it, then try again.", never to plug it in.
 disk image, and never asks the device to trust this Mac. On this Mac it keeps
 what it found in the app's code (a scan cache in `~/.cache/graft`), and
 forgets Graft's record of a disk image the device no longer has. Graft.app
-runs it each time you select an app, when the device on the app's bar
+runs it each time you select an app, when the device on the app's build card
 changes or moves between the cable and Wi-Fi, when a build ends, when Open
 with JIT ends, and each time you open a device's page while you have apps;
 never on a device while an app is open with JIT on it. `--jit --dry-run`

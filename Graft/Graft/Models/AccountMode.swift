@@ -21,24 +21,20 @@ enum AccountMode: String, Decodable, Hashable {
     case free
     case paid
 
-    /// The Settings pane's Account row.
+    /// Settings › Account and signing's Account row (D§6.3).
     var summary: String {
         switch self {
-        case .free: return "Free Apple ID: apps go into LiveContainer"
+        case .free: return "Free Apple ID: apps run in LiveContainer"
         case .paid: return "Paid Apple Developer account"
         }
     }
 
-    /// The line under it: what the mode means, and how to change it.
-    var detail: String {
+    /// The line under it, on a free Apple ID: what signs the apps. The way to
+    /// a paid account is the row's button (`changeLabel`).
+    var detail: String? {
         switch self {
-        case .free:
-            return "Graft sends each app into LiveContainer, which signs it when you import it. "
-                + "With a paid Apple Developer membership, Graft can install apps itself too: "
-                + "choose Add a paid account…"
-        case .paid:
-            return "Graft signs apps with your certificate and profile, to install them itself "
-                + "(Sideload) and to install LiveContainer."
+        case .free: return "LiveContainer signs each app as you import it."
+        case .paid: return nil
         }
     }
 
@@ -72,31 +68,49 @@ enum AccountMode: String, Decodable, Hashable {
 enum PaidOnly {
     /// The delivery pickers: Add App and Edit.
     static let sideload = "Sideload needs a paid Apple Developer account. With a free "
-        + "Apple ID, apps go into LiveContainer."
+        + "Apple ID, apps run in LiveContainer."
 
-    /// A `delivery: sideload` app left in a free config: every build of it,
-    /// and every re-install of an archive of it, is refused.
+    /// A `delivery: sideload` app left in a free config: every build of it
+    /// is refused. The tooltip of the app page's build buttons, so it names
+    /// the button on that page's device line that switches it.
     static let sideloadApp = "This app is set to Sideload, which needs a paid Apple "
-        + "Developer account. Switch it to LiveContainer with Edit…"
+        + "Developer account. Switch to LiveContainer on the device line changes its delivery."
+
+    /// `sideloadApp` in Builds, where a re-install of an archive of the app
+    /// is refused: the switch is on the app's page.
+    static let sideloadAppInBuilds = "This app is set to Sideload, which needs a paid Apple "
+        + "Developer account. Switch it to LiveContainer on the app's page."
+
+    /// `sideloadApp` for an Apple TV app, which is Sideload only: there's
+    /// no switch to offer, since LiveContainer runs on iPhone and iPad.
+    static let sideloadTVApp = "This Apple TV app installs by Sideload only, which needs a paid "
+        + "Apple Developer account."
+
+    /// The app page's reason for an app of `platform` (`sideloadApp`,
+    /// `sideloadTVApp`).
+    static func sideloadRefusal(_ platform: AppPlatform) -> String {
+        platform == .tvos ? sideloadTVApp : sideloadApp
+    }
+
+    /// Builds' reason for an app of `platform` (`sideloadAppInBuilds`,
+    /// `sideloadTVApp`).
+    static func sideloadRefusalInBuilds(_ platform: AppPlatform) -> String {
+        platform == .tvos ? sideloadTVApp : sideloadAppInBuilds
+    }
 
     /// Settings: the .p12 password.
     static let p12Password = "A .p12 password is only used with a paid Apple Developer "
         + "account."
 
-    /// Settings: the signing certificate, profile and team id.
-    static let signingSettings = "Signing is only used with a paid Apple Developer "
-        + "account. Add one with Add a paid account, above."
+    /// Settings, on a free Apple ID (D§6.3): the one line under the account
+    /// row for every paid-only row, which stay shown, greyed — the
+    /// certificate, profile, Team ID, App Store Connect key and Apple TV —
+    /// and the tooltip of each control there.
+    static let settings = "Needs a paid Apple Developer account."
 
     /// The Edit sheet's "Create the provisioning profile automatically".
     static let autoProfile = "Making a provisioning profile needs a paid Apple Developer "
         + "account. With a free Apple ID, LiveContainer signs the app."
-
-    /// Settings: the App Store Connect key.
-    static let appStoreConnect = "An App Store Connect key is only used with a paid "
-        + "Apple Developer account, to make provisioning profiles."
-
-    /// Settings › Apple TV (2.6): pairing a TV, and its profile and default.
-    static let appleTV = "Needs a paid Apple Developer account."
 }
 
 extension Optional where Wrapped == AccountMode {

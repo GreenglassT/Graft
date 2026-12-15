@@ -69,10 +69,10 @@ struct AppUpdatesSheet: View {
             lines.append(AppUpdateText.stoppingText(stopping))
         }
         if current.offersForceStop, previous?.offersForceStop != true {
-            lines.append("Force Stop is available")
+            lines.append("Force stop is available")
         }
         if !current.isRunning, previous?.isRunning == true {
-            lines.append("Update Finished")
+            lines.append("Update finished")
         }
         return lines
     }
@@ -109,7 +109,7 @@ struct AppUpdatesSheet: View {
     static func stopTitle(_ progress: AppUpdatesStore.Progress) -> String? {
         guard progress.isRunning else { return nil }
         if !progress.stopRequested { return "Stop" }
-        return progress.stopping != nil ? "Stop Now" : nil
+        return progress.stopping != nil ? "Stop now" : nil
     }
 }
 
@@ -119,7 +119,7 @@ private struct UpdateConfirmPane: View {
     let names: [String: String]
 
     var body: some View {
-        Text("Update Apps").font(AppFont.title)
+        Text("Update apps").font(AppFont.title)
         // Offline, or half online: which source Graft couldn't check now.
         if let note = confirmation.offlineNote ?? confirmation.sourceNote {
             Text(note)
@@ -176,8 +176,8 @@ private struct UpdateConfirmPane: View {
 }
 
 /// One app of the confirmation: a line per device (spec §11.3), "Example+ →
-/// iPhone 15 Pro via LiveContainer" then "Example+ → iPad mini via
-/// LiveContainer", each with its import note, its waiting sentence and Stop
+/// iPhone 15 Pro · import in LiveContainer" then "Example+ → iPad mini ·
+/// import in LiveContainer", each with its waiting sentence and Stop
 /// updating, or its block; then what changes.
 private struct UpdateConfirmRow: View {
     @ObservedObject var store: AppUpdatesStore
@@ -191,10 +191,8 @@ private struct UpdateConfirmRow: View {
             ForEach(row.targets) { target in
                 Text(target.line).font(AppFont.bodyMedium).foregroundStyle(Palette.text)
                 switch target.status {
-                case let .installs(importNote):
-                    if let importNote {
-                        Text(importNote).font(AppFont.monoSmall).foregroundStyle(Palette.textMuted)
-                    }
+                case .installs:
+                    EmptyView()
                 case let .waiting(sentence, stopTitle):
                     // Dim, not warn-orange: nothing's wrong, it waits for the
                     // device (`Status.isTrouble`).
@@ -206,7 +204,7 @@ private struct UpdateConfirmRow: View {
                     }
                     .controlSize(.small)
                     .disabled(store.dropping != nil || store.isUpdating)
-                    .help("Graft stops updating it there until you install it there again")
+                    .help("Graft skips this device for this app until you install it there again")
                 case let .blocked(reason):
                     Text(reason).font(AppFont.monoSmall).foregroundStyle(Palette.warn)
                         .fixedSize(horizontal: false, vertical: true)
@@ -263,7 +261,7 @@ private struct UpdateProgressPane: View {
     let progress: AppUpdatesStore.Progress
 
     var body: some View {
-        Text(progress.isRunning ? "Updating Apps" : "Update Finished").font(AppFont.title)
+        Text(progress.isRunning ? "Updating apps" : "Update finished").font(AppFont.title)
         if let shared = progress.shared {
             Text(shared).font(AppFont.body).foregroundStyle(Palette.textMuted)
         }
@@ -291,15 +289,15 @@ private struct UpdateProgressPane: View {
             Spacer()
             if progress.isRunning {
                 if progress.offersForceStop {
-                    Button("Force Stop") { store.forceStop() }
-                        .help("Stop at once, whatever the update is finishing")
+                    Button("Force stop") { store.forceStop() }
+                        .help("Stop immediately, even during an install")
                 }
                 if let title = AppUpdatesSheet.stopTitle(progress) {
                     Button(title) { store.stop() }
                 }
             } else {
                 if !progress.unfinished.isEmpty {
-                    Button("Try Again") { store.tryAgain() }
+                    Button("Try again") { store.tryAgain() }
                 }
                 Button("Done") { store.closeSheet() }
                     .keyboardShortcut(.defaultAction)
@@ -371,7 +369,7 @@ private struct UpdateTargetProgressRow: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if !isRunning, target.canTryAgain {
-                Button("Try Again") { store.tryAgain(apps: [app.app]) }
+                Button("Try again") { store.tryAgain(apps: [app.app]) }
                     .controlSize(.small)
                     .accessibilityLabel(AppUpdateText.tryAgainName(app: app.title, device: target.deviceName))
                     .help("Confirm \(app.title) again: Graft installs only where it's still needed")

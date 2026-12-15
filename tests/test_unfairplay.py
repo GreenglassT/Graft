@@ -109,10 +109,10 @@ def test_a_failed_decrypt_says_to_use_the_same_apple_id_or_set_up_again_in_graft
         _decrypt(fakes, tmp_path)
     hint = e.value.hint
     assert "use the same Apple ID in Graft as in the Mac App Store" in hint
-    # Only an enrolled Mac decrypts, and its button reads "Set Up Again…"
-    # (the fix re-check's problem 9), never "Set Up Decryption…".
-    assert "in Graft.app, Settings › App Store › Set Up Again…" in hint
-    assert "Set Up Decryption…" not in hint
+    # Only an enrolled Mac decrypts, and its button reads "Set up again…"
+    # (the fix re-check's problem 9), never "Set up decryption…".
+    assert "in Graft.app, Settings › App Store › Set up again…" in hint
+    assert "Set up decryption…" not in hint
     assert "installed from the Mac App Store under the same Apple ID that Graft signs in with" in hint
     assert (
         'in Terminal, `graft --appstore-enroll-command --app "/Applications/<an iPhone/iPad app '

@@ -42,8 +42,23 @@ final class SettingsStore: ObservableObject {
     /// path was discarded the moment the user clicked Devices to check a UDID
     /// — silently, with no prompt. The store is owned by ContentView and
     /// outlives the switch.
-    @Published var draft = SettingsDraft()
+    ///
+    /// An edit or a Revert in a group clears that group's `saveFailure`: the
+    /// line says why what was typed didn't save, and it's been changed.
+    @Published var draft = SettingsDraft() {
+        didSet {
+            for group in SettingsDraft.Group.allCases where saveFailure[group] != nil
+                && !SettingsDraft.same(draft.edited, oldValue.edited, in: group) {
+                saveFailure[group] = nil
+            }
+        }
+    }
     @Published private(set) var isSaving = false
+    /// Why `group`'s last Save failed, in the CLI's words, for the line under
+    /// its Revert and Save (D§6.3). Its next Save, edit or Revert clears it.
+    @Published private(set) var saveFailure: [SettingsDraft.Group: String] = [:]
+    /// The group whose Save is running, so only its Save reads "Saving…".
+    @Published private(set) var savingGroup: SettingsDraft.Group?
 
     /// Whether anything is running that a second `--check` would race.
     ///
@@ -53,13 +68,61 @@ final class SettingsStore: ObservableObject {
     /// and whichever finished last won `checks`, so the pane could settle on
     /// the *pre-save* scan and show a red row for a path just fixed. The App
     /// Store Connect key's Save and test and Remove end with a scan too, for
-    /// the same reason `save()` does, so they hold it as well.
-    var isBusy: Bool { isRunning || isSaving || isSavingPortal }
+    /// the same reason `save()` does, so they hold it as well, and so do the
+    /// writes of the settings that apply at once (`writeWanted`).
+    var isBusy: Bool { isRunning || isSaving || isSavingPortal || isApplying }
     @Published private(set) var isRunning: Bool = false
     /// The last Re-run found the login shell asked too recently to ask again,
     /// and scanned with its last answer (`ShellEnvironment.askedTooRecentlyNote`).
     @Published private(set) var shellAskedTooRecently = false
     @Published var lastError: String?
+
+    /// The row a button elsewhere opened Settings at ("Open App Store
+    /// settings"), which the Settings page takes once: it scrolls the row
+    /// into view and highlights it (`land(on:)`). Set with the selection
+    /// that shows Settings (`ContentView.openSettings(at:)`), so the page
+    /// takes it whether it was showing or not. Nil for none: the sidebar's
+    /// Settings lands where it always has, with no highlight.
+    @Published var requestedRow: SettingsRow?
+
+    /// The row the page highlights: set by `land(on:)`, cleared once
+    /// `highlightDuration` has passed or the page goes. Nil for none.
+    @Published private(set) var highlightedRow: SettingsRow?
+
+    /// How long a landed-on row stays highlighted, before it fades: about
+    /// 1.5 s.
+    /// Unpublished: a setting, drawn nowhere, which a test shortens.
+    var highlightDuration: Duration = .milliseconds(1500)
+
+    /// The running highlight's clock, so a newer landing or the page going
+    /// ends it.
+    /// Unpublished: bookkeeping, drawn nowhere.
+    private var highlightClock: Task<Void, Never>?
+
+    /// The page took `row`: the request is spent, and the row is
+    /// highlighted for `highlightDuration`. A newer landing starts the time
+    /// again.
+    func land(on row: SettingsRow) {
+        requestedRow = nil
+        highlightClock?.cancel()
+        highlightedRow = row
+        let duration = highlightDuration
+        highlightClock = Task { [weak self] in
+            try? await Task.sleep(for: duration)
+            guard !Task.isCancelled else { return }
+            self?.highlightedRow = nil
+        }
+    }
+
+    /// The page went: nothing stays highlighted for a return by the sidebar,
+    /// and a row asked for that the page hadn't landed on yet is dropped,
+    /// so that return doesn't land on it either.
+    func endHighlight() {
+        requestedRow = nil
+        highlightClock?.cancel()
+        highlightClock = nil
+        highlightedRow = nil
+    }
 
     /// The pill's two counts. An `info` row is in neither: a free Apple ID's
     /// account row is `ok` on the wire, and counting it would call "you have
@@ -91,13 +154,13 @@ final class SettingsStore: ObservableObject {
     /// Not what the pane renders: every surface reads `ConfigStore.account`,
     /// so the app has one answer. This is a second reading, from whichever
     /// scan ran last — the launch scan, a Re-run, the end of a save, a
-    /// password set, an App Store Connect key saved or removed, or a return
-    /// to the window while tools are missing or once the app list reports
-    /// an account other than this one. (Not
-    /// from entering Settings: that scans only while the pane has no rows,
-    /// which after the launch scan is never.) When it disagrees with the app
-    /// list's, config.yaml changed account under the app, and `ContentView`
-    /// reloads the list.
+    /// password set, an App Store Connect key saved or removed, Switch all
+    /// to LiveContainer's switches, or a return to the window while tools
+    /// are missing or once the app list reports an account other than this
+    /// one. (Not from entering Settings: that scans only while the pane has
+    /// no rows, which after the launch scan is never.) When it disagrees
+    /// with the app list's, config.yaml changed account under the app, and
+    /// `ContentView` reloads the list.
     ///
     /// The first reading — and the one that notices an account change made
     /// in Terminal (`graft --init`) — is the app list itself, which
@@ -110,27 +173,28 @@ final class SettingsStore: ObservableObject {
         self.runner = runner
     }
 
-    /// Says Preflight Re-run's result to VoiceOver (`rerun`): the pill
+    /// Says Check again's result to VoiceOver (`rerun`): the line
     /// changes with nothing else on screen saying so. A test listens.
     /// Unpublished: a setting, drawn nowhere.
     var announce: (String) -> Void = { VoiceOverAnnouncement.thisMac.post($0) }
 
-    /// The pill's counts as a sentence: "Preflight: 7 OK, 1 Fail, 1 Waiting."
+    /// The counts as a sentence, for VoiceOver after Check again: "Checks: 7
+    /// OK, 1 Fail, 1 Waiting."
     /// Counts of none are left out.
     var summaryLine: String {
         let parts = [(okCount, "OK"), (failCount, "Fail"), (waitingCount, "Waiting")]
             .filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }
-        return "Preflight: " + (parts.isEmpty ? "nothing to check" : parts.joined(separator: ", ")) + "."
+        return "Checks: " + (parts.isEmpty ? "nothing to check" : parts.joined(separator: ", ")) + "."
     }
 
-    /// Settings › Preflight's Re-run: the checks, the shell asked again, and
+    /// Settings › Checks' Check again: the checks, the shell asked again, and
     /// the result said to VoiceOver, or why they couldn't run. The checks a
     /// save or a return to the window run say nothing: nobody asked.
     func rerun() async throws {
         do {
             try await runChecks(askingShellAgain: true)
         } catch {
-            announce("Preflight couldn't run: \(error.localizedDescription)")
+            announce("Checks couldn't run: \(error.localizedDescription)")
             throw error
         }
         announce(summaryLine)
@@ -161,21 +225,58 @@ final class SettingsStore: ObservableObject {
     /// environment variable then reached the pane as an empty check list with
     /// no error at all.
     ///
-    /// `askingShellAgain` is Preflight's Re-run, pressed: the login shell is
+    /// `askingShellAgain` is Check again, clicked: the login shell is
     /// asked for its PATH again first, so a tool installed into a folder just
     /// added to it is found. Only then: the launch-time answer serves every
     /// other scan (whole-diff review, app-1; `ShellEnvironment`).
-    func runChecks(argsOverride: [String]? = nil, askingShellAgain: Bool = false) async throws {
+    ///
+    /// `limited` is for the checks that end a settings write (`writeWanted`,
+    /// `saveDraft`): a `--check` past `timeLimit` is stopped, and fails as
+    /// any of theirs does, so one that never answers can't hold
+    /// `isRunning`, and with it every later write's checks, for good.
+    ///
+    /// A write that lands while these run, whichever they are (Check again,
+    /// a typed Save's, the launch check, a write's own), has its own checks
+    /// skipped by the guard below. So they run once more when these end, and
+    /// again while a write lands during that run: the rows end on the last
+    /// write, and a burst of writes during one run costs one more run, not
+    /// one per write. Those runs are a write's own: within `timeLimit`, and
+    /// a failure of theirs is dropped. A failure of the first is thrown,
+    /// once they're done.
+    func runChecks(argsOverride: [String]? = nil, askingShellAgain: Bool = false,
+                   limited: Bool = false) async throws {
         // Reentrancy guard: two overlapping scans race on `checks`, and the
         // first to finish would clear `isRunning` while the other is still
         // going, stopping the spinner over a live scan.
         guard !isRunning else { return }
         shellAskedTooRecently = askingShellAgain && !runner.refreshEnvironment()
         let args = argsOverride ?? [Flag.json, Flag.check]
+        var landed = writesLanded
+        var failure: Error?
+        do {
+            try await check(args, limited: limited)
+        } catch {
+            failure = error
+        }
+        while writesLanded != landed, !Task.isCancelled {
+            landed = writesLanded
+            try? await check(args, limited: true)
+        }
+        if let failure { throw failure }
+    }
+
+    /// One `--check`, past `runChecks`' guard: `isRunning` while it runs,
+    /// then its rows into `checks` and its account into `account`.
+    private func check(_ args: [String], limited: Bool) async throws {
         isRunning = true
         let result: CLIRunner.RunResult
         do {
-            result = try await runner.runOnce(arguments: args)
+            let runner = runner
+            if limited {
+                result = try await self.limited { try await runner.runOnce(arguments: args) }
+            } else {
+                result = try await runner.runOnce(arguments: args)
+            }
         } catch {
             isRunning = false
             if !Task.isCancelled { hasChecked = true }
@@ -185,7 +286,7 @@ final class SettingsStore: ObservableObject {
         if !Task.isCancelled { hasChecked = true }
         guard result.exitCode == 0 || result.exitCode == 3 else {
             throw CLIError.exited(
-                doing: "Preflight checks", code: result.exitCode, stderr: result.stderr
+                doing: "Checks", code: result.exitCode, stderr: result.stderr
             )
         }
         let events = result.stdout.buildEvents()
@@ -242,12 +343,23 @@ final class SettingsStore: ObservableObject {
         }
         guard !requested.isEmpty else { return ([], nil) }
 
+        // One write at a time, in the order asked: each answers with the
+        // settings as its own write left them, so an answer that overlapped
+        // another write could miss that write's change, and two writes of one
+        // setting could land in either order (`takeWriteTurn`).
+        await takeWriteTurn()
+        defer { endWriteTurn() }
         // Every event from the one process, because `--set-settings` answers
         // both questions: which keys it changed, and what the settings now are.
         // The save used to spawn `--settings` afterward to ask the second —
         // a whole extra interpreter start (~150ms, as much as the write itself)
         // for a value the writer already had in hand.
-        let events = try await runner.runEvents(argsOverride ?? args, failing: "Save settings")
+        //
+        // Within `timeLimit`: a write that never answers is stopped, and the
+        // turn goes to the next one.
+        let runner = runner
+        let sent = argsOverride ?? args
+        let events = try await limited { try await runner.runEvents(sent, failing: "Save settings") }
         var changed: [String] = []
         var fresh: SettingsRecord?
         for event in events {
@@ -259,6 +371,15 @@ final class SettingsStore: ObservableObject {
         }
 
         try requireApplied(requested, reportedIn: changed)
+        writesLanded += 1
+        // A setting saved, by whichever path (Make … the default included),
+        // isn't failing: the line under its control goes.
+        let atOnce: [(CLIContract.SettingField, AtOnce.Key)] = [
+            (.defaultDeviceUDID, .defaultDevice), (.archiveKeep, .archiveKeep), (.defaultTVUDID, .defaultTV),
+        ]
+        for (field, key) in atOnce where requested.contains(field.rawValue) {
+            atOnceFailure[key] = nil
+        }
         return (changed, fresh)
     }
 
@@ -279,33 +400,49 @@ final class SettingsStore: ObservableObject {
         return record
     }
 
-    /// Write the draft's edits, re-read, and refresh the preflight.
+    /// A write of config.yaml that isn't a settings write landed: Switch all
+    /// to LiveContainer's, whose apps the checks read. The checks then run
+    /// as after a settings write, within `timeLimit`, and once more if a
+    /// check was already running as it landed (`runChecks`). A failure of
+    /// theirs is dropped, as one after a settings write is.
+    func configWriteLanded() async {
+        writesLanded += 1
+        try? await runChecks(limited: true)
+    }
+
+    /// Write `group`'s edits, re-read, and refresh the preflight: that
+    /// group's Save (D§6.3).
+    ///
+    /// Only `group`'s fields are sent. Another group's unsaved edits aren't,
+    /// and the draft keeps them when the save reseeds it
+    /// (`SettingsDraft.reseeded(from:keepingAllBut:)`).
     ///
     /// Owned by the store because the pane it was in does not survive a
     /// section change, and because `isSaving` has to be visible to the
-    /// Preflight section's Re-run button — which would otherwise race the
+    /// Checks' Check again button — which would otherwise race the
     /// scan this ends with.
-    func saveDraft() async {
+    func saveDraft(_ group: SettingsDraft.Group) async {
         // Nothing to save into: `--set-settings` refuses a config it cannot
         // parse (exit 2), and the pane says why instead of offering Save.
-        guard draft.hasChanges, !isSaving, parseError == nil else { return }
+        guard draft.hasChanges(in: group), !isSaving, parseError == nil else { return }
         isSaving = true
-        defer { isSaving = false }
-        lastError = nil
+        savingGroup = group
+        defer {
+            isSaving = false
+            savingGroup = nil
+        }
+        saveFailure[group] = nil
 
         let fresh: SettingsRecord?
         do {
             fresh = try await updateSettings(
-                defaultDeviceUDID: draft.changed(\.defaultDeviceUDID),
-                archiveKeep: draft.changed(\.archiveKeep),
-                signingCert: draft.changed(\.signingCert),
-                signingProfile: draft.changed(\.signingProfile),
-                signingTeamId: draft.changed(\.signingTeamId),
-                defaultTVUDID: draft.changed(\.defaultTVUDID),
-                signingTvosProfile: draft.changed(\.signingTvosProfile)
+                signingCert: draft.changed(\.signingCert, in: group),
+                signingProfile: draft.changed(\.signingProfile, in: group),
+                signingTeamId: draft.changed(\.signingTeamId, in: group),
+                signingTvosProfile: draft.changed(\.signingTvosProfile, in: group)
             ).fresh
         } catch {
-            lastError = error.localizedDescription
+            saveFailure[group] = error.localizedDescription
             return
         }
 
@@ -314,28 +451,31 @@ final class SettingsStore: ObservableObject {
         // rethrowing here would report failure for a change that succeeded.
         if let fresh {
             settings = fresh
-            resetDraft()
+            draft = draft.reseeded(from: settings, keepingAllBut: group)
         } else {
             // An installed graft too old to report the post-write state.
             // Costs the extra process rather than reseeding the draft from
             // values the save just replaced.
             do {
                 _ = try await loadSettings()
-                resetDraft()
+                draft = draft.reseeded(from: settings, keepingAllBut: group)
             } catch {
                 // Deliberately *not* reseeding. `settings` still holds the
                 // pre-save record, so resetting here would put the old values
                 // back into fields the user successfully saved — the write is
                 // on disk and the pane would be showing that it isn't, which is
                 // worse than showing a draft that still reads as unsaved.
-                lastError = "Saved, but couldn't re-read your settings: "
-                    + error.localizedDescription
+                saveFailure[group] = Self.savedButUnreadPrefix + error.localizedDescription
             }
         }
         // The signing paths are exactly what preflight checks, so a save that
-        // fixes one clears its red row without being asked.
-        try? await runChecks()
+        // fixes one clears its red row without being asked. Within
+        // `timeLimit`, as the at-once writes' checks are.
+        try? await runChecks(limited: true)
     }
+
+    /// What a write that landed, then couldn't be read back, says first.
+    nonisolated static let savedButUnreadPrefix = "Saved, but couldn't re-read your settings: "
 
     /// Seed the draft from the last read, unless the user is mid-edit.
     ///
@@ -374,6 +514,301 @@ final class SettingsStore: ObservableObject {
         let (_, fresh) = try await updateSettings(signingTvosProfile: path, argsOverride: argsOverride)
         if let fresh { settings = fresh } else { _ = try await loadSettings() }
         reseedDraftIfIdle()
+    }
+
+    // MARK: Settings that apply at once
+
+    /// A value for a setting whose control writes it the moment it changes
+    /// (D§6.3): Settings' pickers and its stepper. They have no Save and
+    /// nothing in the draft. The write is the one their Save sent:
+    /// `updateSettings` with that one field, `--set-settings` with its flag.
+    enum AtOnce: Equatable {
+        /// Builds › Default device: an iPhone or iPad's UDID, "" for Ask
+        /// each time.
+        case defaultDevice(String)
+        /// Builds › Archived builds kept, per app version.
+        case archiveKeep(Int)
+        /// Other › Apple TV › Default Apple TV: a TV's UDID, "" for Ask each
+        /// time.
+        case defaultTV(String)
+
+        /// Which setting a value is for. A setting has one value wanted at a
+        /// time: a newer one replaces it.
+        enum Key: CaseIterable {
+            case defaultDevice, archiveKeep, defaultTV
+        }
+
+        var key: Key {
+            switch self {
+            case .defaultDevice: return .defaultDevice
+            case .archiveKeep: return .archiveKeep
+            case .defaultTV: return .defaultTV
+            }
+        }
+    }
+
+    /// Mirrors `config.DEFAULT_ARCHIVE_KEEP`: what Archived builds kept shows
+    /// for a value on disk the CLI refuses to read, which the pane says out
+    /// loud rather than papering over (`SettingsView.archiveKeepNote`).
+    nonisolated static let defaultArchiveKeep = 2
+
+    /// The newest value asked for, per setting, until it's saved or its
+    /// write fails. Its control shows it meanwhile (`shown(_:)`), so a
+    /// picker doesn't snap back while its write runs.
+    @Published private(set) var wanted: [AtOnce.Key: AtOnce] = [:]
+    /// Why a setting's last write failed, in the words Save's failure used,
+    /// for the line under its control. Its next change clears it.
+    @Published private(set) var atOnceFailure: [AtOnce.Key: String] = [:]
+    /// The wanted values are being written (`writeWanted`).
+    @Published private(set) var isApplying = false
+
+    /// What `key`'s control shows: the value asked for while its write runs,
+    /// else the saved one. An Archived builds kept the CLI can't read shows
+    /// `defaultArchiveKeep`.
+    func shown(_ key: AtOnce.Key) -> AtOnce {
+        if let value = wanted[key] { return value }
+        switch key {
+        case .defaultDevice: return .defaultDevice(settings?.defaultDeviceUDID ?? "")
+        case .archiveKeep: return .archiveKeep(settings?.archiveKeep ?? Self.defaultArchiveKeep)
+        case .defaultTV: return .defaultTV(settings?.defaultTVUDID ?? "")
+        }
+    }
+
+    /// `shown(.defaultDevice)`'s UDID: the Default device picker's selection.
+    var shownDefaultDevice: String {
+        if case let .defaultDevice(udid) = shown(.defaultDevice) { return udid }
+        return ""
+    }
+
+    /// `shown(.archiveKeep)`'s count: the stepper's number.
+    var shownArchiveKeep: Int {
+        if case let .archiveKeep(keep) = shown(.archiveKeep) { return keep }
+        return Self.defaultArchiveKeep
+    }
+
+    /// `shown(.defaultTV)`'s UDID: the Default Apple TV picker's selection.
+    var shownDefaultTV: String {
+        if case let .defaultTV(udid) = shown(.defaultTV) { return udid }
+        return ""
+    }
+
+    /// What config.yaml holds for `key`, as `settings` reported it. Nil for
+    /// an Archived builds kept the CLI can't read: no value matches it, so
+    /// any step writes.
+    private func saved(_ key: AtOnce.Key) -> AtOnce? {
+        guard let settings else { return nil }
+        switch key {
+        case .defaultDevice: return .defaultDevice(settings.defaultDeviceUDID ?? "")
+        case .archiveKeep: return settings.archiveKeep.map(AtOnce.archiveKeep)
+        case .defaultTV: return .defaultTV(settings.defaultTVUDID ?? "")
+        }
+    }
+
+    /// A control changed: show `value` and clear its last failure. Nothing
+    /// is written until `writeWanted`, which the control calls next.
+    func change(_ value: AtOnce) {
+        atOnceFailure[value.key] = nil
+        wanted[value.key] = value
+    }
+
+    /// `change`, then `writeWanted`. It can return before `value` is written:
+    /// while another call's writes run, that call writes it, and this one
+    /// returns at once. Read `wanted` and `settings` for where it stands.
+    func apply(_ value: AtOnce) async {
+        change(value)
+        await writeWanted()
+    }
+
+    /// Write every wanted value that differs from config.yaml, one at a time,
+    /// then run the checks, as Save does.
+    ///
+    /// While a call's writes run, another returns at once: the running one
+    /// writes the newer value too, once the write in hand ends. So a newer
+    /// value always lands after an older one, never under it, and a value
+    /// changed several times during one write is written once, at its last.
+    /// The control stays usable throughout.
+    ///
+    /// The writes are over before the checks start, and so is `isApplying`:
+    /// a change made while `--check` runs is written by its own call, then
+    /// and there, and a `--check` that never returns holds no later change
+    /// unwritten. The checks run again while a write lands during them, or
+    /// during any other check (that call's own are skipped, and `runChecks`
+    /// runs them), so their rows end on the last write. Anything still
+    /// wanted after them is written.
+    ///
+    /// Nothing is written with no settings read, or into a config.yaml that
+    /// doesn't parse (`--set-settings` refuses it): the pane disables the
+    /// controls then, and this is the belt under that.
+    func writeWanted() async {
+        guard !isApplying else { return }
+        isApplying = true
+        var wrote = false
+        while let value = nextWrite() {
+            wrote = true
+            await write(value)
+        }
+        isApplying = false
+        guard wrote else { return }
+        // `saveDraft`'s rule: the write landed either way, and the checks
+        // read the default device. Within `timeLimit`: a `--check` that
+        // never answers is stopped, and this call returns, its caller's
+        // rescan included (`SettingsView.writeAndRescanIfDefaultMoved`).
+        // A write that lands while they run gets them once more
+        // (`runChecks`).
+        try? await runChecks(limited: true)
+        if !isApplying, nextWrite() != nil {
+            await writeWanted()
+        }
+    }
+
+    /// The next wanted value to write, in `Key` order. A value config.yaml
+    /// already holds is dropped, unwritten.
+    private func nextWrite() -> AtOnce? {
+        for key in AtOnce.Key.allCases {
+            guard let value = wanted[key] else { continue }
+            if settings == nil || parseError != nil || value == saved(key) {
+                wanted[key] = nil
+                continue
+            }
+            return value
+        }
+        return nil
+    }
+
+    /// One setting's write, through the call its Save made. A failure is
+    /// said under its control in Save's words, and the control goes back to
+    /// the saved value, unless a newer value is wanted: that one is written
+    /// next, and this failure describes nothing on screen.
+    private func write(_ value: AtOnce) async {
+        let key = value.key
+        do {
+            let fresh: SettingsRecord?
+            switch value {
+            case let .defaultDevice(udid): fresh = try await updateSettings(defaultDeviceUDID: udid).fresh
+            case let .archiveKeep(keep): fresh = try await updateSettings(archiveKeep: keep).fresh
+            case let .defaultTV(udid): fresh = try await updateSettings(defaultTVUDID: udid).fresh
+            }
+            if let fresh {
+                settings = fresh
+            } else {
+                // An installed graft too old to report the post-write state
+                // (`saveDraft`'s case, in its words).
+                do {
+                    _ = try await loadSettings()
+                } catch {
+                    if wanted[key] == value {
+                        atOnceFailure[key] = Self.savedButUnreadPrefix + error.localizedDescription
+                    }
+                }
+            }
+            reseedDraftIfIdle()
+        } catch {
+            if wanted[key] == value { atOnceFailure[key] = error.localizedDescription }
+        }
+        // Saved or failed, this value is done; a newer one stays wanted.
+        if wanted[key] == value { wanted[key] = nil }
+    }
+
+    // MARK: One write at a time
+
+    /// How long a settings write (`updateSettings`), or the checks that end
+    /// one (`runChecks`' `limited`), may run before it's stopped: 30
+    /// seconds. A stuck write would otherwise hold every later one, and a
+    /// `--check` that never answers would hold the checks of every write
+    /// after it.
+    /// Unpublished: a setting, drawn nowhere, which a test shortens.
+    var timeLimit: Duration = .seconds(30)
+
+    /// What a write stopped at `timeLimit` throws: its failure line says it
+    /// (`timedOutLine`), under its control or its pair. A check stopped
+    /// there doesn't throw it: its `runOnce` comes back with the stop's exit
+    /// status (143 for the SIGTERM), which `check` throws as
+    /// `CLIError.exited`, and that failure is dropped, as any failure of the
+    /// checks that end a write is.
+    struct TimedOut: LocalizedError, Equatable {
+        let limit: Duration
+        var errorDescription: String? { SettingsStore.timedOutLine(limit) }
+    }
+
+    /// "The save ran past 30 seconds, so Graft stopped it.": a stopped
+    /// write, its number from the limit.
+    nonisolated static func timedOutLine(_ limit: Duration) -> String {
+        let seconds = limit.components.seconds
+        return "The save ran past \(seconds) \(seconds == 1 ? "second" : "seconds"), so Graft stopped it."
+    }
+
+    /// `body`, a CLI call, within `timeLimit`. Past it, `body`'s task is
+    /// canceled, and the runner stops its CLI as every Stop does: SIGTERM to
+    /// the process and its children, then SIGKILL `cliStopGrace` later if it
+    /// still runs (`CLIRunner.runOnce`). It ends once that run has ended, so
+    /// a write can't land under the next one. A `body` that throws for the
+    /// stop, as a write's `runEvents` does, throws `TimedOut` here; one that
+    /// returns the run's result, as a check's `runOnce` does, returns it,
+    /// with the stop's exit status (143 for the SIGTERM), for its caller to
+    /// read. A call that came back with a result as the limit passed keeps
+    /// it: the write landed. Canceling the caller cancels `body` too.
+    private func limited<T>(_ body: @escaping @MainActor () async throws -> T) async throws -> T {
+        let limit = timeLimit
+        let outcome = LimitedOutcome<T>()
+        let run = Task { @MainActor in
+            do {
+                outcome.result = .success(try await body())
+            } catch {
+                outcome.result = .failure(error)
+            }
+        }
+        let timer = Task { @MainActor in
+            try? await Task.sleep(for: limit)
+            guard !Task.isCancelled, outcome.result == nil else { return }
+            outcome.stopped = true
+            run.cancel()
+        }
+        await withTaskCancellationHandler {
+            await run.value
+        } onCancel: {
+            run.cancel()
+        }
+        timer.cancel()
+        switch outcome.result {
+        case let .success(value)?:
+            return value
+        case let .failure(error)?:
+            throw outcome.stopped ? TimedOut(limit: limit) : error
+        case nil:
+            throw CancellationError()
+        }
+    }
+
+    /// How many `--set-settings` have landed, and other writes of config.yaml
+    /// the checks read (`configWriteLanded`), so `runChecks` can tell one
+    /// landed while it ran.
+    /// Unpublished: a count, drawn nowhere.
+    private var writesLanded = 0
+
+    /// A `--set-settings` is running (`takeWriteTurn`).
+    /// Unpublished: bookkeeping for the turns, drawn nowhere.
+    private var writeInHand = false
+    /// The writes waiting for their turn, oldest first.
+    /// Unpublished: bookkeeping for the turns, drawn nowhere.
+    private var waitingToWrite: [CheckedContinuation<Void, Never>] = []
+
+    /// Wait until no other `--set-settings` of this store's is running, then
+    /// hold the turn until `endWriteTurn`. Turns go in the order asked.
+    private func takeWriteTurn() async {
+        guard writeInHand else {
+            writeInHand = true
+            return
+        }
+        await withCheckedContinuation { waitingToWrite.append($0) }
+    }
+
+    /// Hand the turn to the oldest waiting write, or free it.
+    private func endWriteTurn() {
+        if waitingToWrite.isEmpty {
+            writeInHand = false
+        } else {
+            waitingToWrite.removeFirst().resume()
+        }
     }
 
     // MARK: App Store Connect key
@@ -512,14 +947,28 @@ final class SettingsStore: ObservableObject {
         }
     }
 
-    /// Throw the pending edit away and start again from the last read.
+    /// Throw every pending edit away and start again from the last read.
     ///
-    /// Separate from `reseedDraftIfIdle` because the two want opposite things
-    /// and sharing one method made the Revert button dead: it renders only when
-    /// `hasChanges` is true, and the method it called did nothing unless
-    /// `hasChanges` was false, so the one control whose entire job is
-    /// discarding edits could never discard one.
+    /// Separate from `reseedDraftIfIdle` because the two want opposite things:
+    /// that one does nothing while there are edits, and this one discards
+    /// them. A group's Revert is `revertDraft(_:)`, which discards only that
+    /// group's; the same split applies there, since Revert shows only while
+    /// its group has an edit.
     func resetDraft() {
         draft = SettingsDraft(settings)
     }
+
+    /// Put `group`'s fields back to the last read, leaving every other
+    /// group's edits: that group's Revert (D§6.3).
+    func revertDraft(_ group: SettingsDraft.Group) {
+        draft.revert(group)
+    }
+}
+
+/// `SettingsStore.limited`'s run: what `body` came back with, and whether
+/// the time limit stopped it.
+@MainActor
+private final class LimitedOutcome<T> {
+    var result: Result<T, Error>?
+    var stopped = false
 }

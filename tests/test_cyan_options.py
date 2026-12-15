@@ -144,7 +144,8 @@ def test_a_missing_icon_copy_stops_before_cyan(tmp_path: Path) -> None:
          pytest.raises(CyanError) as exc:
         run_cyan(make_cfg(tmp_path), _app(icon=ICON), tmp_path / "in.ipa", tmp_path / "out.ipa")
     assert exc.value.message.startswith("the icon file for example is missing")
-    assert "Edit App" in exc.value.hint
+    # The Icon row is in Edit App's General group (D§6.4).
+    assert "Edit App › General" in exc.value.hint
 
 
 def test_an_extra_args_overlap_from_a_hand_edit_stops_the_build(tmp_path: Path) -> None:
@@ -297,6 +298,8 @@ def test_a_value_no_plist_can_hold_is_a_cyan_error(tmp_path: Path, dry_run: bool
         run_cyan(cfg, _app(info_plist={"UIExampleKey": "a\x01b"}),
                  tmp_path / "in.ipa", tmp_path / "work" / "out.ipa", dry_run=dry_run)
     assert exc.value.message.startswith("the Info.plist keys for example can't be written as a plist")
+    # Info.plist keys are in Edit App's Modifications group (D§6.4).
+    assert "Edit App › Modifications" in exc.value.hint
     with pytest.raises(CyanError, match="the entitlements for example can't be written"):
         build_command(cfg, _app(export_entitlements={"k": "a\x01"}),
                       tmp_path / "in.ipa", tmp_path / "out.ipa")

@@ -92,7 +92,7 @@ def _plist_bytes(data: dict[str, Any], *, what: str, app: str) -> bytes:
     except (ValueError, TypeError, OverflowError) as e:
         raise CyanError(
             f"the {what} for {app} can't be written as a plist: {e}",
-            hint="fix them in Edit App › Advanced, or in the app's `cyan:` block in config.yaml",
+            hint="fix them in Edit App › Modifications, or in the app's `cyan:` block in config.yaml",
         ) from None
 
 
@@ -127,7 +127,7 @@ def _icon_file(app: AppConfig) -> Path:
     if not path.is_file():
         raise CyanError(
             f"the icon file for {app.name} is missing: {path}",
-            hint="choose it again in Edit App › Advanced, or remove `icon:` from the app's "
+            hint="choose it again in Edit App › General, or remove `icon:` from the app's "
             "`cyan:` block in config.yaml",
         )
     return path
@@ -336,7 +336,7 @@ def injection_warnings(cfg: Config, app: AppConfig) -> list[str]:
 def renamed_bundle_id(app: AppConfig) -> str:
     """The bundle id cyan gives the app: the last `-b` in `extra_args`,
     which come after Graft's own options and so win (`cyan_flags`); else its
-    own with Keep bundle id on, else `new_bundle_id`, else `<bundle id>.plus`
+    own with Keep bundle ID on, else `new_bundle_id`, else `<bundle id>.plus`
     (`build_command`'s `-b`)."""
     from . import cyan_flags
 

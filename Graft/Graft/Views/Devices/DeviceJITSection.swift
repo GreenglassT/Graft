@@ -1,10 +1,11 @@
 import SwiftUI
 
-/// The device page's JIT section (spec §7.4): the developer disk image,
-/// whether apps here must ask for JIT, iOS 27's untested line, Remove for the
-/// image Graft set up that a restart won't take off, with when Graft set it
-/// up, and a running session with Stop. No Open button: the action belongs
-/// to an app. Every line is `lineLimit`-ed, never `fixedSize`
+/// The device page's JIT section (spec §7.4, D§6.2), shown only when it has
+/// something to say (`shows`): during a session, when Graft's disk image can
+/// be removed, when the disk image can't be read, or on an untested iOS.
+/// Whether this iPhone gives JIT only to apps that request it is the Open
+/// with JIT sheet's line, where it matters. No Open button: the action
+/// belongs to an app. Every line is `lineLimit`-ed, never `fixedSize`
 /// (`DeviceDetailLayoutTests`).
 struct DeviceJITSection: View {
     @ObservedObject var store: JITStore
@@ -15,9 +16,17 @@ struct DeviceJITSection: View {
 
     static let removingLine = "Removing the developer disk image…"
 
+    /// Whether the page shows the section: a session on this device, the
+    /// disk image Graft set up that a restart won't take off (Remove), a disk
+    /// image the check couldn't read, or an iOS Graft hasn't tested.
+    static func shows(check: JITCheckRecord, sessionHere: Bool) -> Bool {
+        sessionHere || offersRemove(check: check) || check.ddi == nil || check.iosUntested
+    }
+
     /// The image as the check read it: on the device, not, or unread (the
     /// check couldn't read the device's image mounter: `ddi` nil), which is
-    /// no answer, so not "not set up".
+    /// no answer, so not "not set up". The one Graft set up, with its date,
+    /// reads "Developer disk image (set up by Graft on Dec 6)" beside Remove.
     static func diskImageLine(check: JITCheckRecord, kind: String) -> String {
         guard let ddi = check.ddi else {
             return "Developer disk image: Graft couldn't read it on this \(kind)."
@@ -25,19 +34,21 @@ struct DeviceJITSection: View {
         guard ddi == "mounted" else {
             return "Developer disk image: not set up. Graft sets it up the first time you open an app with JIT."
         }
+        if offersRemove(check: check), let at = check.ddiSetUpAt, let date = DateHelpers.parseISO8601(at) {
+            return "Developer disk image (set up by Graft on \(setUpDay(date)))"
+        }
         return check.ddiPersists == CLIContract.JIT.untilRemoved
             ? "Developer disk image: on this \(kind) until you remove it"
             : "Developer disk image: on this \(kind) until it restarts"
     }
 
-    static func txmLine(check: JITCheckRecord, kind: String) -> String {
-        switch check.txm {
-        case true?: return "This \(kind) gives JIT only to apps built to ask for it."
-        case false?: return "Any app Graft installed for debugging can use JIT on this \(kind)."
-        case nil:
-            return "Graft can't tell whether this \(kind) needs apps to ask for JIT. Graft waits for the app to "
-                + "ask, so it works either way."
-        }
+    /// "Dec 6": the month and day, in the reader's locale.
+    static func setUpDay(_ date: Date, locale: Locale = .current, timeZone: TimeZone = .current) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = locale
+        formatter.timeZone = timeZone
+        formatter.setLocalizedDateFormatFromTemplate("MMMd")
+        return formatter.string(from: date)
     }
 
     /// Remove only the image Graft set up (`ddi_ours`: its record and what
@@ -47,20 +58,17 @@ struct DeviceJITSection: View {
         check.ddi == "mounted" && check.ddiOurs && check.ddiPersists == CLIContract.JIT.untilRemoved
     }
 
-    /// Beside Remove: when Graft set the image up (`ddi_set_up_at`), dated
-    /// as the app dates a CLI timestamp. On iOS 27 nothing on the device
-    /// tells Graft's setup from another tool's of the same version, so the
-    /// page says what removing it means for such a tool. Nil where Remove
-    /// isn't offered, or the record has no date.
-    static func setUpLine(check: JITCheckRecord) -> String? {
-        guard offersRemove(check: check), let at = check.ddiSetUpAt else { return nil }
-        return "Graft set up this disk image on \(DateHelpers.readable(at)). If Xcode or another tool uses it "
+    /// Remove's tooltip. On iOS 27 nothing on the device tells Graft's setup
+    /// from another tool's of the same version, so it says what removing the
+    /// image means for such a tool.
+    static func removeHelp(kind: String) -> String {
+        "Remove the developer disk image Graft set up on this \(kind). If Xcode or another tool uses it "
             + "too, that tool sets it up again when it needs it."
     }
 
     static func sessionLine(_ s: JITStore.Session) -> String {
         switch s.phase {
-        case .waiting: return "\(s.appName): waiting for it to ask for JIT"
+        case .waiting: return "\(s.appName): waiting for a JIT request"
         case .attachedAfterAsking: return "\(s.appName): JIT is on; Graft stays connected"
         default: return "\(s.appName): opening with JIT…"
         }
@@ -79,14 +87,12 @@ struct DeviceJITSection: View {
                     Button("Remove") { Task { await store.removeDDI(udid: device.udid) } }
                         .controlSize(.small)
                         .disabled(why != nil)
-                        .help(why ?? "Take the developer disk image Graft set up off this \(kind).")
+                        .help(why ?? Self.removeHelp(kind: kind))
                 }
             }
             if let error = store.removeErrors[device.udid] {
                 Text(error).font(AppFont.monoSmall).foregroundStyle(Palette.danger).lineLimit(3)
             }
-            if let setUp = Self.setUpLine(check: check) { dim(setUp) }
-            dim(Self.txmLine(check: check, kind: kind))
             if let untested = OpenWithJITSheet.untestedLine(check: check) { dim(untested) }
             if let s = store.session, s.key.udid == device.udid, s.ending == nil {
                 HStack(spacing: Metrics.controlGap) {

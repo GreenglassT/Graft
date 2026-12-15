@@ -22,7 +22,10 @@ import SwiftUI
 /// where the other places are and above the things that get delivered to it.
 struct SidebarView: View {
     /// Under "No devices connected": what to do (2.4).
-    static let noDevicesNext = "Plug in your iPhone or iPad."
+    static let noDevicesNext = "Connect an iPhone or iPad."
+    /// What the staged IPAs are called: the sidebar row, the page's title and
+    /// header, and Settings › Folders' row.
+    static let IPAsName = "IPAs"
 
     @ObservedObject var store: ConfigStore
     @Binding var selection: SidebarItem?
@@ -48,28 +51,38 @@ struct SidebarView: View {
     /// and the button must follow a session as it starts and ends, which
     /// `appUpdates` doesn't publish. Nil, the default, waits for none.
     @ObservedOptionalObject var jit: JITStore? = nil
+    /// Handed to Add App, which opens on From IPA where no get can run
+    /// (`AddAppSheet.openingMode`).
+    @Environment(\.macSupport) private var mac
 
     @State private var showingAddSheet = false
     @State private var pendingRemove: AppRecord?
     @State private var pendingCancel: AppRecord?
+    /// What this view's own call sites were doing when `store.lastError` was
+    /// set, with the message it went with. The alert uses the action as its
+    /// title only while the message on screen is still that one: an error
+    /// another view set has no action here.
+    @State private var failedAction: (action: String, message: String)?
 
     var body: some View {
+        let shared = Self.sharedNames(in: store.apps)
         List(selection: $selection) {
             devicesSection
             Section {
                 if let appUpdates {
                     let offered = AppUpdateText.offered(appUpdates.plans, order: store.apps.map(\.name))
                     if Self.showsUpdateAll(count: offered.count) {
+                        // The regular size: the list's one action, above
+                        // the apps it updates.
                         Button(AppUpdateText.updateAllTitle(count: offered.count)) {
                             appUpdates.openConfirmation(apps: offered)
                         }
-                        .controlSize(.small)
                         // And for what one of those apps is doing that the
                         // slot doesn't hold (review part 2, #2), an Open
                         // with JIT session among it (`jit`).
                         .disabled(store.busy != nil || appUpdates.isUpdating || appUpdates.waitsFor(offered) != nil)
                         .help(appUpdates.waitsFor(offered)
-                              ?? "Update every app that has an update, after a look at what will change")
+                              ?? "Review and install updates for every app that has one")
                     }
                     // With the switch off there's no daily check, but the
                     // quick plan is still offered by hand (spec §11.4).
@@ -101,31 +114,18 @@ struct SidebarView: View {
                         // row would observe it separately for an icon that
                         // cannot change without the list being rebuilt anyway.
                         artwork: artwork.image(for: app),
-                        update: appUpdates?.plans[app.name]
+                        update: appUpdates?.plans[app.name],
+                        showsBundleId: shared.contains(app.shownName),
+                        // The Update chip: the app's page, and its update
+                        // there, as its Update… opens it
+                        // (`ConfigStore.updateRequest`).
+                        onUpdate: {
+                            store.updateRequest = app.name
+                            selection = .app(app.id)
+                        }
                     )
                     .tag(SidebarItem.app(app.id))
-                    .contextMenu {
-                        // Removing an app mid-build rewrites config.yaml, reloads
-                        // `store.apps`, and destroys AppDetailView along with its log
-                        // panel — while the CLI subprocess sails on and installs the
-                        // IPA minutes later with no progress and nothing to stop it.
-                        // Gate the entry and say why, rather than offering an action
-                        // whose consequences the UI can't show.
-                        Button(Self.removeTitle(for: app), role: .destructive) {
-                            pendingRemove = app
-                        }
-                        .disabled(store.buildingApp == app.name)
-                        if store.buildingApp == app.name {
-                            Text("Building — can't remove until the build finishes")
-                            // The one cancel that survives navigation. The detail
-                            // pane's Stop button goes away with the pane on any
-                            // sidebar-section change, and "clicked away, then noticed
-                            // it was wedged" is exactly the case a cancel exists for.
-                            Button(Self.stopTitle(for: app)) {
-                                pendingCancel = app
-                            }
-                        }
-                    }
+                    .contextMenu { appMenu(app) }
                 }
             } header: {
                 // The count moved off a row and onto the header when "Apps"
@@ -150,7 +150,7 @@ struct SidebarView: View {
                 // Builds and Settings are things you do and things you set.
                 // A staged IPA is the same kind of noun as a .deb sitting in a
                 // repo — the difference is only that a dump put it there.
-                row(.cache, label: "Cache", symbol: Symbols.cacheSection)
+                row(.cache, label: Self.IPAsName, symbol: Symbols.cacheSection)
             }
             Section("Activity") {
                 row(.builds, label: "Builds", symbol: Symbols.buildsSection)
@@ -173,8 +173,15 @@ struct SidebarView: View {
                 .accessibilityLabel("Add App")
             }
         }
+        // File › New App…: Add App, as the + above opens it
+        // (`ConfigStore.addAppRequest`).
+        .task(id: store.addAppRequest) {
+            guard store.addAppRequest else { return }
+            store.addAppRequest = false
+            showingAddSheet = true
+        }
         .sheet(isPresented: $showingAddSheet) {
-            AddAppSheet(store: store, appStore: appStore) { newName in
+            AddAppSheet(store: store, appStore: appStore, macSupport: mac) { newName in
                 // Tagged straight from the name, with no lookup in `store.apps`
                 // first. `AppRecord.id` *is* `name` (Models/BuildEvent.swift),
                 // so this already matches a row.
@@ -189,17 +196,9 @@ struct SidebarView: View {
                 selection = .app(newName)
             }
         }
-        .alert(
-            "Remove this app?",
-            isPresented: $pendingRemove.isPresent(),
-            presenting: pendingRemove
-        ) { app in
-            Button("Cancel", role: .cancel) {}
-            Button("Remove", role: .destructive) {
-                Task { await remove(app) }
-            }
-        } message: { app in
-            Text(Self.removeMessage(for: app))
+        // Edit App's Remove app… shows this same alert (D§7.1, D§6.4).
+        .removeAppConfirmation(presenting: $pendingRemove) { app in
+            Task { await remove(app) }
         }
         // Same confirmation the detail pane shows, from the same place — the
         // sentence depends on the stage the build has reached, which only the
@@ -222,19 +221,52 @@ struct SidebarView: View {
         // @State on the detail pane would be torn down if the user switched
         // sections mid-remove.
         .alert(
-            // Weaker than the "Couldn't apply that change" this used to say,
-            // and weaker on purpose. That title was written when the only
-            // things on this channel were mutations from the Apps section; it
-            // now also carries `refreshDeliveryStates`' failures, which change
-            // nothing and which the user did not ask for. Claiming a change was
-            // attempted would be wrong for those. Every message on this channel
-            // names what actually failed, so the title does not need to.
-            "Something didn't work",
+            // The action when this view's call site knows it ("Couldn't
+            // remove Photos"); otherwise the general line. This channel also
+            // carries `refreshDeliveryStates`' failures, which change nothing
+            // and which the user did not ask for, so the general line claims
+            // no action.
+            failureAlertTitle,
             isPresented: $store.lastError.isPresent()
         ) {
-            Button("OK", role: .cancel) { store.lastError = nil }
+            Button("OK", role: .cancel) {
+                store.lastError = nil
+                failedAction = nil
+            }
         } message: {
             Text(store.lastError ?? "")
+        }
+    }
+
+    /// An app row's context menu.
+    @ViewBuilder
+    private func appMenu(_ app: AppRecord) -> some View {
+        // The header's Edit App…, from any page: the row's page opens its
+        // sheet once it shows (`ConfigStore.editAppRequest`).
+        Button(EditAppButton.label) {
+            store.editAppRequest = app.name
+            selection = .app(app.id)
+        }
+        Divider()
+        // Removing an app mid-build rewrites config.yaml, reloads
+        // `store.apps`, and destroys AppDetailView along with its log
+        // panel — while the CLI subprocess sails on and installs the
+        // IPA minutes later with no progress and nothing to stop it.
+        // Gate the entry and say why, rather than offering an action
+        // whose consequences the UI can't show.
+        Button(Self.removeTitle(for: app), role: .destructive) {
+            pendingRemove = app
+        }
+        .disabled(store.buildingApp == app.name)
+        if store.buildingApp == app.name {
+            Text(Self.removeWhileBuilding)
+            // The one cancel that survives navigation. The detail
+            // pane's Stop button goes away with the pane on any
+            // sidebar-section change, and "clicked away, then noticed
+            // it was wedged" is exactly the case a cancel exists for.
+            Button(Self.stopTitle(for: app)) {
+                pendingCancel = app
+            }
         }
     }
 
@@ -244,14 +276,66 @@ struct SidebarView: View {
 
     static func stopTitle(for app: AppRecord) -> String { "Stop building \(app.shownName)…" }
 
-    /// Remove's confirmation, answered once a build of the app had started.
-    static func stillBuilding(_ app: AppRecord) -> String {
-        "\(app.shownName) is building right now. Wait for the build to finish, then remove it."
+    /// The error alert's title: the action `fail` recorded, while its message
+    /// is the one on screen.
+    private var failureAlertTitle: String {
+        Self.alertTitle(failed: failedAction, showing: store.lastError)
     }
 
+    /// The title for the message on screen: the recorded action only when
+    /// that action's own message is the one showing, so a stale action never
+    /// titles a later, different error.
+    static func alertTitle(failed: (action: String, message: String)?, showing message: String?) -> String {
+        var action: String?
+        if let failed, failed.message == message { action = failed.action }
+        return failureTitle(action: action)
+    }
+
+    /// An alert title for a failure: the action when known, else this line.
+    static func failureTitle(action: String?) -> String { action ?? "The operation couldn't be completed." }
+
+    static func removeFailedTitle(for app: AppRecord) -> String { "Couldn't remove \(app.shownName)" }
+
+    static let readDevicesFailedTitle = "Couldn't read the devices"
+
+    /// The names more than one app has: those rows show their bundle ID,
+    /// which is what tells the apps apart.
+    static func sharedNames(in apps: [AppRecord]) -> Set<String> {
+        var seen = Set<String>(), shared = Set<String>()
+        for app in apps where !seen.insert(app.shownName).inserted { shared.insert(app.shownName) }
+        return shared
+    }
+
+    /// Remove's confirmation, answered once a build of the app had started.
+    static func stillBuilding(_ app: AppRecord) -> String {
+        "\(app.shownName) is building. Wait for the build to finish, then remove \(app.shownName)."
+    }
+
+    static func removeAlertTitle(for app: AppRecord) -> String { "Remove \(app.shownName) from Graft?" }
+
     static func removeMessage(for app: AppRecord) -> String {
-        "\(app.shownName) will be removed from your config. Cached IPAs, "
-            + "archived builds, and build history are kept."
+        "Its IPAs, builds and build history are kept."
+    }
+
+    /// Why Remove waits: a build of the app installs minutes after the app
+    /// is gone, with nothing on screen to stop it.
+    static let removeWhileBuilding = "Can't remove while a build is running."
+
+    /// Removes `app` from Graft: where the sidebar's alert and Edit App's
+    /// Remove app… both end (D§7.1, D§6.4). Refused while a build of the app
+    /// runs, checked here at the point of action: the alert can sit open
+    /// across the start of a build, and a disabled menu item or button is
+    /// only a snapshot of the moment it was drawn. Returns why it failed, or
+    /// nil once the app is removed.
+    @MainActor
+    static func removeApp(_ app: AppRecord, store: ConfigStore) async -> String? {
+        guard store.buildingApp != app.name else { return stillBuilding(app) }
+        do {
+            _ = try await store.removeApp(appName: app.name)
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
     }
 
     /// The phones, live.
@@ -281,7 +365,7 @@ struct SidebarView: View {
                     // full — this is the shortcut, not the only copy.
                     Button("Copy UDID") { Pasteboard.copy(device.udid) }
                     if let bundleId = device.livecontainerBundleId {
-                        Button("Copy LiveContainer bundle id") { Pasteboard.copy(bundleId) }
+                        Button("Copy LiveContainer bundle ID") { Pasteboard.copy(bundleId) }
                     }
                 }
             }
@@ -320,7 +404,7 @@ struct SidebarView: View {
                             .lineLimit(2)
                     }
                 }
-                .help("Plug an iPhone or iPad in over USB, or wake a paired device on the "
+                .help("Connect an iPhone or iPad over USB, or wake a paired device on the "
                       + "same network.")
             }
         }
@@ -336,7 +420,13 @@ struct SidebarView: View {
     /// appears to do nothing.
     private func retryDeviceListing() async {
         do { _ = try await devices.load() }
-        catch { store.lastError = error.localizedDescription }
+        catch { fail(Self.readDevicesFailedTitle, error.localizedDescription) }
+    }
+
+    /// Say `message` in the alert, titled by the action that failed.
+    private func fail(_ action: String, _ message: String) {
+        failedAction = (action, message)
+        store.lastError = message
     }
 
     /// One section destination.
@@ -349,31 +439,56 @@ struct SidebarView: View {
     /// row does not have to know which one applies to it.
     @ViewBuilder
     private func row(_ section: SidebarSection, label: String, symbol: Symbol) -> some View {
-        symbol.label(label, selected: selection == .section(section))
-            .font(AppFont.body)
+        Self.sectionLabel(label, symbol: symbol, selected: selection == .section(section))
             .tag(SidebarItem.section(section))
+    }
+
+    /// A section row's label. Selected, its words and icon are
+    /// `Palette.text`, as a selected app's or device's name is, so they read
+    /// on the selection fill (6.0:1): left to the list, they drew dark there.
+    @ViewBuilder
+    static func sectionLabel(_ label: String, symbol: Symbol, selected: Bool) -> some View {
+        let drawn = symbol.label(label, selected: selected).font(AppFont.body)
+        if selected {
+            drawn.foregroundStyle(Palette.text)
+        } else {
+            drawn
+        }
     }
 
     /// Update All shows for two or more apps with an update (spec 4.2).
     static func showsUpdateAll(count: Int) -> Bool { count >= 2 }
 
     private func remove(_ app: AppRecord) async {
-        // Re-checked at the point of action, not just in the menu: the
-        // confirmation alert can sit open across the start of a build, and the
-        // menu's `.disabled` is only a snapshot of the moment it was drawn.
-        guard store.buildingApp != app.name else {
-            store.lastError = Self.stillBuilding(app)
+        if let why = await Self.removeApp(app, store: store) {
+            fail(Self.removeFailedTitle(for: app), why)
             return
         }
-        do {
-            _ = try await store.removeApp(appName: app.name)
-            // Cleared rather than moved to a neighbor. The detail pane for a
-            // removed app has nothing to show, and silently selecting the next
-            // app down would put a different app's Build & Install under a
-            // cursor that was just aimed at a destructive confirmation.
-            if selection == .app(app.id) { selection = nil }
-        } catch {
-            store.lastError = error.localizedDescription
+        // Cleared rather than set to a neighbor. The detail pane for a
+        // removed app has nothing to show, and silently selecting the next
+        // app down would put a different app's Build & Install under a
+        // cursor that was just aimed at a destructive confirmation.
+        if selection == .app(app.id) { selection = nil }
+    }
+}
+
+extension View {
+    /// The confirmation before an app is removed from Graft, in one place:
+    /// the sidebar's right-click and Edit App's Remove app… ask the same
+    /// question (D§7.1, D§6.4), so the two can't drift. `onRemove` runs on
+    /// Remove; Cancel does nothing.
+    func removeAppConfirmation(
+        presenting app: Binding<AppRecord?>, onRemove: @escaping (AppRecord) -> Void
+    ) -> some View {
+        alert(
+            app.wrappedValue.map(SidebarView.removeAlertTitle(for:)) ?? "Remove this app?",
+            isPresented: app.isPresent(),
+            presenting: app.wrappedValue
+        ) { app in
+            Button("Cancel", role: .cancel) {}
+            Button("Remove", role: .destructive) { onRemove(app) }
+        } message: { app in
+            Text(SidebarView.removeMessage(for: app))
         }
     }
 }

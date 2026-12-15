@@ -1,14 +1,16 @@
 import SwiftUI
 
-/// The app pane's update line (spec 4.2), under the header: "Update
-/// available: App Store 2026.47.0 · 1 tweak" and its button (Update &
-/// Install, Update Tweaks & Install or Install Update), with notes for a
-/// newer version this Mac can't get and for a device block, which is
-/// advisory (review S3). It names the devices a new build installs on, and
-/// each device it waits for (spec §11.3), with a menu holding **Stop
-/// updating <app> on <device>**. An install only offered (spec §11.1) has
-/// an Install Update per device it's offered on, each a Build & Install to
-/// that device. What it says is `AppUpdateText.paneLine`'s.
+/// The app pane's update line (spec 4.2, D§6.1 item 5), under the header:
+/// "Update available: App Store 4.2.0 · 1 tweak · iPhone 15 Pro and iPad
+/// mini" and Update… right after it, at the regular size, where it's seen
+/// beside what it updates (under the headline when the two don't fit on one
+/// line, `headlineAndUpdate`), with notes for a newer version this Mac can't get and
+/// for a device block, which is advisory (review S3). The headline names the
+/// devices a new build installs on; under it, each device it waits for (spec
+/// §11.3), with a menu holding **Stop updating <app> on <device>**, and, when
+/// a device is chosen for the next Build & Install only, that Update doesn't
+/// use it (`pickNote`). An install only offered (spec §11.1) has
+/// a Build & Install per device it's offered on, to that device. What it says is `AppUpdateText.paneLine`'s.
 ///
 /// Every sentence here has a `lineLimit`, as the headline always had. The
 /// line is above the pane's scroll view, and the split view works out the
@@ -40,8 +42,12 @@ struct AppUpdateLine: View {
     var offeredBlock: (String) -> String? = { _ in nil }
     /// An offered install's press: Build & Install to its device.
     var onInstallOffered: (AppUpdateText.PaneLine.Offered) -> Void = { _ in }
-    /// Open Settings, for a note that says to set up the App Store (B5).
+    /// Open App Store settings, for a note that says to set up the App
+    /// Store (B5).
     var onOpenSettings: () -> Void = {}
+    /// A device is chosen for the next Build & Install only: the line says
+    /// Update doesn't use it (`pickNote`), which was only in a tooltip.
+    var hasPick = false
     let onUpdate: () -> Void
 
     /// Whether the line wears the update mark: only an update. A line of
@@ -54,6 +60,9 @@ struct AppUpdateLine: View {
     /// The most lines a sentence under the headline takes (see above).
     static let lineLimit = 4
 
+    /// Under the headline while a device is chosen for one build.
+    static let pickNote = "Update doesn't use the device chosen for the next build."
+
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Metrics.controlGap) {
             if Self.showsMark(line) {
@@ -62,15 +71,11 @@ struct AppUpdateLine: View {
                     .accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 2) {
-                if let headline = line.headline {
-                    Text(headline)
-                        .font(AppFont.body)
-                        .foregroundStyle(Palette.text)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
+                if line.headline != nil || line.action != nil {
+                    headlineAndUpdate
                 }
-                if let installsOn = line.installsOn {
-                    Text(installsOn)
+                if hasPick, line.action != nil {
+                    Text(Self.pickNote)
                         .font(AppFont.monoSmall)
                         .foregroundStyle(Palette.textMuted)
                         .lineLimit(Self.lineLimit)
@@ -119,19 +124,14 @@ struct AppUpdateLine: View {
             }
             Spacer(minLength: Metrics.controlGap)
             if line.opensSettings {
-                Button("Open Settings", action: onOpenSettings)
+                Button(SettingsRow.appStoreGroup.openLabel, action: onOpenSettings)
                     .controlSize(.small)
-            }
-            if let action = line.action {
-                Button(action.title, action: onUpdate)
-                    .controlSize(.small)
-                    .disabled(isBusy)
-                    .help(help ?? action.title)
             }
             if !line.offered.isEmpty {
                 VStack(alignment: .trailing, spacing: 4) {
                     ForEach(line.offered) { offered in
                         let block = offeredBlock(offered.udid)
+                        // Its title names the device, so VoiceOver hears it too.
                         Button(offered.title) { onInstallOffered(offered) }
                             .controlSize(.small)
                             .disabled(isBusy || block != nil)
@@ -139,6 +139,48 @@ struct AppUpdateLine: View {
                     }
                 }
             }
+        }
+    }
+
+    /// The headline, then Update… right after it, at the regular size: on
+    /// the headline's line while the headline fits there on one line,
+    /// otherwise under it, at its left edge, with the headline wrapping in
+    /// the line's whole width. The headline is never cut short to make
+    /// room for the button.
+    @ViewBuilder
+    private var headlineAndUpdate: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: Metrics.controlGap) {
+                headlineText.fixedSize()
+                updateButton
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                headlineText
+                    .fixedSize(horizontal: false, vertical: true)
+                updateButton
+            }
+        }
+    }
+
+    /// The headline (two lines at most, its whole text in its tooltip).
+    @ViewBuilder
+    private var headlineText: some View {
+        if let headline = line.headline {
+            Text(headline)
+                .font(AppFont.body)
+                .foregroundStyle(Palette.text)
+                .lineLimit(2)
+                .help(headline)
+        }
+    }
+
+    /// Update…, which opens the confirmation; waits while `isBusy`.
+    @ViewBuilder
+    private var updateButton: some View {
+        if let action = line.action {
+            Button(action.title, action: onUpdate)
+                .disabled(isBusy)
+                .help(help ?? action.title)
         }
     }
 }

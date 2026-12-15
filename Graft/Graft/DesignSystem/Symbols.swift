@@ -345,6 +345,9 @@ enum Symbols {
     /// in the row to carry the affordance.
     static let add = Symbol(name: "plus", weight: .medium)
 
+    /// Edit an app: the app page header's Edit App…, beside its title.
+    static let edit = Symbol(name: "pencil")
+
     /// Re-read something from disk, the phone, or the network.
     ///
     /// The app's most-repeated icon: six sites, from a 10pt bare glyph on a
@@ -543,7 +546,7 @@ enum Symbols {
         appleTV,
         tweak, canisterSection, reposSection, cacheSection, buildsSection,
         settingsSection,
-        add, refresh, delete, installToMac, detach, dropExtensions, checkUpdates,
+        add, edit, refresh, delete, installToMac, detach, dropExtensions, checkUpdates,
         revealInFinder, rowMenu, buildOptions, dismiss, clearOption, search,
         dropIPA, checkboxOn, checkboxOff,
         ok, blocked, advisory, failure, attention, encrypted, updateAvailable,

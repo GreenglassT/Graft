@@ -3,6 +3,159 @@
 What changed in each release of Graft, newest first. Each release's download
 is on [GitHub Releases](https://github.com/GreenglassT/Graft/releases).
 
+## 2.7 (2026-12-14)
+
+Screens use fewer words and one voice, so each one's main action and state
+are easy to find. Every warning keeps its fact.
+
+### Changed
+
+- **An app's page.** A build card at the top holds the device the next
+  build goes to, with Change, and Build & Install and its options at the
+  right end of that row, or under the device in a narrow window. Under
+  them are one status line, such as "Up to date · delivered 2m ago", "Out
+  of date", "Not delivered" or "Status unknown", with Check device for a
+  LiveContainer app, and links for Build without installing, Build for
+  this Mac (with Get PlayCover when PlayCover isn't installed) and Open
+  with JIT…. While Build & Install waits for an IPA, another app's build,
+  an update or Open with JIT, or while an IPA is being added, the status
+  line says why, such as "Needs an IPA: drop one below or use Get latest
+  from App Store.", and the status it stands in for is its tooltip. With
+  no IPA, the status line names the button the App Store's row shows, and
+  that button is the filled one: Get latest from App Store, or Get (free)
+  for a free app the Apple ID doesn't have yet. When the row shows Open in
+  App Store, or the page has no App Store, the line mentions only the drop,
+  and Open in App Store isn't filled. An update line or a problem sits
+  under the card, with Update… right after the update it offers. With an
+  update, or with no LiveContainer on the device the page builds for, the
+  status line says only when the app was delivered, such as "Delivered 2m
+  ago", never Up to date, and a device's page says the same of an app with
+  an update due there. Edit App… is at the right of the page's header.
+- **Delivery.** On a free Apple ID, a Sideload app's device line has Switch
+  to LiveContainer; with a paid account, the line for a device without
+  LiveContainer has Switch to Sideload. Each makes the change Edit App's
+  Delivery makes. Beside "LiveContainer isn't on …", the LiveContainer
+  button is named as on the device's page: Install LiveContainer… with a
+  paid account, Set up LiveContainer… on a free Apple ID. After Switch to
+  a free Apple ID…, the result lists the iPhone and iPad apps still set to
+  Sideload, with Switch all to LiveContainer (Switch to LiveContainer for
+  one), which asks first and is the filled button until none is left.
+- The IPA section shows the version, its size and the App Store's version,
+  with Replace IPA…, Export IPA…, Save IPA… and a ⋯ menu for Get again, Get
+  an older version… and Check the App Store. A held app has a "Held at
+  1.2.0" chip. Tweaks is under the IPA section, and each is the page's full
+  width. The build log shows after a build since Graft opened.
+- **A device's page** shows Storage, Battery and Developer Mode, one status
+  for each app from Graft, and LiveContainer on one line ("LiveContainer
+  3.4.0 · up to date" or "LiveContainer not installed"), with a ⋯ menu that
+  holds Remove certificate and IPAs… and a button named for what the device
+  needs. With a paid account it's Install LiveContainer…, Update
+  LiveContainer… (filled, when a newer release is out) or Set up
+  LiveContainer…; a free account sees Set up LiveContainer…. A click on an
+  app from Graft opens its page, and the row is highlighted under the
+  pointer. Refresh, a small button in the page's header, reads the device,
+  its apps' status and LiveContainer again. With a paid account, Copy UDID is a
+  small button after the device's iOS version, for registering it at
+  developer.apple.com; it's in the name's context menu on either account.
+  The JIT section shows only while an app is open with JIT, when a disk
+  image Graft set up can be removed, when the disk image can't be read, or
+  on an iOS Graft hasn't been tested on.
+- **Settings** is one page in six groups: Checks, Account and signing, App
+  Store, Builds, Updates and Other. When every check passes, Checks is one
+  line, with Show and Check again. With a free Apple ID, the paid-only rows
+  stay shown, grayed, under one line that says why. Default device,
+  Archived builds kept and Default Apple TV apply as soon as they change,
+  and one that can't be saved says why under it. The certificate, profile
+  and Team ID, and the tvOS profile, have Revert and Save right under those
+  fields. A save that runs past 30 seconds is stopped, and the line under
+  it says so.
+- **Buttons that open Settings** say where they go, such as Open App Store
+  settings, Open default device settings and Open checks in Settings, and
+  Settings scrolls to that row, highlights it for a moment and moves
+  VoiceOver to it. In Edit App, with changes not saved, Open App Store
+  Connect key settings asks "Save changes before opening Settings?" first,
+  so the changes aren't lost. If the changes have a problem that stops
+  Save, there's no question: a line under the problem says to fix it or
+  cancel the changes first.
+- **Edit App** has five groups, with nothing folded away: General, Source,
+  Installation, Modifications and Export options. Explanations are in
+  tooltips, and a row that does nothing for the app's delivery has a short
+  tag, such as "no effect in LiveContainer". Remove app… is in its footer,
+  and asks first, as the sidebar does. After a save with warnings, Done
+  asks "Save changes before closing?" over a change made since, so it isn't
+  lost. An app's menu in the sidebar has Edit App… too, above Remove….
+- **The sidebar.** An app's row has one chip: Update, "Out of date" for an
+  app that changed since it was delivered, or else Sideload for a Sideload
+  app. The Update chip opens that app's page and its update, as Update… on
+  the page does, and its tooltip says a click shows the update. Update all
+  is a full-size button.
+- **The menu bar.** File › New App… (⌘N) opens Add App, as + in the
+  sidebar does, and Graft › Settings… (⌘,) opens the Settings page. An App
+  menu holds Edit App… (⌘E), Build & Install (⌘B) and Update… for the app
+  whose page is showing, each available exactly when its button on the page
+  is. While a sheet or an alert is open, they wait. Help › Check for
+  Updates… and Remove Graft's Data… open the main window when it's closed.
+- **The first run with a paid account.** A connected iPhone or iPad the
+  profile doesn't list has Copy UDID and Open developer.apple.com under its
+  line, as Add Apple TV has, for registering it there. Graft registers
+  nothing.
+- **Add App** has one Name field, the name the sidebar shows, with the
+  command name under it. A search result already in Graft has an "In
+  Graft" chip, as on a device's page.
+- **IPAs** is the one name for the IPAs Graft keeps for builds, in the
+  sidebar, its page and Settings › Folders. Rows in IPAs and Builds have a
+  button for their main action: Add as app, Install on Mac… or Reinstall….
+- **Tweaks** has Add tweak file… and Show in Finder, takes dropped .deb and
+  .dylib files, and its Unused only filter lists the tweaks not attached to
+  any app. Repos has Remove…. After a download, Canister and Repos say which
+  tweak it was and where to attach it, such as "Downloaded example-tweak.
+  Attach it from an app's page.", with the file's name and size in the
+  line's tooltip.
+- **One name for each thing.** Buttons, headings and sheet titles use
+  sentence case (Set up LiveContainer…, Sign in again…, Check again, Try
+  again), except the names the docs use, such as Build & Install, Export
+  IPA… and Save IPA…; the menu bar keeps title case. An app on a device is
+  delivered. Refresh reads information again, Check again runs checks again,
+  and Try again follows a failure. Dumping from a jailbroken device is Dump:
+  Dump an app, and a Dump button named for the app in the foreground.
+  Updating an app is Update… on its page and Update all in the sidebar;
+  updating Graft is Update Graft.
+- The sheets keep each warning in fewer words: Set up LiveContainer, Set up
+  decryption, Sign in to the App Store, Open with JIT, Get an older version,
+  Update apps, Add Apple TV and the first run. In Set up LiveContainer, Set
+  up is the filled default button, as the other sheets' main actions are:
+  Return presses it while it's enabled. Opened by Install LiveContainer…
+  or Update LiveContainer…, the sheet says that verb in its title and on
+  that button. Set up LiveContainer keeps what was chosen for a device, the
+  LiveContainers, the channel and Certificate imported, while Graft runs,
+  and starts them over once an install there finishes. Open with JIT's own
+  button reads Open with JIT, since it opens the app at once; the buttons
+  that open the sheet read Open with JIT….
+- What's New opens on the newest release after an update, with the ones in
+  between behind Show earlier releases.
+- For agents: hints that name an app control use the labels above, such as
+  Keep bundle ID, Check again in Dump an app, the IPAs page, and Settings ›
+  Account and signing for the App Store Connect key. The dump check's rows
+  drop the repeated word ("frida: reachable, 112 processes"). Event names,
+  JSON fields, stage names, flags, exit codes and config keys are unchanged.
+
+### Fixed
+
+- Settings says archived builds are kept per app version, and that older
+  ones go to the Trash, as Graft keeps them.
+- A setting saved while the checks run gets the checks once more after
+  them, so Checks shows it as saved.
+- IPAs says downloads and drops add IPAs there, not only dumps.
+- A device's page says deleting a wildcard-signed LiveContainer erases its
+  data, and its Developer Mode line names Build & Install on an app's page,
+  where that button is.
+- An iPhone or iPad page lists only iPhone and iPad apps.
+- Canister shows an error when a search or a download fails.
+- Tooltips use the app's own words, without internal names.
+- An iPhone or iPad that's locked on Wi-Fi is named, and asked to be
+  unlocked, at the install step, when it's the only device around, in Check
+  device and `--reconcile`, and in the checks' devices row.
+
 ## 2.6 (2026-12-08)
 
 ### New

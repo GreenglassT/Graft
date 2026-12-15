@@ -344,6 +344,24 @@ final class SetupTests: XCTestCase {
         XCTAssertEqual(GraftExecutable.reinstallCommand, "pipx reinstall graft-ipa")
     }
 
+    /// The repair step names a missing target and a missing interpreter as
+    /// missing, not "gone" (tone sweep #114).
+    func test_a_missing_target_and_a_missing_interpreter_are_said_to_be_missing() throws {
+        let dir = try scratchDir()
+        let dangling = dir.appendingPathComponent("dangling")
+        try FileManager.default.createSymbolicLink(
+            at: dangling, withDestinationURL: dir.appendingPathComponent("venv/bin/graft")
+        )
+        let link = try XCTUnwrap(BrokenCLI.diagnose(path: dangling.path, underlying: CocoaError(.fileNoSuchFile)))
+        XCTAssertTrue(link.reason.hasPrefix("it is a link to "), link.reason)
+        XCTAssertTrue(link.reason.hasSuffix(", and its target doesn't exist"), link.reason)
+        let script = try executable(dir, "script", "#!/opt/example/bin/python3.11-gone\nprint(1)\n")
+        let interpreter = try XCTUnwrap(BrokenCLI.diagnose(path: script.path, underlying: CocoaError(.fileNoSuchFile)))
+        XCTAssertTrue(interpreter.reason.hasPrefix("the Python it runs with, /opt/example/bin/python3.11-gone, is missing"),
+                      interpreter.reason)
+        XCTAssertFalse(link.reason.contains("gone") && interpreter.reason.contains(", is gone"))
+    }
+
     func test_each_way_an_installed_graft_fails_to_start_has_its_own_reason() async throws {
         let dir = try scratchDir()
         let noShebang = try executable(dir, "no-shebang", "print(1)\n")
@@ -499,10 +517,22 @@ final class SetupTests: XCTestCase {
                        "One tool a build needs is missing from this Mac. Install it in Terminal, then check again:")
         XCTAssertEqual(SetupView.toolsIntro(count: 2),
                        "2 tools a build needs are missing from this Mac. Install each in Terminal, then check again:")
-        XCTAssertEqual(SetupView.continueLabel(count: 1), "Continue without it")
-        XCTAssertEqual(SetupView.continueLabel(count: 3), "Continue without them")
+        XCTAssertEqual(SetupView.continueLabel(count: 1), "Continue without the tool")
+        XCTAssertEqual(SetupView.continueLabel(count: 3), "Continue without the tools")
         XCTAssertEqual(SetupView.continueNote(count: 1), "Settings lists it until it's installed.")
         XCTAssertEqual(SetupView.continueNote(count: 2), "Settings lists them until they're installed.")
+    }
+
+    /// Tone sweep #59–#61: the CLI build's intro, the pipx hint and the
+    /// Check again note say what to do or what happens, and ask nothing.
+    func test_the_setup_screen_s_lines_state_things() {
+        XCTAssertEqual(SetupView.introLine,
+                       "This build of Graft uses the Graft command-line tool. Set it up in Terminal with these "
+                       + "steps; afterward, everything runs in Graft.")
+        XCTAssertEqual(SetupView.pipxLine,
+                       "If pipx isn't installed, install it with Homebrew, then run pipx ensurepath and open a "
+                       + "new Terminal window so the change takes effect:")
+        XCTAssertEqual(SetupView.checksWhenActiveLine, "Graft also checks when this window becomes active.")
     }
 
     func test_only_failed_rows_with_a_command_are_missing_tools() {
@@ -578,8 +608,8 @@ final class SetupTests: XCTestCase {
     // MARK: - The window's notice
 
     func test_the_notice_counts_the_missing_tools_and_points_at_settings() {
-        XCTAssertEqual(MissingToolsNotice.text(count: 1), "1 tool missing — see Settings")
-        XCTAssertEqual(MissingToolsNotice.text(count: 2), "2 tools missing — see Settings")
+        XCTAssertEqual(MissingToolsNotice.text(count: 1), "1 tool missing")
+        XCTAssertEqual(MissingToolsNotice.text(count: 2), "2 tools missing")
     }
 
     func test_the_notice_shows_until_the_tools_are_there_or_it_is_closed() {
@@ -739,7 +769,7 @@ final class SetupTests: XCTestCase {
         shown = Self.strings(try AccessibilityTree.nodes(in: pane.window))
         XCTAssertTrue(shown.contains(AccountSetupView.questionTitle), "\(shown)")
         XCTAssertTrue(shown.contains(AccountSetupView.freeLabel), "\(shown)")
-        XCTAssertTrue(shown.contains(AccountSetupView.paidAccessibilityLabel), "\(shown)")
+        XCTAssertTrue(shown.contains(AccountSetupView.paidLabel), "\(shown)")
     }
 
     /// A Debug build keeps its three steps, but the account step is the same

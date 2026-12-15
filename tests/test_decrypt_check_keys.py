@@ -132,9 +132,13 @@ def test_a_refused_password_is_login_rejected(monkeypatch: pytest.MonkeyPatch) -
     # the CLI's own output names its flag and variable (`cli_fix`). The
     # Devices pane it named is gone.
     assert fix == decrypt_ready.LOGIN_REJECTED_FIX and "Set root password…" in fix
+    assert fix == ("set the device's root password again with Set root password… in Dump an "
+                   "app on the device's page")
     assert "--set-ssh-password" not in fix and "GRAFT_SSH_PASS" not in fix
     cli_fix = decrypt_ready.LOGIN_REJECTED_CLI_FIX
     assert "--set-ssh-password" in cli_fix and "GRAFT_SSH_PASS" in cli_fix
+    assert cli_fix.endswith("Set root password… in Dump an app on the device's page in Graft")
+    assert "Decrypt card" not in fix + cli_fix
     assert "Devices pane" not in fix and "row" not in fix
 
 

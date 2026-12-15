@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib.machinery
 import importlib.util
 import os
+import pwd
 import shutil
 import subprocess
 import sys
@@ -147,7 +148,10 @@ def test_a_file_naming_the_checkout_or_home_fails_the_build_path_check(tmp_path,
     report = vb.Report()
     vb.check_no_build_paths(app, report)
     assert report.results[-1][1] is True
-    leaked = checkout / "Graft/X.swift" if named == "checkout" else Path.home() / "Documents/x"
+    # The home folder machine_needles reads, from pwd: conftest.py points
+    # $HOME, and so Path.home(), at a temporary folder.
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    leaked = checkout / "Graft/X.swift" if named == "checkout" else home / "Documents/x"
     (app / "Contents" / "MacOS").mkdir()
     (app / "Contents" / "MacOS" / "Graft").write_bytes(b"\0___profc_" + str(leaked).encode() + b"\0")
     vb.check_no_build_paths(app, report)
@@ -162,9 +166,12 @@ def test_a_home_path_inside_a_zlib_stream_fails_the_build_path_check(tmp_path, m
     monkeypatch.setattr(vb, "REPO", checkout)
     app = _fake_app(tmp_path)
     (app / "Contents" / "MacOS").mkdir()
-    hidden = zlib.compress(b"filename table\0" + str(Path.home() / "src/x.swift").encode() + b"\0" * 64)
+    # The home folder machine_needles reads, from pwd: conftest.py points
+    # $HOME, and so Path.home(), at a temporary folder.
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    hidden = zlib.compress(b"filename table\0" + str(home / "src/x.swift").encode() + b"\0" * 64)
     blob = b"\x00\x01junk before the stream" + hidden + b"trailing"
-    assert str(Path.home()).encode() not in blob
+    assert str(home).encode() not in blob
     (app / "Contents" / "MacOS" / "Graft").write_bytes(blob)
     report = vb.Report()
     vb.check_no_build_paths(app, report)

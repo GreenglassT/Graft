@@ -1,17 +1,18 @@
 import SwiftUI
 
-/// Settings › App Store: whether this Mac can get and decrypt App Store apps.
+/// Settings › App Store: whether this Mac can download and decrypt App Store
+/// apps.
 ///
-/// Two rows — App Store sign-in, ipatool's (installed, version, who is signed
-/// in, and the 2.8.1 warning), and Decryption, UnfairPlay's (installed,
-/// version, enrolled, and why a model can't be used) — and, when a tool is
-/// missing, the Terminal commands that fix it, for copying. The rows say what
-/// each is for, not the tool's name (2.3.2).
+/// Two rows (D§6.3) — the sign-in, ipatool's ("Signed in · name@example.com",
+/// and the 2.8.1 warning), and Decrypt downloads, UnfairPlay's ("set up", and
+/// why a model can't be used) — with each tool's version on its row's
+/// tooltip, and, when a tool is missing, the Terminal commands that fix it,
+/// for copying. The rows say what each is for, not the tool's name (2.3.2).
 ///
-/// **Signing in and enrolling happen here.** Sign In… opens
-/// `AppStoreSignInSheet`, and so does Sign In Again… beside Sign Out; the
+/// **Signing in and enrolling happen here.** Sign in… opens
+/// `AppStoreSignInSheet`, and so does Sign in again… beside Sign out; the
 /// Apple ID, the password and the code go to the CLI's stdin and are never
-/// kept. Set Up Decryption… runs the CLI's
+/// kept. Set up decryption… runs the CLI's
 /// enrollment script behind macOS's administrator prompt
 /// (`AppStoreEnrollSheet`). The Terminal block remains only for a missing
 /// tool, which in Graft.app means a damaged bundle.
@@ -23,12 +24,18 @@ import SwiftUI
 /// (`appstore.store_requests_blocker`), and nothing a sign-in is for (a get,
 /// a free claim, older versions) can be decrypted there. Searching the App
 /// Store and adding an app by name need no sign-in: they use Apple's public
-/// lookup. The rows' red dots and grayed Sign In, with the reason only in a
-/// tooltip, read as something to fix (a user's report). Sign Out stays
+/// lookup. The rows' red dots and grayed Sign in, with the reason only in a
+/// tooltip, read as something to fix (a user's report). Sign out stays
 /// on the card for a sign-in that's there: it only forgets it in the login
 /// keychain.
 struct AppStoreSettingsSection: View {
     @ObservedObject var store: AppStoreStore
+    /// The row a button elsewhere opened Settings at, if any
+    /// (`SettingsStore.highlightedRow`): a landing on this group
+    /// (`SettingsRow.appStoreGroup`) outlines its cards, inside their edges,
+    /// as every landing does; the title and the lines under the rows stay
+    /// outside it.
+    var highlighted: SettingsRow? = nil
     @State private var showSignIn = false
     @State private var showEnroll = false
     @Environment(\.macSupport) private var mac
@@ -51,8 +58,13 @@ struct AppStoreSettingsSection: View {
     }
 
     struct Row: Equatable {
+        /// Which row this is, whatever it says.
+        enum Kind: Equatable { case signIn, decryption }
+        let kind: Kind
+        /// The row's first words: "Signed in", "Decrypt downloads".
         let name: String
         let ok: Bool
+        /// After the name: the Apple ID, "set up", or what's wrong.
         let detail: String
         let warning: String?
         /// The CLI's one-string install command for this tool
@@ -65,14 +77,18 @@ struct AppStoreSettingsSection: View {
         /// the last answer, so a stale "signed in" never shows while a new
         /// read runs (the owner's try12 run: green for a second, then legacy).
         var checking = false
+        /// The tool and its version, on the row's tooltip (D§6.3).
+        var help: String? = nil
     }
 
     /// A row's detail while status is read again.
     static let checkingDetail = "Checking\u{2026}"
 
-    /// The rows' titles: what each is for, not the tool behind it.
+    /// The rows' names: what each is for, not the tool behind it. Signed
+    /// in, the sign-in row says so ("Signed in · name@example.com").
     static let signInRowName = "App Store sign-in"
-    static let decryptionRowName = "Decryption"
+    static let signedInRowName = "Signed in"
+    static let decryptionRowName = "Decrypt downloads"
     /// What the section says before its first status read lands.
     static let checkingLine = "Checking App Store sign-in and decryption\u{2026}"
 
@@ -88,7 +104,7 @@ struct AppStoreSettingsSection: View {
         case CLIContract.UnknownSignIn.noVerdict?:
             return "Graft couldn't tell whether you're signed in to the App Store. Press Refresh to check again."
         case CLIContract.UnknownSignIn.graftIpatoolSignin?:
-            return "This App Store sign-in is Graft's own, and the ipatool you set at \(ipa.path) can't read it without Keychain dialogs. Sign In\u{2026} gives that ipatool a sign-in of its own."
+            return "This App Store sign-in is Graft's own, and the ipatool you set at \(ipa.path) can't read it without Keychain dialogs. \(CLIContract.SettingsLabel.signIn) gives that ipatool a sign-in of its own."
         case let reason?:
             return "Graft couldn't tell whether you're signed in to the App Store (\(reason))."
         case nil:
@@ -96,7 +112,7 @@ struct AppStoreSettingsSection: View {
         }
     }
 
-    /// How the last Set Up Decryption run ended, under the rows once its
+    /// How the last decryption setup ended, under the rows once its
     /// sheet has closed. In the owner's try12 run, Cancel in macOS's dialog
     /// closed the sheet too, so its "Canceled: nothing was changed." was
     /// never seen; this line doesn't depend on the sheet staying up. nil for
@@ -131,12 +147,12 @@ struct AppStoreSettingsSection: View {
         // try15, d15-app-1).
         if ipa.legacySignin == true {
             guard ipa.source == CLIContract.ToolSource.bundled else {
-                return "a sign-in this ipatool can't read (another ipatool's?): sign in again"
+                return "a sign-in this ipatool can't read, likely another ipatool's: sign in again"
             }
             return legacyLine
         }
         switch ipa.signedIn {
-        case true?: return ipa.email.map { "signed in as \($0)" } ?? "signed in"
+        case true?: return ipa.email ?? ""
         case false?: return "not signed in"
         case nil: return "couldn't tell whether it's signed in"
         }
@@ -147,7 +163,7 @@ struct AppStoreSettingsSection: View {
     /// The buttons beside the ipatool row, in order.
     enum AccountButton: Equatable {
         case signIn
-        /// The same sheet as Sign In…, while signed in (fix-check #13).
+        /// The same sheet as Sign in…, while signed in (fix-check #13).
         case signInAgain
         case signOut
 
@@ -155,12 +171,12 @@ struct AppStoreSettingsSection: View {
             switch self {
             case .signIn: return CLIContract.SettingsLabel.signIn
             case .signInAgain: return CLIContract.SettingsLabel.signInAgain
-            case .signOut: return "Sign Out"
+            case .signOut: return "Sign out"
             }
         }
     }
 
-    /// Signed in, Sign In Again… comes with Sign Out: an expired sign-in
+    /// Signed in, Sign in again… comes with Sign out: an expired sign-in
     /// whose renewal needs a 2FA code still reads as signed in (ipatool's
     /// `auth info` reads only what it stored), and the CLI's hint then sends
     /// the user here to sign in again, over the stored one (fix-check #13).
@@ -172,18 +188,18 @@ struct AppStoreSettingsSection: View {
         }
     }
 
-    static let signInAgainHelp = "Sign in again over the current sign-in: for a sign-in that has expired, or that Apple wants a new code for."
+    static let signInAgainHelp = "Replace the current sign-in, when it has expired or Apple requests a new code."
 
-    /// Whether Sign In…, Sign In Again…, Sign Out and Set Up… can be pressed
+    /// Whether Sign in…, Sign in again…, Sign out and Set up… can be pressed
     /// now. Not while status is read again: the rows say Checking…, and the
     /// buttons still stand for the last answer. Not while a get or Get (free)
     /// runs (`AppStoreStore.accountBlockedReason`, which their help says).
-    /// Sign Out also waits for a sign-out already running.
+    /// Sign out also waits for a sign-out already running.
     static func accountActionsEnabled(checking: Bool, blockedReason: String?) -> Bool {
         !checking && blockedReason == nil
     }
 
-    /// Sign In… or Sign Out beside the ipatool row, or neither: nothing to
+    /// Sign in… or Sign out beside the ipatool row, or neither: nothing to
     /// sign in with, or ipatool couldn't say either way.
     static func accountAction(for status: AppStoreStatusRecord) -> AccountAction? {
         let ipa = status.ipatool
@@ -193,18 +209,18 @@ struct AppStoreSettingsSection: View {
         case true?: return .signOut
         case false?: return .signIn
         // The CLI's own answer that another ipatool can't read Graft's
-        // sign-in: its sentence says Sign In… fixes that, so offer it.
+        // sign-in: its sentence says Sign in… fixes that, so offer it.
         case nil: return ipa.unknownReason == CLIContract.UnknownSignIn.graftIpatoolSignin ? .signIn : nil
         }
     }
 
     enum EnrollAction: Equatable { case setUp, setUpAgain }
 
-    /// The button beside the UnfairPlay row, when it's there: Set Up
-    /// Decryption… with no model this user can use, and Set Up Again… with
+    /// The button beside the UnfairPlay row, when it's there: Set up
+    /// decryption… with no model this user can use, and Set up again… with
     /// one. The model works only for the Apple ID the Mac App Store installed
-    /// its app with, so after a switch of Apple ID every decrypt fails; Set Up
-    /// Again… is the way out that needs no Terminal (the review's critic).
+    /// its app with, so after a switch of Apple ID every decrypt fails; Set up
+    /// again… is the way out that needs no Terminal (the review's critic).
     ///
     /// Where this Mac can't decrypt (`unavailable`), the button is there
     /// anyway, disabled, so the line beside it has something to explain:
@@ -216,7 +232,7 @@ struct AppStoreSettingsSection: View {
 
     static let setUpAgainHelp = "Enroll this Mac again: needed after the Mac App Store, or Graft, changes to another Apple ID."
 
-    /// Whether Sign In… or Sign In Again… can be pressed: when the account's
+    /// Whether Sign in… or Sign in again… can be pressed: when the account's
     /// buttons can (`accountActionsEnabled`), and only where this Mac and
     /// this download can make App Store requests (`unavailable`,
     /// `MacSupport.unavailableLine`, is nil).
@@ -224,7 +240,7 @@ struct AppStoreSettingsSection: View {
         actionsEnabled && unavailable == nil
     }
 
-    /// Whether Set Up Decryption… or Set Up Again… can be pressed: when the
+    /// Whether Set up decryption… or Set up again… can be pressed: when the
     /// account's buttons can (`accountActionsEnabled`), and only where this
     /// Mac can decrypt (`unavailable`, `MacSupport.unavailableLine`, is nil).
     static func enrollEnabled(actionsEnabled: Bool, unavailable: String?) -> Bool {
@@ -262,31 +278,36 @@ struct AppStoreSettingsSection: View {
         let up = status.unfairplay
         if checking {
             return [
-                Row(name: signInRowName, ok: false, detail: checkingDetail, warning: nil, checking: true),
-                Row(name: decryptionRowName, ok: false, detail: checkingDetail, warning: nil, checking: true),
+                Row(kind: .signIn, name: signInRowName, ok: false, detail: checkingDetail, warning: nil,
+                    checking: true),
+                Row(kind: .decryption, name: decryptionRowName, ok: false, detail: checkingDetail, warning: nil,
+                    checking: true),
             ]
         }
+        let signedIn = ipa.present && ipa.signedIn == true && ipa.legacySignin != true
         return [
             Row(
-                name: signInRowName,
+                kind: .signIn,
+                name: signedIn ? signedInRowName : signInRowName,
                 // Signed in is not enough: 2.8.1 signs in and then cannot
                 // download, so a warning keeps the dot red.
-                ok: ipa.present && ipa.signedIn == true && ipa.warning == nil,
-                detail: ipa.present
-                    ? "\(ipa.version ?? "unknown version") · \(Self.account(ipa))"
-                    : "not found at \(ipa.path)",
+                ok: signedIn && ipa.warning == nil,
+                detail: ipa.present ? Self.account(ipa) : "not found at \(ipa.path)",
                 warning: Self.lines([ipa.warning, unknownLine(ipa), ipa.note]),
-                install: ipa.install
+                install: ipa.install,
+                help: ipa.version.map { "ipatool \($0)" }
             ),
             Row(
+                kind: .decryption,
                 name: decryptionRowName,
                 ok: up.present && up.enrolled && unavailable == nil,
                 detail: up.present
-                    ? "\(up.version ?? "unknown version") · \(up.enrolled ? "enrolled" : "not enrolled")"
+                    ? (up.enrolled ? "set up" : "not set up")
                     : unavailable == nil ? "not found at \(up.path)" : notInThisDownload,
-                // Why Set Up Decryption… is grayed out, first.
+                // Why Set up decryption… is grayed out, first.
                 warning: Self.lines([unavailable, up.modelProblem, up.note]),
-                install: unavailable == nil ? up.install : nil
+                install: unavailable == nil ? up.install : nil,
+                help: up.version.map { "UnfairPlay \($0)" }
             ),
         ]
     }
@@ -295,6 +316,7 @@ struct AppStoreSettingsSection: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
                 SectionTitle(text: "App Store")
+                    .settingsRowFocus(.appStoreGroup)
                 Spacer()
                 Button {
                     Task { await store.loadStatus() }
@@ -325,9 +347,11 @@ struct AppStoreSettingsSection: View {
     }
 
     /// The card where no App Store get can run here: its line, and whether
-    /// it offers Sign Out (a sign-in status has read as there). Nil where
+    /// it offers Sign out (a sign-in status has read as there). Nil where
     /// gets can run: the rows, as they are. Doesn't wait for status: only
-    /// Sign Out does, and with no status there's none.
+    /// Sign out does, and with no status there's none.
+    static let signingOutLabel = "Signing out…"
+
     struct UnavailableCard: Equatable {
         let line: String
         let signOut: Bool
@@ -342,13 +366,14 @@ struct AppStoreSettingsSection: View {
     private var content: some View {
         if let card = Self.unavailableCard(mac, status: store.status) {
             unavailable(card)
+                .settingsLanding(.appStoreGroup, highlighted: highlighted)
         } else {
             rowsContent
         }
     }
 
     /// `UnavailableCard`, drawn: the line, in the card's body text, one
-    /// element for VoiceOver, and Sign Out beside it when there's a sign-in.
+    /// element for VoiceOver, and Sign out beside it when there's a sign-in.
     private func unavailable(_ card: UnavailableCard) -> some View {
         VStack(alignment: .leading, spacing: Metrics.rowGap) {
             HStack(alignment: .top, spacing: 12) {
@@ -359,7 +384,7 @@ struct AppStoreSettingsSection: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityElement(children: .combine)
                 if card.signOut {
-                    Button(store.account.isSigningOut ? "Signing Out…" : AccountButton.signOut.label) {
+                    Button(store.account.isSigningOut ? Self.signingOutLabel : AccountButton.signOut.label) {
                         Task { await store.account.signOut() }
                     }
                     .disabled(store.account.isSigningOut || !actionsEnabled)
@@ -391,6 +416,7 @@ struct AppStoreSettingsSection: View {
                 .padding(Metrics.cardPadding)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .cardStyle()
+                .settingsLanding(.appStoreGroup, highlighted: highlighted)
         case let .failed(message):
             Text(message)
                 .font(AppFont.monoSmall)
@@ -399,12 +425,16 @@ struct AppStoreSettingsSection: View {
                 .padding(Metrics.cardPadding)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .cardStyle()
+                .settingsLanding(.appStoreGroup, highlighted: highlighted)
         case let .loaded(status):
             VStack(spacing: Metrics.rowGap) {
-                ForEach(Self.rows(for: status, checking: store.isLoadingStatus, unavailable: mac.unavailableLine),
-                        id: \.name) { row in
-                    StatusRow(row: row, accessory: accessory(for: row, in: status))
+                VStack(spacing: Metrics.rowGap) {
+                    ForEach(Self.rows(for: status, checking: store.isLoadingStatus, unavailable: mac.unavailableLine),
+                            id: \.kind) { row in
+                        StatusRow(row: row, accessory: accessory(for: row, in: status))
+                    }
                 }
+                .settingsLanding(.appStoreGroup, highlighted: highlighted)
                 if !showEnroll, let outcome = Self.enrolOutcomeLine(store.account.enrol) {
                     Text(outcome)
                         .font(AppFont.monoSmall)
@@ -414,7 +444,7 @@ struct AppStoreSettingsSection: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                // Sign In, Sign Out and Set Up wait for a running get: say why
+                // Sign in, Sign out and Set up wait for a running download: say why
                 // they're grayed out.
                 if let reason = store.accountBlockedReason {
                     Text(reason)
@@ -440,8 +470,8 @@ struct AppStoreSettingsSection: View {
     }
 
     private func accessory(for row: Row, in status: AppStoreStatusRecord) -> AnyView? {
-        if row.name == Self.signInRowName { return AnyView(accountButton(status)) }
-        if row.name == Self.decryptionRowName, let action = Self.enrollAction(status, unavailable: mac.unavailableLine) {
+        if row.kind == .signIn { return AnyView(accountButton(status)) }
+        if row.kind == .decryption, let action = Self.enrollAction(status, unavailable: mac.unavailableLine) {
             return AnyView(
                 Button(action == .setUp ? CLIContract.SettingsLabel.setUpDecryption : CLIContract.SettingsLabel.setUpAgain) {
                     showEnroll = true
@@ -468,7 +498,7 @@ struct AppStoreSettingsSection: View {
                         .help(mac.unavailableLine ?? store.accountBlockedReason
                               ?? (button == .signInAgain ? Self.signInAgainHelp : ""))
                 case .signOut:
-                    Button(store.account.isSigningOut ? "Signing Out…" : button.label) {
+                    Button(store.account.isSigningOut ? Self.signingOutLabel : button.label) {
                         Task { await store.account.signOut() }
                     }
                     .disabled(store.account.isSigningOut || !actionsEnabled)
@@ -481,6 +511,16 @@ struct AppStoreSettingsSection: View {
     private struct StatusRow: View {
         let row: Row
         var accessory: AnyView? = nil
+
+        /// "Signed in · name@example.com", "Decrypt downloads · set up"
+        /// (D§6.3): the name, the dot, then what it says, as one text, so the
+        /// line reads as one to VoiceOver too. The name alone when there's
+        /// nothing after it.
+        private var line: Text {
+            let name = Text(row.name).font(AppFont.bodyMedium).foregroundColor(Palette.text)
+            guard !row.detail.isEmpty else { return name }
+            return name + Text(" · " + row.detail).font(AppFont.monoSmall).foregroundColor(Palette.textMuted)
+        }
 
         var body: some View {
             HStack(alignment: .top, spacing: 12) {
@@ -496,22 +536,17 @@ struct AppStoreSettingsSection: View {
                         .padding(.top, 6)
                 }
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(row.name)
-                        .font(AppFont.bodyMedium)
-                        .foregroundStyle(Palette.text)
                     if row.checking {
                         // Plain, not selectable: a distinct view, so the last
                         // answer's selectable text goes with it. Kept as one
                         // text whose string changes, the accessibility tree
                         // still read the last answer beside "Checking…".
-                        Text(row.detail)
-                            .font(AppFont.monoSmall)
-                            .foregroundStyle(Palette.textMuted)
+                        line
+                            .help(row.help ?? row.detail)
                     } else {
-                        Text(row.detail)
-                            .font(AppFont.monoSmall)
-                            .foregroundStyle(Palette.textMuted)
+                        line
                             .textSelection(.enabled)
+                            .help(row.help ?? row.detail)
                     }
                     if let warning = row.warning {
                         Text(warning)
@@ -525,7 +560,7 @@ struct AppStoreSettingsSection: View {
                 if let install = row.install {
                     Button("Copy install command") { Pasteboard.copy(install) }
                         .buttonStyle(.borderless)
-                        .font(AppFont.label)
+                        .controlSize(.small)
                         .foregroundStyle(Palette.accent)
                         .help(install)
                 }
@@ -554,7 +589,7 @@ struct AppStoreSettingsSection: View {
                     Spacer()
                     Button("Copy") { Pasteboard.copy(commands.joined(separator: "\n")) }
                         .buttonStyle(.borderless)
-                        .font(AppFont.label)
+                        .controlSize(.small)
                         .foregroundStyle(Palette.accent)
                 }
                 ForEach(commands, id: \.self) { command in

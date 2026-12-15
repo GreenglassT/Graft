@@ -380,7 +380,7 @@ extension DeviceSwitcherTests {
         XCTAssertEqual(args, [CLIContract.Flag.json, CLIContract.Flag.setSettings,
                               CLIContract.Flag.defaultDevice, Self.ipad])
         XCTAssertEqual(store.settings?.defaultDeviceUDID, Self.ipad)
-        XCTAssertEqual(store.draft.edited.defaultDeviceUDID, Self.ipad, "nobody was editing")
+        XCTAssertEqual(store.shownDefaultDevice, Self.ipad, "Settings' picker shows the new default")
     }
 
     /// An edit someone has open in Settings survives a Make default from the bar.
@@ -392,14 +392,14 @@ extension DeviceSwitcherTests {
         let read = #"printf '%s\n' '{"type":"settings","default_device_udid":"00008030-0000000000000001","archive_keep":2,"signing_cert":"/c.p12","signing_profile":"/p.mp","signing_team_id":"ABCDE12345"}'"#
         _ = try await store.loadSettings(argsOverride: ["-c", read])
         store.resetDraft()
-        store.draft.edited.archiveKeep = 9
+        store.draft.edited.signingTeamId = "TEAM9"
         XCTAssertTrue(store.draft.hasChanges, "premise: an edit is in progress")
         let script = #"printf '%s\n' '{"type":"settings-updated","changed":["default_device_udid"]}' '{"type":"settings","default_device_udid":"00008030-0000000000000002","archive_keep":2,"signing_cert":"/c.p12","signing_profile":"/p.mp","signing_team_id":"ABCDE12345"}'"#
 
         try await store.makeDefaultDevice(Self.ipad, argsOverride: ["-c", script])
 
         XCTAssertEqual(store.settings?.defaultDeviceUDID, Self.ipad)
-        XCTAssertEqual(store.draft.edited.archiveKeep, 9, "the open edit was thrown away")
+        XCTAssertEqual(store.draft.edited.signingTeamId, "TEAM9", "the open edit was thrown away")
     }
 }
 
@@ -453,7 +453,7 @@ extension DeviceSwitcherTests {
             tweaksStore: TweaksStore(runner: sh), staged: StagedIPAStore(runner: sh),
             appStore: AppStoreStore(runner: sh, shell: NoAdminShell()),
             liveContainer: LiveContainerStore(runner: sh), settings: SettingsStore(runner: sh),
-            showSettings: {}, playCover: .inert
+            showSettings: { _ in }, playCover: .inert
         )
         let box = hosted(view, size: NSSize(width: 1000, height: 1000))
         try await Task.sleep(nanoseconds: 300_000_000)
@@ -463,11 +463,9 @@ extension DeviceSwitcherTests {
 
     @MainActor
     private func buildButton(in box: Hosted) throws -> AccessibilityTree.Node {
-        try XCTUnwrap(
-            try AccessibilityTree.nodes(in: box.window)
-                .first { $0.role == kAXButtonRole && $0.name == "Build & Install" },
-            "no Build & Install button"
-        )
+        let nodes = try AccessibilityTree.nodes(in: box.window)
+        return try XCTUnwrap(nodes.first { $0.role == kAXButtonRole && $0.name == "Build & Install" },
+                             "no Build & Install button")
     }
 
     /// The bar's `blocksBuild` reaches the button: several devices and none
@@ -478,14 +476,17 @@ extension DeviceSwitcherTests {
         let several = [Self.deviceLine(Self.ipad, "iPad Air"),
                        Self.deviceLine("00008030-0000000000000003", "Spare iPad")]
         let (waiting, _, _) = try await pane(devices: several, pick: nil)
-        XCTAssertEqual(try buildButton(in: waiting).enabled, false, "several devices, none picked")
+        let waitingButton = try buildButton(in: waiting)
+        XCTAssertEqual(waitingButton.enabled, false, "several devices, none picked")
 
         let (unplugged, _, _) = try await pane(devices: [Self.deviceLine(Self.ipad, "iPad Air")],
                                                pick: "00008030-0000000000000009")
-        XCTAssertEqual(try buildButton(in: unplugged).enabled, false, "the picked device isn't here")
+        let unpluggedButton = try buildButton(in: unplugged)
+        XCTAssertEqual(unpluggedButton.enabled, false, "the picked device isn't here")
 
         let (ready, _, _) = try await pane(devices: several, pick: Self.ipad)
-        XCTAssertEqual(try buildButton(in: ready).enabled, true, "premise: a pick unblocks it")
+        let readyButton = try buildButton(in: ready)
+        XCTAssertEqual(readyButton.enabled, true, "premise: a pick unblocks it")
     }
 
     @MainActor
@@ -494,7 +495,7 @@ extension DeviceSwitcherTests {
         let (box, config, _) = try await pane(devices: [Self.deviceLine(Self.ipad, "iPad Air")],
                                               pick: Self.ipad)
 
-        try clickButton(named: "Clear the device picked for Build & Install", in: box.window)
+        try clickButton(named: "Clear the device chosen for Build & Install", in: box.window)
 
         await eventually({ config.devicePick(for: "example") == nil }, "the ✕ left the pick")
     }

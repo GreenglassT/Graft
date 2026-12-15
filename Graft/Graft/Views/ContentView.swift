@@ -180,6 +180,9 @@ struct ContentView: View {
     /// isn't on …". `.sheet(item:)`, for `addingApp`'s reason: the record is
     /// the presentation.
     @State private var liveContainerSetupFor: DeviceRecord?
+    /// The button that opened Set Up LiveContainer, whose verb the sheet
+    /// uses: Install, Update or Set up (`SetUpLiveContainerSheet.verb`).
+    @State private var liveContainerSetupVerb: DeviceLiveContainerSection.SetUpButton = .setUp
     /// Add Apple TV… (2.6), from Settings › Apple TV.
     @State private var addingAppleTV = false
     /// Whether this window is in the foreground.
@@ -240,12 +243,23 @@ struct ContentView: View {
     /// Stop question at window level (`JITStopQuestion`, B6). Nil only in a
     /// test that hosts this window for something else: no Open with JIT.
     @PassedThrough private var jit: JITStore?
+    /// The menu bar's File › New App…, Settings… and App menu
+    /// (`MainWindowCommands`): `GraftApp`'s. Only handed on, to the
+    /// window's registration and the app page, which say what the menu may
+    /// do. Nil only in a test that hosts this window for something else:
+    /// the menu bar doesn't act on it.
+    @PassedThrough private var commands: MainWindowCommands?
     /// Handed to each app pane, for Build options' "This Mac" section. See
     /// `PlayCover`.
     private let playCover: PlayCover
     /// Finder and the Save panel, for an app page's Save IPA…; the Decrypt
     /// card's are the same, through `deviceAppsStore`.
     private let stagedIPAFiles: StagedIPAFiles
+    /// Where a device page's Copy UDID puts the UDID, and the account
+    /// review's, for a device the profile doesn't list.
+    private let pasteboard: NSPasteboard?
+    /// The account review's Open developer.apple.com.
+    private let openPortal: @MainActor (URL) -> Void
 
     /// - Parameter selection: what to open on, for a test that needs to reach a
     ///   pane it cannot click its way to.
@@ -286,11 +300,23 @@ struct ContentView: View {
     /// for a dump's IPA, and an app page's Save IPA…. `GraftApp` passes
     /// Finder and the Save panel; the default, which every test here takes,
     /// shows nothing and saves nothing.
+    /// `pasteboard` is a device page's Copy UDID's, and the account review's
+    /// (the first run's and Settings'): `GraftApp` passes the general
+    /// pasteboard; nil, the default, which every test here takes, copies
+    /// nothing.
+    /// `openPortal` is the account review's Open developer.apple.com:
+    /// `GraftApp` passes the browser; the default, which every test here
+    /// takes, opens nothing.
     /// `jit` is `GraftApp`'s Open with JIT store; nil, the default, offers
     /// no Open with JIT.
     /// `appleTV` is the window's Apple TV store, for a test that checks what
     /// Forget leaves in it (`AppleTVStore.forgottenUDID`). A test seam, like
     /// `selection`: `GraftApp` passes nothing, and the window makes its own.
+    /// `settings` is the window's settings store, likewise, for a test that
+    /// checks which Settings row a button landed on and for how long
+    /// (`SettingsStore.highlightedRow`).
+    /// `commands` is `GraftApp`'s menu bar (`MainWindowCommands`); nil, the
+    /// default, which a test of something else takes, registers nothing.
     init(
         store: ConfigStore, selection: SidebarItem? = nil, adminShell: PrivilegedShell,
         updates: UpdateStore? = nil,
@@ -299,22 +325,29 @@ struct ContentView: View {
         openApp: @escaping @MainActor (URL) -> Void = { _ in },
         playCover: PlayCover = .inert,
         stagedIPAFiles: StagedIPAFiles = .inert,
-        appleTV: AppleTVStore? = nil
+        pasteboard: NSPasteboard? = nil,
+        openPortal: @escaping @MainActor (URL) -> Void = { _ in },
+        appleTV: AppleTVStore? = nil,
+        settings: SettingsStore? = nil,
+        commands: MainWindowCommands? = nil
     ) {
         self._store = ObservedObject(wrappedValue: store)
         self._selection = State(initialValue: selection)
         self._updates = ObservedOptionalObject(wrappedValue: updates)
         self._appUpdates = PassedThrough(wrappedValue: appUpdates)
         self._jit = PassedThrough(wrappedValue: jit)
+        self._commands = PassedThrough(wrappedValue: commands)
         self.playCover = playCover
         self.stagedIPAFiles = stagedIPAFiles
+        self.pasteboard = pasteboard
+        self.openPortal = openPortal
         self._tweaksStore = StateObject(wrappedValue: TweaksStore(runner: store.runner))
         self._canisterStore = KeptState(wrappedValue: CanisterStore(runner: store.runner))
         self._repoStore = StateObject(wrappedValue: RepoStore(runner: store.runner))
         self._buildsStore = StateObject(wrappedValue: BuildsStore(runner: store.runner))
         self._devicesStore = StateObject(wrappedValue: DevicesStore(runner: store.runner))
         self._appleTVStore = StateObject(wrappedValue: appleTV ?? AppleTVStore(runner: store.runner))
-        self._settingsStore = StateObject(wrappedValue: SettingsStore(runner: store.runner))
+        self._settingsStore = StateObject(wrappedValue: settings ?? SettingsStore(runner: store.runner))
         self._artworkStore = KeptState(wrappedValue: ArtworkStore(runner: store.runner))
         self._deviceInfoStore = KeptState(wrappedValue: DeviceInfoStore(runner: store.runner))
         self._deviceDeliveryStore = KeptState(wrappedValue: DeviceDeliveryStore(runner: store.runner))
@@ -668,9 +701,14 @@ struct ContentView: View {
                 Button(action.title) { updates?.perform(action) }
             }
             if let release = alert.release {
-                Button("Open Release Page") { updates?.openReleasePage(release) }
+                Button("Open release page") { updates?.openReleasePage(release) }
             }
-            Button(alert.cancel, role: .cancel) {}
+            // An answer with OK alone ("You're up to date"): Return closes it.
+            if alert.okIsDefault {
+                Button(alert.cancel) {}
+            } else {
+                Button(alert.cancel, role: .cancel) {}
+            }
         } message: { alert in
             Text(alert.message)
         }
@@ -709,7 +747,7 @@ struct ContentView: View {
             guard previous != nil, current == nil else { return }
             Task { await appUpdates?.recheck(apps: nil) }
         }
-        // The list read again with an app's config changed: Edit…, a tweak
+        // The list read again with an app's config changed: Edit App…, a tweak
         // attached or detached, a hold let go, or `graft --set-app-options`
         // in Terminal. The plan of each app it changed, in one check
         // (`AppUpdatesStore.configChanged`); a read that changes no app's
@@ -782,6 +820,9 @@ struct ContentView: View {
         // the sheet's Stop, the pane's session line and the device page's
         // all reach it through `JITStore.stop()`.
         .modifier(JITStopQuestion(store: jit))
+        // The menu bar's commands act on this window while it's open
+        // (`perform(_:app:)`).
+        .background(MainWindowRegistration(commands: commands, perform: { perform($0, app: $1) }))
     }
 
     /// The setup screen, or the panes with the tools notice under them.
@@ -809,7 +850,9 @@ struct ContentView: View {
                         await checkSetup(.accountSetupFinished)
                         accountSetupStore.finish()
                     }
-                }
+                },
+                pasteboard: pasteboard,
+                openPortal: openPortal
             )
         } else {
             sectionContent
@@ -824,7 +867,7 @@ struct ContentView: View {
                     ) {
                         MissingToolsNotice(
                             count: missing.count,
-                            onShow: { selection = .section(.settings) },
+                            onShow: { openSettings(at: .checks) },
                             onDismiss: { dismissedToolsNotice = missing }
                         )
                     }
@@ -848,11 +891,11 @@ struct ContentView: View {
                 .sheet(item: $liveContainerSetupFor) { device in
                     SetUpLiveContainerSheet(
                         device: device, store: liveContainerStore, settings: settingsStore,
-                        deviceInfo: deviceInfoStore, account: store.account,
+                        deviceInfo: deviceInfoStore, account: store.account, verb: liveContainerSetupVerb,
                         onRunEnded: { Task { _ = try? await devicesStore.load() } },
                         onOpenSettings: {
                             liveContainerSetupFor = nil
-                            selection = .section(.settings)
+                            openSettings(at: .appStoreConnectKey)
                         }
                     )
                 }
@@ -1111,11 +1154,19 @@ struct ContentView: View {
                     // The Edit sheet's auto-provisioning toggle asks whether
                     // an App Store Connect key is set.
                     settings: settingsStore,
-                    // The build-target bar's Change control. `selection` is
-                    // owned here, so the pane is handed the navigation rather
-                    // than a binding into this view's state — it has no other
-                    // business knowing what a `SidebarItem` is.
-                    showSettings: { selection = .section(.settings) },
+                    // The page's buttons that open Settings at a row: the
+                    // Change menu's, Edit App's and the App Store lines'.
+                    // `selection` is owned here, so the pane is handed the
+                    // navigation rather than a binding into this view's state
+                    // — it has no other business knowing what a `SidebarItem`
+                    // is.
+                    showSettings: { openSettings(at: $0) },
+                    // Open in Builds, under a page with no build log this
+                    // session.
+                    showBuilds: { selection = .section(.builds) },
+                    // Edit App's Remove app…: cleared as the sidebar's
+                    // Remove clears it.
+                    appRemoved: { if selection == .app(id) { selection = nil } },
                     // Build options says when PlayCover isn't installed, and
                     // offers Get PlayCover.
                     playCover: playCover,
@@ -1129,13 +1180,15 @@ struct ContentView: View {
                     files: stagedIPAFiles,
                     // Open with JIT: the header's button or Build options'
                     // entry, the sheet, and the session line.
-                    jit: jit
+                    jit: jit,
+                    // The App menu's items, as the page's own buttons.
+                    commands: commands
                 )
             } else {
                 // A removal clears the selection, so this is the narrow window
                 // where config.yaml changed under us — edited outside the app,
                 // or a reload that dropped it.
-                placeholder(text: "That app is no longer in your config.")
+                placeholder(text: Self.missingApp)
             }
         case let .device(udid):
             // Looked up on every draw rather than carried in the selection, for
@@ -1178,10 +1231,17 @@ struct ContentView: View {
                     onSelectApp: { selection = .app($0) },
                     // This phone's Set Up LiveContainer…; the sheet is
                     // presented below, with the app pane's way in.
-                    onSetUpLiveContainer: { liveContainerSetupFor = device },
+                    onSetUpLiveContainer: { verb in
+                        liveContainerSetupVerb = verb
+                        liveContainerSetupFor = device
+                    },
+                    // Its header's Copy UDID.
+                    pasteboard: pasteboard,
                     // Its JIT section: the disk image, Remove, and a
                     // session's Stop.
-                    jit: jit
+                    jit: jit,
+                    // Apps from Graft: no Up to date beside an update.
+                    appUpdates: appUpdates
                 )
             } else {
                 // The phone went away — unplugged, or a Wi-Fi device that
@@ -1194,10 +1254,14 @@ struct ContentView: View {
                 // Forget This Apple TV is the one removal that clears it,
                 // because a forgotten TV is gone rather than away for a poll:
                 // see the `onChange` of `forgottenAndGone` in `body`.
-                placeholder(text: "That device isn't connected right now.")
+                placeholder(text: Self.missingDevice)
             }
         case .section(.tweaks):
-            TweaksView(store: tweaksStore, config: store, tweaksDir: settingsStore.paths?.tweaksDir)
+            TweaksView(
+                store: tweaksStore, config: store, tweaksDir: settingsStore.paths?.tweaksDir,
+                showFolder: { NSWorkspace.shared.open($0) },
+                chooseFiles: TweaksView.chooseFilesWithPanel
+            )
         case .section(.canister):
             CanisterView(store: canisterStore)
         case .section(.repos):
@@ -1253,11 +1317,15 @@ struct ContentView: View {
                 store: settingsStore, devicesStore: devicesStore, appStore: appStoreStore,
                 account: store.account,
                 accountSetup: settingsAccountStore,
+                config: store,
                 onAccountChanged: { await Self.afterAccountChange(config: store, settings: settingsStore) },
                 isBuilding: store.buildingApp != nil,
                 updates: updates,
                 appUpdates: appUpdates,
-                onAddAppleTV: { addingAppleTV = true }
+                onAddAppleTV: { addingAppleTV = true },
+                commandLineTool: CommandLineToolSection.isOffered ? .thisApp : nil,
+                pasteboard: pasteboard,
+                openPortal: openPortal
             )
         case .none:
             // Three ways to be here, and they are not interchangeable: before
@@ -1274,13 +1342,21 @@ struct ContentView: View {
             // already have. The error itself arrives separately, as the
             // sidebar's alert.
             placeholder(text: didLoadApps && store.apps.isEmpty
-                        ? Self.noAppsYet
-                        : "Pick an app, a device, or a section.")
+                        ? Self.noApps
+                        : Self.nothingSelected)
         }
     }
 
     /// The detail pane with no apps at all: where to add the first.
-    static let noAppsYet = "No apps yet. Press + at the top of the sidebar to add one."
+    static let missingApp = "This app isn't in Graft."
+
+    static let noApps = "No apps. Click + at the top of the sidebar to add one."
+
+    /// The detail pane with nothing selected.
+    static let nothingSelected = "Select an app, device or section."
+
+    /// The detail pane for a device that isn't on the bus.
+    static let missingDevice = "This device isn't connected."
 
     private func placeholder(text: String) -> some View {
         Text(text)
@@ -1292,6 +1368,8 @@ struct ContentView: View {
     /// Open Set Up LiveContainer for a connected device, by udid: the app
     /// pane's bar names the device a build would go to, not its record.
     private func setUpLiveContainer(udid: String) {
+        // The bar's button, by its own rule (`BuildTargetBar.setUpButton`).
+        liveContainerSetupVerb = BuildTargetBar.setUpButton(account: store.account)
         liveContainerSetupFor = devicesStore.devices.first { $0.udid == udid }
     }
 
@@ -1300,6 +1378,36 @@ struct ContentView: View {
     static func forgottenAndGone(_ udid: String?, listed devices: [DeviceRecord]) -> String? {
         guard let udid, !devices.contains(where: { $0.udid == udid }) else { return nil }
         return udid
+    }
+
+    /// What the menu bar's commands do in this window (`MainWindowCommands`):
+    /// what the sidebar's + and Settings row do, and the app page's own Edit
+    /// App…, Build & Install and Update…, through the requests the sidebar
+    /// and the page take. Settings… lands as the sidebar's Settings does: at
+    /// the top, with no row highlighted.
+    ///
+    /// An App menu item's request is made only while `app`'s page is the one
+    /// showing (an app's id is its name), and dropped otherwise: a page that
+    /// went a moment ago says so a moment late, and its request, left
+    /// waiting, would act when that page next shows.
+    private func perform(_ command: MainWindowCommands.Command, app: String?) {
+        let pageShows = app.map { selection == .app($0) } ?? false
+        switch command {
+        case .newApp: store.addAppRequest = true
+        case .settings: selection = .section(.settings)
+        case .editApp: if pageShows { store.editAppRequest = app }
+        case .build: if pageShows { store.buildRequest = app }
+        case .update: if pageShows { store.updateRequest = app }
+        }
+    }
+
+    /// What every button that opens Settings does, from a pane or a sheet
+    /// (which closes first): the Settings page, scrolled to `row` with the
+    /// row highlighted for a moment, whether Settings was showing or not
+    /// (`SettingsStore.requestedRow`). The sidebar's Settings sets no row.
+    private func openSettings(at row: SettingsRow) {
+        settingsStore.requestedRow = row
+        selection = .section(.settings)
     }
 
     /// The tools the window's notice is about, or nil when it should not
@@ -1359,7 +1467,7 @@ struct ReturnRefreshGate {
     }
 }
 
-/// "2 tools missing — see Settings": the main window's word that `--check`
+/// "2 tools missing": the main window's word that `--check`
 /// found tools a build needs, before a build fails for want of one.
 ///
 /// A strip under the pane, in the window's own colors with a warning mark:
@@ -1367,11 +1475,14 @@ struct ReturnRefreshGate {
 /// alert, because nothing needs answering.
 struct MissingToolsNotice: View {
     let count: Int
+    /// Open checks in Settings: the Checks card, which counts the checks
+    /// that pass, and under it a row for each check that failed, a missing
+    /// tool's with the command that installs it.
     let onShow: () -> Void
     let onDismiss: () -> Void
 
     static func text(count: Int) -> String {
-        "\(pluralized(count, "tool")) missing — see Settings"
+        "\(pluralized(count, "tool")) missing"
     }
 
     var body: some View {
@@ -1383,7 +1494,7 @@ struct MissingToolsNotice: View {
                 .font(AppFont.body)
                 .foregroundStyle(Palette.text)
             Spacer(minLength: Metrics.controlGap)
-            Button("Open Settings", action: onShow)
+            Button(SettingsRow.checks.openLabel, action: onShow)
                 .buttonStyle(.borderless)
                 .font(AppFont.body)
                 .foregroundStyle(Palette.accent)
@@ -1393,7 +1504,7 @@ struct MissingToolsNotice: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Dismiss")
-            .help("Hide until a different tool goes missing")
+            .help("Hide until another tool is missing")
         }
         .padding(.horizontal, Metrics.paneGutter)
         .padding(.vertical, Metrics.innerPadding)
@@ -1457,10 +1568,10 @@ struct UpdateNotice: View {
     /// "Needs a newer macOS"'s close, the one notice that can be dismissed.
     var onDismiss: () -> Void = {}
 
-    static let buttonTitle = "Release Page"
-    static let updateTitle = "Update"
+    static let buttonTitle = "Release page"
+    static let updateTitle = "Update Graft"
     static let restartTitle = "Restart to Update"
-    static let tryAgainTitle = "Try Again"
+    static let tryAgainTitle = "Try again"
 
     /// Whether the strip offers Try Again: after a failed update that trying
     /// again can help (`UpdateStore.retryHelps`: offline, asleep, Apple's
@@ -1567,7 +1678,7 @@ struct UpdateNotice: View {
                     .buttonStyle(.borderless)
                     .font(AppFont.body)
                     .foregroundStyle(Palette.accent)
-                    .help("Download it, check it's Graft from its developer, and restart into it")
+                    .help("Download the update, verify its developer signature, and restart")
             }
             pageButton
         case .ready:
@@ -1575,14 +1686,14 @@ struct UpdateNotice: View {
                 .buttonStyle(.borderless)
                 .font(AppFont.body)
                 .foregroundStyle(Palette.accent)
-                .help("Quit Graft, put the new version in its place, and open it")
+                .help("Quit Graft, install the update, and reopen Graft")
         case .failed:
             if Self.offersTryAgain(notice.state) {
                 Button(Self.tryAgainTitle, action: onUpdate)
                     .buttonStyle(.borderless)
                     .font(AppFont.body)
                     .foregroundStyle(Palette.accent)
-                    .help("Download it again, check it, and restart into it")
+                    .help("Download the update again, verify it, and restart")
             }
             pageButton
         case .needsNewerMacOS:
@@ -1609,6 +1720,6 @@ struct UpdateNotice: View {
             .buttonStyle(.borderless)
             .font(AppFont.body)
             .foregroundStyle(Palette.accent)
-            .help("Open this release's page on GitHub, where the new version is")
+            .help("Open this release's download page on GitHub")
     }
 }

@@ -44,15 +44,16 @@ Settings › Updates has three switches, all on to start with:
 - **Check for Graft updates automatically** is the daily check. With it off, Help ›
   Check for Updates… still asks when you choose it.
 - **Download and install updates automatically** is the background download.
-  With it off, the banner offers **Update**, which downloads, checks and
-  restarts when you choose it.
-- **Check my apps for updates** is the daily check of your apps and their
-  tweaks, not of Graft. Its line says what it sends: "Once a day, and after
-  each get, build, tweak update, update or change to an app's options or tweaks,
-  and when a device connects or disconnects while an update waits for one (at most every 10 minutes). Sends
-  your apps' bundle IDs to Apple's App Store lookup and your tweaks' package
-  IDs to canister.me. No Apple ID or Mac identifier." With it off, Graft checks
-  only when you press **Check for updates now**, below it. See
+  With it off, the banner offers **Update Graft**, which downloads, checks
+  and restarts when you choose it.
+- **Check apps for updates automatically** is the daily check of your apps
+  and their tweaks, not of Graft. Its line says what it sends: "Daily and
+  after changes. Sends bundle IDs to Apple and tweak IDs to canister.me,
+  never your Apple ID or a Mac ID." Its tooltip lists when it checks: once a
+  day; after each download, build, tweak update, update or change to an app's
+  options or tweaks; and when a device connects or disconnects while an
+  update waits for one, at most every 10 minutes. With it off, Graft checks
+  only when you click **Check for updates now**, below it. See
   [Updating your apps](building-and-delivery.md#updating-your-apps).
 
 ## When Graft can't update itself
@@ -82,8 +83,9 @@ otherwise `needs_macos` is null.
 ## What's new
 
 Help › What's New… shows what changed in the latest release. It also opens
-by itself once, the first time a new version of Graft starts, on what's new
-since the version you used before. **Show earlier releases** adds the rest. The
+by itself once, the first time a new version of Graft starts, on the newest
+release; **Show earlier releases** adds the ones since the version you used
+before. The
 [Changelog](../../CHANGELOG.md) has every release.
 
-![The What's New window showing the newest release's notes, starting with Apple TV.](img/whats-new.png "Help › What's New…")
+![The What's New window showing the newest release's notes, starting with an app's page.](img/whats-new.png "Help › What's New…")

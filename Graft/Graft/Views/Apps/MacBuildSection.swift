@@ -29,8 +29,8 @@ struct MacBuildSection: View {
     @Environment(\.macSupport) private var mac
 
     static let buildLabel = "Build for this Mac"
-    static let missingMessage = "PlayCover isn't installed. Graft hands a build for this Mac to "
-        + "PlayCover, a free app you install yourself."
+    static let missingMessage = "PlayCover isn't installed. Graft installs builds for this Mac with "
+        + "PlayCover, a free app installed separately."
     static let getLabel = "Get PlayCover"
     static let getHelp = "Open PlayCover's releases page on GitHub"
 

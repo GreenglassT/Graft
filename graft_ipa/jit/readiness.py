@@ -463,7 +463,7 @@ def check(
 def _lc_fix(e: Exception) -> str:
     """A LiveContainer refusal, in the app's words."""
     if "no LiveContainer" in str(e):
-        return "Set LiveContainer up on this device with Set Up LiveContainer… on its page in Graft."
+        return "Set LiveContainer up on this device with the LiveContainer button on its page in Graft."
     return "Choose which LiveContainer to use in Edit App › LiveContainer."
 
 

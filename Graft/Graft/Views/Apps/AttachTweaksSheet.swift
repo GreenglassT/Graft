@@ -54,13 +54,23 @@ struct AttachTweaksSheet: View {
         }
     }
 
+    static func title(app: String) -> String { "Attach tweaks to \(app)" }
+    static let emptyLine = "No tweaks in your library. Download tweaks from Canister or Repos in the sidebar."
+
+    /// A tweak's file line: the file when its name differs from it, and the
+    /// size.
+    static func fileLine(for tweak: TweakRecord) -> String {
+        fileLine(name: tweak.displayName, filename: tweak.filename, size: fileSize(tweak.sizeBytes))
+    }
+
+    static func fileLine(name: String, filename: String, size: String) -> String {
+        name == filename ? size : "\(filename) · \(size)"
+    }
+
     private var header: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Attach Tweaks").font(AppFont.title).foregroundStyle(Palette.text)
-            Text("Pick tweaks from your library to attach to \(app.shownName).")
-                .font(AppFont.monoSmall).foregroundStyle(Palette.textDim)
-        }
-        .padding(.horizontal, 20).padding(.top, 20).padding(.bottom, 14)
+        Text(Self.title(app: app.shownName))
+            .font(AppFont.title).foregroundStyle(Palette.text)
+            .padding(.horizontal, 20).padding(.top, 20).padding(.bottom, 14)
     }
 
     @ViewBuilder
@@ -68,7 +78,7 @@ struct AttachTweaksSheet: View {
         if tweaksStore.tweaks.isEmpty {
             VStack {
                 Spacer()
-                Text("No tweaks in your library yet.\nGet some from Canister or Repos in the sidebar.")
+                Text(Self.emptyLine)
                     .multilineTextAlignment(.center)
                     .foregroundStyle(Palette.textDim)
                     .font(AppFont.body)
@@ -148,8 +158,7 @@ struct AttachTweaksSheet: View {
                 // tweak are told apart by filename alone.
                 HStack(spacing: 5) {
                     Marks.debPackage.image(size: 11)
-                    Text("\(tweak.filename) · "
-                         + fileSize(tweak.sizeBytes))
+                    Text(Self.fileLine(for: tweak))
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }

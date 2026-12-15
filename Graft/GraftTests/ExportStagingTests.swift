@@ -186,7 +186,7 @@ final class ExportStagingTests: XCTestCase {
         calls.made = []
 
         let error = try await placingFails(staging)
-        XCTAssertTrue(error.localizedDescription.contains("left it alone"), error.localizedDescription)
+        XCTAssertTrue(error.localizedDescription.contains("didn't overwrite it"), error.localizedDescription)
         XCTAssertEqual(calls.names, [], "no replace, move or copy over their file")
     }
 
@@ -883,7 +883,7 @@ final class ExportStagingTests: XCTestCase {
             return XCTFail("\(said.names)")
         }
         XCTAssertTrue(error.hasPrefix("A file named Example 1.0.ipa appeared in that folder"), error)
-        XCTAssertTrue(error.contains("left it alone"), error)
+        XCTAssertTrue(error.contains("didn't overwrite it"), error)
         XCTAssertEqual(try String(contentsOf: destination, encoding: .utf8), "theirs")
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), ["Example 1.0.ipa"])
     }
@@ -1017,7 +1017,7 @@ final class ExportStagingTests: XCTestCase {
 
         XCTAssertEqual(
             refusal("graft/ipas"),
-            "Export IPA won't save in \(cache.path): it's Graft's own folder for staged IPAs, "
+            "Export IPA won't save in \(cache.path): it's Graft's own folder for IPAs, "
                 + "which Graft cleans up itself. Choose another folder."
         )
         XCTAssertNotNil(refusal("graft/ipas/sub"))

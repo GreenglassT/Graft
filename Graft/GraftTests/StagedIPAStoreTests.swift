@@ -649,12 +649,12 @@ final class StagedIPAStoreTests: XCTestCase {
         XCTAssertEqual(
             install.endingLines(app: "Example", retry: .buildsRow).first?.text,
             "PlayCover hasn't finished installing Example. Check PlayCover's window; if the "
-                + "install failed there, Install to Mac… on the build's row in Builds tries again."
+                + "install failed there, Install on Mac… on the build's row in Builds tries again."
         )
         XCTAssertEqual(
             install.endingLines(app: "Example", retry: .cacheRow).first?.text,
             "PlayCover hasn't finished installing Example. Check PlayCover's window; if the "
-                + "install failed there, Install to Mac… on its row tries again."
+                + "install failed there, Install on Mac… on its row tries again."
         )
     }
 

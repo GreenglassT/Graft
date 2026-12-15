@@ -57,7 +57,7 @@ enum BuildNotifier {
             case .sideload:
                 next = "Installed on the device."
             case let .notDelivered(reason):
-                next = "\(reason) — nothing was sent to the device."
+                next = "\(reason): nothing reached a device."
             case .unknown:
                 // Same rule as `BuildProgress.start`'s optional delivery: a
                 // surface that cannot represent "unknown" invents an answer.
@@ -95,7 +95,7 @@ enum BuildNotifier {
             switch delivery {
             case .livecontainer: return "\(app) built. Open LiveContainer and import it to finish."
             case .sideload: return "\(app) built and installed on the device."
-            case let .notDelivered(reason): return "\(app) built. \(reason) — nothing was sent to the device."
+            case let .notDelivered(reason): return "\(app) built. \(reason): nothing reached a device."
             case .unknown: return "\(app) built."
             }
         case let .failed(message):

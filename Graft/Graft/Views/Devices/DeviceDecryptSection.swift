@@ -172,6 +172,8 @@ struct DeviceDecryptSection: View {
     /// Whether the user opened the checks on a phone `isUnavailable` says
     /// cannot be dumped. Closed again for each phone.
     @State private var showsUnavailableDetails = false
+    /// Whether Details (the folded checks) is open.
+    @State private var showsChecks = false
 
     /// The readiness answer says this phone cannot be dumped from here.
     private var unavailable: Bool { readiness.map(Self.isUnavailable) ?? false }
@@ -222,16 +224,58 @@ struct DeviceDecryptSection: View {
         summary ?? (canDumpFromList ? "Ready" : "Not ready")
     }
 
+    // MARK: Words (spec §7.8)
+
+    static let title = "Dump an app"
+    static let checkAgainLabel = "Check again"
+    static let detailsLabel = "Details"
+    static let dumpingLabel = "Dumping…"
+    static let keepExtensionsLabel = "Keep every extension (fail instead of dropping)"
+    static let verboseLabel = "Verbose"
+    /// The ⋯ menu's name, for VoiceOver: on screen it's the glyph alone.
+    static let optionsLabel = "Dump options"
+
+    /// The title's tooltip: what the card does, which was its subtitle.
+    static func titleHelp(kind: String) -> String {
+        "Graft opens the app on the \(kind), dumps it, and checks that the dump is decrypted."
+    }
+
+    /// The Dump button, naming the app on screen from the check's own data
+    /// (`frontmost_name`), never a fixed one.
+    static func dumpLabel(appName: String?) -> String {
+        appName.map { "Dump \($0)" } ?? "Dump the app on screen"
+    }
+
+    /// Whether the checks are folded into one line behind Details: every one
+    /// passes. A failing check keeps them all inline (spec §7.8).
+    static func foldsChecks(_ readiness: DecryptCheckRecord) -> Bool {
+        !readiness.checks.isEmpty && readiness.checks.allSatisfy(\.ok)
+    }
+
+    /// The card's first line. With every check passing and a tool that can
+    /// run, "Ready · Forum is in the foreground": the CLI's summary leads (a
+    /// caveat such as "Ready to try with …" stays), then the app on screen.
+    /// Otherwise the CLI's own line (`headline`).
+    static func statusLine(_ readiness: DecryptCheckRecord) -> String {
+        let lead = headline(summary: readiness.summary, canDumpFromList: readiness.canDumpFromList)
+        guard foldsChecks(readiness), readiness.canDumpFromList else { return lead }
+        guard let name = readiness.frontmostName else { return lead }
+        return "\(lead) · \(name) is in the foreground"
+    }
+
     /// Where the card offers Set root password… (spec 2.4 §3.2), from the
     /// SSH check's `reason`.
     enum PasswordButton: Equatable {
         /// Under the summary: no root password is stored and no key is set
         /// (`no_password`), and setting one is the fix.
         case upFront
-        /// In the header, beside Re-check: the stored one was refused
-        /// (`login_rejected`), or the SSH check didn't fail, where it's how
-        /// the password is changed.
+        /// In the header, beside Check again: the SSH check failed and the
+        /// stored password was refused (`login_rejected`), or the CLI is
+        /// older than `reason`.
         case header
+        /// In Details: the SSH check passed, or has no answer, so the
+        /// password is only being changed (spec §7.8).
+        case details
         /// Not offered: a password isn't the fix. The key was refused
         /// (`key_rejected`, whose fix names `GRAFT_SSH_KEY`), or nothing
         /// answered on port 22.
@@ -240,7 +284,7 @@ struct DeviceDecryptSection: View {
 
     static func passwordButton(_ checks: [DecryptCheckRecord.Check]) -> PasswordButton {
         guard let ssh = checks.first(where: { $0.key == CLIContract.DecryptCheck.ssh }), !ssh.ok else {
-            return .header
+            return .details
         }
         switch ssh.reason {
         case CLIContract.DecryptCheck.SSHReason.noPassword:
@@ -276,11 +320,11 @@ struct DeviceDecryptSection: View {
     }
 
     /// What the card says instead of its checks on such a phone.
-    static let unavailableLine = "On-device decryption needs a jailbroken device with "
-        + "frida-server. To get an IPA without one, use Get latest from App Store on an app."
+    static let unavailableLine = "On-device dumping needs a jailbroken device with "
+        + "frida-server. Without one, use Get latest from App Store on an app."
     /// The same, where App Store gets need Apple silicon (`MacSupport`):
     /// without the way out it can't offer here.
-    static let unavailableLineWithoutAppStore = "On-device decryption needs a jailbroken device "
+    static let unavailableLineWithoutAppStore = "On-device dumping needs a jailbroken device "
         + "with frida-server."
     @Environment(\.macSupport) private var mac
     /// Refuse the partial dump. Off by default, because dropping extensions no
@@ -316,19 +360,13 @@ struct DeviceDecryptSection: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Decrypt an app")
+                    // What the card does is the title's tooltip, not a line of
+                    // its own (spec §7.8). Not said on a phone that cannot be
+                    // dumped at all; there it is untrue.
+                    Text(Self.title)
                         .font(AppFont.bodyMedium)
                         .foregroundStyle(Palette.text)
-                    // Was "Open the app on the phone and keep it on screen"
-                    // — an errand the dump now runs itself. Not said on a
-                    // phone that cannot be dumped at all; there it is untrue.
-                    if !unavailable {
-                        Text("Graft opens the app on the \(device.kindName), dumps it, and checks that the dump is decrypted.")
-                            .font(AppFont.monoSmall)
-                            .foregroundStyle(Palette.textDim)
-                            .lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                        .help(unavailable ? "" : Self.titleHelp(kind: device.kindName))
                 }
                 Spacer()
                 // No device picker beside it any more: see this type's doc.
@@ -342,12 +380,8 @@ struct DeviceDecryptSection: View {
                 // reason `DeviceHeader`'s chip has it: the label is a constant
                 // of this app, and a button reading "Set root pass…" is worse
                 // than a subtitle that wraps.
-                if showsDetails && Self.passwordButton(readiness?.checks ?? []) == .header {
-                    Button("Set root password…", action: onSetSSHPassword)
-                        .controlSize(.small)
-                        .fixedSize()
-                        .help("Stored in your login Keychain for this \(device.kindName). "
-                              + "frida-ios-dump pulls the app bundle off over SSH.")
+                if showsDetails, readiness != nil, Self.passwordButton(readiness?.checks ?? []) == .header {
+                    setPasswordButton
                 }
                 Button {
                     Task { await deviceApps.checkReadiness(udid: device.udid) }
@@ -358,7 +392,7 @@ struct DeviceDecryptSection: View {
                             Text("Checking…")
                         }
                     } else {
-                        Symbols.refresh.label("Re-check")
+                        Symbols.refresh.label(Self.checkAgainLabel)
                     }
                 }
                 .controlSize(.small)
@@ -456,8 +490,7 @@ struct DeviceDecryptSection: View {
                                 .controlSize(.small)
                                 .fixedSize()
                                 .help(
-                                    "Add \(record.displayName) to your apps, prefilled from "
-                                    + "the dump you just took."
+                                    "Add \(record.displayName) to your apps, prefilled from this dump."
                                 )
                         }
                         if let file {
@@ -499,7 +532,7 @@ struct DeviceDecryptSection: View {
                             Symbols.dropExtensions.label(CLIContract.DecryptLabel.dropAndRetry)
                         }
                         .controlSize(.small)
-                        Text("the built app will not have them")
+                        Text("The built app won't include them.")
                             .font(AppFont.monoSmall)
                             .foregroundStyle(Palette.textDim)
                             .lineLimit(2)
@@ -562,7 +595,7 @@ struct DeviceDecryptSection: View {
     private var summaryLine: some View {
         if let r = readiness {
             VStack(alignment: .leading, spacing: 6) {
-                Text(Self.headline(summary: r.summary, canDumpFromList: r.canDumpFromList))
+                Text(Self.statusLine(r))
                     .font(AppFont.mono)
                     .foregroundStyle(r.canDumpFromList ? Palette.text : Palette.warn)
                     // The CLI's sentence, at most 150 characters: two lines at
@@ -577,7 +610,7 @@ struct DeviceDecryptSection: View {
                                 .controlSize(.small)
                                 .fixedSize()
                                 .help("No root password is stored for this \(device.kindName). "
-                                      + "Stored in your login Keychain, for this \(device.kindName) only.")
+                                      + "It's saved in your login keychain, for this \(device.kindName) only.")
                         }
                         if Self.offersSetup(r) {
                             Button(CLIContract.DecryptLabel.setUp) { showsSetup = true }
@@ -613,7 +646,7 @@ struct DeviceDecryptSection: View {
                 showsUnavailableDetails.toggle()
             }
             .buttonStyle(.borderless)
-            .font(AppFont.label)
+            .controlSize(.small)
             .foregroundStyle(Palette.accent)
         }
     }
@@ -637,36 +670,9 @@ struct DeviceDecryptSection: View {
                 .foregroundStyle(Palette.textDim)
         } else if let r = readiness {
             VStack(alignment: .leading, spacing: 4) {
-                ForEach(r.checks) { check in
-                    // Three states, not two. A failing check that is *not*
-                    // blocking — "App on screen" while a backend can still
-                    // launch the app itself — is a route being unavailable, not
-                    // the feature being broken, and drawing it identically to a
-                    // dead jailbreak is what made people think it was.
-                    let failedHard = !check.ok && check.blocking
-                    HStack(alignment: .top, spacing: 6) {
-                        (check.ok ? Symbols.ok
-                            : (check.blocking ? Symbols.blocked : Symbols.advisory))
-                            .image(size: 11)
-                            .foregroundStyle(check.ok ? Palette.success
-                                             : (check.blocking ? Palette.danger : Palette.textDim))
-                            .padding(.top, 1)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("\(check.label): \(check.detail)")
-                                .font(AppFont.monoSmall)
-                                .foregroundStyle(failedHard ? Palette.text : Palette.textDim)
-                                .lineLimit(2)
-                                .fixedSize(horizontal: false, vertical: true)
-                            if let fix = check.fix {
-                                Text(fix)
-                                    .font(AppFont.monoSmall)
-                                    .foregroundStyle(failedHard ? Palette.warn : Palette.textDim)
-                                    .lineLimit(3)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                    }
-                }
+                // Failing checks stay inline, with the passing ones among
+                // them; when every check passes they fold into Details.
+                if !Self.foldsChecks(r) { checkRows(r) }
                 // Only worth showing when it changes what the user can do: a
                 // backend that cannot run, or one carrying a caveat.
                 ForEach(Array(Self.backendLines(r.backends).enumerated()), id: \.offset) { _, line in
@@ -680,11 +686,80 @@ struct DeviceDecryptSection: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.leading, line.isNote ? 12 : 0)
                 }
-                if let sighting = deviceApps.sightings[device.udid] {
-                    Text(Self.lastChecked(sighting))
-                        .font(AppFont.monoSmall)
-                        .foregroundStyle(Palette.textDim)
-                        .lineLimit(1)
+                details(r)
+            }
+        }
+    }
+
+    /// Whether Details has anything to hold for this answer.
+    private func hasDetails(_ r: DecryptCheckRecord) -> Bool {
+        Self.foldsChecks(r) || deviceApps.sightings[device.udid] != nil
+            || Self.passwordButton(r.checks) == .details
+    }
+
+    /// Details: the checks when they're folded, when the jailbreak was last
+    /// looked for, and Set root password… while the SSH check passes.
+    @ViewBuilder
+    private func details(_ r: DecryptCheckRecord) -> some View {
+        if hasDetails(r) {
+            DisclosureGroup(Self.detailsLabel, isExpanded: $showsChecks) {
+                VStack(alignment: .leading, spacing: 4) {
+                    if Self.foldsChecks(r) { checkRows(r) }
+                    if let sighting = deviceApps.sightings[device.udid] {
+                        Text(Self.lastChecked(sighting))
+                            .font(AppFont.monoSmall)
+                            .foregroundStyle(Palette.textDim)
+                            .lineLimit(1)
+                    }
+                    if Self.passwordButton(r.checks) == .details { setPasswordButton }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .foregroundStyle(Palette.textDim)
+        }
+    }
+
+    private var setPasswordButton: some View {
+        // `fixedSize` for the reason `DeviceHeader`'s chip has it: the label
+        // is a constant of this app, and a button reading "Set root pass…"
+        // is worse than a subtitle that wraps.
+        Button("Set root password…", action: onSetSSHPassword)
+            .controlSize(.small)
+            .fixedSize()
+            .help("Saved in your login keychain for this \(device.kindName). "
+                  + "frida-ios-dump copies the app bundle over SSH.")
+    }
+
+    private func checkRows(_ r: DecryptCheckRecord) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(r.checks) { check in
+                // Three states, not two. A failing check that is *not*
+                // blocking — "App on screen" while a backend can still
+                // launch the app itself — is a route being unavailable, not
+                // the feature being broken, and drawing it identically to a
+                // dead jailbreak is what made people think it was.
+                let failedHard = !check.ok && check.blocking
+                HStack(alignment: .top, spacing: 6) {
+                    (check.ok ? Symbols.ok
+                        : (check.blocking ? Symbols.blocked : Symbols.advisory))
+                        .image(size: 11)
+                        .foregroundStyle(check.ok ? Palette.success
+                                         : (check.blocking ? Palette.danger : Palette.textDim))
+                        .padding(.top, 1)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("\(check.label): \(check.detail)")
+                            .font(AppFont.monoSmall)
+                            .foregroundStyle(failedHard ? Palette.text : Palette.textDim)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let fix = check.fix {
+                            Text(fix)
+                                .font(AppFont.monoSmall)
+                                .foregroundStyle(failedHard ? Palette.warn : Palette.textDim)
+                                .lineLimit(3)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                 }
             }
         }
@@ -747,7 +822,7 @@ struct DeviceDecryptSection: View {
                 if deviceApps.decryptingFrontmost {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.small)
-                        Text("Decrypting…")
+                        Text(Self.dumpingLabel)
                     }
                 } else {
                     // No `size:`: this is a regular-sized button, so its label
@@ -755,9 +830,7 @@ struct DeviceDecryptSection: View {
                     // button on an installed-app row below says `size: 11`
                     // because it is 11pt there and a mark cannot inherit a font
                     // the way the symbol this replaced could.
-                    Marks.decrypt.label(
-                        appName.map { "Decrypt \($0)" } ?? "Decrypt the app on screen"
-                    )
+                    Marks.decrypt.label(Self.dumpLabel(appName: appName))
                 }
             }
             // `isDumping`, not `decryptingFrontmost`: a Dump pressed on a row of
@@ -779,15 +852,19 @@ struct DeviceDecryptSection: View {
                 .disabled(deviceApps.isStoppingDump)
                 .help("Stop the dump. Nothing is staged.")
             }
-            Toggle("Keep every extension (fail instead of dropping)", isOn: $keepExtensions)
-                .toggleStyle(.checkbox)
-                .font(AppFont.monoSmall)
-                .foregroundStyle(Palette.textDim)
-            Toggle("Verbose", isOn: $verboseDump)
-                .toggleStyle(.checkbox)
-                .font(AppFont.monoSmall)
-                .foregroundStyle(Palette.textDim)
-                .help("Show bagbak / frida-ios-dump output as the dump runs")
+            // The two options sit behind a menu beside the button (spec §7.8).
+            // A Label, not the glyph with `.accessibilityLabel`: a Menu's
+            // name comes from its label (`BuildsView`'s Actions).
+            Menu {
+                Toggle(Self.keepExtensionsLabel, isOn: $keepExtensions)
+                Toggle(Self.verboseLabel, isOn: $verboseDump)
+            } label: {
+                Label { Text(Self.optionsLabel) } icon: { Symbols.rowMenu.image }
+                    .labelStyle(.iconOnly)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
             Spacer(minLength: 0)
         }
     }

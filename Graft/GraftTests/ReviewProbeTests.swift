@@ -161,7 +161,7 @@ final class ReviewProbeTests: XCTestCase {
         {"type":"decrypt-check","device":"00008030-0000000000000003","device_name":"Example Phone",\
         "ready":false,"can_dump_from_list":false,"recommended_backend":null,"frontmost_bundle_id":null,\
         "frontmost_name":null,"checks":[\
-        {"key":"frida","label":"frida reachable","ok":true,"detail":"reachable","fix":null},\
+        {"key":"frida","label":"frida","ok":true,"detail":"reachable","fix":null},\
         {"key":"ssh","label":"SSH login","ok":false,"detail":"\(sshDetail)","fix":"\(sshFix)"\(reasonField)}],\
         "backends":[{"name":"bagbak","usable":false,"reason":"needs SSH"}]}
         """

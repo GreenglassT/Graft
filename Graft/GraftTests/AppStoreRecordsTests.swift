@@ -513,4 +513,37 @@ final class AppStoreRecordsTests: XCTestCase {
             }
         }
     }
+
+    /// Tone sweep #23: "decrypt" is an adjective, not a noun.
+    func test_the_unverified_copy_confirmation_names_the_decrypted_copy() {
+        XCTAssertEqual(UnverifiedDecrypt.confirmTitle, "Use this decrypted copy anyway?")
+        XCTAssertTrue(UnverifiedDecrypt.confirmMessage.hasSuffix("this decrypted copy is the likely cause."),
+                      UnverifiedDecrypt.confirmMessage)
+        XCTAssertEqual(UnverifiedDecrypt.confirmButton, "Use anyway")
+        XCTAssertEqual(UnverifiedDecrypt.offerButton, "Use anyway…")
+    }
+
+    /// Tone sweep #22: a name for the warning, not a personified "Nothing checks".
+    func test_the_fallback_for_an_unverified_helper_states_the_fact() {
+        XCTAssertEqual(UncheckedHelper.fallbackMessage,
+                       "The copy of UnfairPlay this setup runs as root is unverified.")
+    }
+
+    /// Tone sweep #129: "get" as a noun and "hand over" go.
+    func test_the_refusals_say_download_in_graft() {
+        XCTAssertEqual(NeedsLicense(price: 4.99, formattedPrice: "$4.99", trackId: 1).errorDescription,
+                       "This Apple ID hasn't bought this app ($4.99). Buy it in the App Store with the same "
+                       + "Apple ID, then download it in Graft.")
+        XCTAssertEqual(NeedsLicense(price: nil, formattedPrice: nil, trackId: 1).errorDescription,
+                       "This Apple ID doesn't own this app yet. Get it in the App Store with the same Apple ID, "
+                       + "then download it in Graft.")
+        XCTAssertTrue(NeedsLicense.ownedButRefusedMessage.contains("but the App Store still won't provide a download."),
+                      NeedsLicense.ownedButRefusedMessage)
+        XCTAssertTrue(NeedsLicense.ownedButRefusedMessage.hasSuffix("then download it in Graft again."),
+                      NeedsLicense.ownedButRefusedMessage)
+        XCTAssertTrue(NeedsLicense.requestedButRefusedMessage.hasSuffix("download it in Graft again."),
+                      NeedsLicense.requestedButRefusedMessage)
+        XCTAssertTrue(ClaimRefusedPaid(price: 1, formattedPrice: "$1.00", trackId: 1).errorDescription?
+            .hasSuffix("then download it in Graft.") == true)
+    }
 }

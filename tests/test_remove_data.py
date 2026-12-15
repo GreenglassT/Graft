@@ -583,6 +583,18 @@ def test_only_grafts_own_stale_temporary_folders(security: FakeSecurity) -> None
     assert sorted(item.paths) == sorted([*ours, marker])
 
 
+def test_the_ipas_folder_has_one_name(security: FakeSecurity, tmp_path: Path) -> None:
+    """The sheet shows these labels: the folder holding IPAs is "IPAs", never
+    "Staged IPAs" (2.7's one name for it)."""
+    found = _survey()
+    assert _item(found, "cache").title == "IPAs, archived builds and icons"
+
+    outside = _write(tmp_path / "Documents" / "IPAs" / "a.ipa").parent
+    _write_config({"cache_dir": str(outside)})
+    kept = [i for i in _survey().items if i.group == remove_data.GROUP_KEPT]
+    assert [i.title for i in kept] == ["IPAs, in a place you chose"]
+
+
 def test_folders_config_yaml_chose_outside_grafts_are_kept(
     security: FakeSecurity, tmp_path: Path
 ) -> None:
@@ -798,7 +810,9 @@ def test_the_guard_refuses_a_root_by_itself(security: FakeSecurity, path: Path) 
 
 
 @pytest.mark.parametrize("where", ["home", "xdg", "tmp", "library", "logs"])
-def test_no_root_is_ever_removed(security: FakeSecurity, where: str) -> None:
+def test_no_root_is_ever_removed(
+    security: FakeSecurity, where: str, tmp_path_factory: pytest.TempPathFactory
+) -> None:
     """End to end, but only ever on the suite's scratch folders (asserted
     first), so even a broken guard costs nothing but this test."""
     path = {
@@ -808,7 +822,8 @@ def test_no_root_is_ever_removed(security: FakeSecurity, where: str) -> None:
     }[where]
     real_home = Path(os.path.expanduser(f"~{os.environ.get('USER', '')}")).resolve()
     assert not path.resolve().is_relative_to(real_home), path
-    assert "pytest-of-" in str(path.resolve()), path
+    # Only ever inside this run's own temp root, --basetemp's or pytest's.
+    assert path.resolve().is_relative_to(tmp_path_factory.getbasetemp().resolve()), path
     path.mkdir(parents=True, exist_ok=True)
     _write(path / "keep.txt")
     with pytest.raises(remove_data.RefusedPath):
@@ -817,11 +832,15 @@ def test_no_root_is_ever_removed(security: FakeSecurity, where: str) -> None:
 
 
 def test_an_xdg_root_set_to_the_home_folder_is_never_removed(
-    security: FakeSecurity, monkeypatch: pytest.MonkeyPatch
+    security: FakeSecurity,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path_factory: pytest.TempPathFactory,
 ) -> None:
     monkeypatch.setenv("XDG_CACHE_HOME", str(Path.home().parent))
     home = Path.home()
-    assert "pytest-of-" in str(home.resolve()), "only ever the suite's scratch HOME"
+    assert home.resolve().is_relative_to(tmp_path_factory.getbasetemp().resolve()), (
+        "only ever the suite's scratch HOME"
+    )
     _write(home / "keep.txt")
 
     outcomes = remove_data.remove([remove_data.Item(

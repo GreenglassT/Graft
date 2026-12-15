@@ -2,7 +2,7 @@ import SwiftUI
 import XCTest
 @testable import Graft
 
-/// The device pane's "Decrypt an app" card on a phone without a jailbreak —
+/// The device pane's "Dump an app" card on a phone without a jailbreak —
 /// which is most phones.
 ///
 /// It drew every readiness check in red with its fix underneath: frida not
@@ -17,14 +17,14 @@ final class DecryptUnavailableTests: XCTestCase {
 
     private static func readiness(
         frida: Bool, ssh: Bool, sshDetail: String = "no SSH server answered on the device",
-        fridaDetail: String = "frida-server is not reachable: timed out"
+        fridaDetail: String = "not reachable: timed out"
     ) -> String {
         let ready = frida && ssh
         return """
         {"type":"decrypt-check","device":"\(udid)","device_name":"Example Phone","ready":\(ready),\
         "can_dump_from_list":\(ready),"recommended_backend":null,"frontmost_bundle_id":null,\
         "frontmost_name":null,"checks":[\
-        {"key":"frida","label":"frida reachable","ok":\(frida),"detail":"\(fridaDetail)","fix":"either this phone has no jailbreak"},\
+        {"key":"frida","label":"frida","ok":\(frida),"detail":"\(fridaDetail)","fix":"either this phone has no jailbreak"},\
         {"key":"ssh","label":"SSH login","ok":\(ssh),"detail":"\(sshDetail)","fix":"either this phone has no jailbreak"},\
         {"key":"foreground","label":"App on screen","ok":false,"detail":"nothing on screen","fix":"unlock the phone","blocking":true}],\
         "backends":[{"name":"bagbak","usable":\(ready),"reason":"needs SSH"}]}
@@ -119,11 +119,11 @@ final class DecryptUnavailableTests: XCTestCase {
         }
     }
 
-    func test_the_sentence_says_what_to_do_instead() {
+    func test_the_sentence_says_what_to_do_without_a_jailbreak() {
         XCTAssertEqual(
             DeviceDecryptSection.unavailableLine,
-            "On-device decryption needs a jailbroken device with frida-server. To get an IPA "
-                + "without one, use Get latest from App Store on an app."
+            "On-device dumping needs a jailbroken device with frida-server. Without one, use "
+                + "Get latest from App Store on an app."
         )
     }
 
@@ -218,9 +218,9 @@ final class DecryptCheckContractTests: XCTestCase {
     // MARK: 2.4's fields (spec §3.2, §3.3)
 
     func testTheNewFieldsDecode() throws {
-        let json = #"{"type":"decrypt-check","device":"U","ready":false,"can_dump_from_list":true,"recommended_backend":"bagbak","checks":[],"backends":[{"name":"bagbak","usable":true,"reason":null,"note":"unproven","proven":false}],"summary":"Ready to try with bagbak — unproven against frida-server 17","jailbreak_type":"rootful","frida_server_setup":{"deb":"frida_16.6.6_iphoneos-arm.deb","sha256":"e0a5","tested":false,"steps":["curl -fLO x"]}}"#
+        let json = #"{"type":"decrypt-check","device":"U","ready":false,"can_dump_from_list":true,"recommended_backend":"bagbak","checks":[],"backends":[{"name":"bagbak","usable":true,"reason":null,"note":"unproven","proven":false}],"summary":"Ready to try with bagbak — untested against frida-server 17","jailbreak_type":"rootful","frida_server_setup":{"deb":"frida_16.6.6_iphoneos-arm.deb","sha256":"e0a5","tested":false,"steps":["curl -fLO x"]}}"#
         let record = try JSONDecoder().decode(DecryptCheckRecord.self, from: Data(json.utf8))
-        XCTAssertEqual(record.summary, "Ready to try with bagbak — unproven against frida-server 17")
+        XCTAssertEqual(record.summary, "Ready to try with bagbak — untested against frida-server 17")
         XCTAssertEqual(record.backends.first?.proven, false)
         XCTAssertEqual(record.jailbreakType, "rootful")
         XCTAssertEqual(record.fridaServerSetup?.tested, false)
@@ -333,12 +333,12 @@ final class DecryptBackendLinesTests: XCTestCase {
 
     func test_a_backend_with_a_reason_and_a_note_shows_both() throws {
         let lines = DeviceDecryptSection.backendLines(try backends(
-            #"[{"name":"frida-ios-dump","usable":false,"reason":"frida-ios-dump is not set up","note":"git clone https://example.invalid/frida-ios-dump /x/frida-ios-dump"},{"name":"bagbak","usable":false,"reason":"bagbak is not installed","note":null}]"#
+            #"[{"name":"frida-ios-dump","usable":false,"reason":"not set up","note":"git clone https://example.invalid/frida-ios-dump /x/frida-ios-dump"},{"name":"bagbak","usable":false,"reason":"not installed","note":null}]"#
         ))
         XCTAssertEqual(lines, [
-            .init(text: "frida-ios-dump: frida-ios-dump is not set up", isNote: false),
+            .init(text: "frida-ios-dump: not set up", isNote: false),
             .init(text: "git clone https://example.invalid/frida-ios-dump /x/frida-ios-dump", isNote: true),
-            .init(text: "bagbak: bagbak is not installed", isNote: false),
+            .init(text: "bagbak: not installed", isNote: false),
         ])
     }
 

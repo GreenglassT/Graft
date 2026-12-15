@@ -1,3 +1,5 @@
+import ApplicationServices
+import SwiftUI
 import XCTest
 @testable import Graft
 
@@ -263,6 +265,178 @@ extension TweaksStoreTests {
                        "a load the user interrupted by clicking elsewhere learned nothing, "
                        + "so the next pane that needs the library must still be allowed to "
                        + "ask for it")
+    }
+}
+
+/// Add tweak file…: .deb and .dylib files copied into the tweaks folder.
+///
+/// Every folder here is a temporary one of the test's own, reported by a
+/// stand-in `--settings`; nothing reads or writes the real tweaks folder.
+@MainActor
+final class TweaksAddFilesTests: XCTestCase {
+    private struct Folders {
+        let source: URL
+        let tweaks: URL
+        let settingsArgs: [String]
+    }
+
+    /// A source folder holding `names`, an empty tweaks folder, and the
+    /// `--settings` answer that names it.
+    private func folders(source names: [String]) throws -> Folders {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("tweaks-add-\(UUID().uuidString)")
+        let source = root.appendingPathComponent("source")
+        let tweaks = root.appendingPathComponent("tweaks")
+        try fm.createDirectory(at: source, withIntermediateDirectories: true)
+        try fm.createDirectory(at: tweaks, withIntermediateDirectories: true)
+        addTeardownBlock { try? fm.removeItem(at: root) }
+        for name in names {
+            try Data("contents of \(name)".utf8).write(to: source.appendingPathComponent(name))
+        }
+        let path = root.path
+        let settings = #"{"type":"settings","default_device_udid":null,"archive_keep":2,"signing_cert":null,"signing_profile":null,"signing_team_id":null,"paths":{"config_dir":"\#(path)/c","cache_dir":"\#(path)/k","built_dir":"\#(path)/b","state_dir":"\#(path)/s","tweaks_dir":"\#(tweaks.path)"}}"#
+        return Folders(source: source, tweaks: tweaks, settingsArgs: ["-c", "printf '%s\\n' '\(settings)'"])
+    }
+
+    private func store() -> TweaksStore {
+        TweaksStore(runner: CLIRunner(executable: URL(fileURLWithPath: "/bin/sh")),
+                    cliArgs: ["-c", "printf ''"])
+    }
+
+    private func listing(_ url: URL) throws -> [String] {
+        try FileManager.default.contentsOfDirectory(atPath: url.path).sorted()
+    }
+
+    func test_a_deb_and_a_dylib_are_copied_into_the_tweaks_folder() async throws {
+        let f = try folders(source: ["example.deb", "example.dylib"])
+        let sut = store()
+        try await sut.addFiles(
+            [f.source.appendingPathComponent("example.deb"), f.source.appendingPathComponent("example.dylib")],
+            settingsArgs: f.settingsArgs
+        )
+        XCTAssertEqual(try listing(f.tweaks), ["example.deb", "example.dylib"])
+        XCTAssertEqual(try String(contentsOf: f.tweaks.appendingPathComponent("example.deb"), encoding: .utf8),
+                       "contents of example.deb")
+        XCTAssertTrue(sut.hasLoaded, "the library is read again afterwards")
+        XCTAssertEqual(try listing(f.source), ["example.deb", "example.dylib"], "copied, not moved")
+    }
+
+    func test_any_other_extension_is_refused_and_nothing_is_copied() async throws {
+        let f = try folders(source: ["example.deb", "notes.txt"])
+        let sut = store()
+        do {
+            try await sut.addFiles(
+                [f.source.appendingPathComponent("example.deb"), f.source.appendingPathComponent("notes.txt")],
+                settingsArgs: f.settingsArgs
+            )
+            XCTFail("a .txt file was accepted")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "Choose a .deb or .dylib file.")
+        }
+        XCTAssertEqual(TweaksStore.notATweakFile, "Choose a .deb or .dylib file.")
+        XCTAssertEqual(try listing(f.tweaks), [], "a refused batch leaves the folder as it was")
+        XCTAssertFalse(sut.hasLoaded)
+    }
+
+    func test_extensions_are_matched_without_regard_to_case() {
+        XCTAssertTrue(TweaksStore.isTweakFile(URL(fileURLWithPath: "/x/Example.DEB")))
+        XCTAssertTrue(TweaksStore.isTweakFile(URL(fileURLWithPath: "/x/example.Dylib")))
+        XCTAssertFalse(TweaksStore.isTweakFile(URL(fileURLWithPath: "/x/example.deb.txt")))
+        XCTAssertFalse(TweaksStore.isTweakFile(URL(fileURLWithPath: "/x/deb")))
+    }
+
+    /// The library never takes a file over another of the same name, as
+    /// `--fetch` doesn't.
+    func test_a_file_is_never_copied_over_one_of_the_same_name() async throws {
+        let f = try folders(source: ["example.deb"])
+        try Data("the library's own".utf8).write(to: f.tweaks.appendingPathComponent("example.deb"))
+        let sut = store()
+        do {
+            try await sut.addFiles([f.source.appendingPathComponent("example.deb")], settingsArgs: f.settingsArgs)
+            XCTFail("a file of the same name was replaced")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "example.deb is already in the tweaks folder.")
+        }
+        XCTAssertEqual(try String(contentsOf: f.tweaks.appendingPathComponent("example.deb"), encoding: .utf8),
+                       "the library's own")
+    }
+
+    func test_without_a_reported_folder_nothing_is_copied() async throws {
+        let f = try folders(source: ["example.deb"])
+        let sut = store()
+        do {
+            try await sut.addFiles([f.source.appendingPathComponent("example.deb")],
+                                   settingsArgs: ["-c", "printf ''"])
+            XCTFail("copied with no folder to copy into")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "Graft couldn't read where the tweaks folder is.")
+        }
+        XCTAssertEqual(try listing(f.tweaks), [])
+    }
+}
+
+/// The Tweaks page's words and buttons.
+@MainActor
+final class TweaksPageWordsTests: XCTestCase {
+    func test_the_words() throws {
+        XCTAssertEqual(TweaksView.addFileLabel, "Add tweak file…")
+        XCTAssertEqual(TweaksView.showFolderLabel, "Show in Finder")
+        XCTAssertEqual(TweaksView.checkUpdatesLabel, "Check for updates")
+        XCTAssertEqual(TweaksView.reloadLabel, "Refresh tweaks")
+        XCTAssertEqual(TweaksView.unusedOnlyLabel, "Unused only")
+        XCTAssertEqual(TweaksView.unusedLine, "Not attached to any app")
+        XCTAssertEqual(
+            TweaksView.emptyText(libraryIsEmpty: false, unusedOnly: true, tweaksDir: "/x"),
+            "Every tweak is attached to an app."
+        )
+        XCTAssertEqual(TweaksView.emptyText(libraryIsEmpty: true, unusedOnly: false, tweaksDir: nil),
+                       "No tweaks in your tweaks folder.")
+        XCTAssertEqual(TweaksView.trashTitle, "Move this tweak to the Trash?")
+        XCTAssertEqual(TweaksView.trashMessage(TweakRecord(filename: "example-tweak.deb", sizeBytes: 1, usedBy: [])),
+                       "example-tweak.deb can be restored from the Trash, but not with Put Back.")
+    }
+
+    /// Unused only keeps the tweaks no app uses; the section stays searchable
+    /// though the row no longer shows it.
+    func test_unused_only_and_the_filter() {
+        let used = TweakRecord(filename: "a.deb", sizeBytes: 1, usedBy: ["example"], name: "Alpha", section: "Tweaks")
+        let unused = TweakRecord(filename: "b.deb", sizeBytes: 1, usedBy: [], name: "Bravo", section: "Utilities")
+        XCTAssertEqual(TweaksView.filter([used, unused], query: "", unusedOnly: true).map(\.filename), ["b.deb"])
+        XCTAssertEqual(TweaksView.filter([used, unused], query: "", unusedOnly: false).count, 2)
+        XCTAssertEqual(TweaksView.filter([used, unused], query: "utilities", unusedOnly: false).map(\.filename), ["b.deb"])
+    }
+
+    /// "1.0.0 · Example": the section ("Tweaks") is left out of the row, and
+    /// stays searchable.
+    func test_a_row_reads_version_and_author() throws {
+        let tweak = TweakRecord(filename: "a.deb", sizeBytes: 1, usedBy: [], name: "Alpha",
+                                version: "1.0.0", section: "Tweaks", author: "Example")
+        XCTAssertEqual(tweak.detailLine, "1.0.0 · Example")
+    }
+
+    /// Add tweak file…, Show in Finder and Check for updates are text buttons
+    /// on the page; Show in Finder opens the folder the CLI reported.
+    func test_the_page_has_its_buttons_and_show_in_finder_opens_the_folder() async throws {
+        try AccessibilityTree.requireServed()
+        final class Opened { var urls: [URL] = [] }
+        let opened = Opened()
+        let runner = CLIRunner(executable: URL(fileURLWithPath: "/bin/sh"))
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("tweaks-shown-\(UUID().uuidString)")
+        let pane = hosted(
+            TweaksView(
+                store: TweaksStore(runner: runner), config: ConfigStore(runner: runner, notify: { _ in }),
+                tweaksDir: folder.path, showFolder: { opened.urls.append($0) }
+            ),
+            size: NSSize(width: Metrics.windowMinWidth - 360, height: Metrics.windowMinHeight)
+        )
+        addTeardownBlock { takeDown(pane) }
+        settle(pane, seconds: 0.4)
+        let names = try AccessibilityTree.nodes(in: pane.window).filter { $0.role == kAXButtonRole }.map(\.name)
+        for expected in ["Add tweak file…", "Show in Finder", "Check for updates", "Refresh tweaks"] {
+            XCTAssertTrue(names.contains(expected), "no \(expected): \(names)")
+        }
+        try await CachePaneTests.press("Show in Finder", whenShownIn: pane)
+        XCTAssertEqual(opened.urls.map(\.path), [folder.path], "the folder the CLI reported, and nothing else opened")
     }
 }
 

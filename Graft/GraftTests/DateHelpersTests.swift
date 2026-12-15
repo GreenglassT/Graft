@@ -29,9 +29,10 @@ final class DateHelpersTests: XCTestCase {
         XCTAssertFalse(twoMinutes.hasPrefix("in "), twoMinutes)
     }
 
-    /// The tile itself, not only the helper: a build stamped a second after
-    /// the app's clock reads "just now", successful or not.
-    func test_the_last_build_tile_says_just_now_for_a_build_that_just_ended() throws {
+    /// The status line, not only the helper: a build that failed a second
+    /// after the app's clock reads "just now". One that succeeded dates no
+    /// failure.
+    func test_the_status_says_just_now_for_a_build_that_just_failed() throws {
         func record(_ timestamp: Date, success: Bool) throws -> BuildRecord {
             let stamp = DateHelpers.iso8601.string(from: timestamp)
             let line = "{\"type\":\"build-record\",\"id\":1,\"timestamp\":\"\(stamp)\","
@@ -43,15 +44,10 @@ final class DateHelpersTests: XCTestCase {
             }
             return r
         }
-        XCTAssertEqual(
-            AppDetailView.lastBuildSummary(try record(now.addingTimeInterval(1), success: true), now: now),
-            "just now"
-        )
-        XCTAssertEqual(
-            AppDetailView.lastBuildSummary(try record(now.addingTimeInterval(-5), success: false), now: now),
-            "failed just now"
-        )
-        XCTAssertEqual(AppDetailView.lastBuildSummary(nil, now: now), "—")
+        let failed = AppStatusRow.failedAt(try record(now.addingTimeInterval(1), success: false))
+        XCTAssertEqual(AppStatusLine.text(.failed(at: failed), now: now), "Build failed just now")
+        XCTAssertNil(AppStatusRow.failedAt(try record(now.addingTimeInterval(-5), success: true)))
+        XCTAssertNil(AppStatusRow.failedAt(nil))
     }
 
     /// The build log's header gave the CLI's stamp as it came,

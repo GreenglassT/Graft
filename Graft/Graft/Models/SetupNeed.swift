@@ -207,7 +207,7 @@ struct BrokenCLI: Equatable {
                 .map { " to \($0)" } ?? ""
             return BrokenCLI(
                 path: path, errno: errno ?? ENOENT,
-                reason: "it is a link\(target), and what it points to is gone"
+                reason: "it is a link\(target), and its target doesn't exist"
             )
         }
         switch info.st_mode & S_IFMT {
@@ -229,7 +229,7 @@ struct BrokenCLI: Equatable {
             if !interpreter.isEmpty, !isRunnable(interpreter) {
                 return BrokenCLI(
                     path: path, errno: errno,
-                    reason: "the Python it runs with, \(interpreter), is gone — usually because "
+                    reason: "the Python it runs with, \(interpreter), is missing — usually because "
                         + "Homebrew upgraded or removed the Python pipx installed graft with"
                 )
             }
