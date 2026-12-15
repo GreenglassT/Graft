@@ -80,9 +80,9 @@
 <ul>
 <li>Graft has no telemetry, analytics or crash reporting.</li>
 <li>It checks for updates: once a day while the app is open, the CLI asks GitHub for Graft's latest release, sending nothing that identifies you or your Mac (<code>api.github.com</code>, below). When there's a newer one, the CLI downloads its zip of your build (<code>Graft.zip</code>, or <code>Graft-Intel.zip</code> for the Intel build) from GitHub (<code>github.com</code>, below), checks it, and installs it when you quit Graft. Settings › Updates turns either off.</li>
-<li>It checks your apps for updates: at launch and once a day while the app is open, after a get, a build, a tweak update or an update, and when a device connects or disconnects while an update waits for one (at most every 10 minutes), the CLI looks up your apps' <strong>bundle ids</strong> in Apple's public App Store lookup (one request per App Store country) and your attached tweaks' <strong>package ids</strong> at canister.me, only for tweaks that didn't come from one of your repos, with no Apple ID and nothing that identifies your Mac (below). The check opens no connection to your iPhone or iPad and reads nothing from the keychain. Settings › Updates › Check my apps for updates turns all of these off; Check for updates now still checks, whether it's on or off.</li>
+<li>It checks your apps for updates: at launch and once a day while the app is open, after a get, a build, a tweak update or an update, and when a device connects or disconnects while an update waits for one (at most every 10 minutes), the CLI looks up your apps' <strong>bundle ids</strong> in Apple's public App Store lookup (one request per App Store country) and your attached tweaks' <strong>package ids</strong> at canister.me, only for tweaks that didn't come from one of your repos, with no Apple ID and nothing that identifies your Mac (below). The check opens no connection to your iPhone or iPad and reads nothing from the keychain. Settings › Updates › Check apps for updates automatically turns all of these off; Check for updates now still checks, whether it's on or off.</li>
 <li>The app makes no connections of its own. Everything goes through the CLI and the tools it runs.</li>
-<li>Your Apple ID, your password and the 2FA code, if Apple asks for one, go only to Apple, through the bundled ipatool. You type them into Graft's sign-in sheet (Settings › App Store › Sign In…), or <code>graft --appstore-login</code> asks for them in Terminal. Graft passes them over stdin to ipatool's own prompts and never stores them. ipatool keeps the sign-in, including the password, in your login keychain.</li>
+<li>Your Apple ID, your password and the 2FA code, if Apple asks for one, go only to Apple, through the bundled ipatool. You type them into Graft's sign-in sheet (Settings › App Store › Sign in…), or <code>graft --appstore-login</code> asks for them in Terminal. Graft passes them over stdin to ipatool's own prompts and never stores them. ipatool keeps the sign-in, including the password, in your login keychain.</li>
 <li>The first App Store action on a Mac (usually the first sign-in) downloads ipatool's Unicorn emulator from PyPI and about 320 MB of App Store components from Apple, once.</li>
 <li>On an Intel Mac, and in the Intel build (<code>Graft-Intel.zip</code>) anywhere, Graft makes no App Store sign-in or download at all, so none of the ipatool hosts below is contacted. Searching the App Store and adding an app by name use Apple's public lookup and need no sign-in.</li>
 <li>Device names never leave your Mac, and neither does what identifies a device, with one exception: Open with JIT. To set up Apple's developer disk image, usually once after each restart of the device, Graft asks Apple's signing server to approve it for the device. Before iOS 27, Apple receives the device's chip ID and ECID (together they make up its UDID on recent devices), two one-time numbers, its board and security-domain IDs and security settings, and the disk image's checksums. On iOS 27, Apple receives the device's chip ID and UDID (which includes its ECID), a one-time number, and the disk image's checksums and version.</li>
@@ -103,7 +103,7 @@
 <tr>
 <td><code>itunes.apple.com</code> (<code>/lookup</code>)</td>
 <td>CLI: <code>--add-app</code>, <code>--appstore-check</code>, <code>--update</code> (and <code>--update --plan</code>), <code>--artwork</code>, the free-price check before <code>--appstore-claim</code>, and the version check before <code>--appstore-get</code></td>
-<td><code>--add-app</code>: when you add an app. The app also runs the other two <strong>on its own</strong>: <code>--appstore-check</code> when an app's detail pane opens; <code>--artwork</code> at launch, when the app list changes, and after a build or App Store get, but only for apps with no icon cached or in a cached IPA. The price check: when a get is refused for want of a license, and before Get (free). The version check: before Get latest from App Store, only when the app has an IPA staged (not with <code>--again</code>, or Get Again). <code>--update</code> asks once per store country, naming every app of that store in one request (<code>bundleId=a,b,c</code>).</td>
+<td><code>--add-app</code>: when you add an app. The app also runs the other two <strong>on its own</strong>: <code>--appstore-check</code> when an app's page opens; <code>--artwork</code> at launch, when the app list changes, and after a build or App Store get, but only for apps with no icon cached or in a cached IPA. The price check: when a get is refused for want of a license, and before Get (free). The version check: before Get latest from App Store, only when the app has an IPA staged (not with <code>--again</code>, or Get again). <code>--update</code> asks once per store country, naming every app of that store in one request (<code>bundleId=a,b,c</code>).</td>
 <td>The App Store id from the URL you gave, or the app's <strong>bundle id</strong>, and the two-letter store the app came from (the one Search asked, or the one its URL names; else this Mac's region's store, then the US store if that one doesn't sell it). No account.</td>
 </tr>
 <tr>
@@ -132,7 +132,7 @@
 </tr>
 <tr>
 <td><code>api.appstoreconnect.apple.com</code></td>
-<td>CLI, paid accounts only: Settings › App Store Connect (<code>--set-portal</code>), <code>--setup-portal</code>, a sideload build with automatic provisioning, paid <code>--lc-install</code></td>
+<td>CLI, paid accounts only: Settings › Account and signing › App Store Connect key (<code>--set-portal</code>), <code>--setup-portal</code>, a sideload build with automatic provisioning, paid <code>--lc-install</code></td>
 <td>During setup, and when a build has to create or refresh a provisioning profile, or a build signed with a profile Graft makes, or a LiveContainer install, targets a device missing from the saved list (Graft lists your registered devices; it never registers one)</td>
 <td>An ES256 <strong>JWT signed with your App Store Connect API key</strong> (.p8), naming its issuer and key id; <strong>bundle ids</strong> (or wildcard patterns) and profile names. Graft reads the team's device list and matches UDIDs on the Mac; it never uploads one.</td>
 </tr>
@@ -163,7 +163,7 @@
 <tr>
 <td><code>github.com</code>, <code>api.github.com</code>, and <code>release-assets.githubusercontent.com</code>, where GitHub redirects the release files (the LiveContainer project's)</td>
 <td>CLI: <code>--lc-status</code>, <code>--lc-install</code></td>
-<td><code>--lc-status</code> runs <strong>on its own</strong> when a device's pane or its Set Up LiveContainer… sheet opens, after each LiveContainer install, certificate push or removal and clean-up on a device, and in Edit App for a LiveContainer app. <code>--lc-install</code> runs when you press Set Up or Install / Update LiveContainer in Set Up LiveContainer….</td>
+<td><code>--lc-status</code> runs <strong>on its own</strong> when a device's page or its Set up LiveContainer… sheet opens, after each LiveContainer install, certificate copy or removal, and Remove certificate and IPAs… on a device, and in Edit App for a LiveContainer app. <code>--lc-install</code> runs when you click Set up or Install or update only in Set up LiveContainer….</td>
 <td>The request only</td>
 </tr>
 </tbody>
@@ -180,7 +180,7 @@
 </thead>
 <tbody>
 <tr>
-<td>At launch and once a day while Graft is open, and after a get, build, tweak update, update or change to an app's options or tweaks, or when a device connects or disconnects while an update waits for one (at most every 10 minutes), unless Settings › Updates › Check my apps for updates is off; and when you press Check for updates now</td>
+<td>At launch and once a day while Graft is open, and after a get, build, tweak update, update or change to an app's options or tweaks, or when a device connects or disconnects while an update waits for one (at most every 10 minutes), unless Settings › Updates › Check apps for updates automatically is off; and when you click Check for updates now</td>
 <td>Apple's public iTunes lookup (one request per App Store country), and canister.me for attached tweaks with no recently cached repo index</td>
 <td>Your apps' bundle IDs and your attached tweaks' package IDs, to see whether newer versions are out. No Apple ID.</td>
 </tr>
@@ -202,19 +202,19 @@
 <tbody>
 <tr>
 <td>Sign in (<code>--appstore-login</code>, which runs <code>ipatool auth login</code>)</td>
-<td>When you press Sign In… in Settings › App Store, or run <code>graft --appstore-login</code>. Never on its own.</td>
+<td>When you click Sign in… in Settings › App Store, or run <code>graft --appstore-login</code>. Never on its own.</td>
 <td>Apple's sign-in hosts, among them <code>init.itunes.apple.com</code> (the store's configuration), <code>auth.itunes.apple.com</code> and <code>gsa.apple.com</code> (sign-in, and this Mac's device provisioning), <code>*-buy.itunes.apple.com</code>, and <code>www.apple.com</code> (Apple's root certificate, for the sign-in connection)</td>
 <td>Your <strong>Apple ID, password and 2FA code</strong>, to Apple only, and a machine identifier ipatool derives from this Mac</td>
 </tr>
 <tr>
 <td>Get (<code>--appstore-get</code>, which runs <code>ipatool download -b &lt;bundle id&gt;</code>)</td>
-<td>When you press Get latest from App Store (unless that version is already staged) or Get Again, and when you press Add in Add App › Search with &quot;Get it from the App Store after adding&quot; checked (it starts checked for a free app, and is shown only once the App Store is set up)</td>
+<td>When you click Get latest from App Store (unless that version is already downloaded) or Get again, and when you click Add in Add App › Search with &quot;Download from the App Store after adding&quot; checked (it starts checked for a free app, and is shown only once the App Store is set up)</td>
 <td>Apple's App Store hosts, among them <code>init.itunes.apple.com</code>, <code>*-buy.itunes.apple.com</code>, <code>uclient-api.itunes.apple.com</code>, <code>apps.apple.com</code> and <code>downloaddispatch.itunes.apple.com</code>, then the download URL Apple returns</td>
 <td>Your <strong>Apple ID session</strong> (the token ipatool keeps in the keychain), the <strong>bundle id</strong>, and the machine identifier. If Apple has expired the session, ipatool signs in again with the password it keeps.</td>
 </tr>
 <tr>
 <td>Older versions (<code>--appstore-versions</code>, which runs <code>ipatool list-versions -b &lt;bundle id&gt;</code>, then <code>ipatool get-version-metadata -b &lt;bundle id&gt; --external-version-id &lt;id&gt;</code> for each version it reads)</td>
-<td>When Get an older version… opens on an app's pane, and when you press Show More there: one list, then one request per version not read before (ten at a time). Graft remembers what it read.</td>
+<td>When Get an older version… opens on an app's page, and when you click Show more there: one list, then one request per version not read before (ten at a time). Graft remembers what it read.</td>
 <td>As for a get. <code>get-version-metadata</code> reads that version's <code>Info.plist</code> out of its IPA at the download URL Apple returns, by range requests: the last MB of the IPA, where its list of files is, and the MB around the <code>Info.plist</code>. That's about 2 MB per version, a few more for an app with tens of thousands of files.</td>
 <td>As for a get, and the <strong>version ids</strong>.</td>
 </tr>
@@ -226,7 +226,7 @@
 </tr>
 <tr>
 <td>Get (free) (<code>--appstore-claim</code>, which runs <code>ipatool purchase -b &lt;bundle id&gt;</code>)</td>
-<td>When you press Get (free) on an app's pane and confirm. Only for an app the iTunes lookup says is free; ipatool refuses a paid one too. Graft then starts the get.</td>
+<td>When you click Get (free) on an app's page and confirm. Only for an app the iTunes lookup says is free; ipatool refuses a paid one too. Graft then starts the get.</td>
 <td>As for a get</td>
 <td>As for a get. This adds the app to your Apple ID's purchases, at no cost.</td>
 </tr>
@@ -255,7 +255,7 @@
 <p>What stays on the Mac:</p>
 <ul>
 <li><code>--appstore-status</code> (Settings › App Store, and Add App › Search once you pick a result it could offer to get; never when the sheet opens, and never while you type) runs <code>ipatool auth info</code>. From ipatool's source, that only reads its keychain item; it doesn't contact Apple.</li>
-<li>Sign Out (<code>--appstore-logout</code>, <code>ipatool auth revoke</code>) only deletes keychain items.</li>
+<li>Sign out (<code>--appstore-logout</code>, <code>ipatool auth revoke</code>) only deletes keychain items.</li>
 <li>Graft asks <code>security</code> whether ipatool's keychain items exist, and deletes some of them, since reading another program's is a Keychain dialog. With Graft.app's own ipatool, it deletes the ones Graft's record doesn't show it made: another ipatool's (one you use in Terminal). With any other ipatool, it deletes only the ones Graft's record shows Graft.app's own made; a sign-in a third ipatool made is saved over instead, and macOS may ask for your login keychain password while it is. Before a sign-in, that is any of its three items. Before every Get and Get (free), whichever ipatool runs, it is the download cache, <code>kbsync-v1</code>, which ipatool fills again. That's local too.</li>
 </ul>
 <h2 id="your-iphone-or-ipad">Your iPhone or iPad</h2>
@@ -291,7 +291,7 @@
 <tr>
 <td>A jailbroken device, over SSH and frida</td>
 <td>CLI: <code>--decrypt</code>, <code>--decrypt-frontmost</code>, <code>--decrypt-check</code> (SSH through macOS's usbmuxd, over USB: Graft's own logins with no local port, frida-ios-dump's through a port on 127.0.0.1 open for that one dump; frida over USB), and <code>--usbmux-connect</code>, which ssh runs for the frida-server commands you copy</td>
-<td>When you dump an app, or the Decrypt card checks the device</td>
+<td>When you dump an app, or Dump an app checks the device</td>
 <td>Commands to the device, and the <strong>device's SSH password</strong>, sent only to the device</td>
 </tr>
 </tbody>
@@ -303,7 +303,7 @@
 <p><strong>ipatool 2.8.0:</strong> as above. It is built from its pinned source with one patch, to how it reads an older version's <code>Info.plist</code> (above), and its only entitlements are <code>allow-jit</code> and <code>disable-library-validation</code>, which its emulator needs.</p>
 </li>
 <li>
-<p><strong>UnfairPlay 0.4.0:</strong> no network code. It is built from its pinned source, unpatched, with no entitlements. Its Go build info lists only cobra, pflag and a plist library, with cgo off, and it imports no socket calls. Graft runs <code>unfairplay --version</code> and <code>unfairplay decrypt</code>, and Set Up Decryption runs <code>unfairplay setup</code> as root, offline.</p>
+<p><strong>UnfairPlay 0.4.0:</strong> no network code. It is built from its pinned source, unpatched, with no entitlements. Its Go build info lists only cobra, pflag and a plist library, with cgo off, and it imports no socket calls. Graft runs <code>unfairplay --version</code> and <code>unfairplay decrypt</code>, and Set up decryption… runs <code>unfairplay setup</code> as root, offline.</p>
 </li>
 <li>
 <p><strong>zsign 1.1.3:</strong> offline as Graft runs it (<code>-k -p -m -o</code>). It has an OCSP certificate check behind <code>-C/--check</code>, which Graft never passes.</p>
@@ -337,19 +337,19 @@
 <p>Graft.app has no networking code: no <code>URLSession</code>, web views or remote images. It runs the bundled CLI, and the rows above are those CLI runs. Search results' icons, too, are downloaded by the CLI and drawn from its cache.</p>
 <p>It opens these only when you click them, in your browser or in the app that handles them:</p>
 <ul>
-<li>App Store Connect's API keys page, from Settings › App Store Connect;</li>
+<li>App Store Connect's API keys page, from the App Store Connect link on Settings › Account and signing › App Store Connect key;</li>
 <li>Graft's latest release on GitHub (<code>github.com/GreenglassT/Graft/releases/latest</code>), from the button on the screen <code>Graft.zip</code> shows on an Intel Mac, and from the banner <code>Graft-Intel.zip</code> shows on an Apple silicon Mac;</li>
 <li>Graft's releases page on GitHub (<code>github.com/GreenglassT/Graft/releases</code>), from the link under the license notice in Graft › About Graft;</li>
-<li>Graft's page on GitHub (<code>github.com/GreenglassT/Graft</code>), from Help › Star Graft on GitHub, the same button in Settings › Version, or the same link in Graft › About Graft;</li>
-<li>Graft's Ko-fi page (<code>ko-fi.com/greenglasst</code>), from Help › Support Graft on Ko-fi, the same button in Settings › Version, or the same link in Graft › About Graft;</li>
-<li>the Graft Discord's invite (<code>discord.gg/dnJTnu3X7X</code>), from Help › Join the Graft Discord, the same button in Settings › Version, or the same link in Graft › About Graft;</li>
-<li>a newer Graft's release page on GitHub, from Release Page on the main window's update banner, or Open Release Page after Help › Check for Updates…;</li>
+<li>Graft's page on GitHub (<code>github.com/GreenglassT/Graft</code>), from Help › Star Graft on GitHub, the same link in the footer of Settings, or the same link in Graft › About Graft;</li>
+<li>Graft's Ko-fi page (<code>ko-fi.com/greenglasst</code>), from Help › Support Graft on Ko-fi, the same link in the footer of Settings, or the same link in Graft › About Graft;</li>
+<li>the Graft Discord's invite (<code>discord.gg/dnJTnu3X7X</code>), from Help › Join the Graft Discord, the same link in the footer of Settings, or the same link in Graft › About Graft;</li>
+<li>a newer Graft's release page on GitHub, from Release page on the main window's update banner, or Open release page after Help › Check for Updates…;</li>
 <li>a page a link in Help › What's New… points to: Graft's releases, or a page of its documentation, on <code>github.com</code>;</li>
 <li>the new Graft, once Restart to Update has installed it: the update's helper opens it (<code>open</code>), as Finder would;</li>
-<li>the guides the free-account setup's device steps link, each from its Open button (on the first-run screen, and in Set Up LiveContainer… on a free Apple ID): <code>sidestore.io</code>, iloader on <code>github.com</code>, and LiveContainer's installation guide on <code>livecontainer.github.io</code>;</li>
-<li>PlayCover's releases page on GitHub (<code>github.com/PlayCover/PlayCover/releases</code>), from Get PlayCover in an app's Build options, which shows only when PlayCover isn't installed;</li>
-<li>an app's <code>apps.apple.com</code> page, from Open in App Store on an app's pane, or the Mac App Store when Graft has no page for the app;</li>
-<li>the Mac App Store, from Open the Mac App Store in Set Up Decryption.</li>
+<li>the guides the free-account setup's device steps link, each from its Open button (on the first-run screen, and in Set up LiveContainer… on a free Apple ID): <code>sidestore.io</code>, iloader on <code>github.com</code>, and LiveContainer's installation guide on <code>livecontainer.github.io</code>;</li>
+<li>PlayCover's releases page on GitHub (<code>github.com/PlayCover/PlayCover/releases</code>), from Get PlayCover on an app's page or in its Build options, which shows only when PlayCover isn't installed;</li>
+<li>an app's <code>apps.apple.com</code> page, from Open in App Store on an app's page, or the Mac App Store when Graft has no page for the app;</li>
+<li>the Mac App Store, from Open the Mac App Store in Set up decryption….</li>
 </ul>
 <p>Help › Licenses opens a folder inside the app. Other URLs in Graft, such as install hints, only appear as text you can copy. Graft never fetches any of these pages.</p>
 <h2 id="building-a-release">Building a release</h2>

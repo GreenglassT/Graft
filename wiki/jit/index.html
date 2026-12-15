@@ -130,8 +130,8 @@ app must ask depends on the device and its iOS:</p>
 <p>On iOS 27, Graft can't tell for the iPad Pros with an A12Z chip, the 11-inch
 (2nd generation) and the 12.9-inch (4th generation). The device's page in
 Graft says which applies to yours. iOS before 17.4 isn't supported, and Graft
-hasn't been tested on iOS 27 yet: it tries all the same, and says whether it
-worked.</p>
+hasn't been tested on iOS 27: Graft attempts it anyway and reports the
+result.</p>
 <ul>
 <li><strong>No:</strong> any app Graft installed for debugging gets JIT. Graft opens it,
 attaches, and lets go at once. The app keeps JIT until it closes.</li>
@@ -139,13 +139,14 @@ attaches, and lets go at once. The app keeps JIT until it closes.</li>
 Graft opens the app and waits while you use it, and answers when the app
 asks. An app that wasn't built to ask opens as usual, without JIT.</li>
 <li><strong>Can't tell:</strong> Graft waits, as if the app must ask. An app that doesn't
-need to ask has JIT while Graft waits: press <strong>Stop</strong> when you're done with
+need to ask has JIT while Graft waits: click <strong>Stop</strong> when you're done with
 it.</li>
 </ul>
 <p>While Graft waits, it keeps this Mac from going to sleep when idle.</p>
 <p>Apps ask for JIT in one of two ways. Graft has been tested on a device with
 one of them so far. For an app that uses the other, the sheet says Graft
-hasn't been tested with it yet, and Graft answers it all the same.</p>
+hasn't been tested with it: Graft attempts it anyway and reports the
+result.</p>
 <h2 id="what-you-need">What you need</h2>
 <ul>
 <li>iOS 17.4 or later, and Developer Mode on (Settings › Privacy &amp; Security ›
@@ -162,17 +163,19 @@ debugging.</li>
 </li>
 </ul>
 <h2 id="where-open-with-jit-shows">Where Open with JIT shows</h2>
-<p>Graft checks the app on the device a build of it goes to, the one on the
-app's bar: when you select the app, when that device changes or moves between
-the cable and Wi-Fi, when a build ends, and when Open with JIT ends. It
+<p>Graft checks the app on the device a build of it goes to, the one named at
+the top of the app's build card: when you select the app, when that device
+changes or moves between the cable and Wi-Fi, when a build ends, and when
+Open with JIT ends. It
 doesn't check a device while an app is open with JIT on it. The check reads
 the device and changes nothing on it.</p>
 <ul>
-<li><strong>Open with JIT</strong> sits in the app's header, beside <strong>Edit…</strong>, when there's
-a reason to think the app can use JIT there: the device doesn't need apps
-to ask, the app's code asks in a way Graft has been tested with, or the app
-has opened with JIT on that device before.</li>
-<li>Otherwise, it's <strong>Open with JIT…</strong> in <strong>Build options</strong>.</li>
+<li><strong>Open with JIT…</strong> sits in the build card's links, beside Build without
+installing, when there's a reason to think the app can use JIT there: the
+device doesn't need apps to ask, the app's code asks in a way Graft has
+been tested with, or the app has opened with JIT on that device before.</li>
+<li>Otherwise, it's <strong>Open with JIT…</strong> in <strong>Build options</strong> (the ⌄ beside
+Build &amp; Install).</li>
 </ul>
 <p>When it can't run now, it's grayed out, and its tooltip says why: the device
 isn't on a USB cable, Graft can't read it, its iOS is too old, the app isn't
@@ -189,18 +192,17 @@ opens one app with JIT at a time.&quot;</li>
 </ul>
 <h2 id="open-an-app-graft-installed">Open an app Graft installed</h2>
 <ol>
-<li>Select the app, with its device on the app's bar.</li>
-<li>Press <strong>Open with JIT</strong> in the app's header, or <strong>Open with JIT…</strong> in
-<strong>Build options</strong>.</li>
-<li>Read what the sheet says will happen, then press <strong>Open with JIT</strong>. Graft
+<li>Select the app, with its device named at the top of the build card.</li>
+<li>Click <strong>Open with JIT…</strong> in the build card's links, or in <strong>Build options</strong>.</li>
+<li>Read what the sheet says will happen, then click <strong>Open with JIT</strong>. Graft
 closes the app if it's open (unsaved work in it is lost), then opens it.</li>
-<li>On a device where apps must ask, start what needs JIT in the app, such as
-a game or a virtual machine. Keep the device connected until Graft says
-JIT is on.</li>
+<li>On a device where apps must ask, open the part of the app that needs JIT,
+such as a game or a virtual machine. Keep the device connected until Graft
+shows JIT is on.</li>
 </ol>
 <p>If the app has a setting for how it gets JIT, choose the one that waits for a
-debugger.</p>
-<figure class="wiki-shot"><img src="/wiki/img/open-with-jit.png" alt="The Open Example with JIT sheet for iPhone 15 Pro: Example asks for JIT when it needs it, Graft closes Example if it&#x27;s open, choose the setting that waits for a debugger, and the first time&#x27;s note about the developer disk image, with Cancel and Open with JIT." width="1040" height="550" loading="lazy"><figcaption>Open with JIT for an example app, before it starts, on an iPhone where apps must ask.</figcaption></figure>
+debugger. The sheet's title says so in its tooltip.</p>
+<figure class="wiki-shot"><img src="/wiki/img/open-with-jit.png" alt="The Open Example with JIT sheet for iPhone 15 Pro: Example asks for JIT when it needs it, Graft closes Example if it&#x27;s open, this iPhone allows JIT only for apps built to request it, and the note about the developer disk image after each restart, with Cancel and Open with JIT." width="1040" height="486" loading="lazy"><figcaption>Open with JIT for an example app, before it starts, on an iPhone where apps must ask.</figcaption></figure>
 <h2 id="open-an-app-in-livecontainer">Open an app in LiveContainer</h2>
 <p>For an app in LiveContainer, Graft uses LiveContainer's multitask mode.</p>
 <ol>
@@ -208,12 +210,12 @@ debugger.</p>
 and set <strong>Multitask</strong> to <strong>Yes</strong>.</li>
 <li>If the app is already open in LiveContainer, close it first: swipe it
 away in the App Switcher.</li>
-<li>In Graft, press <strong>Open with JIT</strong> for the app, then <strong>Start Watching</strong>.</li>
-<li>When Graft says it's watching (&quot;Tap … in LiveContainer now&quot;), tap the app
-in LiveContainer. Graft finds it within a second or two and attaches.</li>
+<li>In Graft, click <strong>Open with JIT…</strong> for the app, then <strong>Start watching</strong>.</li>
+<li>When Graft shows that it's watching (&quot;Tap … in LiveContainer.&quot;), tap the
+app in LiveContainer. Graft finds it within a second or two and attaches.</li>
 </ol>
-<figure class="wiki-shot"><img src="/wiki/img/open-with-jit-livecontainer.png" alt="The Open Sample with JIT in LiveContainer sheet: set Multitask to Yes for Sample in LiveContainer on iPhone 15 Pro, close Sample first if it&#x27;s already open, press Start Watching and tap Sample once Graft is watching, then the notes on the app&#x27;s JIT setting, the developer disk image and another JIT tool, with Cancel and Start Watching." width="1040" height="734" loading="lazy"><figcaption>Open with JIT for an example app in LiveContainer.</figcaption></figure>
-<p>Don't tap the app before Graft says it's watching. Graft first connects to
+<figure class="wiki-shot"><img src="/wiki/img/open-with-jit-livecontainer.png" alt="The Open Sample with JIT in LiveContainer sheet: set Multitask to Yes for Sample in LiveContainer on iPhone 15 Pro, close Sample first if it&#x27;s already open, click Start watching and tap Sample once Graft shows it&#x27;s watching, then the notes on JIT for apps built to request it, the developer disk image and another JIT tool, with Cancel and Start watching." width="1040" height="670" loading="lazy"><figcaption>Open with JIT for an example app in LiveContainer.</figcaption></figure>
+<p>Don't tap the app before Graft shows it's watching. Graft first connects to
 the device, and the first time, sets up the disk image; it misses a tap made
 before then. If nothing starts within 2 minutes, Graft stops watching.</p>
 <p>Graft attaches only to the app as it starts, while Graft is watching.
@@ -225,16 +227,17 @@ the app, go back to LiveContainer.</p>
 app, waiting for it to ask, and JIT on. VoiceOver says when to tap an app in
 LiveContainer, when Graft starts waiting, when JIT is on, and how it ended.</p>
 <ul>
-<li><strong>Hide</strong> puts the sheet away. The app's pane then shows one line, with
+<li><strong>Hide</strong> puts the sheet away. The app's page then shows one line, with
 <strong>Show</strong> and <strong>Stop</strong>, and the device's page shows it too, with <strong>Stop</strong>.</li>
 <li><strong>Stop</strong> lets go of the app. While Graft waits for the app to ask, Stop
 asks first, &quot;Stop waiting?&quot;: if the app asks for JIT after Graft lets go,
 it closes.</li>
-<li>Build &amp; Install, Update &amp; Install, Install Update and Re-install of that
-app, and Update All when it would update that app, wait while it's open
-with JIT, because an install would close it. Their tooltip says &quot;Graft is
-opening … with JIT. Stop it first; an install would close it.&quot;, and the
-Builds pane's menu says <strong>Re-install… (stop Open with JIT first)</strong>.</li>
+<li>Build &amp; Install, Update… and Reinstall of that app, and Update all when
+it would update that app, wait while it's open with JIT, because an install
+would close it. Their tooltip says &quot;Graft is opening … with JIT. Stop it
+first; an install would close it.&quot;, the app page's status line says &quot;Open
+with JIT is running: stop it first; an install would close …&quot;, and Builds
+says <strong>Reinstall… (stop Open with JIT first)</strong>.</li>
 <li>If you quit Graft while an app is open with JIT, Graft asks first, then
 lets go of the app. If Graft is closed some other way while it waits, it
 still lets go.</li>
@@ -242,14 +245,15 @@ still lets go.</li>
 to do.</li>
 </ul>
 <h2 id="the-developer-disk-image">The developer disk image</h2>
-<p>The first time after the device restarts, Graft sets up Apple's developer
-disk image on it. Graft downloads the disk image from GitHub once (about
-18 MB) and keeps it on this Mac. Apple then approves it for your device, so
-this Mac needs to be online.</p>
+<p>After each restart of the device, Graft sets up Apple's developer disk
+image on it. Apple approves it for your device each time, so this Mac must be
+online. The 18 MB download from GitHub happens once, and Graft keeps it on
+this Mac.</p>
 <p>It stays on the device until the device restarts. On iOS 27, it stays until
 you remove it: the device's page has <strong>Remove</strong> for a disk image Graft set
-up, and says when: &quot;Graft set up this disk image on …. If Xcode or another
-tool uses it too, that tool sets it up again when it needs it.&quot; The device
+up, and says when (&quot;Developer disk image (set up by Graft on Dec 6)&quot;).
+Remove's tooltip adds that if Xcode or another tool uses it too, that tool
+sets it up again when it needs it. The device
 reports nothing that tells one setup of the disk image from another, so
 Graft goes by its own record of setting it up on that device, and the
 version the device reports for it. If Graft has no record of it, or the
@@ -259,10 +263,12 @@ with JIT waits on that device: &quot;Graft is removing the developer disk image
 from …. Wait for it to finish.&quot;</p>
 <p>On iOS 27, if another tool's disk image is installed on the device and not in
 use, Graft leaves it alone, and asks you to remove it with that tool.</p>
-<p>On iOS 17.4 or later, once you have an app in Graft, the device's page has a
-<strong>JIT</strong> section. It says whether the disk image is on the device, or
-&quot;Developer disk image: Graft couldn't read it on this iPhone.&quot; (or iPad), and
-whether apps on it must ask for JIT.</p>
+<p>On iOS 17.4 or later, the device's page has a <strong>JIT</strong> section while an app
+is open with JIT, while there's a disk image Graft set up to remove, when the
+disk image can't be read (&quot;Developer disk image: Graft couldn't read it on
+this iPhone.&quot;), and on an iOS Graft hasn't been tested on. Whether apps on
+the device must ask for JIT is in the Open with JIT sheet: &quot;This iPhone
+allows JIT only for apps built to request it.&quot;</p>
 <h2 id="what-goes-over-the-network">What goes over the network</h2>
 <ul>
 <li>GitHub, once per disk image version: the disk image's download, which
@@ -293,7 +299,7 @@ them all.</p>
 <tbody>
 <tr>
 <td>Open with JIT needs … connected with a USB cable</td>
-<td>Plug it in with a cable, then try again. Open with JIT works over a USB cable only.</td>
+<td>Connect it with a cable, then try again. Open with JIT works over a USB cable only.</td>
 </tr>
 <tr>
 <td>Graft can't read … (Open with JIT's tooltip), or Graft couldn't connect to …</td>
@@ -345,7 +351,7 @@ them all.</p>
 </tr>
 <tr>
 <td>LiveContainer can't use JIT: it wasn't signed for debugging</td>
-<td>Install LiveContainer again with Set Up LiveContainer…, then try again.</td>
+<td>Install LiveContainer again with the LiveContainer button on its device's page, then try again.</td>
 </tr>
 <tr>
 <td>Graft is already opening an app with JIT on … (or setting up, or removing, the developer disk image)</td>

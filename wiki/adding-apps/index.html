@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Adding Apps | Graft Docs</title>
-<meta name="description" content="Add an app to Graft by searching the App Store, from an IPA you have, or from its App Store URL or a name and bundle id.">
+<meta name="description" content="Add an app to Graft by searching the App Store, from an IPA you have, or from its App Store URL or a name and bundle ID.">
 <link rel="canonical" href="https://graftipa.com/wiki/adding-apps/">
 <meta property="og:type" content="article">
 <meta property="og:title" content="Adding Apps | Graft Docs">
-<meta property="og:description" content="Add an app to Graft by searching the App Store, from an IPA you have, or from its App Store URL or a name and bundle id.">
+<meta property="og:description" content="Add an app to Graft by searching the App Store, from an IPA you have, or from its App Store URL or a name and bundle ID.">
 <meta property="og:url" content="https://graftipa.com/wiki/adding-apps/">
 <meta property="og:site_name" content="Graft">
 <meta property="og:image" content="https://graftipa.com/og.png">
@@ -76,15 +76,16 @@
 <nav class="breadcrumb" aria-label="Breadcrumb"><a href="/wiki/">Docs</a> › User Guide</nav>
 <h1>Adding Apps</h1>
 <p>Add an app to Graft by searching the App Store, from an IPA you have, or from
-its App Store URL or a name and bundle id.</p>
-<p>An Apple TV app is added from its decrypted IPA, with a name and bundle id:
+its App Store URL or a name and bundle ID.</p>
+<p>An Apple TV app is added from its decrypted IPA, with a name and bundle ID:
 see <a href="/wiki/apple-tv/">Apple TV</a>.</p>
 <ol>
-<li>Press <strong>+</strong> at the top of the sidebar. Add App opens on <strong>Search</strong>.</li>
-<li>Type an app's name, and pick it from the results.</li>
-<li>Choose its delivery, and press <strong>Add</strong>.</li>
+<li>Click <strong>+</strong> at the top of the sidebar, or choose File › New App… (⌘N).
+Add App opens on <strong>Search</strong>.</li>
+<li>Type an app's name, and choose it from the results.</li>
+<li>Choose its delivery, and click <strong>Add</strong>.</li>
 </ol>
-<p>You can also paste its App Store URL, or fill in a name and bundle id by hand.
+<p>You can also paste its App Store URL, or fill in a name and bundle ID by hand.
 On a Mac that can't get apps from the App Store, Add App opens on <strong>From IPA</strong>
 instead.</p>
 <h2 id="add-app">Add App</h2>
@@ -92,52 +93,58 @@ instead.</p>
 <h3 id="search">Search</h3>
 <p><strong>Search</strong> is the default. Type an app's name, and the App Store's iPhone apps
 that match appear as you type, each with its icon, developer and price.</p>
-<figure class="wiki-shot"><img src="/wiki/img/add-app-search.png" alt="The Add App sheet on the Search tab, listing five example apps with their developers and prices." width="960" height="1266" loading="lazy"><figcaption>The Add App sheet on Search, with results for &quot;example&quot;.</figcaption></figure>
+<figure class="wiki-shot"><img src="/wiki/img/add-app-search.png" alt="The Add App sheet on the Search tab, listing five example apps with their developers and prices, with Example Clips marked In Graft." width="960" height="960" loading="lazy"><figcaption>The Add App sheet on Search, with results for &quot;example&quot;.</figcaption></figure>
 <ul>
 <li>Results come from the store in the sheet's Store picker. It starts at this
 Mac's region (System Settings › General › Language &amp; Region). A territory
 such as Puerto Rico or Réunion uses the store its people shop in (US,
 France), and a region with no App Store uses the US store and says so.</li>
-<li>Pick one with the mouse or the arrow keys, choose its delivery, and press
-<strong>Add</strong> (or Return). That adds it exactly as its App Store URL would.</li>
+<li>Choose one with the mouse or the arrow keys, choose its delivery, and click
+<strong>Add</strong> (or press Return). That adds it exactly as its App Store URL would.</li>
 <li>A paid app shows its price, and a listing that gives none says &quot;Price
 unknown&quot;, never &quot;Free&quot;.</li>
-<li>A result already in your config says so, and names the app it was added as.</li>
-<li>Apple's own apps can be found but not got: iOS ships them, and only Apple
-can sign them.</li>
+<li>A result already in Graft says so (&quot;In Graft&quot;, as on a device's page),
+and names the app it was added as.</li>
+<li>Apple's own apps can be found but not downloaded: iOS ships them, and only
+Apple can sign them (&quot;Built-in Apple app: only Apple can sign it, so Graft
+can't download or build it.&quot;).</li>
 <li>Apple limits how often one Mac can search. A term you already searched
 while the sheet is open is answered from memory, and if Apple does say no,
 the sheet says to try again shortly.</li>
 </ul>
 <h3 id="from-ipa">From IPA</h3>
-<p>Drop an .ipa anywhere on Add App, or press <strong>Choose an IPA…</strong>. Graft reads the
-app's name, bundle id, version, the oldest iOS it runs on and whether it's for
-iPhone, iPad or both, and fills them in. Change the name if you like, choose
-its delivery, and press <strong>Add</strong>. The app is added with that IPA as its source.</p>
+<p>Drop an .ipa anywhere on Add App, or click <strong>Choose IPA…</strong>. Graft reads the
+app's name, bundle ID, version, the oldest iOS it runs on and whether it's for
+iPhone, iPad or both, and fills them in. Change the <strong>Name</strong> if you like (it's
+what the sidebar shows; under it, <strong>Command name</strong> is what the command line
+calls the app, with <strong>Edit</strong>), choose its delivery, and click <strong>Add</strong>. The app
+is added with that IPA as its source.</p>
 <ul>
 <li>An IPA that is still encrypted is decrypted on the way in, on a Mac with
 Apple silicon where decryption is set up (Settings › App Store). That works
 for apps downloaded with the Apple ID decryption was set up with. Anywhere
-else, Add App says so, and <strong>Add Without IPA</strong> adds the app on its own: give
-it a decrypted IPA on its pane to build it.</li>
-<li>An app that's already in Graft is offered <strong>Use This IPA for …</strong>, which
+else, Add App says so, and <strong>Add without IPA</strong> adds the app on its own: give
+it a decrypted IPA on its page to build it.</li>
+<li>An app that's already in Graft is offered <strong>Use this IPA for …</strong>, which
 gives that app the file instead of adding it twice. When builds would use a
-newer copy Graft already has, <strong>Hold … at …</strong> (on) holds the app at this
-IPA's version.</li>
+newer copy Graft already has, a checkbox such as <strong>Build from 21.16.2
+instead of 21.17.0</strong> (on) holds the app at this IPA's version. While held,
+newer versions don't count as updates.</li>
 <li>Drop one IPA at a time. A file that isn't an IPA, is damaged or still
 downloading, or holds a link that points outside the app, is said plainly,
 and nothing is added. If macOS doesn't let Graft read the file, allow Graft
 in System Settings › Privacy &amp; Security › Files and Folders.</li>
 </ul>
-<figure class="wiki-shot"><img src="/wiki/img/add-app-from-ipa.png" alt="The Add App sheet on From IPA, with an example app&#x27;s name, bundle id, version and size filled in." width="960" height="848" loading="lazy"><figcaption>Add App on From IPA, after reading Example.ipa.</figcaption></figure>
+<figure class="wiki-shot"><img src="/wiki/img/add-app-from-ipa.png" alt="The Add App sheet on From IPA, after reading Example.ipa: Example 21.16.2, its bundle ID, iOS 16.0 or later, iPhone and iPad, and its size, then the Name field with the command name under it, and Delivery set to LiveContainer." width="960" height="712" loading="lazy"><figcaption>Add App on From IPA, after reading Example.ipa.</figcaption></figure>
 <h3 id="from-url">From URL</h3>
 <p>Paste the app's <code>apps.apple.com</code> link.</p>
 <h3 id="manual">Manual</h3>
-<p>A name and a bundle id, typed in.</p>
+<p>A name and a bundle ID, typed in, and the command name Graft derives from
+the name.</p>
 <h2 id="which-store-an-app-is-looked-up-in">Which store an app is looked up in</h2>
 <p>Graft remembers the store an app came from (<code>store_country</code> in config.yaml),
-and checks its updates, its icon and its price there. Edit App shows it under
-App Store and can change it.</p>
+and checks its updates, its icon and its price there. Edit App shows it as
+<strong>App Store region</strong>, under Source, and can change it.</p>
 <ul>
 <li>An app added from a URL keeps the store the URL names
 (<code>apps.apple.com/gb/...</code>, or the older <code>itunes.apple.com/gb/...</code>).</li>

@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>LiveContainer | Graft Docs</title>
-<meta name="description" content="Graft pushes builds into the LiveContainer already on your device, and with a paid account it can install and update one itself.">
+<meta name="description" content="Graft delivers builds to the LiveContainer already on your device, and with a paid account it can install and update one itself.">
 <link rel="canonical" href="https://graftipa.com/wiki/livecontainer/">
 <meta property="og:type" content="article">
 <meta property="og:title" content="LiveContainer | Graft Docs">
-<meta property="og:description" content="Graft pushes builds into the LiveContainer already on your device, and with a paid account it can install and update one itself.">
+<meta property="og:description" content="Graft delivers builds to the LiveContainer already on your device, and with a paid account it can install and update one itself.">
 <meta property="og:url" content="https://graftipa.com/wiki/livecontainer/">
 <meta property="og:site_name" content="Graft">
 <meta property="og:image" content="https://graftipa.com/og.png">
@@ -75,69 +75,95 @@
 <main class="wiki-content">
 <nav class="breadcrumb" aria-label="Breadcrumb"><a href="/wiki/">Docs</a> › User Guide</nav>
 <h1>LiveContainer</h1>
-<p>Graft pushes builds into the LiveContainer already on your device, and with a
+<p>Graft delivers builds to the LiveContainer already on your device, and with a
 paid account it can install and update one itself.</p>
 <p>If LiveContainer is already on the device through SideStore, AltStore,
 iloader or Impactor, Graft uses it as it is. With a paid account Graft can
 also install and update LiveContainer itself, signed with your certificate so
 that guest apps keep their logins.</p>
-<h2 id="the-devices-livecontainer-section">The device's LiveContainer section</h2>
-<p>A device's pane has a LiveContainer section. It lists what is installed and
-who manages it, on either account.</p>
-<figure class="wiki-shot"><img src="/wiki/img/device-page.png" alt="iPhone 15 Pro&#x27;s pane: storage, battery, LiveContainer installed, Developer Mode: On, its apps and their delivery state, and the LiveContainer section with LiveContainer 3.4.0, Set Up LiveContainer… and Clean up." width="1600" height="1040" loading="lazy"><figcaption>A device&#x27;s pane, with its LiveContainer section at the bottom.</figcaption></figure>
+<h2 id="the-devices-livecontainer-line">The device's LiveContainer line</h2>
+<p>A device's page has a LiveContainer line. It says which version is
+installed and whether it's up to date (&quot;LiveContainer 3.4.0 · up to date&quot;,
+&quot;LiveContainer 3.4.0 · 3.5.0 available&quot; or &quot;LiveContainer not installed&quot;),
+on either account, and who manages it when that matters. With a paid
+account its button is named for what the device needs: <strong>Install
+LiveContainer…</strong> when it has none, <strong>Update LiveContainer…</strong> (filled) when
+a newer release is out, and <strong>Set up LiveContainer…</strong> otherwise. A free
+account always sees <strong>Set up LiveContainer…</strong>: SideStore or iloader
+installs and updates LiveContainer there. Each opens the same sheet, which
+says the button's verb in its title and on its own button: &quot;Install
+LiveContainer on iPad mini&quot; with <strong>Install</strong>, and likewise for Update and
+Set up.</p>
+<figure class="wiki-shot"><img src="/wiki/img/device-page.png" alt="iPhone 15 Pro&#x27;s page: the Default chip, iOS 26.1 · USB with Copy UDID after it, and Refresh; Storage, Battery and Developer Mode On; Apps from Graft · 5, each with its status; the LiveContainer line, LiveContainer 3.4.0 · up to date, with Set up LiveContainer…, the button&#x27;s name when LiveContainer is up to date, and a ⋯ menu; and Installed apps, with List apps." width="1600" height="1040" loading="lazy"><figcaption>A device&#x27;s page, with its LiveContainer line.</figcaption></figure>
 <ul>
-<li><strong>Set Up LiveContainer…</strong> does the whole setup in one sheet. With a paid
-account, its <strong>Set Up</strong> button checks the device against your developer
-account (reading the registered devices again if the device is new to
-them), installs LiveContainer from its own GitHub releases, and puts the
-certificate on the device. It stops at a step that fails and says what's
-left. After a failed certificate step, Set Up again puts the certificate on
-without installing again. <strong>Install / Update LiveContainer</strong> and <strong>Put
-certificate on device</strong> are in the sheet too, one step at a time. While a
-step runs, the sheet stays open until it ends or you press <strong>Stop</strong>.</li>
+<li>The sheet does the whole setup. With a paid account, its <strong>Set up</strong> button
+(<strong>Install</strong> or <strong>Update</strong>, opened by those), the sheet's default (Return
+presses it), checks the device against your developer account (reading the
+registered devices again if the device is new to them), installs
+LiveContainer from its own GitHub releases, and copies the certificate to
+the device. It stops at a step that fails and says what's left. After a
+failed certificate step, Set up again copies the certificate without
+reinstalling. Under <strong>Options</strong>, <strong>Install or update only</strong> and
+<strong>Copy certificate only</strong> do one step at a time. While a step runs, the
+sheet stays open until it ends or you click <strong>Stop</strong>.</li>
 <li>The sheet then lists the steps on the device, naming it: Import Certificate
 in LiveContainer's Settings, JIT-Less Diagnose, import your apps, and
 Convert to Shared App. LiveContainer asks for your .p12's password on the
-device; Graft can't type it for you. Selecting <strong>I imported the
-certificate</strong> takes the certificate off the device at once.</li>
-<li>Set Up and <strong>Install / Update LiveContainer</strong> need an App Store Connect key.
-Without one, the sheet says so, with <strong>Open Settings</strong>. They install one
-LiveContainer, the primary, unless more are on the device already; select
-2 and 3 for side-by-side copies. The sheet also shows whether Developer Mode
-is on, which a LiveContainer from Graft needs on iOS 16 and later, with
-<strong>Check again</strong> for after the device restarts.</li>
-<li>With a free Apple ID, the sheet has no Set Up button. When LiveContainer is
+device; Graft can't type it for you. Checking <strong>Certificate imported</strong>
+removes the certificate from the device at once, where LiveContainer's apps
+could read it.</li>
+<li>Set up and <strong>Install or update only</strong> need an App Store Connect key.
+Without one, the sheet says &quot;Add an App Store Connect key in Settings ›
+Account and signing first.&quot;, with <strong>Open App Store Connect key settings</strong>,
+which opens Settings at that row. They install one LiveContainer, the
+primary, unless more are on the device already; select 2 and 3, under
+Options, for side-by-side copies. The sheet also shows whether Developer
+Mode is on, which a LiveContainer from Graft needs on iOS 16 and later,
+with <strong>Check again</strong> for after the device restarts.</li>
+<li>Closed and opened again for the same device, the sheet keeps what you
+chose there, the LiveContainers, the channel and <strong>Certificate imported</strong>,
+for as long as Graft runs. An install or update on that device that
+finishes starts them over.</li>
+<li>With a free Apple ID, the sheet has no Set up button. When LiveContainer is
 already on the device, it says which version it found, and the one step left
 is Import Certificate from SideStore. Otherwise it links to SideStore and
 iloader, which install LiveContainer with your Apple ID. Then it lists the
 same steps on the device.</li>
-<li>Where SideStore or AltStore is on the device, Set Up is disabled, and the
+<li>Where SideStore or AltStore is on the device, Set up is disabled, and the
 sheet's first step is Import Certificate from SideStore.</li>
-<li>While a certificate Graft put on the device is still there, the section
-says so, with <strong>Remove it</strong>.</li>
-<li><strong>Clean up</strong> is there whenever the device has a LiveContainer, whoever
-installed it.</li>
+<li>While a certificate Graft copied to the device is still there, the page
+says so (&quot;Certificate still on iPhone 15 Pro. Apps in LiveContainer can
+read it.&quot;), with <strong>Remove certificate</strong>.</li>
+<li><strong>Remove certificate and IPAs…</strong>, in the ⋯ menu beside the LiveContainer
+button, is there whenever the device has a LiveContainer, whoever
+installed it. It asks first: it removes the signing certificate and the
+IPAs Graft delivered from LiveContainer's Documents folder, and nothing
+else.</li>
+<li>A LiveContainer with a wildcard signature can't keep its apps signed in,
+and the page says so: delete it on the device, which erases its data, then
+use Set up to install a copy that keeps sign-ins.</li>
 </ul>
-<figure class="wiki-shot"><img src="/wiki/img/set-up-livecontainer.png" alt="The Set Up LiveContainer sheet for iPad mini: Developer Mode: On, one LiveContainer selected, nightly, Set Up, then the four steps in LiveContainer on the device." width="1200" height="1360" loading="lazy"><figcaption>Set Up LiveContainer, with the steps left on the device.</figcaption></figure>
+<figure class="wiki-shot"><img src="/wiki/img/set-up-livecontainer.png" alt="The Set up LiveContainer sheet for iPad mini: the intro, Set up as the filled button, Developer Mode: On and Options (folded), then the four steps in LiveContainer on the device, with Certificate imported under the first." width="1200" height="1360" loading="lazy"><figcaption>Set up LiveContainer, with the steps left on the device.</figcaption></figure>
 <h2 id="side-by-side-livecontainers">Side-by-side LiveContainers</h2>
 <p>Up to three LiveContainers can be installed side by side, as
 <code>com.kdt.livecontainer.&lt;TEAM&gt;</code> (the primary), <code>com.kdt.LiveContainer2.&lt;TEAM&gt;</code>
 and <code>com.kdt.LiveContainer3.&lt;TEAM&gt;</code>.</p>
-<p>Every installer names them this way, with its team id, so Graft finds them on
-the device by bundle id: a ten-character team id after the name, whatever team
-it is, in any letter case. A free Apple ID needs no team id in the config.</p>
+<p>Every installer names them this way, with its team ID, so Graft finds them on
+the device by bundle ID: a ten-character team ID after the name, whatever team
+it is, in any letter case. A free Apple ID needs no team ID in the config.</p>
 <p>System apps count too, so a LiveContainer that TrollStore or a jailbreak
 installed (often as plain <code>com.kdt.livecontainer</code>) is found, and so is one an
 on-device re-signer gave some other suffix.</p>
-<h2 id="which-one-a-build-pushes-into">Which one a build pushes into</h2>
+<h2 id="which-one-a-build-delivers-to">Which one a build delivers to</h2>
 <p>In this order:</p>
 <ol>
-<li>the app's pin (the LiveContainer picker in its Edit sheet, or
+<li>the app's pin (the LiveContainer picker in its Edit sheet's Installation
+group, or
 <code>lc_bundle_id:</code> in config.yaml), in any letter case, or the id without its
 team suffix when that names exactly one. A pin that names nothing
 installed, or an app that isn't LiveContainer, stops the build with what
 was found; it's never quietly ignored;</li>
-<li>the only LiveContainer on the device, whatever its bundle id;</li>
+<li>the only LiveContainer on the device, whatever its bundle ID;</li>
 <li>with a paid account, the configured team's primary;</li>
 <li>the only primary (<code>com.kdt.livecontainer.&lt;TEAM&gt;</code>, or plain
 <code>com.kdt.livecontainer</code>).</li>
@@ -146,12 +172,12 @@ was found; it's never quietly ignored;</li>
 plain <code>com.kdt.livecontainer</code> next to a <code>com.kdt.livecontainer.&lt;TEAM&gt;</code>: Graft
 can't tell which one you import from, so it asks you to pin one rather than
 guess.</p>
-<p>A build finds out before it injects anything: the push's target, and whether
-its <code>&lt;app&gt;.ipa</code> name is free there, are checked ahead of cyan. The sidebar
-names the LiveContainer a push would use, found the same way.</p>
+<p>A build finds out before it injects anything: the delivery's target, and
+whether its <code>&lt;app&gt;.ipa</code> name is free there, are checked ahead of cyan. The
+sidebar names the LiveContainer a delivery would use, found the same way.</p>
 <h2 id="installing-livecontainer-from-graft">Installing LiveContainer from Graft</h2>
-<p>Installing LiveContainer needs an App Store Connect API key (Settings › App
-Store Connect) to fetch profiles. It also needs the App IDs above (plus the
+<p>Installing LiveContainer needs an App Store Connect API key (Settings ›
+Account and signing › App Store Connect key) to download profiles. It also needs the App IDs above (plus the
 primary's extensions) registered at developer.apple.com with the App Groups
 capability and the group <code>group.com.SideStore.SideStore.&lt;TEAM&gt;</code> assigned.
 App groups can't be assigned through the API; if one is missing, the error
@@ -159,11 +185,11 @@ names the App ID.</p>
 <p>On a device where AltStore or SideStore manages LiveContainer, Graft won't
 install over it, because replacing those copies would break every guest app
 signed through them. Update through AltStore or SideStore instead.</p>
-<h2 id="put-certificate-on-device">Put certificate on device</h2>
-<p><strong>Put certificate on device</strong> is for a LiveContainer Graft installed: it has
+<h2 id="copy-certificate-only">Copy certificate only</h2>
+<p><strong>Copy certificate only</strong> is for a LiveContainer Graft installed: it has
 no AltStore to take a certificate from, and its JIT-less mode needs one.
-Import it in LiveContainer's Settings, then select <strong>I imported the
-certificate</strong> in the sheet, or press <strong>Remove it</strong> on the device's pane.
+Import it in LiveContainer's Settings, then check <strong>Certificate imported</strong> in
+the sheet, or click <strong>Remove certificate</strong> on the device's page.
 Until then the certificate sits where guest apps can read it.</p>
 <h2 id="what-livecontainer-uses-from-an-apps-infoplist">What LiveContainer uses from an app's Info.plist</h2>
 <p>An app in LiveContainer runs inside LiveContainer. The app itself reads its
@@ -171,8 +197,8 @@ own Info.plist, so a version or an Info.plist key the app reads for itself
 works. But iOS reads most settings that change how it treats an app from
 LiveContainer's own Info.plist: full screen on iPad, Game Mode and the Files
 app. And LiveContainer never checks an app's minimum iOS. For a
-LiveContainer app, Edit App locks those options, or turns off their entries
-in Add key, and says why (see
+LiveContainer app, Edit App tags those options (&quot;no effect in
+LiveContainer&quot;), or turns off their entries in Add key, and says why (see
 <a href="/wiki/building-and-delivery/#advanced-options">Advanced options</a>).</p>
 <ul>
 <li><strong>Compatibility Mode.</strong> With LiveContainer's per-app Compatibility Mode on,
@@ -185,7 +211,7 @@ LiveContainer&quot;, then Allow Game Mode and Set Category as Game).</li>
 <li><strong>Files.</strong> iOS uses LiveContainer's own Files setting, which is already on,
 so Show its Documents in Files isn't used.</li>
 <li><strong>Orientation.</strong> LiveContainer's own list limits what iOS allows on iPhone.
-Its Orientation Lock is the sure way to fix an app's orientation there.</li>
+Its Orientation Lock fixes an app's orientation there.</li>
 <li><strong>120 Hz.</strong> LiveContainer already allows 120 Hz. Either way, the app has to
 ask for more than 60 Hz itself, and Graft hasn't confirmed the key changes
 anything.</li>
@@ -196,16 +222,16 @@ it knows the file is its own: a delivery record for that device and that
 LiveContainer, or, with no record (after a state reset, say), the file's
 SHA-256 matching one of that app's archived builds.</p>
 <ul>
-<li>Clean up removes only the IPAs Graft's deliveries recorded and a
-certificate it recorded pushing, and retires those records, so a file you
-later put there under the same name is yours.</li>
+<li>Remove certificate and IPAs… removes only the IPAs Graft's deliveries
+recorded and a certificate it recorded copying, and retires those records,
+so a file you later put there under the same name is yours.</li>
 <li>An <code>AppleDevelopment.p12</code> with no record (one you put there yourself) is
-reported and left in place. Putting the certificate on the device replaces it
-only when its bytes are your configured <code>.p12</code>.</li>
+reported and left in place. Copying the certificate to the device replaces
+it only when its bytes are your configured <code>.p12</code>.</li>
 <li>A build whose IPA name (<code>&lt;app&gt;.ipa</code>) is already taken by a file that isn't
 Graft's stops instead of overwriting it. Rename or remove that file in the
-Files app, then build again. A re-push of Graft's own earlier delivery
-replaces it as before.</li>
+Files app, then build again. A new delivery of Graft's own earlier file
+replaces it.</li>
 </ul>
 <nav class="pager"><a rel="prev" href="/wiki/jit/">← Open Apps with JIT</a><a rel="next" href="/wiki/apple-tv/">Apple TV →</a></nav>
 </main>

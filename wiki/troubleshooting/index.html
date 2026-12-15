@@ -90,7 +90,7 @@
 </tr>
 <tr>
 <td><code>MismatchedApplicationIdentifierEntitlement</code></td>
-<td>A copy of this app signed differently is already installed on the device (the App Store's, or an earlier build signed with another team or profile): delete it, or turn off Keep bundle id in Edit App to install alongside it. Installing LiveContainer: delete an old zsign-signed copy on the device first.</td>
+<td>A copy of this app signed differently is already installed on the device (the App Store's, or an earlier build signed with another team or profile): delete it, or turn off Keep bundle ID in Edit App to install alongside it. Installing LiveContainer: delete an old zsign-signed copy on the device first.</td>
 </tr>
 <tr>
 <td><code>DeviceLocked</code></td>
@@ -102,7 +102,7 @@
 </tr>
 <tr>
 <td>An app, such as an emulator, says it needs JIT</td>
-<td>Press Open with JIT on its pane, or Open with JIT… in Build options (see <a href="/wiki/jit/">Open Apps with JIT</a>). On iOS 26 and later, recent iPhones and iPads give JIT only to apps built to ask for it.</td>
+<td>Click Open with JIT… on its page, in the build card's links or in Build options (see <a href="/wiki/jit/">Open Apps with JIT</a>). On iOS 26 and later, recent iPhones and iPads give JIT only to apps built to ask for it.</td>
 </tr>
 <tr>
 <td>&quot;… closed before it asked for JIT&quot;</td>
@@ -113,8 +113,8 @@
 <td>Reconnect the cable, close the app in the App Switcher, and open it with JIT again.</td>
 </tr>
 <tr>
-<td>Build &amp; Install, Update &amp; Install, Install Update, Update All or Re-install waits with &quot;Graft is opening … with JIT. Stop it first; an install would close it.&quot;, or the Builds menu says &quot;Re-install… (stop Open with JIT first)&quot;</td>
-<td>That app is open with JIT, and an install would close it. Press Stop on the app's pane, then try again.</td>
+<td>Build &amp; Install, Update…, Update all or Reinstall waits with &quot;Graft is opening … with JIT. Stop it first; an install would close it.&quot;, or Builds says &quot;Reinstall… (stop Open with JIT first)&quot;</td>
+<td>That app is open with JIT, and an install would close it. Click Stop on the app's page, then try again.</td>
 </tr>
 <tr>
 <td>Open with JIT is grayed out with &quot;Graft can't read …&quot;</td>
@@ -122,7 +122,7 @@
 </tr>
 <tr>
 <td>Open with JIT is grayed out with &quot;Graft is already opening … with JIT on …. Stop it first; Graft opens one app with JIT at a time.&quot;</td>
-<td>Graft opens one app with JIT at a time, on any device. Press Stop on that app's pane or its device's page, then try again.</td>
+<td>Graft opens one app with JIT at a time, on any device. Click Stop on that app's page or its device's page, then try again.</td>
 </tr>
 <tr>
 <td><code>wrong password</code> from zsign</td>
@@ -134,23 +134,23 @@
 </tr>
 <tr>
 <td><code>couldn't extract some-tweak.deb</code></td>
-<td>The download is probably an HTML error page; fetch it again.</td>
+<td>The download is probably an HTML error page; download it again.</td>
 </tr>
 <tr>
 <td>A guest app in LiveContainer doesn't remember its login</td>
-<td>LiveContainer was signed with a wildcard profile's entitlements (for example by zsign). Reinstall it from Graft with a paid account.</td>
+<td>LiveContainer was signed with a wildcard profile's entitlements (for example by zsign); its device's page says &quot;Apps in this copy can't stay signed in: it has a wildcard signature.&quot; Delete it on the device, which erases its data, then reinstall it with the LiveContainer button on its device's page, with a paid account.</td>
 </tr>
 <tr>
 <td>A dump from a jailbroken device times out</td>
-<td>Check the device's Decrypt card. Usually the frida majors differ, SSH to the device is down, or the app couldn't be brought to the foreground.</td>
+<td>Check Dump an app on the device's page. Usually the frida majors differ, SSH to the device is down, or the app couldn't be brought to the foreground.</td>
 </tr>
 <tr>
-<td>A device's page has no Decrypt card</td>
-<td>Turn on Dump apps from a jailbroken device in Settings › Jailbreak. With it off, the card shows only on a device where an SSH server answers, which Graft checks over USB.</td>
+<td>A device's page has no Dump an app</td>
+<td>Turn on Dump apps from a jailbroken device in Settings › Jailbreak dumping. With it off, Dump an app shows only on a device where an SSH server answers, which Graft checks over USB.</td>
 </tr>
 <tr>
 <td><code>no LiveContainer found on the device</code></td>
-<td>LiveContainer isn't installed, or not under a bundle id starting <code>com.kdt.livecontainer</code>. With a free Apple ID, install it through SideStore or iloader; see <a href="/wiki/apple-account/#free-apple-id">Set up your Apple account</a>. With a paid account, Graft can install it too.</td>
+<td>LiveContainer isn't installed, or not under a bundle ID starting <code>com.kdt.livecontainer</code>. With a free Apple ID, install it through SideStore or iloader; see <a href="/wiki/apple-account/#free-apple-id">Set up your Apple account</a>. With a paid account, Graft can install it too.</td>
 </tr>
 <tr>
 <td><code>the device listed no apps at all, which is how a locked device answers</code></td>
@@ -162,15 +162,15 @@
 </tr>
 <tr>
 <td><code>lc_bundle_id ... is not installed</code></td>
-<td>The app is pinned to a LiveContainer that isn't on the device. Pick one in the LiveContainer picker in the app's Edit sheet, or Automatic to drop the pin.</td>
+<td>The app is pinned to a LiveContainer that isn't on the device. Choose one in the LiveContainer picker in the app's Edit sheet (Installation), or Automatic to drop the pin.</td>
 </tr>
 <tr>
-<td>Settings › Preflight, or <code>graft --check</code>, says the device is &quot;not connected&quot;</td>
-<td>No iPhone or iPad is connected. That's information, not a failure: a check installs nothing, so it needs no device. A build that installs still needs one: plug it in with a USB cable and trust this Mac.</td>
+<td>Settings › Checks, or <code>graft --check</code>, says the device is &quot;not connected&quot;</td>
+<td>No iPhone or iPad is connected. That's information, not a failure: a check installs nothing, so it needs no device. A build that installs still needs one: connect it with a USB cable and trust this Mac.</td>
 </tr>
 <tr>
-<td>Settings › Preflight counts a row as Waiting</td>
-<td>The device is locked, or Developer Mode is off on it: nothing failed, and the row says what to do on the device. Unlock it and keep it on the home screen, or turn on Developer Mode in Settings › Privacy &amp; Security › Developer Mode; if it isn't listed there, press Build &amp; Install once: Graft makes it appear. Then press Re-run.</td>
+<td>Settings › Checks shows a row in yellow</td>
+<td>The device is locked, or Developer Mode is off on it: nothing failed, and the row says what to do on the device. Unlock it and keep it on the home screen, or turn on Developer Mode in Settings › Privacy &amp; Security › Developer Mode; if it isn't listed, use Build &amp; Install on any app's page once to show it. Then click Check again.</td>
 </tr>
 <tr>
 <td><code>couldn't reach usbmuxd</code></td>
@@ -178,7 +178,7 @@
 </tr>
 <tr>
 <td><code>several devices are connected: pick one</code></td>
-<td>More than one iPhone or iPad is connected and none is the default device. Pick one with Change on the app's bar (it's for the next Build &amp; Install only), pass <code>--device &lt;UDID&gt;</code> in Terminal, or set a default in Settings.</td>
+<td>More than one iPhone or iPad is connected and none is the default device. Choose one with Change on the app's build card (it's for the next Build &amp; Install only), pass <code>--device &lt;UDID&gt;</code> in Terminal, or set a default device in Settings › Builds.</td>
 </tr>
 <tr>
 <td><code>... isn't registered in your developer account</code></td>
@@ -186,23 +186,23 @@
 </tr>
 <tr>
 <td><code>N LiveContainers are installed and Graft will not guess which to use</code></td>
-<td>There is no single primary: two LiveContainers installed by two Apple IDs, say, or a jailbreak's plain <code>com.kdt.livecontainer</code> next to an installer's <code>com.kdt.livecontainer.&lt;TEAMID&gt;</code>. Pin the app to one of the ids the error lists, in the LiveContainer picker in its Edit sheet.</td>
+<td>There is no single primary: two LiveContainers installed by two Apple IDs, say, or a jailbreak's plain <code>com.kdt.livecontainer</code> next to an installer's <code>com.kdt.livecontainer.&lt;TEAMID&gt;</code>. Pin the app to one of the IDs the error lists, in the LiveContainer picker in its Edit sheet.</td>
 </tr>
 <tr>
 <td><code>... needs a paid Apple Developer Program membership</code></td>
-<td>The config has no <code>signing:</code> section, so it is set up for a free Apple ID, and the action needs a paid one. Use LiveContainer delivery, or, with a paid membership, Settings › Add a paid account…; it keeps your apps.</td>
+<td>The config has no <code>signing:</code> section, so it is set up for a free Apple ID, and the action needs a paid one. Use LiveContainer delivery, or, with a paid membership, <strong>Add a paid account…</strong> in Settings › Account and signing; it keeps your apps.</td>
 </tr>
 <tr>
 <td>Settings › App Store says &quot;a sign-in Graft can't read: sign in again&quot;, or, with your own ipatool set in <code>config.yaml</code>, &quot;a sign-in this ipatool can't read (another ipatool's?): sign in again&quot;</td>
-<td>Your sign-in was made by an ipatool this one can't read: with Graft's own, one you use in Terminal, or another version of Graft's; with your own, Graft.app's or another. Press Sign In….</td>
+<td>Your sign-in was made by an ipatool this one can't read: with Graft's own, one you use in Terminal, or another version of Graft's; with your own, Graft.app's or another. Click Sign in….</td>
 </tr>
 <tr>
 <td>A decrypt fails as the wrong model or the wrong Apple ID</td>
-<td>Decryption was set up with another Apple ID. Use the same Apple ID in Graft as in the Mac App Store, then press Set Up Again… in Settings › App Store.</td>
+<td>Decryption was set up with another Apple ID. Use the same Apple ID in Graft as in the Mac App Store, then click Set up again… in Settings › App Store.</td>
 </tr>
 <tr>
-<td>Set Up Decryption… or Set Up Again… says this Mac's App Store state isn't there, or stops with &quot;canonical input has no SIDB state&quot;</td>
-<td>macOS sometimes clears the state UnfairPlay reads, even for an app you've already opened. Open the app you picked once (the sheet's Open &lt;app&gt; button does it), then set up again. In Terminal, the setup script exits 69 for this.</td>
+<td>Set up decryption… or Set up again… says this Mac's App Store state isn't there, or stops with &quot;canonical input has no SIDB state&quot;</td>
+<td>macOS sometimes clears the state UnfairPlay reads, even for an app you've already opened. Open the app you chose once (the sheet's Open &lt;app&gt; button does it), then set up again. In Terminal, the setup script exits 69 for this.</td>
 </tr>
 <tr>
 <td>The first sign-in, or the first App Store action, fails with &quot;Apple no longer serves the macOS 27.0.1 (26A434) restore image that ipatool 2.8.0 takes them from&quot;</td>
@@ -210,7 +210,7 @@
 </tr>
 <tr>
 <td>Settings › App Store says &quot;couldn't tell… your login keychain is locked&quot;</td>
-<td>Unlock the login keychain in Keychain Access, then refresh. Until then Settings offers neither Sign In… nor Sign Out, Get latest from App Store and Get (free) refuse, and so do <code>graft --appstore-login</code> and <code>--appstore-logout</code> in Terminal.</td>
+<td>Unlock the login keychain in Keychain Access, then refresh. Until then Settings offers neither Sign in… nor Sign out, Get latest from App Store and Get (free) refuse, and so do <code>graft --appstore-login</code> and <code>--appstore-logout</code> in Terminal.</td>
 </tr>
 <tr>
 <td>&quot;Graft.app is damaged: part of it is missing.&quot;</td>

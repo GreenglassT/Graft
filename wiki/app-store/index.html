@@ -84,11 +84,12 @@ the App Store, never by Graft. Everything happens on your own Mac, for your
 own devices.</p>
 <p>There are two one-time steps, both in Settings › App Store:
 <a href="#sign-in">Sign in</a> and <a href="#set-up-decryption">Set up decryption</a>.</p>
-<p>Settings is the last item in the sidebar, under Activity: Graft has no
-separate Settings window, so ⌘, opens nothing.</p>
+<p>Settings is the last item in the sidebar, under Activity. It's a page in
+Graft's window, not a window of its own, and Graft › Settings… (⌘,) opens it
+too.</p>
 <h2 id="sign-in">Sign in</h2>
 <ol>
-<li>Press <strong>Sign In…</strong>.</li>
+<li>Click <strong>Sign in…</strong>.</li>
 <li>Type your Apple ID (email or phone) and password.</li>
 <li>Type the 6-digit code if Apple asks for one (it doesn't always).</li>
 </ol>
@@ -99,29 +100,29 @@ prompts. They go only to
 Apple, through that ipatool. Graft never saves them, and never puts them on
 a command line, in the environment or in a log.</li>
 <li>ipatool, which comes with Graft, keeps your sign-in, including your
-password, in your login Keychain, as it does when you use it on its own.</li>
+password, in your login keychain, as it does when you use it on its own.</li>
 <li>The first App Store action on a Mac (usually the first sign-in) downloads
 ipatool's App Store components (about 320 MB) and its Unicorn emulator, and
 can take several minutes. Later ones take under a minute. See
 <a href="/wiki/downloads/">What Graft Downloads</a>.</li>
-<li>If you signed in with your own ipatool, the sheet says so first: signing in
-here removes that sign-in, and your own ipatool will need to sign in again if
-you still use it in Terminal.</li>
+<li>If you signed in with your own ipatool, the sheet says so first: &quot;This signs
+out any ipatool installed separately. That ipatool needs to sign in again in
+Terminal.&quot;</li>
 </ul>
-<p>While you're signed in, <strong>Sign In Again…</strong> sits beside <strong>Sign Out</strong>. Use it
+<p>While you're signed in, <strong>Sign in again…</strong> sits beside <strong>Sign out</strong>. Use it
 when Apple has ended the session: a get then says so, and names the button.
-<strong>Sign Out</strong> signs ipatool out.</p>
+<strong>Sign out</strong> signs ipatool out.</p>
 <h2 id="set-up-decryption">Set up decryption</h2>
 <ol>
 <li>Install any free iPhone or iPad app from the Mac App Store (only an Apple
 silicon Mac can), signed in there with <strong>the same Apple ID</strong> you use in
 Graft, and open it once.</li>
-<li>Press <strong>Set Up Decryption…</strong>. In the sheet, pick that app (the first one
-is already picked) and press <strong>Set Up Decryption…</strong> again. Graft then
-explains what will happen. Open the app once first (the sheet's
-<strong>Open &lt;app&gt;</strong> button does it): macOS sometimes clears the App Store state
-UnfairPlay reads, and opening the app writes it again. Then press
-<strong>Continue</strong>.</li>
+<li>Click <strong>Set up decryption…</strong>, beside Decrypt downloads. In the sheet,
+choose that app (the first one is already chosen) and click <strong>Set up
+decryption…</strong> again. Graft then explains what will happen. Open the app
+once first (the sheet's <strong>Open &lt;app&gt;</strong> button does it): macOS sometimes
+clears the App Store state UnfairPlay reads, and opening the app writes it
+again. Then click <strong>Continue</strong>.</li>
 <li>macOS's dialog usually names Graft and asks you to allow it administrator
 access (&quot;Allow administrator access for “Graft”?&quot;). On a Mac with Touch ID
 it offers Touch ID or <strong>Use Password…</strong>; on one without, it asks for your
@@ -145,72 +146,76 @@ its own copy of UnfairPlay. In a Graft.app signed with a developer team, as
 releases are, root checks that copy against Graft.app's team before it runs
 it, and when Graft.app is signed with Developer ID, the copy must be too. A
 copy nothing can check is shown as a warning, and runs only if you
-press &quot;Run Unchecked Copy as Root…&quot;.</li>
+click <strong>Run unverified copy as root…</strong>.</li>
 <li>UnfairPlay saves a private decryption model, which Graft then moves into
 your own folder, as you.</li>
-<li>Cancel is always safe. The step also stops by itself if it runs far longer
-than expected (15 minutes for most apps, longer for a very large one).</li>
+<li>Canceling makes no changes. The step also stops by itself if it runs far
+longer than expected (15 minutes for most apps, longer for a very large
+one).</li>
 </ul>
 <p>Decryption then works only for apps downloaded with that Apple ID. If you
-switch Apple ID, in Graft or in the Mac App Store, press <strong>Set Up Again…</strong>
+switch Apple ID, in Graft or in the Mac App Store, click <strong>Set up again…</strong>
 with an app installed under the new one.</p>
 <h2 id="get-an-app">Get an app</h2>
-<p>On the app's pane, <strong>Get latest from App Store</strong> downloads, decrypts and
-stages the App Store's latest version. <strong>Stop</strong> cancels it and deletes the
-download. If that version is already staged, by Get latest, a drop or a dump,
-nothing is downloaded and the pane says &quot;Already have &lt;version&gt;&quot; (a copy from
-Get an older version doesn't count). The button then reads <strong>Get Again</strong>,
-which asks first, then downloads, decrypts and stages it again.</p>
+<p>On the app's page, <strong>Get latest from App Store</strong> downloads, decrypts and
+keeps the App Store's latest version for builds. <strong>Stop</strong> cancels it and
+deletes the download. If that version is already downloaded, by Get latest, a
+drop or a dump, nothing is downloaded and the page says so (a copy from Get
+an older version doesn't count). <strong>Get again</strong>, in the ⋯ menu beside Save
+IPA…, asks first, then downloads, decrypts and keeps it again. The same menu
+has <strong>Check the App Store</strong>, which asks the App Store for its current version
+again.</p>
 <ul>
 <li>If your Apple ID doesn't have the app yet and it's free, the button becomes
 <strong>Get (free)</strong>. Graft asks first, then adds the app to your Apple ID's
 purchases at no cost, as Get in the App Store would, and downloads it.</li>
 <li>A paid app shows <strong>Open in App Store</strong> instead. Buy it there, then get it
 in Graft.</li>
-<li>Add App's Search offers &quot;Get it from the App Store after adding&quot; once the
-App Store is set up.</li>
+<li>Add App's Search offers &quot;Download from the App Store after adding&quot; once
+the App Store is set up.</li>
 </ul>
 <h2 id="get-an-older-version">Get an older version</h2>
 <p>When a new version breaks a tweak, you can go back to one that worked.
-<strong>Get an older version…</strong>, beside Get latest on the app's pane, lists the
+<strong>Get an older version…</strong>, in the ⋯ menu on the app's page, lists the
 versions the App Store still has for your Apple ID, newest first, with each
-one's date. Graft reads ten at a time, and <strong>Show More</strong> reads the next ten.
-Press <strong>Get</strong> on one, and Graft downloads, decrypts and stages it as Get latest
+one's date. Graft reads ten at a time, and <strong>Show more</strong> reads the next ten.
+Click <strong>Get</strong> on one, and Graft downloads, decrypts and keeps it as Get latest
 does.</p>
-<figure class="wiki-shot"><img src="/wiki/img/versions-held.png" alt="The Older Versions sheet listing 1.4.0 down to 1.0.0 with their dates, two builds of 1.2.0, and 1.2.0 (build 1 of 2) marked held." width="1040" height="1080" loading="lazy"><figcaption>Older Versions, with the app held at 1.2.0 (build 1 of 2).</figcaption></figure>
-<p>Graft then holds the app at that version: its builds use it, and the pane says
-&quot;Held at 1.2.0 · newest 1.4.0&quot; instead of &quot;update available&quot;. <strong>Get latest
-from App Store</strong> lets go of the hold and gets the newest version again. The
-hold is the app's preferred version, which Edit App also shows. A preferred
-version set in Edit App is a hold too; Get latest sets it back to latest.</p>
-<figure class="wiki-shot"><img src="/wiki/img/held-line.png" alt="The Source IPA section: the IPA line with Export IPA and Save IPA, then Held at 1.2.0 (build 1 of 2) · newest 1.4.0, beside Get an older version and Get latest from App Store." width="1880" height="414" loading="lazy"><figcaption>An app held at an older build.</figcaption></figure>
+<figure class="wiki-shot"><img src="/wiki/img/versions-held.png" alt="The Get an older version sheet for Photos: &quot;Only versions Apple still offers this Apple ID. Old versions may not run. Downloading one holds the app at that version until you choose Get latest from App Store.&quot;, then 1.4.0 down to 1.0.0 with their dates, two builds of 1.2.0, and 1.2.0 (build 1 of 2) in use and downloaded." width="1040" height="1080" loading="lazy"><figcaption>Get an older version, with the app held at 1.2.0 (build 1 of 2).</figcaption></figure>
+<p>Graft then holds the app at that version: its builds use it, and the page
+shows a &quot;Held at 1.2.0&quot; chip by the version, with &quot;App Store: 1.4.0
+available&quot;. <strong>Get latest from App Store</strong> ends the hold and gets the newest
+version again. The hold is the app's App Store version, which Edit App's
+Source group also shows. A version set there is a hold too; Get latest sets
+it back to Latest.</p>
+<figure class="wiki-shot"><img src="/wiki/img/held-line.png" alt="The IPA section for a held app: 1.2.0 with the chip Held at 1.2.0 (build 1 of 2), and under it 86.2 MB · App Store: 1.4.0 available." width="1880" height="153" loading="lazy"><figcaption>An app held at an older build.</figcaption></figure>
 <ul>
 <li>Only apps your Apple ID has. If it doesn't have the app yet, get it first.</li>
 <li>Apple doesn't serve every old version. One it won't describe or hand over
-says so, and you can pick another.</li>
+says so, and you can choose another.</li>
 <li>The App Store sometimes has more than one build with the same version
 number. Graft numbers them from the oldest, so &quot;1.2.0 (build 1 of 2)&quot; is the
 older and &quot;1.2.0 (build 2 of 2)&quot; the newer, and hovering over one says which
-it is. Show More renumbers them when it finds an older one.</li>
-<li>Getting one of those builds holds the app at that build: the pane says
+it is. Show more renumbers them when it finds an older one.</li>
+<li>Downloading one of those builds holds the app at that build: the page says
 &quot;Held at 1.2.0 (build 1 of 2)&quot;, and builds use that build even when the other
-is staged too. A version typed in Edit App holds by number only: changing
-the preferred version there lets go of the build, and saving Edit App with
-it unchanged keeps it. In Terminal, <code>graft --set-app-options --app &lt;name&gt; --preferred-version &lt;version&gt;</code> holds that version by number.</li>
+is downloaded too. A version typed in Edit App holds by number only:
+changing the App Store version there ends the hold on the build, and saving
+Edit App with it unchanged keeps it. In Terminal, <code>graft --set-app-options --app &lt;name&gt; --preferred-version &lt;version&gt;</code> holds that version by number.</li>
 <li>Dropping an IPA of the held version on the app, or decrypting it from a
 jailbroken device, holds the app at that version by number, with a warning:
 Graft can't tell which build an IPA it didn't download is, so builds use the
 one you gave it.</li>
-<li>If the connection stalls, the list stops, and Try Again picks up where it
-stopped. A version that stalls twice in a row is marked as unavailable, and
+<li>If the connection stalls, the list stops, and <strong>Try again</strong> picks up where
+it stopped. A version that stalls twice in a row is marked as unavailable, and
 the list goes on.</li>
 <li>Some apps refuse to run once they're too old, and ask you to update.</li>
-<li>A version that's already staged is held without downloading it again,
-unless another build shares its number: a staged copy could be either, so
-Graft downloads the build you picked. Graft counts only the builds it has
-read: one with the same number further down, past Show More, isn't counted
-yet, and the staged copy is held by number. Show More first if you think
-there's another.</li>
+<li>A version that's already downloaded is held without downloading it again,
+unless another build shares its number: a downloaded copy could be either,
+so Graft downloads the build you chose. Graft counts only the builds it has
+read: one with the same number further down, past Show more, isn't counted
+until it's read, and the downloaded copy is held by number. Click Show more
+first if there may be another.</li>
 <li>An old version may be one UnfairPlay can't verify (see
 <a href="#decrypts-unfairplay-cant-verify">Decrypts UnfairPlay can't verify</a>).</li>
 </ul>
@@ -237,7 +242,7 @@ removing them would break the install. Rebuild it to get rid of them.</li>
 <p>What gets staged, built and put on a device doesn't identify you.</p>
 <h2 id="decrypts-unfairplay-cant-verify">Decrypts UnfairPlay can't verify</h2>
 <p>UnfairPlay checks the decrypted pages against Apple's own hashes. If it can't
-(some older apps), Graft refuses the IPA and offers <strong>Use it anyway…</strong>, which
+(some older apps), Graft refuses the IPA and offers <strong>Use anyway…</strong>, which
 says what that risks, then runs the same get or drop again. If such an app
 crashes at launch, the decrypt is the likely cause.</p>
 <nav class="pager"><a rel="prev" href="/wiki/getting-an-ipa/">← Getting an IPA</a><a rel="next" href="/wiki/tweaks/">Tweaks →</a></nav>

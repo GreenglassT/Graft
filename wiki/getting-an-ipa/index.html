@@ -84,11 +84,10 @@ Apple ID and save it:</p>
 <li><strong>Add App › Search</strong>, and add the app.</li>
 <li>On its page, <strong>Get latest from App Store</strong>. Graft downloads the app and
 decrypts it on this Mac.</li>
-<li><strong>Save IPA…</strong>, the button at the right end of the IPA line under Source
-IPA.</li>
+<li><strong>Save IPA…</strong>, beside Export IPA… in the IPA section.</li>
 <li>Choose where.</li>
 </ol>
-<figure class="wiki-shot"><img src="/wiki/img/ipa-save.png" alt="An app&#x27;s page with its IPA staged: under Source IPA, the line &quot;IPA: com.example.app_21.16.2.ipa (86.2 MB)&quot; ending in Export IPA and Save IPA buttons, above Get Again, and under it the line &quot;Export IPA… adds your tweaks and Edit App options, ready to sign on your device. Save IPA… is the app as Graft holds it: no tweaks, none of your account data. Both are for your own use: don&#x27;t share them.&quot;" width="1600" height="1040" loading="lazy"><figcaption>Export IPA… and Save IPA… on the IPA line.</figcaption></figure>
+<figure class="wiki-shot"><img src="/wiki/img/ipa-save.png" alt="An app&#x27;s page with its IPA downloaded: in the IPA section, the version 21.16.2, then 86.2 MB · App Store: up to date, the buttons Replace IPA…, Export IPA…, Save IPA… and a ⋯ menu, and under them &quot;For your own use. Don&#x27;t share these files.&quot;" width="1600" height="1040" loading="lazy"><figcaption>Export IPA… and Save IPA… in the IPA section.</figcaption></figure>
 <p>The file is the decrypted app as Graft holds it: not signed, with no
 tweaks, and with none of your account data in it. An IPA you dropped, or
 dumped from your own jailbroken device, saves the same way. If the app is
@@ -99,12 +98,11 @@ redistribute it.</p>
 <li><strong>The file builds use, as it is.</strong> Save IPA… saves the IPA a build would
 start from. If it still holds your Apple ID's data, Graft takes that out
 first, as a build does. For one with your tweaks and Edit App options,
-ready to sign on your device, use Export IPA…, beside Save IPA… on the
-same line (see <a href="/wiki/building-and-delivery/#exporting-an-ipa">Exporting an IPA</a>).</li>
+ready to sign on your device, use Export IPA…, beside Save IPA… (see <a href="/wiki/building-and-delivery/#exporting-an-ipa">Exporting an IPA</a>).</li>
 <li><strong>Where it goes.</strong> The Save panel opens in the folder you last saved in,
 or Desktop the first time, and asks before replacing a file. A save that's
 stopped or fails leaves nothing in your folder. Graft won't save into its
-own folders for staged IPAs and archived builds.</li>
+own folders for IPAs and archived builds.</li>
 <li><strong>An IPA that's still encrypted</strong> (one you dropped that this Mac couldn't
 decrypt) isn't saved: Graft says to get it from the App Store on this Mac,
 or to dump it from a jailbroken device.</li>
@@ -117,20 +115,23 @@ Mac for an IPA you dropped or dumped.</li>
 <p>There are three ways to get a decrypted IPA.</p>
 <ul>
 <li><strong>From the App Store.</strong> Once you've signed in and set up decryption (see
-<a href="/wiki/app-store/">App Store Downloads</a>), the app's Source IPA section
+<a href="/wiki/app-store/">App Store Downloads</a>), the app's IPA section
 has <strong>Get latest from App Store</strong>. Graft downloads the app, decrypts it on
-this Mac, and stages it. If that version is already staged, by Get latest,
-a drop or a dump, it says &quot;Already have &lt;version&gt;&quot; and downloads nothing;
-<strong>Get Again</strong> downloads it anyway. <strong>Get an older version…</strong> beside it gets
-one of the app's earlier versions instead (see
+this Mac, and keeps it for builds. If that version is already downloaded,
+by Get latest, a drop or a dump, Graft says so and downloads nothing;
+<strong>Get again</strong>, in the ⋯ menu beside Save IPA…, downloads it anyway, after
+asking. <strong>Get an older version…</strong>, in the same menu, gets one of the app's
+earlier versions instead (see
 <a href="/wiki/app-store/#get-an-older-version">Get an older version</a>).</li>
-<li><strong>An IPA you already have.</strong> Drop it on the app's pane.</li>
-<li><strong>A dump from your own jailbroken device</strong>, from the device's Decrypt card.
-See <a href="#decrypt-on-a-jailbroken-device">Decrypt on a jailbroken device</a>.</li>
+<li><strong>An IPA you already have.</strong> Drop it on the app's IPA section, or
+use <strong>Choose IPA…</strong> there.</li>
+<li><strong>A dump from your own jailbroken device</strong>, with <strong>Dump an app</strong> on the
+device's page. See
+<a href="#decrypt-on-a-jailbroken-device">Decrypt on a jailbroken device</a>.</li>
 </ul>
 <p>These are for <strong>personal use</strong>: your own Apple ID, apps you own or get for
 free, on your own devices. Don't redistribute decrypted or modified IPAs.</p>
-<figure class="wiki-shot"><img src="/wiki/img/ipa-drop.png" alt="An app pane with no IPA yet, showing a drop area, a Choose IPA button, and Get an older version and Get latest from App Store buttons." width="1600" height="1040" loading="lazy"><figcaption>An app with no IPA yet: drop one on the pane, choose a file, or get one from the App Store.</figcaption></figure>
+<figure class="wiki-shot"><img src="/wiki/img/ipa-drop.png" alt="An app&#x27;s page with no IPA: Build &amp; Install is grayed, and the build card&#x27;s status line says &quot;Needs an IPA: drop one below or use Get latest from App Store.&quot;; in the IPA section, Drop an IPA here with Choose IPA… and a ⋯ menu, then App Store: 5.14.1 available with Get latest from App Store, the filled button." width="1600" height="1040" loading="lazy"><figcaption>An app with no IPA: drop one on the IPA section, choose a file, or download one from the App Store.</figcaption></figure>
 <h2 id="details-for-each-way">Details for each way</h2>
 <p>Each way stages the IPA in <code>~/.cache/graft/ipas/</code>, and a build uses it from
 there. Graft checks every Mach-O binary in it before injecting and warns if
@@ -140,13 +141,13 @@ launch. With nothing staged, the build stops and lists the ways to get one.</p>
 <a href="/wiki/app-store/">App Store Downloads</a>.</p>
 <h3 id="bring-your-own">Bring your own</h3>
 <p>Drop the IPA on Add App to add the app from it (From IPA), or on an app's
-pane to give it to that app. Graft checks that the IPA's bundle id matches the
-app's and stages it under its canonical name.</p>
+IPA section to give it to that app. Graft checks that the IPA's bundle
+ID matches the app's and stages it under its canonical name.</p>
 <p>An IPA that is still encrypted (straight from the App Store) is decrypted with
 UnfairPlay on the way in if decryption is set up, and refused if it isn't.</p>
 <h3 id="decrypt-on-a-jailbroken-device">Decrypt on a jailbroken device</h3>
-<p>The device's Decrypt card dumps an installed app off your own jailbroken
-iPhone or iPad, and <strong>Add as app</strong> turns the dump into an app.</p>
+<p><strong>Dump an app</strong>, on a device's page, dumps an installed app from your own
+jailbroken iPhone or iPad, and <strong>Add as app</strong> turns the dump into an app.</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -157,7 +158,7 @@ iPhone or iPad, and <strong>Add as app</strong> turns the dump into an app.</p>
 <tbody>
 <tr>
 <td>The device</td>
-<td>A jailbreak, OpenSSH (from Sileo) and frida-server 16. The setup Graft is tested with is frida-server 16.6.6 on a rootless jailbreak. <strong>Set up…</strong> on the card gives the steps.</td>
+<td>A jailbreak, OpenSSH (from Sileo) and frida-server 16. The setup Graft is tested with is frida-server 16.6.6 on a rootless jailbreak. <strong>Set up jailbreak dumping</strong> gives the steps (below).</td>
 </tr>
 <tr>
 <td>This Mac</td>
@@ -165,47 +166,52 @@ iPhone or iPad, and <strong>Add as app</strong> turns the dump into an app.</p>
 </tr>
 <tr>
 <td>Optional</td>
-<td><a href="https://github.com/ChiChou/bagbak">bagbak</a>, a second dump tool, which needs Node: <code>npm install -g bagbak@4.0.3</code> for frida-server 16. Graft tries it only when it's installed, and it's unproven (see below).</td>
+<td><a href="https://github.com/ChiChou/bagbak">bagbak</a>, a second dump tool, which needs Node: <code>npm install -g bagbak@4.0.3</code> for frida-server 16. Graft tries it only when it's installed, and it's untested (see below).</td>
 </tr>
 </tbody>
 </table>
 </div>
 <p><strong>The switch.</strong> Turn on <strong>Dump apps from a jailbroken device</strong> in
-Settings › Jailbreak, and each device's page has the Decrypt card. It's off
-by default. With it off, the card still shows on a device that looks
-jailbroken, under the line &quot;This iPhone looks jailbroken.&quot; and a <strong>Turn on
-dumping</strong> button. While the card is hidden, <strong>Dump</strong> in the device's list of
-apps waits, and says why.</p>
+Settings › Jailbreak dumping, and each device's page has <strong>Dump an app</strong>. It's
+off by default. With it off, Dump an app still shows on a device that looks
+jailbroken, under the line &quot;This iPhone appears to be jailbroken.&quot; and a
+<strong>Turn on dumping</strong> button, and the device's installed apps have no Dump
+button.</p>
 <p>To tell, Graft checks whether an SSH server answers on the device, which a
 stock iPhone or iPad doesn't have. It checks when the device connects (not
 again within 5 minutes of an answer) and each time you open its page. That
 check only reads the server's greeting: it never logs in and sends no
 password. It asks over USB, so for a device on Wi-Fi alone it can't, and
 only the switch shows the card.</p>
-<p><strong>The card.</strong> Its first line says whether a dump can run: &quot;Ready&quot;, &quot;Ready
-to try&quot; when the tool that would run hasn't been seen to dump against the
-device's frida-server, or what's in the way and its fix. The checks under
-it say the same in full, and <strong>Re-check</strong> asks again. With the card
-showing, opening the page also runs these checks, which log in to the
-device as root with the password you stored, or your key. On a device with
-no jailbreak, the card says so in one line instead, with <strong>Show details</strong>
-for the checks.</p>
-<figure class="wiki-shot"><img src="/wiki/img/decrypt-card.png" alt="A jailbroken iPhone XS&#x27;s page with the Decrypt card: Ready, then frida reachable, SSH login and App on screen checked, and Decrypt Forum." width="1600" height="1040" loading="lazy"><figcaption>The Decrypt card on a jailbroken device&#x27;s page.</figcaption></figure>
-<p>The card's <strong>Decrypt</strong> button dumps the app on screen. <strong>Dump</strong> on a row of
-the device's apps dumps that app, opening it first.</p>
-<p><strong>The root password.</strong> Graft copies the app off the device over SSH, so it
+<p><strong>Dump an app.</strong> Its first line says whether a dump can run. When every
+check passes, the checks fold into one line, such as &quot;Ready · Forum is in the
+foreground&quot;, with <strong>Details</strong>; &quot;Ready to try&quot; means the tool that would run
+hasn't been seen to dump against the device's frida-server. A failing check
+shows in full, with its fix, and <strong>Check again</strong> asks again. With Dump an app
+showing, opening the page also runs these checks, which log in to the device
+as root with the password you stored, or your key. On a device with no
+jailbreak, it says so in one line instead (&quot;On-device dumping needs a
+jailbroken device with frida-server…&quot;), with <strong>Show details</strong> for the
+checks.</p>
+<figure class="wiki-shot"><img src="/wiki/img/decrypt-card.png" alt="A jailbroken iPhone XS&#x27;s page with Dump an app: Ready · Forum is in the foreground, bagbak: not installed, Details folded, Dump Forum and a ⋯ menu, and Check again." width="1600" height="1040" loading="lazy"><figcaption>Dump an app on a jailbroken device&#x27;s page.</figcaption></figure>
+<p><strong>Dump Forum</strong> (named for the app in the foreground) dumps that app.
+<strong>Dump</strong> on a row of the device's installed apps dumps that app, opening it
+first. The ⋯ menu beside the button holds two options: <strong>Keep every
+extension (fail instead of dropping)</strong> and <strong>Verbose</strong>.</p>
+<p><strong>The root password.</strong> Graft copies the app from the device over SSH, so it
 needs the device's root password. <strong>Set root password…</strong> stores it in your
-login Keychain, for that device only. With none stored, the button is right
-under the card's first line. Graft never tries a password you didn't enter:
+login keychain, for that device only. When the SSH check fails, the button is
+right under the first line; otherwise it's under <strong>Details</strong>. Graft never tries a password you didn't enter:
 with no root password stored and no key set, the check says so and nothing
 logs in. (Both dump tools would otherwise try the jailbreak's stock
 password.) To use an SSH key instead, set <code>GRAFT_SSH_KEY</code> (and
 <code>GRAFT_SSH_USER</code> if it isn't <code>root</code>).</p>
 <p><strong>Set up jailbreak dumping.</strong> While nothing can dump, or the device runs
-another frida-server, <strong>Set up…</strong> under the card's first line opens a sheet
-that lists what the device still needs, each with what to do. <strong>Check
-again</strong> asks the device again; with nothing left, the sheet says &quot;Nothing
-is missing.&quot; Graft shows the steps and never runs them. The sheet can list:</p>
+another frida-server, <strong>Set up…</strong> under the first line opens a sheet that
+lists what the device still needs, each with what to do: &quot;Graft doesn't run
+these steps. Run them in Terminal, then click Check again.&quot; <strong>Check again</strong>
+asks the device again; with nothing left, the sheet says &quot;Nothing is
+missing.&quot; The sheet can list:</p>
 <ul>
 <li>
 <p><strong>Root password</strong>, with <strong>Set root password…</strong>. Until one is stored, the
@@ -254,13 +260,13 @@ package manager leaves it. They reach the device over USB through Graft
 itself (<code>graft --usbmux-connect</code>, as ssh's <code>ProxyCommand</code>), so there's
 nothing to install, and ssh asks for the device's root password unless you
 use a key.</p>
-<p>If <code>dpkg -i</code> fails, frida-server is left unheld, and the old one is still
-installed and running. Read dpkg's message (most often a broken apt state,
-fixed by <code>apt-get -f install</code>), then run the second command again, or put
-the hold back with <code>apt-mark hold re.frida.server</code>.</p>
+<p><strong>If dpkg -i fails</strong>, a disclosure under the commands, says what then: the
+old frida-server stays installed and running, but unheld. Fix apt (often
+<code>apt-get -f install</code>), then run the last step again, or hold it again with
+<code>apt-mark hold re.frida.server</code>.</p>
 </li>
 <li>
-<p><strong>frida reachable</strong>, when frida-server doesn't answer, with its fix. A
+<p><strong>frida</strong>, when frida-server doesn't answer, with its fix. A
 device that no longer trusts this Mac shows up here: unlock it, unplug it
 and plug it back in, and tap Trust.</p>
 </li>
@@ -268,14 +274,14 @@ and plug it back in, and tap Trust.</p>
 <p><strong>Dump tools</strong>, while nothing can dump: why each tool can't run.</p>
 </li>
 </ul>
-<figure class="wiki-shot"><img src="/wiki/img/set-up-jailbreak-dumping.png" alt="The Set up jailbreak dumping sheet for an iPhone on frida-server 17: frida-server 16.6.6, the rootless package&#x27;s SHA-256, the two commands with Copy, and frida reachable." width="1120" height="1100" loading="lazy"><figcaption>Set up jailbreak dumping, with the frida-server commands to copy.</figcaption></figure>
+<figure class="wiki-shot"><img src="/wiki/img/set-up-jailbreak-dumping.png" alt="The Set up jailbreak dumping sheet for an iPhone on frida-server 17: &quot;Graft doesn&#x27;t run these steps. Run them in Terminal, then click Check again.&quot;, then frida-server 16.6.6 with the two commands to run in Terminal, the rootless package&#x27;s SHA-256 and Copy, the folded If dpkg -i fails, and the frida row, which says the device runs frida-server 17 and Graft is tested with 16.6.6." width="1120" height="1100" loading="lazy"><figcaption>Set up jailbreak dumping, with the frida-server commands to copy.</figcaption></figure>
 <p><strong>How a dump runs.</strong> Graft picks the dump tool, and falls back to the other
 on its own:</p>
 <ul>
 <li><strong>frida-ios-dump</strong>, the one Graft is tested with, against frida-server
 16.6.6. It attaches to the running app: Graft brings the app to the
 foreground first, launching it if needed, then copies the bundle over SSH.</li>
-<li><strong>bagbak</strong>, optional and unproven, tried only when it's installed. bagbak
+<li><strong>bagbak</strong>, optional and untested, tried only when it's installed. bagbak
 4.0.3 works with frida-server 16 and copies the bundle over SSH with the
 stored root password; it can't use a key. It hasn't finished a dump on the
 device we tested. On frida-server 17, which the bundled frida-ios-dump
@@ -288,10 +294,13 @@ says &quot;Ready to try&quot;, not &quot;Ready&quot;.</li>
 dump that leaves app extensions encrypted (an extension built for a newer iOS
 than the device runs) drops them and stages the rest, and says what it
 removed. The app keeps working, minus those widgets and share extensions.</p>
-<h3 id="staged-ipas">Staged IPAs</h3>
-<p><strong>Cache</strong> lists every staged IPA, and marks the one a build uses when a bundle
-id has more than one. From there you can add a dump as an app, install it on
-this Mac with PlayCover, or delete it. Staged IPAs are never pruned.</p>
+<h3 id="ipas">IPAs</h3>
+<p><strong>IPAs</strong>, in the sidebar, lists every IPA Graft keeps for builds, and marks
+the one a build uses when a bundle ID has more than one (&quot;Used for builds&quot;).
+From there <strong>Add as app</strong> adds a dump as an app, <strong>Install on Mac…</strong> installs
+it on this Mac with PlayCover, and the trash button deletes it. Delete
+doesn't move the IPA to the Trash: it's gone, and a dumped one comes back
+only by dumping the app again. IPAs are never pruned.</p>
 <nav class="pager"><a rel="prev" href="/wiki/adding-apps/">← Adding Apps</a><a rel="next" href="/wiki/app-store/">App Store Downloads →</a></nav>
 </main>
 </div>
