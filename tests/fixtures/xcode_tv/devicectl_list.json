@@ -1,0 +1,22 @@
+{
+  "info": {"outcome": "success"},
+  "result": {
+    "devices": [
+      {
+        "deviceProperties": {"name": "Example TV", "osVersionNumber": "26.1"},
+        "hardwareProperties": {"platform": "tvOS", "udid": "0000XXXX-XXXXXXXXXXXXXX0A"},
+        "connectionProperties": {"pairingState": "paired"}
+      },
+      {
+        "deviceProperties": {"name": "Example TV 2", "osVersionNumber": "18.2.1"},
+        "hardwareProperties": {"platform": "tvOS", "udid": "0000XXXX-XXXXXXXXXXXXXX0B"},
+        "connectionProperties": {"pairingState": "unpaired"}
+      },
+      {
+        "deviceProperties": {"name": "Example Phone", "osVersionNumber": "26.0"},
+        "hardwareProperties": {"platform": "iOS", "udid": "0000XXXX-XXXXXXXXXXXXXX0C"},
+        "connectionProperties": {"pairingState": "paired"}
+      }
+    ]
+  }
+}

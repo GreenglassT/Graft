@@ -29,8 +29,16 @@ entry points are replaced, whatever the code under test then does:
   (`RemotePairingTunnelService.connect`,
   `RemotePairingManualPairingService.open_stream`). An Apple TV is reached
   that way, over Wi-Fi, and none of it reads USBMUXD_SOCKET_ADDRESS.
+- Graft's own `xcode_tv.run.Runner.run`, always: the one seam for every
+  command the free-account Apple TV path runs (the person's Xcode, Spotlight),
+  so a test never runs one by accident. The one exception is the opt-in
+  real-Xcode finder test (its `real_xcode` marker and the owner's
+  GRAFT_REAL_XCODE_TESTS=1, both, in this process only): it may start
+  `/usr/bin/mdfind` and `/usr/bin/codesign --verify`, which only read, and
+  nothing else (`real_xcode_read`).
 
-A test opts in with a fake, never a switch: a stand-in `frida` in
+A test opts in with a fake, never a switch (for the Runner, a fake runner
+passed in): a stand-in `frida` in
 sys.modules (tests/test_frida_probe.py), or one under the temp folder, which
 is left alone as it is imported; a monkeypatched `list_devices` or
 `create_using_usbmux` (tests/usbmux_standins.py), which takes the guarded
@@ -78,10 +86,17 @@ FRIDA_ENTRY_POINTS = (
 )
 #: Set on each guarded call, so a test can see that a binding is the guard's.
 MARK = "__device_guard__"
+#: The owner's opt-in for the real-Xcode finder test ...
+REAL_XCODE_ENV = "GRAFT_REAL_XCODE_TESTS"
+#: ... and the marker it carries.
+REAL_XCODE_MARKER = "real_xcode"
+#: conftest's switch, on for that test alone (`allow_real_xcode`).
+_REAL_XCODE_ALLOWED = False
 
 _FRIDA_HINT = "fake frida (a stand-in module in sys.modules, or one under tmp_path)"
 _NETWORK_HINT = ("fake the browse or the service the code is handed (an Apple TV is reached over "
                  "Wi-Fi; tests/test_appletv_*.py)")
+_RUNNER_HINT = "pass the code a fake runner (tests/test_xcode_tv_finder.py's FakeRunner)"
 _USBMUX_HINT = ("fake the call (tests/usbmux_standins.py), or give the test a usbmuxd of its own "
                 "under tmp_path (tests/fake_usbmuxd.py)")
 
@@ -235,6 +250,41 @@ def _guard_tunnel_service(module: ModuleType, record: Callable[[str], None], set
                 f"pymobiledevice3 {cls_name}.{method}", getattr(cls, method), record))
 
 
+def allow_real_xcode(allowed: bool) -> None:
+    """conftest's switch, on for an opt-in real-Xcode finder test alone."""
+    global _REAL_XCODE_ALLOWED
+    _REAL_XCODE_ALLOWED = bool(allowed)
+
+
+def real_xcode_read(cmd: Any) -> bool:
+    """Whether the Runner may start `cmd`: only in an opt-in real-Xcode
+    finder test (conftest's switch and the owner's GRAFT_REAL_XCODE_TESTS=1),
+    and only Spotlight's `mdfind` or a `codesign --verify`, which read and
+    change nothing. Never xcodebuild, devicectl, or a codesign that signs."""
+    if not _REAL_XCODE_ALLOWED or os.environ.get(REAL_XCODE_ENV) != "1":
+        return False
+    words = [str(w) for w in cmd] if isinstance(cmd, (list, tuple)) else []
+    if words[:1] == ["/usr/bin/mdfind"]:
+        return True
+    return (words[:2] == ["/usr/bin/codesign", "--verify"]
+            and not {"-s", "--sign", "-f", "--force", "--remove-signature"} & set(words))
+
+
+def _guard_xcode_runner(module: ModuleType, record: Callable[[str], None], setattr_: Callable[..., Any]) -> None:
+    runner = getattr(module, "Runner", None)
+    if isinstance(runner, type) and callable(getattr(runner, "run", None)):
+        real = runner.run
+
+        @functools.wraps(real)
+        def refuse(_self, cmd=(), *args, **kwargs):
+            if real_xcode_read(cmd):
+                return real(_self, cmd, *args, **kwargs)
+            raise _refusal(record, "graft_ipa.xcode_tv.run.Runner.run", f" ({' '.join(map(str, cmd))[:80]})",
+                           _RUNNER_HINT)
+
+        setattr_(runner, "run", _marked(refuse))
+
+
 def _guards(record: Callable[[str], None], setattr_: Callable[..., Any]) -> dict[str, Callable[[ModuleType], None]]:
     return {
         "frida": lambda m: _guard_frida(m, record, setattr_),
@@ -242,6 +292,7 @@ def _guards(record: Callable[[str], None], setattr_: Callable[..., Any]) -> dict
         "pymobiledevice3.lockdown": lambda m: _guard_lockdown(m, record, setattr_),
         "pymobiledevice3.bonjour": lambda m: _guard_bonjour(m, record, setattr_),
         "pymobiledevice3.remote.tunnel_service": lambda m: _guard_tunnel_service(m, record, setattr_),
+        "graft_ipa.xcode_tv.run": lambda m: _guard_xcode_runner(m, record, setattr_),
     }
 
 

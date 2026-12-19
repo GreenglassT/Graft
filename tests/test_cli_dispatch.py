@@ -124,6 +124,18 @@ _NON_VERB_PARAMS: dict[str, str] = {
         "there made every other verb refuse to run."
     ),
     "skip_decrypt_check": "A build modifier: skip the stage 2.5 cryptid check.",
+    "no_extensions": (
+        "A build modifier: an Apple TV app signed through the person's own Xcode is "
+        "installed without its extensions. `--update` reads it too, for the builds it "
+        "runs; `_ModifierGate` refuses it beside every other verb."
+    ),
+    "if_installed": (
+        "`--if-installed` qualifies `--resign-tv`: re-sign only if the Apple TV still "
+        "has the app (the app's automatic re-sign). Not in `_VERB_ONLY_FLAGS`, whose "
+        "flags need a verb: a build is refused it too. `_ModifierGate` refuses it "
+        "anywhere `--resign-tv` isn't what runs, since another verb that installs "
+        "would put back an app the person deleted from the TV."
+    ),
     "verbose": "A build modifier: more output, and the temp directory is kept.",
     "device": (
         "Names the target device for a build or a `--reconcile`. Global rather "

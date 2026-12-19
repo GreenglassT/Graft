@@ -763,6 +763,30 @@ final class ControlLabelFontScanTests: XCTestCase {
     }
 
     static func scan(_ source: String) -> Scan {
+        func inLabelFont(_ s: String) -> Bool { s.contains("AppFont.label") || s.contains("labelCaps(") }
+        var scan = Scan()
+        for control in Self.controls(in: source, named: controls) {
+            scan.controls += 1
+            if control.modifiers.contains(where: inLabelFont) || control.label.map(inLabelFont) == true {
+                scan.inLabelFont.append(control.line)
+            }
+        }
+        return scan
+    }
+
+    /// One control in a source: its name, its first line (trimmed), its
+    /// label if it has one, and its modifiers to the end of its chain, each
+    /// with its arguments.
+    struct Control {
+        let name: String
+        let line: String
+        let label: String?
+        let modifiers: [String]
+    }
+
+    /// Every control named in `names` in `source`, comments and strings left
+    /// out. Shared with `ButtonTintTests`, which reads the modifiers.
+    static func controls(in source: String, named names: Set<String>) -> [Control] {
         let code = Array(NoRealDefaultsTests.blankCommentsAndStrings(source))
         let lines = source.components(separatedBy: "\n")
         func at(_ i: Int) -> Character? { i >= 0 && i < code.count ? code[i] : nil }
@@ -786,15 +810,14 @@ final class ControlLabelFontScanTests: XCTestCase {
             return nil
         }
         func text(_ range: Range<Int>) -> String { String(code[range]) }
-        func inLabelFont(_ s: String) -> Bool { s.contains("AppFont.label") || s.contains("labelCaps(") }
 
-        var scan = Scan()
+        var found: [Control] = []
         var i = 0
         while i < code.count {
             guard isWord(at(i)) else { i += 1; continue }
             let (name, end) = word(i)
             defer { i = end }
-            guard controls.contains(name), !isWord(at(i - 1)), at(i - 1) != "." else { continue }
+            guard names.contains(name), !isWord(at(i - 1)), at(i - 1) != "." else { continue }
             // Its arguments, then its closures: `{ … }`, and `label: { … }`.
             var j = space(end)
             var arguments: String?
@@ -847,13 +870,11 @@ final class ControlLabelFontScanTests: XCTestCase {
                 modifiers.append(modifier + argument)
                 m = space(n)
             }
-            scan.controls += 1
-            if modifiers.contains(where: inLabelFont) || label.map(inLabelFont) == true {
-                let line = code[..<i].filter { $0 == "\n" }.count
-                scan.inLabelFont.append(lines[line].trimmingCharacters(in: .whitespaces))
-            }
+            let line = code[..<i].filter { $0 == "\n" }.count
+            found.append(Control(name: name, line: lines[line].trimmingCharacters(in: .whitespaces),
+                                 label: label, modifiers: modifiers))
         }
-        return scan
+        return found
     }
 
     func test_the_scan_finds_a_control_set_in_the_section_label_font() {
@@ -911,5 +932,392 @@ final class ControlLabelFontScanTests: XCTestCase {
             capitals. Set it in its neighbors' control font, in sentence case:
             \(found.joined(separator: "\n"))
             """)
+    }
+}
+
+/// The app's tint is a text color, and its fill is a second, darker purple
+/// (`Palette.accent` and `Palette.accentSelect`). An ordinary button's title
+/// in the tint reads on the page, and white reads on a default or filled
+/// button only because those two take the fill (`defaultButton()`,
+/// `FilledButtonStyle`). A menu picker's chosen value and a link are text,
+/// so they take the tint (`controlText()`, `linkText()`).
+@MainActor
+final class ButtonTintTests: XCTestCase {
+
+    /// Where `defaultButton()` and `FilledButtonStyle` are written: the one
+    /// file that may make either by hand.
+    static let home = "DesignSystem/Components.swift"
+
+    /// `color`'s sRGB components, from the palette's values.
+    private static func components(_ color: Color) throws -> (r: Double, g: Double, b: Double) {
+        let srgb = try XCTUnwrap(NSColor(color).usingColorSpace(.sRGB), "no sRGB for \(color)")
+        return (srgb.redComponent, srgb.greenComponent, srgb.blueComponent)
+    }
+
+    /// WCAG's contrast ratio of two colors.
+    private static func contrast(_ one: Color, _ two: Color) throws -> Double {
+        func linear(_ v: Double) -> Double { v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
+        func luminance(_ c: (r: Double, g: Double, b: Double)) -> Double {
+            0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+        }
+        let (a, b) = (luminance(try components(one)), luminance(try components(two)))
+        return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+    }
+
+    /// A menu picker's bezel on a card, where it draws its chosen value, as
+    /// the 2.8 pictures measured it (Settings' Default device and Default
+    /// Apple TV, t12d-7b): #18203B.
+    static let menuPickerOnCard = Color(.sRGB, red: 0x18 / 255.0, green: 0x20 / 255.0, blue: 0x3B / 255.0)
+
+    /// From the palette's values: the tint reads as text on the page and on
+    /// a card, and white reads on the fill. Neither color does both, which
+    /// is why there are two. A menu picker's chosen value is text: in the
+    /// tint it reads on its bezel on a card, and in the fill it doesn't
+    /// (2.57:1 in the pictures). A link on the page is the tint on `bg`.
+    func test_the_tint_reads_as_text_and_the_fill_carries_white_text() throws {
+        XCTAssertGreaterThanOrEqual(try Self.contrast(Palette.accent, Palette.bg), 4.5, "the tint on the page")
+        XCTAssertGreaterThanOrEqual(try Self.contrast(Palette.accent, Palette.surface), 4.5, "the tint on a card")
+        XCTAssertGreaterThanOrEqual(try Self.contrast(.white, Palette.accentSelect), 4.5, "white on the fill")
+        XCTAssertGreaterThanOrEqual(try Self.contrast(Palette.accent, Self.menuPickerOnCard), 4.5,
+                                    "a menu picker's value in the tint, on a card")
+        XCTAssertLessThan(try Self.contrast(Palette.accentSelect, Palette.bg), 4.5, "premise: the fill as text")
+        XCTAssertLessThan(try Self.contrast(.white, Palette.accent), 4.5, "premise: white on the tint")
+        XCTAssertLessThan(try Self.contrast(Palette.accentSelect, Self.menuPickerOnCard), 4.5,
+                          "premise: a menu picker's value in the fill, on a card")
+    }
+
+    /// The lines of `source` that make a default or filled button by hand:
+    /// the default-action shortcut, or the prominent style. Comments and
+    /// string literals don't count, so a doc comment that quotes the code it
+    /// explains is no offender.
+    static func handMade(in source: String) -> [Int] {
+        let code = NoRealDefaultsTests.blankCommentsAndStrings(source)
+        return code.components(separatedBy: "\n").enumerated().compactMap { index, line in
+            let found = line.contains(".defaultAction") || line.contains("borderedProminent")
+                || line.contains("BorderedProminentButtonStyle")
+            return found ? index + 1 : nil
+        }
+    }
+
+    /// The scan finds a default button and a prominent style made by hand,
+    /// and passes over the same words in a doc comment, a trailing comment
+    /// and a string, and over `defaultButton()` itself.
+    func test_the_scan_finds_a_hand_made_default_or_filled_button() {
+        let sample = """
+            /// Quotes `.keyboardShortcut(.defaultAction)` and `.borderedProminent` in prose.
+            Button("Save") {}
+                .keyboardShortcut(.defaultAction)
+            Button("Get") {}.buttonStyle(.borderedProminent)
+            static let style = BorderedProminentButtonStyle()
+            Button("Open") {} // not `.keyboardShortcut(.defaultAction)`
+            Text(".defaultAction")
+            Button("Done") {}.defaultButton()
+            Button("Update") {}.buttonStyle(FilledButtonStyle())
+            """
+        XCTAssertEqual(Self.handMade(in: sample), [3, 4, 5])
+    }
+
+    /// Every default button in the app goes through `defaultButton()`, and
+    /// every filled one through `FilledButtonStyle`, so each is filled with
+    /// `accentSelect`. One made by hand is filled with the app's tint, and
+    /// its white title is 2.98:1.
+    func test_every_default_and_filled_button_takes_the_fill() throws {
+        let sources = try ObservableStoresTests.appSources()
+        XCTAssertGreaterThan(sources.count, 50, "premise: the app's sources were found")
+        var offenders: [String] = []
+        var atHome: [Int] = []
+        var defaultButtons = 0
+        for (path, source) in sources {
+            let lines = Self.handMade(in: source)
+            if path.hasSuffix(Self.home) {
+                atHome = lines
+            } else {
+                offenders += lines.map { "\(path):\($0)" }
+            }
+            defaultButtons += NoRealDefaultsTests.blankCommentsAndStrings(source)
+                .components(separatedBy: ".defaultButton(").count - 1
+        }
+        XCTAssertEqual(atHome.count, 2, "premise: the scan finds defaultButton()'s and FilledButtonStyle's own")
+        XCTAssertGreaterThanOrEqual(defaultButtons, 20, "premise: the app's default buttons were found")
+        XCTAssertEqual(offenders, [], """
+            A default or filled button is made by hand, so it's filled with the app's tint \
+            (Palette.accent), and white on it is 2.98:1. Use .defaultButton() for a default \
+            button and FilledButtonStyle for a filled one:
+            \(offenders.joined(separator: "\n"))
+            """)
+    }
+
+    /// The controls that can draw a fill under a white glyph, or, a menu
+    /// picker, its chosen value as text.
+    static let filledControls: Set<String> = ["Toggle", "Picker", "Stepper"]
+
+    /// The picker styles that draw the chosen value as tinted text, by
+    /// their `pickerStyle(…)` argument: the menu, which is also macOS's
+    /// automatic style, so a picker that names no style (nil) is one.
+    static let textPickerStyles: Set<String?> = [nil, ".menu", "MenuPickerStyle()", ".automatic",
+                                                 "DefaultPickerStyle()"]
+
+    /// The one modifier `control` takes: `controlText()` for a picker that
+    /// draws its chosen value as tinted text, `controlFill()` for every
+    /// other toggle, picker and stepper.
+    static func wantedTint(_ control: ControlLabelFontScanTests.Control) -> String {
+        guard control.name == "Picker" else { return "controlFill()" }
+        let style = control.modifiers.last { $0.hasPrefix("pickerStyle(") }
+            .map { String($0.dropFirst("pickerStyle(".count).dropLast()) }
+        return textPickerStyles.contains(style) ? "controlText()" : "controlFill()"
+    }
+
+    /// `source`'s toggles, pickers and steppers that don't take exactly the
+    /// one they want of `controlFill()` and `controlText()`: each one's first
+    /// line, and the one it wants.
+    static func mistinted(in source: String) -> [String] {
+        ControlLabelFontScanTests.controls(in: source, named: filledControls).compactMap { control in
+            let wanted = wantedTint(control)
+            let taken = control.modifiers.filter { $0 == "controlFill()" || $0 == "controlText()" }
+            return taken == [wanted] ? nil : "\(control.line) wants .\(wanted)"
+        }
+    }
+
+    /// The scan finds a toggle, a picker and a stepper without the control
+    /// fill, passes over the ones with it wherever it sits in the chain, and
+    /// over a doc comment and a view whose name only ends in Toggle. A menu
+    /// picker, named or automatic, wants the control text instead; a
+    /// segmented picker and a toggle don't; and a picker with both is
+    /// found too.
+    func test_the_scan_finds_a_toggle_picker_or_stepper_without_its_tint() {
+        let sample = """
+            /// A doc comment's `Toggle("x", isOn: $y)` is no control.
+            Toggle("Dry run", isOn: $dry)
+                .font(AppFont.body)
+            Toggle("Thin", isOn: $thin).controlFill()
+            Picker("Team", selection: $team) { Text("One").tag(1) }
+                .pickerStyle(.radioGroup)
+                .labelsHidden()
+                .controlFill()
+            Picker("Level", selection: $level) { Text("One").tag(1) }
+                .pickerStyle(.segmented)
+            Stepper(value: $n, in: 0...9) { Text("\\(n)") }
+            AppUpdatesToggle(store: store)
+            Picker("Device", selection: $device) { Text("One").tag(1) }
+                .controlFill()
+                .labelsHidden()
+                .pickerStyle(.menu)
+            Picker("TV", selection: $tv) { Text("One").tag(1) }
+                .controlText()
+                .labelsHidden()
+                .pickerStyle(.menu)
+            Picker("Store", selection: $store) { Text("One").tag(1) }.controlFill()
+            Picker("Country", selection: $country) { Text("One").tag(1) }.controlText().help(note)
+            Picker("Mode", selection: $mode) { Text("One").tag(1) }.controlText().pickerStyle(.segmented)
+            Picker("Both", selection: $both) { Text("One").tag(1) }.controlFill().controlText()
+            Toggle("Text", isOn: $text).controlText()
+            """
+        XCTAssertEqual(Self.mistinted(in: sample), [
+            #"Toggle("Dry run", isOn: $dry) wants .controlFill()"#,
+            #"Picker("Level", selection: $level) { Text("One").tag(1) } wants .controlFill()"#,
+            #"Stepper(value: $n, in: 0...9) { Text("\(n)") } wants .controlFill()"#,
+            #"Picker("Device", selection: $device) { Text("One").tag(1) } wants .controlText()"#,
+            #"Picker("Store", selection: $store) { Text("One").tag(1) }.controlFill() wants .controlText()"#,
+            #"Picker("Mode", selection: $mode) { Text("One").tag(1) }.controlText().pickerStyle(.segmented) wants .controlFill()"#,
+            #"Picker("Both", selection: $both) { Text("One").tag(1) }.controlFill().controlText() wants .controlText()"#,
+            #"Toggle("Text", isOn: $text).controlText() wants .controlFill()"#,
+        ])
+    }
+
+    /// Every toggle, picker and stepper in the app takes exactly one of
+    /// `controlFill()` and `controlText()`. A checkbox's tick, a switch's
+    /// knob, a radio dot and a segmented selection sit on `accentSelect`,
+    /// white at 6.29:1; without it they take the app's tint, and white on
+    /// that is 2.98:1. A menu picker draws its chosen value as text in its
+    /// tint, which takes the tint itself, `accent`: in the fill it was
+    /// 2.57:1 on its card.
+    func test_every_toggle_picker_and_stepper_takes_the_control_fill_or_a_menu_picker_the_control_text() throws {
+        let sources = try ObservableStoresTests.appSources()
+        XCTAssertGreaterThan(sources.count, 50, "premise: the app's sources were found")
+        var controls = 0
+        var menuPickers = 0
+        var mistinted: [String] = []
+        for (path, source) in sources {
+            let found = ControlLabelFontScanTests.controls(in: source, named: Self.filledControls)
+            controls += found.count
+            menuPickers += found.filter { Self.wantedTint($0) == "controlText()" }.count
+            mistinted += Self.mistinted(in: source).map { "\(path): \($0)" }
+        }
+        XCTAssertGreaterThanOrEqual(controls, 40, "premise: the app's toggles, pickers and steppers were found")
+        XCTAssertGreaterThanOrEqual(menuPickers, 3, "premise: the app's menu pickers were found")
+        XCTAssertEqual(mistinted, [], """
+            A toggle, picker or stepper doesn't take the one tint it wants. With .controlFill() \
+            missing, its fill is the app's tint (Palette.accent), and a white glyph on it is \
+            2.98:1. A menu picker (.menu, or no style, which is the menu on macOS) draws its \
+            value as text: with .controlFill() it's the fill as text, 2.57:1. Take exactly the \
+            one named:
+            \(mistinted.joined(separator: "\n"))
+            """)
+    }
+
+    // MARK: Links
+
+    /// A link: a `Link`, or a button in the link style.
+    static func isLink(_ control: ControlLabelFontScanTests.Control) -> Bool {
+        control.name == "Link"
+            || control.modifiers.contains { $0 == "buttonStyle(.link)" || $0 == "buttonStyle(LinkButtonStyle())" }
+    }
+
+    /// The first lines of `source`'s links that don't take `linkText()`.
+    static func unthemedLinks(in source: String) -> [String] {
+        ControlLabelFontScanTests.controls(in: source, named: ["Link", "Button"])
+            .filter { isLink($0) && !$0.modifiers.contains("linkText()") }
+            .map(\.line)
+    }
+
+    /// The scan finds a `Link` and a link-style button without the link
+    /// text, passes over the ones with it wherever it sits in the chain,
+    /// and over a doc comment, a string, another button and a
+    /// `NavigationLink`.
+    func test_the_scan_finds_a_link_without_the_link_text() {
+        let sample = #"""
+            /// A doc comment's `Link("Docs", destination: url)` is no control.
+            Link(Self.linkLabel, destination: Self.keysURL)
+                .controlSize(.small)
+            Link(FreeSetupStep.linkLabel(for: url), destination: url)
+                .linkText()
+                .controlSize(.small)
+            Button(link.title) { NSWorkspace.shared.open(link.url) }
+                .buttonStyle(.link)
+                .controlSize(.small)
+            Button(other.title) { open(other.url) }.buttonStyle(.link).controlSize(.small).linkText()
+            Button("Copy") { copy() }.buttonStyle(.borderless)
+            NavigationLink("Next", value: 1)
+            Text("Link(\"Docs\", destination: url)")
+            """#
+        XCTAssertEqual(Self.unthemedLinks(in: sample), [
+            "Link(Self.linkLabel, destination: Self.keysURL)",
+            "Button(link.title) { NSWorkspace.shared.open(link.url) }",
+        ])
+    }
+
+    /// Every link in the app takes `linkText()`, so its title is the app's
+    /// tint, `accent`, 5.98:1 on the page. SwiftUI draws a `Link` and a
+    /// link-style button in the system link blue whatever the tint. Each
+    /// `.buttonStyle(.link)` is on a button of its own, where the scan sees
+    /// it.
+    func test_every_link_takes_the_link_text() throws {
+        let sources = try ObservableStoresTests.appSources()
+        XCTAssertGreaterThan(sources.count, 50, "premise: the app's sources were found")
+        var links = 0
+        var linkStyles = 0
+        var linkStyledButtons = 0
+        var unthemed: [String] = []
+        for (path, source) in sources {
+            let found = ControlLabelFontScanTests.controls(in: source, named: ["Link", "Button"])
+            links += found.filter(Self.isLink).count
+            linkStyledButtons += found.filter { $0.name == "Button" && Self.isLink($0) }.count
+            let code = NoRealDefaultsTests.blankCommentsAndStrings(source)
+            linkStyles += code.components(separatedBy: ".buttonStyle(.link)").count - 1
+                + code.components(separatedBy: ".buttonStyle(LinkButtonStyle())").count - 1
+            unthemed += Self.unthemedLinks(in: source).map { "\(path): \($0)" }
+        }
+        XCTAssertGreaterThanOrEqual(links, 3, "premise: the app's links were found")
+        XCTAssertEqual(linkStyles, linkStyledButtons, "a .buttonStyle(.link) not on a button of its own")
+        XCTAssertEqual(unthemed, [], """
+            A link doesn't take .linkText(), so it's drawn in the system link blue: on macOS, \
+            SwiftUI's link look ignores the app's tint. Add .linkText():
+            \(unthemed.joined(separator: "\n"))
+            """)
+    }
+
+    /// Drawn, a `Link` and a link-style button are the system link blue
+    /// under the app's tint, and the tint with `linkText()`.
+    func test_a_link_with_the_link_text_is_drawn_in_the_tint() throws {
+        let tint = try AppPageLayoutBTests.drawn(Palette.accent)
+        let blue = try AppPageLayoutBTests.drawn(Color(nsColor: .linkColor))
+        func distance(_ a: NSColor, _ b: NSColor) -> Double {
+            let (r, g, bl) = (a.redComponent - b.redComponent, a.greenComponent - b.greenComponent,
+                              a.blueComponent - b.blueComponent)
+            return Double(r * r + g * g + bl * bl)
+        }
+        let url = URL(string: "https://example.invalid")!
+        // Large and heavy: enough pixels of the title's own color to count.
+        let font = Font.system(size: 48, weight: .black)
+        let links: [(String, AnyView, Bool)] = [
+            ("a Link", AnyView(Link("WWWW", destination: url).font(font).tint(Palette.accent)), false),
+            ("a Link with linkText()", AnyView(Link("WWWW", destination: url).linkText().font(font)
+                .tint(Palette.accent)), true),
+            ("a link-style button", AnyView(Button("WWWW") {}.buttonStyle(.link).font(font)
+                .tint(Palette.accent)), false),
+            ("a link-style button with linkText()", AnyView(Button("WWWW") {}.buttonStyle(.link).linkText()
+                .font(font).tint(Palette.accent)), true),
+        ]
+        for (name, view, themed) in links {
+            let drawn = try XCTUnwrap(try fill(of: view, minSaturation: 0.25), "\(name) drew nothing colored")
+            XCTAssertEqual(distance(drawn, tint) < distance(drawn, blue), themed,
+                           "\(name) is drawn in \(themed ? "the tint" : "the link blue"): \(drawn)")
+        }
+    }
+
+    /// The color most of `view`'s strongly colored pixels are, drawn alone
+    /// as the front window's, or nil when it draws none. Colored is at
+    /// least `minSaturation`: the tint, a pale purple, is about 0.4 drawn.
+    private func fill<V: View>(of view: V, minSaturation: CGFloat = 0.45) throws -> NSColor? {
+        let box = hosted(view.padding(8).environment(\.controlActiveState, .key), width: 200)
+        settle(box, seconds: 0.2)
+        defer { takeDown(box) }
+        let content = try XCTUnwrap(box.window.contentView)
+        let picture = try XCTUnwrap(content.bitmapImageRepForCachingDisplay(in: content.bounds))
+        content.cacheDisplay(in: content.bounds, to: picture)
+        var counts: [Int: (count: Int, color: NSColor)] = [:]
+        for x in 0..<picture.pixelsWide {
+            for y in 0..<picture.pixelsHigh {
+                guard let color = picture.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                      color.saturationComponent > minSaturation, color.brightnessComponent > 0.3 else { continue }
+                let key = Int(color.redComponent * 31) << 10 | Int(color.greenComponent * 31) << 5
+                    | Int(color.blueComponent * 31)
+                counts[key] = (count: (counts[key]?.count ?? 0) + 1, color: color)
+            }
+        }
+        guard let top = counts.values.max(by: { $0.count < $1.count }), top.count > 50 else { return nil }
+        return top.color
+    }
+
+    /// Drawn under the app's tint, a default button and a filled one are
+    /// filled with `accentSelect`: nearer it than the tint. So are a checked
+    /// checkbox, a switch that's on and a segmented picker's selection, each
+    /// one that this run draws with a fill. Skips when neither button draws
+    /// a fill (the test host isn't the active app).
+    func test_default_and_filled_buttons_and_controls_are_filled_with_the_darker_purple() throws {
+        let want = try AppPageLayoutBTests.drawn(Palette.accentSelect)
+        let tint = try AppPageLayoutBTests.drawn(Palette.accent)
+        func distance(_ a: NSColor, _ b: NSColor) -> Double {
+            let (r, g, bl) = (a.redComponent - b.redComponent, a.greenComponent - b.greenComponent,
+                              a.blueComponent - b.blueComponent)
+            return Double(r * r + g * g + bl * bl)
+        }
+        let buttons: [(String, AnyView)] = [
+            ("a default button", AnyView(Button("Save") {}.defaultButton().tint(Palette.accent))),
+            ("a filled button", AnyView(Button("Get") {}.buttonStyle(FilledButtonStyle()).tint(Palette.accent))),
+        ]
+        for (name, view) in buttons {
+            guard let drawn = try fill(of: view) else {
+                throw XCTSkip("this run draws \(name) without a fill: the test host isn't the active app")
+            }
+            XCTAssertLessThan(distance(drawn, want), distance(drawn, tint),
+                              "\(name) is filled with accentSelect, not the tint: \(drawn)")
+        }
+        let controls: [(String, AnyView)] = [
+            ("a checked checkbox", AnyView(Toggle("On", isOn: .constant(true)).controlFill()
+                .toggleStyle(.checkbox).tint(Palette.accent))),
+            ("a switch that's on", AnyView(Toggle("On", isOn: .constant(true)).controlFill()
+                .toggleStyle(.switch).tint(Palette.accent))),
+            ("a segmented picker", AnyView(Picker("Pick", selection: .constant(1)) {
+                Text("One").tag(1)
+                Text("Two").tag(2)
+            }.controlFill().pickerStyle(.segmented).labelsHidden().tint(Palette.accent))),
+        ]
+        for (name, view) in controls {
+            // A control this run draws with no colored fill has none to check.
+            guard let drawn = try fill(of: view) else { continue }
+            XCTAssertLessThan(distance(drawn, want), distance(drawn, tint),
+                              "\(name) is filled with accentSelect, not the tint: \(drawn)")
+        }
     }
 }

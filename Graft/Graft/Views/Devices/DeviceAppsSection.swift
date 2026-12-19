@@ -86,6 +86,26 @@ struct DeviceAppsSection: View {
     /// update is its tooltip. Empty, the default, for a page that has no
     /// update to name, as an Apple TV's: Update never covers a tvOS app.
     var updates: [String: String] = [:]
+    /// The name of this device when it has no LiveContainer
+    /// (`DeviceRecord.liveContainerKnownMissing`), else nil. A LiveContainer
+    /// app's row then never reads Up to date either: its delivery went into
+    /// a LiveContainer that is gone, so it says when it was delivered, as the
+    /// app page's line does, and the tooltip says what's missing, in the
+    /// bar's words (`BuildTargetBar.liveContainerMissingLine`). A sideloaded
+    /// app's row is unchanged. Nil, the default, for a page with no such
+    /// device, as an Apple TV's.
+    var liveContainerMissingOn: String? = nil
+    /// An Apple TV's free-signed apps, by config key: when each stops opening
+    /// (spec §5.6), with Re-sign. An app with none has no such line, and
+    /// with none at all neither has the 7-day line below the rows. Empty, the
+    /// default, for a page that isn't a free Apple ID's Apple TV.
+    var expiries: [String: XcodeTVRowExpiry] = [:]
+    /// Re-sign was pressed on this app (its config key).
+    var onResign: ((String) -> Void)? = nil
+    /// Why Re-sign is off: what holds Graft's busy slot
+    /// (`ConfigStore.Busy.explanation`), on its tooltip, as Build & Install
+    /// says it. Nil: it's on.
+    var resignBusy: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: Metrics.titleGap) {
@@ -113,17 +133,29 @@ struct DeviceAppsSection: View {
                 // its highlight, so the rows keep the same distance apart.
                 VStack(alignment: .leading, spacing: onSelectApp == nil ? Metrics.rowGap : 0) {
                     ForEach(apps) { app in
+                        let goneFrom = app.delivery == .livecontainer ? liveContainerMissingOn : nil
                         DeviceAppDeliveryRow(
                             app: app,
                             state: Self.state(of: app.name, in: readout),
                             status: Self.statusLine(of: app.name, in: readout, kind: kind,
-                                                    update: updates[app.name]),
+                                                    update: updates[app.name],
+                                                    liveContainerMissingOn: goneFrom),
                             help: Self.statusHelp(of: app.name, in: readout, kind: kind,
-                                                  update: updates[app.name]),
+                                                  update: updates[app.name],
+                                                  liveContainerMissingOn: goneFrom),
                             artwork: artwork.image(for: app.bundleId),
-                            onOpen: Self.opener(onSelectApp, app: app.name)
+                            onOpen: Self.opener(onSelectApp, app: app.name),
+                            expiry: expiries[app.name],
+                            onResign: onResign.map { resign in { resign(app.name) } },
+                            resignBusy: resignBusy
                         )
                     }
+                }
+                if !expiries.isEmpty {
+                    Text(XcodeTVExpiry.sevenDayLine)
+                        .font(AppFont.monoSmall)
+                        .foregroundStyle(Palette.textDim)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -182,16 +214,19 @@ struct DeviceAppsSection: View {
     /// are rather than collapsing to a shrug: "we haven't asked yet" must
     /// never render as "never delivered", which is the one wrong answer this
     /// section can give. An app the CLI described nothing about is Status
-    /// unknown, with the reason on its tooltip (`statusHelp`).
+    /// unknown, with the reason on its tooltip (`statusHelp`). So does one
+    /// whose LiveContainer is gone from this device (`liveContainerMissingOn`,
+    /// the device's name).
     static func statusLine(
         of appName: String, in readout: DeviceDeliveryStore.Readout, kind: String,
-        update: String? = nil, now: Date = .now
+        update: String? = nil, liveContainerMissingOn: String? = nil, now: Date = .now
     ) -> String {
         switch readout {
         case .pending:
             return "Reading this \(kind)'s delivery log…"
         case let .ready(states):
-            if update != nil, let state = states[appName], state.kind == .current {
+            if update != nil || liveContainerMissingOn != nil, let state = states[appName],
+               state.kind == .current {
                 return AppStatusLine.delivered(at: state.pushedDate, now: now)
             }
             return (states[appName]?.kind ?? .unknown).statusLabel
@@ -209,9 +244,11 @@ struct DeviceAppsSection: View {
     /// is to say. For an up to date app with an update due here, the
     /// update (`update`), in place of the CLI's "Up to date with the last
     /// delivery.": the CLI's `summary` stays as it is, and only this row
-    /// says otherwise.
+    /// says otherwise. With no update but a LiveContainer gone from the device
+    /// (`liveContainerMissingOn`), what's missing, in the app page's words.
     static func statusHelp(
-        of appName: String, in readout: DeviceDeliveryStore.Readout, kind: String, update: String? = nil
+        of appName: String, in readout: DeviceDeliveryStore.Readout, kind: String, update: String? = nil,
+        liveContainerMissingOn: String? = nil
     ) -> String? {
         guard case let .ready(states) = readout else { return nil }
         guard let state = states[appName] else {
@@ -220,6 +257,9 @@ struct DeviceAppsSection: View {
             return DeliveryStateRecord.noneReported
         }
         if let update, state.kind == .current { return update }
+        if let device = liveContainerMissingOn, state.kind == .current {
+            return BuildTargetBar.liveContainerMissingLine(name: device)
+        }
         // `never`, on this device's page, is about this device.
         return state.kind == .never ? notDeliveredHere(kind: kind) : state.detail
     }
@@ -261,8 +301,24 @@ struct DeviceAppDeliveryRow: View {
     /// Open this app's page (`DeviceAppsSection.onSelectApp`), or nil for a
     /// row that opens nothing: no button and no highlight.
     let onOpen: (() -> Void)?
+    /// When this app stops opening, for a free-signed Apple TV app, and
+    /// Re-sign beside it (`onResign`). Nil: no such line.
+    let expiry: XcodeTVRowExpiry?
+    let onResign: (() -> Void)?
+    /// Why Re-sign is off (`DeviceAppsSection.resignBusy`), or nil.
+    let resignBusy: String?
     /// The pointer is over the row. Only a row with `onOpen` follows it.
     @State private var hovering: Bool
+
+    /// Whether the row shows its delivery status: not while its profile has
+    /// ended, when the expiry's line ("Stopped opening. Re-sign to fix.", or
+    /// "Removed from this Apple TV. Re-sign to put it back.") stands in its
+    /// place. "Up to date" above it read as a second answer to the same
+    /// question.
+    static func showsStatus(expiry: XcodeTVRowExpiry?) -> Bool {
+        guard let expiry else { return true }
+        return expiry.tone != .amber && !expiry.removed
+    }
 
     /// The highlight's inset around the row's content: 8 pt on each side,
     /// and half the list's row gap above and below, so the rows keep
@@ -275,7 +331,8 @@ struct DeviceAppDeliveryRow: View {
 
     init(
         app: AppRecord, state: DeliveryStateRecord?, status: String, help: String?, artwork: NSImage?,
-        onOpen: (() -> Void)? = nil, hovering: Bool = false
+        onOpen: (() -> Void)? = nil, hovering: Bool = false,
+        expiry: XcodeTVRowExpiry? = nil, onResign: (() -> Void)? = nil, resignBusy: String? = nil
     ) {
         self.app = app
         self.state = state
@@ -283,6 +340,9 @@ struct DeviceAppDeliveryRow: View {
         self.help = help
         self.artwork = artwork
         self.onOpen = onOpen
+        self.expiry = expiry
+        self.onResign = onResign
+        self.resignBusy = resignBusy
         _hovering = State(initialValue: hovering)
     }
 
@@ -315,10 +375,9 @@ struct DeviceAppDeliveryRow: View {
             // 22pt: this is a scannable list inside a pane that also carries a
             // header, a stat strip and (from Task 11) a decrypt card, so the
             // row is smaller than the sidebar's 28 rather than larger.
-            // `app.name` and not the display name, matching `AppSidebarRow`:
-            // the tile's letters come from the config key, so the same app
+            // The display name, as `AppSidebarRow` passes it, so the same app
             // draws the same tile in both lists.
-            AppIcon(name: app.name, size: 22, image: artwork)
+            AppIcon(displayName: app.shownName, size: 22, image: artwork)
             VStack(alignment: .leading, spacing: 2) {
                 Text(app.shownName)
                     .font(AppFont.bodyMedium)
@@ -331,15 +390,43 @@ struct DeviceAppDeliveryRow: View {
                 // cannot punctuate them differently from the one in the
                 // sidebar. One line, tail-truncated, with the line itself on
                 // hover where there's no sentence behind it (the pending line
-                // names the device's kind).
-                Text(status)
-                    .font(AppFont.monoSmall)
-                    .foregroundStyle(Palette.textDim)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .help(help ?? status)
+                // names the device's kind). Not while a free profile has ended:
+                // the expiry's line says it then (`showsStatus`).
+                if Self.showsStatus(expiry: expiry) {
+                    Text(status)
+                        .font(AppFont.monoSmall)
+                        .foregroundStyle(Palette.textDim)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .help(help ?? status)
+                }
+                if let expiry {
+                    // Amber once the profile has ended (spec §5.6); the line
+                    // is the whole of what the person needs to read.
+                    Text(expiry.text)
+                        .font(AppFont.monoSmall)
+                        .foregroundStyle(expiry.tone == .amber ? Palette.warn : Palette.textDim)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .help(expiry.text)
+                    // A failed re-sign is said here, on the row: no alert.
+                    if let message = expiry.message {
+                        Text(message)
+                            .font(AppFont.monoSmall)
+                            .foregroundStyle(Palette.warn)
+                            .lineLimit(3)
+                            .truncationMode(.tail)
+                            .help(message)
+                    }
+                }
             }
             Spacer(minLength: Metrics.controlGap)
+            if let expiry, let onResign {
+                if expiry.resigning { ProgressView().controlSize(.small) }
+                Button(XcodeTVExpiry.resignLabel, action: onResign)
+                    .disabled(expiry.resigning || resignBusy != nil)
+                    .help(resignBusy ?? "")
+            }
             // `needsAttention`, not a comparison against the kinds — the same
             // call `AppSidebarRow` makes, and for the reason that property's
             // doc gives: which states earn a mark is decided exactly once, on

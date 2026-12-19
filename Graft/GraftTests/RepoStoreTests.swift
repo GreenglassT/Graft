@@ -129,7 +129,7 @@ final class RepoStoreTests: XCTestCase {
         let texts = try AccessibilityTree.texts(in: box.window)
         XCTAssertFalse(texts.contains(CanisterStoreTests.sentence), "no line after a failure: \(texts)")
         XCTAssertTrue(texts.contains("Couldn't apply that change"), "the banner's title: \(texts)")
-        XCTAssertTrue(texts.contains { $0.contains("not a .deb of com.example.exampletweak") },
+        XCTAssertTrue(texts.contains { $0.contains("Not a .deb of com.example.exampletweak") },
                       "the CLI's words: \(texts)")
         XCTAssertTrue(texts.contains("1 package"), "the toolbar's count: \(texts)")
     }
@@ -799,5 +799,40 @@ final class RepoStoreTests: XCTestCase {
         } catch {
             // expected
         }
+    }
+
+    // MARK: Selection look and the Downloaded mark
+
+    /// The repo list takes the inset style the Library's other lists use, not
+    /// the sidebar style, which draws an unfocused selection near-black on the
+    /// pane's plain background. A list's style can't be read back from a
+    /// hosted window, so this reads the source.
+    func test_the_repo_list_uses_the_inset_style() throws {
+        let url = try SourceScan.appSources().appendingPathComponent("Views/Repos/ReposView.swift")
+        let text = try String(contentsOf: url, encoding: .utf8)
+        XCTAssertTrue(text.contains(".listStyle(.inset)"), "inset list")
+        XCTAssertFalse(text.contains(".listStyle(.sidebar)"), "no sidebar list")
+    }
+
+    /// A package row whose file is in the library says Downloaded in place of
+    /// its Download button.
+    @MainActor
+    func test_a_package_row_says_downloaded_only_when_its_file_is_in_the_library() async throws {
+        try AccessibilityTree.requireServed()
+        let (store, _) = try await pane(try paneCLI())
+        func state(_ files: Set<String>) throws -> (marked: Bool, buttons: Int) {
+            let box = hosted(ReposView(store: store, selectedRepo: Self.repoURL, downloadedFilenames: files),
+                             size: CanisterStoreTests.paneSize)
+            settle(box)
+            let nodes = try AccessibilityTree.nodes(in: box.window)
+            return (nodes.contains { ($0.value as? String) == "Downloaded" },
+                    nodes.filter { $0.role == kAXButtonRole && $0.name == "Download" }.count)
+        }
+        let held = try state(["com.example.exampletweak_1.0.0.deb"])
+        XCTAssertTrue(held.marked, "marked when held")
+        XCTAssertEqual(held.buttons, 1, "only the column header when held")
+        let empty = try state([])
+        XCTAssertFalse(empty.marked, "unmarked when not held")
+        XCTAssertEqual(empty.buttons, 2, "header and the row's button")
     }
 }

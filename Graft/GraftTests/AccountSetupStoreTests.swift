@@ -151,7 +151,7 @@ final class AccountSetupStoreTests: XCTestCase {
         XCTAssertEqual(store.step, .paidForm)
         XCTAssertEqual(store.form.password, "")
         XCTAssertEqual(store.form.p12Path, "/tmp/example/Certificates.p12", "the choices stay")
-        XCTAssertEqual(store.error, "the Keychain refused the password")
+        XCTAssertEqual(store.error, "The Keychain refused the password.")
     }
 
     func test_a_failed_review_stays_on_the_form_and_clears_the_password() async throws {
@@ -163,7 +163,7 @@ final class AccountSetupStoreTests: XCTestCase {
 
         XCTAssertEqual(store.step, .paidForm)
         XCTAssertEqual(store.form.password, "")
-        XCTAssertEqual(store.error, "wrong password for Certificates.p12")
+        XCTAssertEqual(store.error, "Wrong password for Certificates.p12")
     }
 
     func test_back_and_cancel_clear_the_password() async throws {

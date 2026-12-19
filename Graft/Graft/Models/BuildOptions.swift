@@ -57,6 +57,17 @@ struct BuildOptions: Equatable {
     /// Only a dry run's preview sends it now: a real export writes into a new
     /// staging folder, and the app does the replacing (`ExportStaging.place`).
     var exportReplacing = false
+    /// Leave the app's extensions out (`--no-extensions`): an Apple TV app
+    /// signed through the person's own Xcode whose extensions need more of
+    /// the week's App IDs than are left.
+    ///
+    /// **An action's field, like `forPlaycover`.** The app page's answer to
+    /// that offer sets it on a copy of the options the stopped build ran
+    /// with (`withoutExtensions()`), for one launch. Build options never
+    /// sets it, so its pill shows only on the build that answer starts,
+    /// while that build runs (`AppDetailView.launchedOptions`). An export
+    /// signs nothing, so it drops it (`activeOptions`).
+    var noExtensions = false
 
     /// One active, non-default selection. Typed so consumers can map a pill
     /// back to the field that produced it with an exhaustive switch, rather
@@ -83,6 +94,8 @@ struct BuildOptions: Equatable {
         /// An export: the IPA as far as cyan, unsigned, written to `path`.
         /// `replacing` sends `--overwrite`.
         case exportIPA(path: String, replacing: Bool)
+        /// An Apple TV app through Xcode, without its extensions.
+        case noExtensions
 
         /// Fallback label. Consumers that can do better — e.g. resolving a
         /// UDID to a device name — should.
@@ -101,6 +114,7 @@ struct BuildOptions: Equatable {
             case .skipDecryptCheck: return "skip-decrypt-check"
             case .device(let udid): return "device: \(udid)"
             case .exportIPA: return "export-ipa"
+            case .noExtensions: return "no-extensions"
             }
         }
 
@@ -130,7 +144,7 @@ struct BuildOptions: Equatable {
             // Its own reason, for `.forPlaycover`'s: "Install skipped" would
             // describe a phone build held back, and an export is a file.
             case .exportIPA: return "Exported to a file"
-            case .skipDecryptCheck, .device: return nil
+            case .skipDecryptCheck, .device, .noExtensions: return nil
             }
         }
 
@@ -172,7 +186,7 @@ struct BuildOptions: Equatable {
             // An export never asks for a device, dry run or not: the CLI
             // gates every device step on it (`_build_one`'s `exporting`).
             case .forPlaycover, .skipInstall, .exportIPA: return false
-            case .skipDecryptCheck, .device: return true
+            case .skipDecryptCheck, .device, .noExtensions: return true
             }
         }
 
@@ -189,6 +203,7 @@ struct BuildOptions: Equatable {
             case let .exportIPA(path, replacing):
                 return [CLIContract.Flag.exportIPA, path]
                     + (replacing ? [CLIContract.Flag.overwrite] : [])
+            case .noExtensions: return [CLIContract.Flag.noExtensions]
             }
         }
     }
@@ -227,6 +242,7 @@ struct BuildOptions: Equatable {
         if skipInstall || forPlaycover { options.append(.skipInstall) }
         if skipDecryptCheck { options.append(.skipDecryptCheck) }
         if let udid = deviceUDID, !udid.isEmpty { options.append(.device(udid: udid)) }
+        if noExtensions { options.append(.noExtensions) }
         return options
     }
 
@@ -251,6 +267,14 @@ struct BuildOptions: Equatable {
     func installSkipped() -> BuildOptions {
         var options = self
         options.skipInstall = true
+        return options
+    }
+
+    /// These options without the app's extensions, for one build: the
+    /// extensions offer's answer (`noExtensions`).
+    func withoutExtensions() -> BuildOptions {
+        var options = self
+        options.noExtensions = true
         return options
     }
 

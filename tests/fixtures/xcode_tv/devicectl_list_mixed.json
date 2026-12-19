@@ -1,0 +1,44 @@
+{
+  "info": {"outcome": "success"},
+  "result": {
+    "devices": [
+      {
+        "_deprecationNotice": {"deprecatedFields": ["hardwareProperties", "deviceProperties", "connectionProperties"],
+                               "replacement": "properties"},
+        "properties": {
+          "hardware": {"platform": "tvOS", "udid": "0000XXXX-XXXXXXXXXXXXXX0A"},
+          "connection": {"pairingState": "paired"},
+          "software": {"osVersionNumber": {"components": [27, 2, 1], "originalComponentsCount": 3, "stringValue": "27.2.1"}}
+        },
+        "deviceProperties": {"name": "Example TV", "osVersionNumber": "26.1"},
+        "hardwareProperties": {"platform": "tvOS", "udid": "0000XXXX-XXXXXXXXXXXXXX0A"},
+        "connectionProperties": {"pairingState": "unpaired"}
+      },
+      {
+        "deviceProperties": {"name": "Example TV 2", "osVersionNumber": "18.2.1"},
+        "hardwareProperties": {"platform": "tvOS", "udid": "0000XXXX-XXXXXXXXXXXXXX0B"},
+        "connectionProperties": {"pairingState": "unpaired"}
+      },
+      "not a device",
+      {"properties": "not an object", "hardwareProperties": ["tvOS"]},
+      {"properties": {"hardware": {"platform": "tvOS", "udid": 7}}},
+      {
+        "properties": {
+          "hardware": {"platform": "tvOS", "udid": "0000XXXX-XXXXXXXXXXXXXX0D"},
+          "connection": {"pairingState": "paired"},
+          "software": {"osVersionNumber": {"components": [27, 0], "originalComponentsCount": 2}}
+        }
+      },
+      {
+        "properties": {
+          "hardware": {"platform": "tvOS", "udid": "0000XXXX-XXXXXXXXXXXXXX0E"},
+          "software": {"osVersionNumber": "not a version"}
+        },
+        "connectionProperties": {"pairingState": "paired"}
+      },
+      {
+        "properties": {"hardware": {"platform": "iOS", "udid": "0000XXXX-XXXXXXXXXXXXXX0C"}}
+      }
+    ]
+  }
+}

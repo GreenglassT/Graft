@@ -856,8 +856,8 @@ struct DeviceDecryptSection: View {
             // A Label, not the glyph with `.accessibilityLabel`: a Menu's
             // name comes from its label (`BuildsView`'s Actions).
             Menu {
-                Toggle(Self.keepExtensionsLabel, isOn: $keepExtensions)
-                Toggle(Self.verboseLabel, isOn: $verboseDump)
+                Toggle(Self.keepExtensionsLabel, isOn: $keepExtensions).controlFill()
+                Toggle(Self.verboseLabel, isOn: $verboseDump).controlFill()
             } label: {
                 Label { Text(Self.optionsLabel) } icon: { Symbols.rowMenu.image }
                     .labelStyle(.iconOnly)

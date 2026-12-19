@@ -524,6 +524,16 @@ def check_frida_ios_dump(app: Path, report: Report) -> None:
                  f"{len(problems)} wrong" if problems else "", output="\n".join(problems))
 
 
+def check_xcode_tv_stub(app: Path, report: Report) -> None:
+    """2.8: graft's package in the app carries the Apple TV stub project,
+    which a free Apple ID's Apple TV install builds with the person's own
+    Xcode (graft_bundle.XCODE_TV_STUB_FILES)."""
+    gb = _stage_module()
+    problems = gb.xcode_tv_stub_problems(app / "Contents")
+    report.check(f"{gb.XCODE_TV_STUB_IN_APP} holds the Apple TV stub project", not problems,
+                 f"{len(problems)} missing" if problems else "", output="\n".join(problems))
+
+
 #: Every entitlement in the bundle, by Mach-O (path under Contents): ipatool's
 #: two, and nothing anywhere else. Its Unicorn emulator needs MAP_JIT memory
 #: for its code translator (allow-jit), and the Unicorn it downloads on first
@@ -2180,6 +2190,7 @@ def verify_app(app: Path, report: Report, work: Path, *, gatekeeper_accepted: bo
     check_go_modules(app, report, work, arch=arch)
     check_ios_code(app, report)
     check_frida_ios_dump(app, report)
+    check_xcode_tv_stub(app, report)
     check_architectures(app, report, arch=arch)
     check_bundle_arch(app, report, arch=arch)
     check_minimum_macos(app, report, arch=arch)

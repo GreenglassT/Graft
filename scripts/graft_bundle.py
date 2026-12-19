@@ -1728,6 +1728,27 @@ def stage_preferences_stub(contents: Path, work: Path | None = None) -> Path:
     return staged
 
 
+# ------------------------------------------------- the Apple TV stub project
+
+#: The Apple TV stub project (graft_ipa/stubs/xcode-tv-stub), where Graft.app
+#: carries it, relative to Contents. It comes in graft's own wheel, as every
+#: file under graft_ipa does; nothing here builds or signs it. A free Apple
+#: ID's Apple TV install builds it with the person's own Xcode
+#: (graft_ipa/xcode_tv/stub.py), and verify-bundle checks it's there.
+XCODE_TV_STUB_IN_APP = Path("Resources/GraftPython/lib/python3.13/site-packages/graft_ipa/stubs/xcode-tv-stub")
+#: What a build of it can't do without: the project and its one source.
+XCODE_TV_STUB_FILES = ("Stub.xcodeproj/project.pbxproj", "Stub/StubApp.swift")
+
+
+def xcode_tv_stub_problems(contents: Path) -> list[str]:
+    """What's missing from the Apple TV stub project in the app whose
+    Contents is `contents`: each of XCODE_TV_STUB_FILES must be a file
+    there, not a link."""
+    folder = contents / XCODE_TV_STUB_IN_APP
+    return [f"{XCODE_TV_STUB_IN_APP}/{rel} is missing" for rel in XCODE_TV_STUB_FILES
+            if (folder / rel).is_symlink() or not (folder / rel).is_file()]
+
+
 # ------------------------------------------------------------ the Python stage
 
 #: Removed from the staged Python: nothing in the bundle runs them. Paths

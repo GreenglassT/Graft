@@ -41,7 +41,11 @@ Follow these even when a command's hint suggests something else.
    `--appstore-get`, `--appstore-versions`, `--appstore-claim` and `--update`
    without `--plan` read the App Store sign-in from the login keychain. On a
    paid account, `--check`, builds, `--update` without `--plan` and
-   `--lc-install` read the `.p12` password there. `--decrypt-check`,
+   `--lc-install` read the `.p12` password there. On a free Apple ID set up
+   for Apple TV, a build of an Apple TV app, `--update` without `--plan`,
+   `--resign-tv`, and a `--reinstall-build` of one whose profile has ended
+   sign with the person's Xcode signing key in the login keychain, through
+   Xcode (its build of a small project) and `codesign`. `--decrypt-check`,
    `--decrypt` and `--decrypt-frontmost` read a device's root SSH password
    there, and log in to that device as root with it (or with the key
    `GRAFT_SSH_KEY` names). If macOS shows a dialog,
@@ -50,8 +54,8 @@ Follow these even when a command's hint suggests something else.
 7. **Device commands change the person's real phone or tablet.** Say which
    device (from `--devices`) and what will change, and get a yes, before a
    build without `--skip-install`, `--update` without `--plan`,
-   `--reinstall-build`, `--lc-install`, `--lc-push-cert`, `--lc-clean`,
-   `--decrypt`, `--decrypt-frontmost`, `--jit`, `--jit-prepare` or
+   `--reinstall-build`, `--resign-tv`, `--lc-install`, `--lc-push-cert`,
+   `--lc-clean`, `--decrypt`, `--decrypt-frontmost`, `--jit`, `--jit-prepare` or
    `--jit-remove-ddi`. `--update` installs each app on
    every device it's on: its plan (`--update … --plan`) lists them as
    `targets`, so name each device that will install (`install: true`) and
@@ -100,7 +104,7 @@ These report, change nothing on a device or an account, and are safe to run
 without asking: `--version`, `--describe`, `--help`, `--list`, `--tweaks`,
 `--repos`, `--staged-ipas`, `--cached-ipa`, `--inspect-ipa`, `--builds`, `--delivery-state`,
 `--settings`, `--appstore-search`, `--appstore-check`, `--appstore-versions`, `--update --plan` (with or without `--quick`),
-`--search`, `--devices`, `--lc-status`, `--jit-check`, `--reconcile`, `--check-update`,
+`--search`, `--devices`, `--lc-status`, `--jit-check`, `--reconcile`, `--check-update`, `--xcode-tv-status`,
 `--remove-data` (listing only, without `--items`), and a build or a `--jit`
 with `--dry-run`. The steps below that change only Graft's own files (`--add-app`,
 `--appstore-get` for an app the Apple ID has, `--provide-ipa`, `--fetch`,
@@ -405,12 +409,16 @@ the default, a `log` event with `source: "graft"` says where and why. A
 build signed with a profile Graft makes, or `--lc-install`, to a device that
 isn't registered in the person's developer account stops with "… isn't
 registered in your developer account": that's theirs to add at
-developer.apple.com. Graft never registers a device.
+developer.apple.com. Graft never registers a device, with one exception:
+with a free Apple ID, Xcode registers the Apple TV in the person's own free
+team when Graft runs Xcode's build for that TV (see Apple TV through the
+person's own Xcode, below). Graft itself still registers none.
 
 - A build emits `build-start`, a `stage` event {name, status} at the start
   and end of each stage, then exactly one `build-end` {app, ok, stopped,
   elapsed_seconds, error}. A failed one that stopped at a step only the
-  person can take also has `next_step` (`developer-mode`, below).
+  person can take also has `next_step` (`developer-mode`, below; and
+  `extensions-over-limit` for an Apple TV app through Xcode).
 - LiveContainer delivery puts the IPA in LiveContainer's Documents on the
   device. The person then opens LiveContainer and imports it: tell them so.
   You can't do that step, and Graft can't see it.
@@ -690,7 +698,8 @@ installs them on a paired Apple TV over Wi-Fi ([Apple TV](docs/wiki/apple-tv.md)
   event's, say whether the developer account has it (null: no App Store
   Connect key, or it couldn't be read). When it's not true, tell the person
   to add the TV at developer.apple.com under Devices › +, with the platform
-  that includes tvOS and its UDID. Never offer to do it for them.
+  that includes tvOS and its UDID. Never offer to do it for them. (A free
+  Apple ID's TV through Xcode is the one exception, below.)
 - `--forget-device <UDID>` removes this Mac's pairing with an Apple TV (ask
   first, rule 8). Its `device-forgotten` event's `note` says how to remove
   the Mac on the TV too; pass it on.
@@ -703,6 +712,97 @@ installs them on a paired Apple TV over Wi-Fi ([Apple TV](docs/wiki/apple-tv.md)
   again), `appletv-not-paired`, `appletv-unusable`, `appletv-udid-conflict`.
 - Pairing a TV that was paired before keeps the earlier pairing record
   until `--forget-device`; `appletv-paired`'s `replaced` says so.
+
+## Apple TV through the person's own Xcode (free Apple ID)
+
+A free Apple ID installs on an Apple TV through the person's own Xcode, which
+does the signing. Graft reads Xcode and never changes it.
+
+- `--xcode-tv-status [--device <UDID>]` checks six setup rows and emits
+  `xcode-tv-status` {ready, xcode, team_id, free_teams, rows, same_apple_id,
+  team_saved} once. `xcode` is {path, version} or null; `rows` is `xcode`,
+  `first-launch`, `apple-id`, `tv-in-graft`, `tv-in-xcode`, `tvos-supported`,
+  in that order, each {key, ok, waiting, label, fix, action}. The rows can be
+  done top to bottom: `tv-in-graft` comes before Xcode's pairing because Graft
+  checks Xcode's pairing for that TV. `fix` is the sentence to give the
+  person, null when the row is fine. `waiting` is true when the row isn't
+  checked yet because a row above it can't pass: it still has its `fix`, and
+  its `action` is null; the first row that isn't ok is never a waiting one.
+  `action` is `get-xcode`, `open-xcode`, `choose-team`, `add-apple-tv` or
+  null. `ready` is true when all six are ok. `team_saved` is true when config.yaml's
+  `xcode_tv.team_id` is `team_id`: when Xcode has one free team, the status
+  uses it without saving it, and builds need it saved. It only reads: it never
+  opens Xcode, installs or signs.
+- `--xcode-tv-team <TEAMID>` writes `xcode_tv.team_id` to config.yaml, after
+  checking that Xcode lists it as a free team, and emits `xcode-tv-team`
+  {team_id}. A paid team, an unknown team, or a paid config is refused with a
+  plain message. Use it when `team_id` is null and `free_teams` has several:
+  ask the person which Apple ID to use.
+  When `ready` is true and `team_saved` false, run
+  `--xcode-tv-team <team_id>` before an Add or a build. It only records the
+  one free Apple ID Xcode already has, so it needs no question.
+- A build of a tvOS app on a free config with `xcode_tv` works as for a paid
+  one, with the same yes first (rule 7), but its `sign` stage signs through
+  the person's own Xcode: the pre-flight's rows are the TV's and the six
+  above, and a failing one stops the build with that row's fix as
+  `build-end`'s `error`. The stage builds a tiny Xcode project once per
+  bundle ID (each a `log` line), which makes the week's App IDs: a free
+  Apple ID gets 10 in any 7 days, and the app and each of its extensions is
+  one, renamed `<bundle ID>.<TEAMID>`. The first build has Xcode register
+  the TV to that Apple ID's team; nothing else in Graft registers a device.
+  What the app asked for that a free Apple ID can't have (push
+  notifications, iCloud and so on) is said once, as a warning.
+- Before `xcode_tv` is saved, a tvOS app on a free config is refused, with
+  a hint that names `--xcode-tv-status`. Its build fails (exit 1) with
+  "Apple TV app '<name>' builds through Xcode once the Apple TV setup is
+  done", and its `--check` row fails with the same words (exit 3). Add is
+  refused (exit 2) with "An Apple TV app builds through Xcode once the Apple
+  TV setup is done". Never offer `--delivery livecontainer` for a tvOS app:
+  the CLI refuses it.
+- When the extensions would need more App IDs than the week has left,
+  `build-end` has `next_step: "extensions-over-limit"`. Ask the person
+  whether to install without the extensions; if yes, build again with
+  `--no-extensions` (`--update` takes it too, for the builds it runs). When
+  the app's own ID doesn't fit, the error says the date one frees up: wait
+  until then.
+- On such a config, `registered` (on `appletv-paired` and a TV's `device`
+  event) says whether the newest profile Xcode made for the team lists the
+  TV: false until the first build. Don't send the person to
+  developer.apple.com for it.
+- An install the TV refuses because it has as many apps from a free Apple ID
+  as it allows says so: the person removes one from the TV, then builds
+  again.
+- A free profile lasts 7 days, and Xcode makes a new one only after the old
+  one has expired. Each install records when its profile ends, as
+  `profile_expires` (ISO 8601 UTC, ending in `Z`) on the `delivery-state`
+  event for `--device <UDID>`; it's absent for an app that wasn't signed
+  through Xcode. Read it from there: never work it out as 7 days from now.
+- `--resign-tv <app> [--device <UDID>]` signs the archive last installed on
+  that TV again through Xcode, installs it and records the new expiry. It
+  installs on the TV, so it needs a yes (rule 7). Before the old profile ends
+  the expiry stays the same, because Xcode hands back the same profile; it
+  still reinstalls, which closes the app if it's open. When the week's App IDs
+  can't cover it, it fails with the date one frees up; it never offers
+  `--no-extensions`. It first checks that the TV answers a short browse, or a
+  short connection at the address it was last reached at: if neither does, nothing is signed or installed,
+  `build-end` has `waiting: true` with "Couldn't reach <TV>. Make sure it's on and on the same network as
+  this Mac." as `error`, and it exits 0. With `--if-installed`, the flag
+  Graft.app's automatic re-sign uses, it then asks Xcode's device tool whether
+  the TV still has the app, which only reads the TV. If the person deleted
+  it there, nothing is signed or installed, `build-end` has `not_on_tv: true`
+  with "<app> isn't on <TV> anymore, so Graft didn't put it back." as
+  `error`, and it exits 0. If Xcode can't say, the warning "Couldn't ask
+  Xcode which apps the Apple TV has, so Graft re-signs it anyway." comes
+  first, and it re-signs as without the flag. Leave the flag off when the
+  person asks for a re-sign: without it, `--resign-tv` installs the app
+  whether or not the TV has it. If the profile that comes back has
+  already ended, nothing is installed and it exits 7 with "Xcode didn't make
+  a new profile yet. Graft tries again within the hour."
+  A paid config, a non-tvOS app, and an app that wasn't signed through Xcode
+  on that TV are refused with exit 2. It runs in a `build-start` /
+  `build-end` envelope, like `--reinstall-build`. `--reinstall-build` and
+  `--update` sign an expired archive again the same way instead of installing
+  the old signing.
 
 ## Reading results
 

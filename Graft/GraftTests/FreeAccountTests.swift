@@ -397,7 +397,7 @@ final class FreeAccountViewTests: XCTestCase {
     private static let key = #"{"key_id":"K","issuer_id":"I","key_file":"/k.p8","key_file_exists":true}"#
 
     /// Review focus 2: on a free Apple ID a Sideload app's profile switch is
-    /// shown, greyed, with the paid reason.
+    /// shown, grayed, with the paid reason.
     func test_auto_provisioning_is_locked_on_a_free_account() async throws {
         let nodes = try await editSheet(delivery: .sideload, account: .free, keyPart: "null")
         let toggle = try XCTUnwrap(autoProfileToggle(in: nodes), "shown, not hidden")
@@ -449,7 +449,7 @@ final class FreeAccountViewTests: XCTestCase {
         XCTAssertNil(button("Open App Store Connect key settings", in: nodes))
     }
 
-    /// Review focus 2: on a free Apple ID, Delivery is on the sheet, greyed
+    /// Review focus 2: on a free Apple ID, Delivery is on the sheet, grayed
     /// at LiveContainer, with D§6.4's tag; the longer reason is its tooltip.
     func test_the_edit_picker_is_locked_for_a_livecontainer_app_on_a_free_account() async throws {
         let nodes = try await editSheet(delivery: .livecontainer, account: .free)
@@ -614,7 +614,7 @@ final class FreeAccountViewTests: XCTestCase {
     }
 
     /// The share of the window's pixels in a saturated, bright color: the
-    /// app's tint filling a button. Nothing else on the card draws one.
+    /// app's fill in a button. Nothing else on the card draws one.
     private func coloredShare(_ box: Hosted) throws -> Double {
         let content = try XCTUnwrap(box.window.contentView)
         let picture = try XCTUnwrap(content.bitmapImageRepForCachingDisplay(in: content.bounds))
@@ -631,7 +631,7 @@ final class FreeAccountViewTests: XCTestCase {
 
     /// The button is the regular size in each state, not small, and only
     /// Update LiveContainer… is filled: as a value (`SetUpButton.filled`,
-    /// `filledStyle`) and on screen, where it draws the app's tint and the
+    /// `filledStyle`) and on screen, where it draws the app's fill and the
     /// other two draw none. The pixels skip when a prominent button draws
     /// gray (the test host isn't the active app), and each state's are read
     /// with its own window key (`makeKeyForDrawing`): hosting the next state,
@@ -661,9 +661,12 @@ final class FreeAccountViewTests: XCTestCase {
         XCTAssertEqual(DeviceLiveContainerSection.SetUpButton.update.filled, true)
         XCTAssertEqual(DeviceLiveContainerSection.SetUpButton.install.filled, false)
         XCTAssertEqual(DeviceLiveContainerSection.SetUpButton.setUp.filled, false)
-        XCTAssertTrue(type(of: DeviceLiveContainerSection.filledStyle) == BorderedProminentButtonStyle.self,
+        XCTAssertTrue(type(of: DeviceLiveContainerSection.filledStyle) == FilledButtonStyle.self,
                       "prominent")
 
+        // A stock prominent button, not `FilledButtonStyle`: the probe only
+        // checks that this run draws fills at all. Its color is checked in
+        // `ButtonTintTests`.
         let probe = hosted(Button(label) {}.buttonStyle(.borderedProminent).padding(8), width: 260)
         settle(probe, seconds: 0.2)
         let tint = try coloredShare(probe)
@@ -837,7 +840,7 @@ final class FreeAccountViewTests: XCTestCase {
         XCTAssertTrue(shown.contains(AccountMode.free.summary), "\(shown)")
         XCTAssertEqual(shown.filter { $0 == PaidOnly.settings }.count, 1, "one shared line: \(shown)")
         let fields = nodes.filter { $0.role == kAXTextFieldRole }
-        XCTAssertEqual(fields.count, 4, "the three signing fields and Settings › Apple TV's tvOS profile are still shown")
+        XCTAssertEqual(fields.count, 3, "the three signing fields are still shown; a free Apple ID has no tvOS profile")
         XCTAssertTrue(fields.allSatisfy { $0.enabled == false }, "\(fields.map(\.enabled))")
     }
 
@@ -852,7 +855,7 @@ final class FreeAccountViewTests: XCTestCase {
         XCTAssertEqual(add.enabled, false)
         XCTAssertEqual(add.help, PaidOnly.settings)
         let fields = nodes.filter { $0.role == kAXTextFieldRole }
-        XCTAssertEqual(fields.count, 4, "three signing fields and the tvOS profile; no Key ID or Issuer ID")
+        XCTAssertEqual(fields.count, 3, "three signing fields; no tvOS profile, Key ID or Issuer ID")
         XCTAssertTrue(fields.allSatisfy { $0.enabled == false }, "\(fields.map(\.enabled))")
         XCTAssertNil(button("Choose…", in: nodes), "no form")
     }
@@ -947,7 +950,7 @@ final class PaidAccountRefusalTests: XCTestCase {
             )
             XCTAssertFalse(message.contains("error:"), message)
             XCTAssertFalse(message.contains("\n"), "re-flowed, not 80-column: \(message)")
-            XCTAssertTrue(message.contains("hint: with a paid membership, run `graft --init` and "
+            XCTAssertTrue(message.contains("With a paid membership, run `graft --init` and "
                                            + "answer yes: it asks for your .p12 and profile"), message)
             XCTAssertTrue(message.contains("keeping its apps, repos and settings. Apps with no "
                                            + "delivery: key are given delivery: livecontainer"), message)

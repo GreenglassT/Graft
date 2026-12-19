@@ -12,8 +12,9 @@ page is showing.
   That's when LiveContainer signs it and the tweaks start loading.
 - **Sideload delivery (paid only):** Graft signs the IPA with your
   certificate and installs it as a standalone app.
-- **An Apple TV app (paid only)** is always Sideload, installed on a paired
-  Apple TV over Wi-Fi: see [Apple TV](apple-tv.md).
+- **An Apple TV app** is always Sideload, installed on a paired Apple TV over
+  Wi-Fi, with a paid account or a free Apple ID through your own Xcode: see
+  [Apple TV](apple-tv.md).
 
 Build & Install waits until the app has a decrypted IPA and an iPhone or iPad
 is connected, and the build card says which. With no IPA, its status line
@@ -351,10 +352,10 @@ Graft checks your apps for updates at launch and once a day while it's open:
 a newer version on the App Store, a newer build of a tweak an app uses, or a
 build that changed since it was last installed. An app with something to
 update shows an Update chip in the sidebar, and its page says what, followed
-by **Update…**: "Update available: App Store 4.2.0 · 1 tweak · iPhone 15 Pro
+by **Update…**: "Update available: App Store 4.2.0 · 1 tweak · for iPhone 15 Pro
 and iPad mini".
 
-![An app's page whose update line, under the build card, says Update available: App Store 4.2.0 · 1 tweak · iPhone 15 Pro and iPad mini, with Update… right after it. The sidebar has Update all (2) above the apps, and an Update chip on two of them.](img/update-line.png "An app with an update: the page says what, and Update all is above the apps.")
+![An app's page whose update line, under the build card, says Update available: App Store 4.2.0 · 1 tweak · for iPhone 15 Pro and iPad mini, with Update… right after it. The sidebar has Update all (2) above the apps, and an Update chip on two of them.](img/update-line.png "An app with an update: the page says what, and Update all is above the apps.")
 
 - **Update…**, on the page or in the App menu, or a click on the app's
   Update chip, shows what will change, app by app, and each device it

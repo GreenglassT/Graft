@@ -170,6 +170,7 @@ struct RemoveDataSheet: View {
                     Toggle(isOn: checked(item.id)) {
                         Text(item.title).font(AppFont.bodyMedium).foregroundStyle(Palette.text)
                     }
+                    .controlFill()
                     .toggleStyle(.checkbox)
                 } else {
                     Text(item.title).font(AppFont.bodyMedium).foregroundStyle(Palette.textMuted)
@@ -270,7 +271,7 @@ struct RemoveDataSheet: View {
                 Button("Close") { store.close() }
                     .keyboardShortcut(.cancelAction)
                 Button("Quit Graft") { store.quitGraft() }
-                    .keyboardShortcut(.defaultAction)
+                    .defaultButton()
             }
         } else {
             HStack(alignment: .firstTextBaseline) {

@@ -186,11 +186,11 @@ struct AppStoreSignInSheet: View {
                 .keyboardShortcut(.cancelAction)
                 if account.signIn == .needsCode {
                     Button("Verify", action: submitCode)
-                        .keyboardShortcut(.defaultAction)
+                        .defaultButton()
                         .disabled(Self.codeBytes(code).count != 6)
                 } else {
                     Button(Self.signInLabel, action: submitPassword)
-                        .keyboardShortcut(.defaultAction)
+                        .defaultButton()
                         .disabled(account.isSigningIn || account.blockedBy() != nil
                                   || ipatool == nil || store.isLoadingStatus
                                   || !Self.canSignIn(email: email, password: password))

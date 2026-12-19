@@ -63,7 +63,7 @@ struct AppSidebarRow: View {
             // 28, down from 34. The icon is the row's fixed cost and the column
             // lost 60pt; taking six of them back here is cheaper than taking
             // them off the name.
-            AppIcon(name: app.name, size: 28, image: artwork)
+            AppIcon(displayName: app.shownName, size: 28, image: artwork)
             nameColumn(saysSideload: indicator != nil && app.delivery != .livecontainer)
             Spacer(minLength: 4)
             // The row's one chip: its status, else its delivery. Pinned, not

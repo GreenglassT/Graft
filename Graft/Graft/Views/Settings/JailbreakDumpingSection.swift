@@ -20,6 +20,7 @@ struct JailbreakDumpingSection: View {
         settingRow(Self.sectionTitle) {
             VStack(alignment: .leading, spacing: 4) {
                 Toggle(Self.title, isOn: $on)
+                    .controlFill()
                     .font(AppFont.body)
                 Text(Self.note)
                     .font(AppFont.body)

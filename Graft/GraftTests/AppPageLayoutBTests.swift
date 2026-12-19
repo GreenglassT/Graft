@@ -1704,7 +1704,7 @@ final class AppPageLayoutBTests: XCTestCase {
         XCTAssertEqual(AppDetailView.FilledButton.getFree.rowButton, .getFree)
         XCTAssertNil(AppDetailView.FilledButton.buildAndInstall.rowButton)
         XCTAssertNil(AppDetailView.FilledButton.none.rowButton)
-        XCTAssertTrue(type(of: AppStoreSourceRow.filledStyle) == BorderedProminentButtonStyle.self, "prominent")
+        XCTAssertTrue(type(of: AppStoreSourceRow.filledStyle) == FilledButtonStyle.self, "prominent")
         XCTAssertTrue(type(of: AppDetailView.waitingBuildStyle) == BorderedButtonStyle.self, "bordered, not prominent")
     }
 

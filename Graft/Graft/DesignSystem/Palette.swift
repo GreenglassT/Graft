@@ -23,18 +23,28 @@ enum Palette {
     static let textDim = Color(hex: 0x8190A5)
 
     // Accent + semantic
-    static let accent = Color(hex: 0x818CF8)    // app icons, drop-zone hover, log arrows
+    /// The app's tint (`GraftApp`), and a foreground color: an ordinary
+    /// button's title, a link (`linkText()`), a menu picker's chosen value
+    /// (`controlText()`), app icons, the drop zone's hover and the log's
+    /// arrows. 5.98:1 on `bg`, 4.90:1 on `surface`. Never a fill under white
+    /// text, which on it is 2.98:1: that is `accentSelect`.
+    static let accent = Color(hex: 0x818CF8)
     static let success = Color(hex: 0x22C55E)   // build complete, Build label color
     static let warn = Color(hex: 0xFBBF24)      // profile expiring, dump in progress
     static let danger = Color(hex: 0xF87171)    // failed build, missing dep
 
-    /// The app's tint: what fills a selected row and a sheet's default button.
+    /// The app's fill: what a selected row, a default button
+    /// (`defaultButton()`), a filled button (`FilledButtonStyle`) and a
+    /// toggle, stepper or picker other than a menu (`controlFill()`) are
+    /// filled with. It is also the AccentColor asset (Assets.xcassets), which
+    /// AppKit uses for the selected sidebar row and focus rings; the two must
+    /// stay the same color.
     ///
     /// A darker indigo than `accent`, and not interchangeable with it. `accent`
-    /// is a *foreground* color — icons, a hover border, arrows in the log —
-    /// and using it as the tint put white on #818CF8 at 2.98:1 on every
-    /// prominent button and `Palette.text` at 2.85:1 on the selected row. This
-    /// carries them at 6.29:1 and 6.01:1.
+    /// is a *foreground* color — the app's tint, icons, a hover border, arrows
+    /// in the log — and white on #818CF8 is 2.98:1, `Palette.text` 2.85:1.
+    /// This carries them at 6.29:1 and 6.01:1. As text it is the wrong way
+    /// round: a title in it is 2.84:1 on `bg`.
     ///
     /// It reads as selection against `bg` at 2.84:1 rather than the 3:1 a
     /// meaningful boundary would want. That is the deliberate end of a genuine
@@ -56,10 +66,10 @@ enum Palette {
 
     /// Graft's hover fill: behind something clickable while the pointer is
     /// over it, such as a row on a device's page under Apps from Graft.
-    /// `surface` at half opacity, so it's lighter than a selected row's fill:
-    /// a hover never reads as a selection. The pointer stays the arrow. Hover
-    /// styles use this one.
-    static let hover = surface.opacity(0.5)
+    /// `surface`, the card color: visible over `bg`, and quieter than a
+    /// selected row's fill (`accentSelect`), so a hover never reads as a
+    /// selection. The pointer stays the arrow. Hover styles use this one.
+    static let hover = surface
 
     /// The fill behind white text in `ErrorBanner`, and the only reason it is
     /// not `danger`.

@@ -54,6 +54,12 @@ struct SidebarView: View {
     /// Handed to Add App, which opens on From IPA where no get can run
     /// (`AddAppSheet.openingMode`).
     @Environment(\.macSupport) private var mac
+    /// Handed to Add App: a free Apple ID's Apple TV IPA adds once Xcode's
+    /// setup is ready. Nil, the default, says nothing about it.
+    @PassedThrough var xcodeTV: XcodeTVStore? = nil
+    /// Add App's Open Apple TV settings, beside the line saying Xcode's
+    /// setup isn't finished. Nil offers no button.
+    var onOpenAppleTVSettings: (() -> Void)? = nil
 
     @State private var showingAddSheet = false
     @State private var pendingRemove: AppRecord?
@@ -181,7 +187,7 @@ struct SidebarView: View {
             showingAddSheet = true
         }
         .sheet(isPresented: $showingAddSheet) {
-            AddAppSheet(store: store, appStore: appStore, macSupport: mac) { newName in
+            AddAppSheet(store: store, appStore: appStore, macSupport: mac, onAdded: { newName in
                 // Tagged straight from the name, with no lookup in `store.apps`
                 // first. `AppRecord.id` *is* `name` (Models/BuildEvent.swift),
                 // so this already matches a row.
@@ -194,7 +200,7 @@ struct SidebarView: View {
                 // exactly that case, leaving the new app unselected once the
                 // next refresh landed — no confirmation the add had worked.
                 selection = .app(newName)
-            }
+            }, xcodeTV: xcodeTV, onOpenAppleTVSettings: onOpenAppleTVSettings)
         }
         // Edit App's Remove app… shows this same alert (D§7.1, D§6.4).
         .removeAppConfirmation(presenting: $pendingRemove) { app in
@@ -328,13 +334,13 @@ struct SidebarView: View {
     /// only a snapshot of the moment it was drawn. Returns why it failed, or
     /// nil once the app is removed.
     @MainActor
-    static func removeApp(_ app: AppRecord, store: ConfigStore) async -> String? {
+    static func removeApp(_ app: AppRecord, store: ConfigStore, labelForm: Bool = false) async -> String? {
         guard store.buildingApp != app.name else { return stillBuilding(app) }
         do {
             _ = try await store.removeApp(appName: app.name)
             return nil
         } catch {
-            return error.localizedDescription
+            return labelForm ? CLIFailure.afterLabel(error) : error.localizedDescription
         }
     }
 

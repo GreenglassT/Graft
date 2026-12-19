@@ -51,6 +51,11 @@ struct SettingsView: View {
     /// nothing.
     var pasteboard: NSPasteboard? = nil
     var openPortal: @MainActor (URL) -> Void = { _ in }
+    /// A free Apple ID's Apple TV through Xcode, for Settings › Apple TV
+    /// (`AppleTVSettingsSection.xcodeTV`): `ContentView`'s store. Nil, in a
+    /// test of something else, keeps that row paid-only, as before. Only
+    /// handed on: the row observes it.
+    @PassedThrough var xcodeTV: XcodeTVStore? = nil
     @State private var showAccountSheet = false
     @State private var confirmingSwitchToFree = false
     /// The account sheet's Switch all to LiveContainer is running
@@ -456,7 +461,7 @@ struct SettingsView: View {
     // MARK: Account and signing
 
     /// The account, the signing paths and the App Store Connect key: one
-    /// card. On a free Apple ID the paid-only rows stay shown, greyed, under
+    /// card. On a free Apple ID the paid-only rows stay shown, grayed, under
     /// one shared line (D§6.3): the CLI refuses `--signing-*` on a config
     /// with no `signing:` section rather than write half of one, and a field
     /// that vanished would leave the user wondering where it went.
@@ -561,12 +566,26 @@ struct SettingsView: View {
                     onFinished: { showAccountSheet = false },
                     onCancel: { showAccountSheet = false },
                     config: config,
-                    onSwitchingAll: { switchingAll = $0 },
-                    // The checks read each app's delivery: a switched app's
-                    // failing row goes without Check again.
-                    onAppsSwitched: { Task { await store.configWriteLanded() } },
+                    onSwitchingAll: { switching in
+                        switchingAll = switching
+                        if switching {
+                            store.holdConfigWrites()
+                        } else {
+                            Task { await store.releaseConfigWrites() }
+                        }
+                    },
+                    // Each switch changes the app list, and ContentView's hook on
+                    // it reruns the checks (`ContentView.rerunChecksAfterAppChange`).
+                    // The store holds those while Switch all runs and runs the
+                    // checks once when it ends (`holdConfigWrites`).
                     pasteboard: pasteboard,
-                    openPortal: openPortal
+                    openPortal: openPortal,
+                    // Closes the sheet, then lands on this page's Apple TV
+                    // row, as a button elsewhere does (`requestedRow`).
+                    onOpenAppleTVSettings: {
+                        showAccountSheet = false
+                        store.requestedRow = .appleTV
+                    }
                 )
                 .padding(Metrics.paneGutter)
                 .frame(width: 560)
@@ -746,6 +765,7 @@ struct SettingsView: View {
                             .tag(saved)
                     }
                 }
+                .controlText()
                 .labelsHidden()
                 .pickerStyle(.menu)
                 AtOnceFailureLine(text: store.atOnceFailure[.defaultDevice])
@@ -787,6 +807,7 @@ struct SettingsView: View {
                             .foregroundStyle(Palette.text)
                             .monospacedDigit()
                     }
+                    .controlFill()
                     .fixedSize()
                     // The CLI reports null for a value it refuses to read, which
                     // is not the same as absent — every build fails on that
@@ -845,6 +866,7 @@ struct SettingsView: View {
             ForEach(SupportLinks.all, id: \.title) { link in
                 Button(link.title) { NSWorkspace.shared.open(link.url) }
                     .buttonStyle(.link)
+                    .linkText()
                     .controlSize(.small)
             }
             Spacer(minLength: 0)
@@ -860,7 +882,8 @@ struct SettingsView: View {
             SectionTitle(text: Self.otherTitle)
             VStack(alignment: .leading, spacing: Metrics.rowGap) {
                 AppleTVSettingsSection(
-                    store: store, devicesStore: devicesStore, account: account, onAddAppleTV: onAddAppleTV
+                    store: store, devicesStore: devicesStore, account: account, onAddAppleTV: onAddAppleTV,
+                    xcodeTV: xcodeTV
                 )
                 // Its title, the row's own `settingRow`, takes VoiceOver's
                 // focus as the page lands here.
@@ -1066,7 +1089,7 @@ struct SettingsDraftButtons: View {
 
     /// Save's style while it can be clicked. A value, so a test can say
     /// which.
-    static let saveStyle = BorderedProminentButtonStyle()
+    static let saveStyle = FilledButtonStyle()
 
     var body: some View {
         let changed = store.draft.hasChanges(in: group)
@@ -1403,7 +1426,7 @@ struct P12PasswordSheet: View {
                         dismiss()
                     }
                 }
-                .keyboardShortcut(.defaultAction)
+                .defaultButton()
                 .disabled(password.isEmpty || isSaving)
             }
         }
@@ -1473,6 +1496,7 @@ struct UpdatesSection: View {
             SectionTitle(text: "Updates")
             VStack(alignment: .leading, spacing: Metrics.rowGap) {
                 Toggle(Self.toggleTitle, isOn: $updates.dailyCheck)
+                    .controlFill()
                     .font(AppFont.body)
                     .help(Self.toggleHelp)
                 Text(Self.note)
@@ -1480,6 +1504,7 @@ struct UpdatesSection: View {
                     .foregroundStyle(Palette.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
                 Toggle(Self.installToggleTitle, isOn: $updates.autoInstall)
+                    .controlFill()
                     .font(AppFont.body)
                     .disabled(!updates.canUpdate)
                     .help(updates.canUpdate ? Self.installHelp : Self.cannotInstallNote)
@@ -1509,16 +1534,17 @@ struct AppUpdatesToggle: View {
     static let note = "Daily and after changes. Sends bundle IDs to Apple and tweak IDs to canister.me, "
         + "never your Apple ID or a Mac ID."
     /// Every trigger. The device clause is what
-    /// `AppUpdatesStore.deviceSetChanged` does: a change in the connected
-    /// devices reads the plan only while an update waits for a device, at
+    /// `AppUpdatesStore.deviceSetChanged(listed:)` does: a device listing
+    /// reads the plan only when it holds a device an update waits for, at
     /// most every 10 minutes (review part 1, nits).
     static let help = "Once a day; after each download, build, tweak update, update or change to an "
-        + "app's options or tweaks; and when a device connects or disconnects while an update waits "
-        + "for one, at most every 10 minutes."
+        + "app's options or tweaks; and when Graft finds a device that an update waits for, at most "
+        + "every 10 minutes."
 
     var body: some View {
         VStack(alignment: .leading, spacing: Metrics.rowGap) {
             Toggle(Self.title, isOn: $store.checkApps)
+                .controlFill()
                 .font(AppFont.body)
                 .help(Self.help)
             Text(Self.note)

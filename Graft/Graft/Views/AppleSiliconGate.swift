@@ -71,7 +71,7 @@ struct WrongDownloadView: View {
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
             Button(Self.buttonLabel) { openURL(Self.releasesURL) }
-                .keyboardShortcut(.defaultAction)
+                .defaultButton()
         }
         .padding(Metrics.paneGutter)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

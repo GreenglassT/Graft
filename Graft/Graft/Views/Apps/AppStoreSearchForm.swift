@@ -111,6 +111,8 @@ struct AppStoreSearchForm: View {
                     ProgressView().controlSize(.small).accessibilityLabel(Self.searchingLabel)
                 }
             }
+            // The field's own line, so it sits under the field, above the Store row.
+            if case .idle = search.state { line(Self.idle, color: Palette.textDim) }
             storePicker
             stateView
             if let picked { pickedDetails(picked.result) }
@@ -154,6 +156,7 @@ struct AppStoreSearchForm: View {
                         Text(Storefronts.label(code)).tag(code)
                     }
                 }
+                .controlText()
                 .labelsHidden()
                 .fixedSize()
             }
@@ -165,7 +168,7 @@ struct AppStoreSearchForm: View {
     private var stateView: some View {
         switch search.state {
         case .idle:
-            line(Self.idle, color: Palette.textDim)
+            EmptyView()
         case let .noResults(term, country):
             line(Self.noResults(term: term, country: country), color: Palette.textDim)
         case .offline:
@@ -201,7 +204,7 @@ struct AppStoreSearchForm: View {
         let isPicked = picked?.result.id == result.id
         return Button { picked = AppStoreSearchPick(result: result, country: country) } label: {
             HStack(spacing: 10) {
-                AppIcon(name: result.name, size: 32,
+                AppIcon(displayName: result.name, size: 32,
                         image: result.iconPath.flatMap(ArtworkStore.image(atPath:)))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(result.name).font(AppFont.bodyMedium).foregroundStyle(Palette.text).lineLimit(1)

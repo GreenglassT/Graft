@@ -3,6 +3,93 @@
 What changed in each release of Graft, newest first. Each release's download
 is on [GitHub Releases](https://github.com/GreenglassT/Graft/releases).
 
+## 2.8 (2026-12-19)
+
+An Apple TV takes apps on a free Apple ID, through your own Xcode.
+
+### Added
+
+- **Free Apple ID through Xcode.** With Xcode 26 or later and your Apple ID
+  in it, Graft builds and installs Apple TV apps on a free Apple ID. Xcode
+  makes the signing certificate and a 7-day profile, and registers the TV
+  with your free team on the first build. Graft reads Xcode and never
+  changes it, and never asks for your Apple ID password or a code. Settings
+  › Apple TV says Ready or Needs setup, with a checklist of what's left:
+  Xcode installed, Xcode opened once, a free Apple ID in Xcode, the Apple TV
+  paired in Graft, the Apple TV paired in Xcode, and a tvOS that Xcode
+  supports. Each row says what to do, a row that waits on one above it too,
+  and the Apple ID row names the free team Graft uses. A step done in Xcode
+  has a link that opens Xcode or its page in the Mac App Store, and for
+  pairing in Graft, Add Apple TV… is the button above the checklist. With
+  several free Apple IDs in Xcode, you choose one by its team ID. On a free
+  Apple ID with an Apple TV, Graft checks as its window opens, on the pages
+  that need it, and when the window comes forward.
+- On a free Apple ID, Add Apple TV… shows the checklist above pairing, and
+  an Apple TV's page shows it where a paid account's has the
+  developer-portal steps. The Default Apple TV, an Apple TV IPA in Add App,
+  and Build & Install and Reinstall… of an Apple TV app wait for the
+  checklist, and say "Checking Xcode…" until the first check answers, then
+  "Finish setting up Free Apple ID through Xcode in Settings › Apple TV.",
+  with Open Apple TV settings where there's room. The Default Apple TV opens
+  when the checklist asks for one.
+- On a free Apple ID, the first-run setup ends with where Apple TV setup is,
+  and Settings › Apple TV leaves out the tvOS profile, which only a paid
+  account uses.
+- When an Apple TV app's extensions need more of the week's 10 App IDs than
+  are left, Graft asks "Install without its extensions?", and Install
+  without extensions builds it again for the same TV without them. In Update
+  apps, the app's line says Build & Install on its page can do that.
+- When the free Apple ID in Xcode also signs your LiveContainer, Settings
+  says "This Apple ID also signs LiveContainer. A separate free Apple ID in
+  Xcode keeps them from replacing each other's certificates."
+- An Apple TV's page shows when each free-signed app stops opening, with
+  Re-sign. Once its 7 days end, the line reads "Stopped opening. Re-sign to
+  fix.", and while Graft is open it signs that app again on its own and
+  reinstalls it, if the TV answers, but leaves alone an app you deleted from
+  the TV. Reinstall and Update sign an expired app again too.
+- For agents: `--xcode-tv-status` reports the checklist as
+  `xcode-tv-status`, with `team_saved`; `--xcode-tv-team` chooses among
+  Xcode's free teams; `--resign-tv` signs an app again, and `delivery-state`
+  carries `profile_expires`; a build and `--update` take `--no-extensions`.
+
+### Changed
+
+- Graft's purple comes in two shades. Button titles, links and menu choices
+  use the light one, which reads on the dark background. Filled buttons,
+  checkboxes, switches and segmented controls use the deeper one under their
+  white text and marks.
+- A selected row, focus rings and selected text use Graft's purple when the
+  Mac's accent color is Multicolor. Other accent colors are left as they
+  are.
+- An update's headline says which devices it's for ("· for iPhone 15 Pro and
+  Example TV").
+- Canister and Repos mark a tweak that's already downloaded with
+  "Downloaded", and its tooltip names the file. The mark follows a download
+  as it finishes. Repos' selection looks like the other panes'.
+- On a device's page, copies of LiveContainer on one version share one line,
+  with a dim "N copies on this device: …" line under it. Copies on different
+  versions, and wildcard-signed or legacy copies, keep a line each.
+- Every app's letter tile is made from the name the sidebar shows, so two
+  screens show the same initials.
+- Rows on a device's page highlight under the pointer.
+- Add App's search hint sits under the search field.
+- While another app builds, updates, re-signs or reinstalls, an app's page
+  says what it's waiting for, and Build for this Mac waits too.
+- Errors and hints from the command line read as sentences in the app.
+
+### Fixed
+
+- An update that waits for a device is read again when the window lists that
+  device, at most every 10 minutes, so the app's page offers the install
+  once the device is back.
+- Settings' checks run again when an app's delivery, LiveContainer bundle
+  ID, profile, platform, bundle ID or Developer Mode need changes, and when
+  an app is added or removed. Switch all runs them once.
+- When LiveContainer isn't on a device, a LiveContainer app on that device's
+  page says when it was delivered, and its tooltip says what's missing.
+- An app's status line names Get latest from App Store or Get (free) only
+  while that button can run.
+
 ## 2.7 (2026-12-14)
 
 Screens use fewer words and one voice, so each one's main action and state

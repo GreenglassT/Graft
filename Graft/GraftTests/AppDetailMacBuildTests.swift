@@ -24,6 +24,25 @@ final class AppDetailMacBuildTests: XCTestCase {
         XCTAssertNil(AppDetailView.missingIPA(nil, use: AppStoreSourceRow.getLatestButton), "not read yet is no answer")
     }
 
+    /// A get button that waits for sign-in (or a claim that can't run) isn't
+    /// named: the line says to drop an IPA, and the App Store row says why the
+    /// button waits.
+    func test_the_ipa_wait_names_no_get_that_waits_for_sign_in() {
+        let missing = CachedIPARecord(exists: false, app: "example", bundleId: "", version: "", filename: "",
+                                      path: "", sizeBytes: 0)
+        let dropOnly = "Add a decrypted IPA first: drop one on the IPA section below."
+        let waiting = AppDetailView.ipaWaitNames(.getLatest, getBlocked: AppStoreStore.signedOutReason,
+                                                 claimBlocked: nil)
+        XCTAssertNil(waiting)
+        XCTAssertEqual(AppDetailView.missingIPA(missing, use: waiting), dropOnly)
+        XCTAssertNil(AppDetailView.ipaWaitNames(.getFree, getBlocked: nil, claimBlocked: AppStoreStore.signedOutReason))
+        XCTAssertEqual(AppDetailView.ipaWaitNames(.getLatest, getBlocked: nil, claimBlocked: "x"),
+                       "Get latest from App Store")
+        XCTAssertEqual(AppDetailView.ipaWaitNames(.getFree, getBlocked: "x", claimBlocked: nil), "Get (free)")
+        XCTAssertNil(AppDetailView.ipaWaitNames(.openInStore, getBlocked: nil, claimBlocked: nil))
+        XCTAssertNil(AppDetailView.ipaWaitNames(nil, getBlocked: nil, claimBlocked: nil))
+    }
+
     /// The wait names the button the App Store row shows, from the row's own
     /// choice (`AppStoreSourceRow.getButton`): Get latest from App Store, or
     /// Get (free) for a free app the Apple ID doesn't have yet. For a paid
@@ -313,5 +332,36 @@ final class AppDetailMacBuildTests: XCTestCase {
         // A plain decoder, which is what `BuildEvent.decode` uses — the field
         // names come from `BuildRecord.CodingKeys`, not from a key strategy.
         return try JSONDecoder().decode(BuildRecord.self, from: Data(json.utf8))
+    }
+
+    /// Build for this Mac waits on the whole busy slot, not only a build: a
+    /// re-sign, a Reinstall… or an update would have `launchBuild` refuse a
+    /// silent press. Its tooltip is the busy reason, and it is enabled again
+    /// once the slot is free.
+    @MainActor
+    func test_build_for_this_mac_waits_on_every_holder_of_the_busy_slot() {
+        let sh = CLIRunner(executable: URL(fileURLWithPath: "/bin/sh"))
+        func store() -> ConfigStore { ConfigStore(runner: sh, cliArgs: ["-c", "true"], notify: { _ in }) }
+        func gate(_ store: ConfigStore) -> (disabled: Bool, help: String) {
+            (AppDetailView.macBuildDisabled(slotTaken: store.buildSlotTaken, ipaBusy: false, wait: nil),
+             AppDetailView.macBuildTip(wait: nil, busy: store.busy?.explanation))
+        }
+        let free = store()
+        XCTAssertEqual(gate(free).disabled, false)
+        XCTAssertEqual(gate(free).help, AppDetailView.macBuildHelp)
+
+        let resigning = store()
+        XCTAssertTrue(resigning.beginResign(appName: "example"))
+        let reinstalling = store()
+        XCTAssertTrue(reinstalling.beginReinstall(appName: "example"))
+        let updating = store()
+        XCTAssertTrue(updating.beginUpdate(apps: ["example"]))
+        for held in [resigning, reinstalling, updating] {
+            XCTAssertTrue(gate(held).disabled)
+            XCTAssertEqual(gate(held).help, held.busy?.explanation)
+        }
+        resigning.endResign(appName: "example")
+        XCTAssertFalse(gate(resigning).disabled, "enabled again when the slot is free")
+        XCTAssertEqual(AppDetailView.macBuildTip(wait: "Add a decrypted IPA first", busy: "x"), "Add a decrypted IPA first")
     }
 }

@@ -25,6 +25,9 @@ signing:                                # paid only; leave it out for a free App
   team_id: ABCDE12345
   # tvos_profile: ~/.config/graft/tvos.mobileprovision   # Apple TV apps' tvOS profile
 
+# xcode_tv:                             # free only: Apple TV apps signed through your own Xcode
+#   team_id: ABCDE12345                 # the free Apple ID's team in Xcode
+
 cache_dir: ~/.cache/graft/ipas
 tweaks_dir: ~/.config/graft/tweaks
 archive_keep: 2                         # archived builds kept per app version
@@ -77,11 +80,11 @@ indentation) are an error naming them, not a free config.
   moves until you change one.
 - **Switch to a free Apple ID…** removes the `signing:` section and keeps
   everything else. Apps with no delivery mode then go into LiveContainer. One
-  set to Sideload stays set, and a free Apple ID can't build it: the result
-  lists those apps, and **Switch all to LiveContainer** (**Switch to
-  LiveContainer** for one), the filled button until none is left, switches
-  the iPhone and iPad apps among them, after asking. An Apple TV app is
-  Sideload only.
+  set to Sideload stays set: the result lists those apps. A free Apple ID
+  can't build an iPhone or iPad app on Sideload, and **Switch all to
+  LiveContainer** (**Switch to LiveContainer** for one), the filled button
+  until none is left, switches them, after asking. An Apple TV app is
+  Sideload only, and builds through Xcode once Settings › Apple TV is set up.
 - **Replace certificate and profile…** swaps in a new pair, its keychain
   password and the `signing:` section, keeps everything else, and puts the old
   ones back if any step fails. When the new pair belongs to another team, the
@@ -89,6 +92,17 @@ indentation) are an error naming them, not a free config.
 - The paid setup checks that the `.p12` opens with its password and that the
   profile lists its certificate and hasn't expired. It copies both files into
   the config folder (0600, never through a link).
+
+**Apple TV on a free Apple ID.** The `xcode_tv:` section holds one key,
+`team_id`: the team of the free Apple ID in Xcode that Apple TV builds sign
+through (see
+[Apple TV with a free Apple ID](apple-tv.md#apple-tv-with-a-free-apple-id)).
+With it, a free account builds Apple TV apps through Xcode. Graft writes it
+once the checklist is ready with one free Apple ID in Xcode, or when you
+choose among several (`graft --xcode-tv-team <team ID>`). Graft doesn't save
+which Xcode it uses: it looks each time. A team ID that isn't ten letters
+and digits is an error. With a `signing:` section, the section is ignored,
+with a notice: a paid account signs an Apple TV app itself.
 
 **Bundle ID.** Some apps tie sign-in to their original bundle ID;
 `keep_bundle_id: true` (the default, Keep bundle ID in Edit App) preserves

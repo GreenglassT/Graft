@@ -179,6 +179,9 @@ struct GraftApp: App {
                             // The account review's Open developer.apple.com,
                             // in the browser.
                             openPortal: { NSWorkspace.shared.open($0) },
+                            // The Apple TV setup checklist's Open Xcode and
+                            // Open App Store.
+                            openXcode: XcodeTVLinks.open,
                             // File › New App…, Settings… and the App menu.
                             commands: .shared
                         )
@@ -233,17 +236,26 @@ struct GraftApp: App {
             }
             .preferredColorScheme(.dark)
                 // The app's own accent, applied once at the root so it reaches
-                // the things a palette constant cannot: list and table
-                // selection, and the prominent button in every sheet. Without
-                // it those render in the *system* accent — blue by default and
-                // changeable in System Settings — so a user with a red or pink
-                // accent got that color throughout an indigo design.
+                // what a palette constant cannot: every ordinary button's
+                // title and bezel, borderless buttons and menus, and a link
+                // inside a `Text`. Not a `Link` or a link-style button: on
+                // macOS SwiftUI draws those in the system link blue whatever
+                // the tint, so each takes `linkText()`. A selected sidebar or
+                // list row is drawn by AppKit, which `.tint` doesn't reach;
+                // AppKit uses the app's AccentColor asset
+                // (`Palette.accentSelect`) when the Mac's accent is
+                // Multicolor (the default). A Mac set to a specific accent
+                // color draws that row in its own color.
                 //
-                // `accentSelect`, not `accent`. The tint is a *fill* that text
-                // sits on; `accent` is a foreground color and putting white on
-                // it gives 2.98:1 on every sheet's default button. See
-                // `Palette.accentSelect`.
-                .tint(Palette.accentSelect)
+                // `accent`, the text color: a button's title in it is 5.98:1
+                // on `bg`, and in `accentSelect` 2.84:1. A fill under white
+                // text or a white glyph needs the darker purple, so default
+                // buttons take it through `defaultButton()`, filled ones
+                // through `FilledButtonStyle`, and toggles, pickers and
+                // steppers through `controlFill()`, but for a menu picker,
+                // whose chosen value is text and takes `controlText()`, the
+                // tint. See `Palette.accentSelect`.
+                .tint(Palette.accent)
                 // 900, down from 1200. That 1200 was not a design minimum; it
                 // was an attempt to outrun the nested split view's overflow by
                 // making the window big enough that the clipping fell off the

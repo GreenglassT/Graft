@@ -51,9 +51,9 @@ Settings › Updates has three switches, all on to start with:
   after changes. Sends bundle IDs to Apple and tweak IDs to canister.me,
   never your Apple ID or a Mac ID." Its tooltip lists when it checks: once a
   day; after each download, build, tweak update, update or change to an app's
-  options or tweaks; and when a device connects or disconnects while an
-  update waits for one, at most every 10 minutes. With it off, Graft checks
-  only when you click **Check for updates now**, below it. See
+  options or tweaks; and when Graft finds a device that an update waits
+  for, at most every 10 minutes. With it off, Graft checks only when you
+  click **Check for updates now**, below it. See
   [Updating your apps](building-and-delivery.md#updating-your-apps).
 
 ## When Graft can't update itself
@@ -88,4 +88,4 @@ release; **Show earlier releases** adds the ones since the version you used
 before. The
 [Changelog](../../CHANGELOG.md) has every release.
 
-![The What's New window showing the newest release's notes, starting with an app's page.](img/whats-new.png "Help › What's New…")
+![The What's New window showing the newest release's notes, starting with Free Apple ID through Xcode.](img/whats-new.png "Help › What's New…")

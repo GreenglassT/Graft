@@ -212,6 +212,11 @@ def pytest_configure(config: pytest.Config) -> None:
         "real_keychain: an opt-in test that runs the real `security` on a throwaway keychain; "
         "with GRAFT_REAL_KEYCHAIN_TESTS=1 alone, the program guard lets it start `security`",
     )
+    config.addinivalue_line(
+        "markers",
+        "real_xcode: an opt-in test that finds this Mac's real Xcode; with GRAFT_REAL_XCODE_TESTS=1 "
+        "alone, the device guard lets its Runner start `/usr/bin/mdfind` and `/usr/bin/codesign --verify`",
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -391,7 +396,17 @@ def no_real_devices(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPa
     """
     monkeypatch.setenv("USBMUXD_SOCKET_ADDRESS", NO_USBMUXD)
     DEVICE_ATTEMPTS.clear()
-    yield DeviceRefusals()
+    # The one exception: an opt-in real-Xcode finder test (its marker, and
+    # the owner's GRAFT_REAL_XCODE_TESTS=1, both) may have the Runner start
+    # mdfind and `codesign --verify`, in this process, and nothing else.
+    device_guard.allow_real_xcode(
+        request.node.get_closest_marker(device_guard.REAL_XCODE_MARKER) is not None
+        and os.environ.get(device_guard.REAL_XCODE_ENV) == "1"
+    )
+    try:
+        yield DeviceRefusals()
+    finally:
+        device_guard.allow_real_xcode(False)
     found = list(DEVICE_ATTEMPTS)
     DEVICE_ATTEMPTS.clear()
     assert not found, f"{request.node.nodeid} reached for a device the suite never touches:\n" + "\n".join(found)

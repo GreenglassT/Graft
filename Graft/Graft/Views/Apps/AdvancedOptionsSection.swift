@@ -97,6 +97,7 @@ struct AdvancedOptionsSection: View {
                 Toggle(isOn: watchLock == nil ? $draft.edited.removeWatchApp : .constant(tvosLock == nil)) {
                     optionLabel(AdvancedOptions.removeWatchLabel, lock: watchLock)
                 }
+                .controlFill()
                 .accessibilityLabel(AdvancedOptions.removeWatchLabel)
                 .paidOnly(watchLock)
                 // Off for an Apple TV app, as Remove the Apple Watch app
@@ -106,14 +107,17 @@ struct AdvancedOptionsSection: View {
                 Toggle(isOn: tvosLock == nil ? $draft.edited.enableDocuments : .constant(false)) {
                     optionLabel(AdvancedOptions.documentsLabel, lock: documentsLock)
                 }
+                .controlFill()
                 .accessibilityLabel(AdvancedOptions.documentsLabel)
                 .help(documentsLock ?? AdvancedOptions.documentsHelp)
                 .disabled(documentsLock != nil)
                 Toggle(AdvancedOptions.thinLabel, isOn: $draft.edited.thin)
+                    .controlFill()
                     .accessibilityLabel(AdvancedOptions.thinLabel)
                     .help(AdvancedOptions.thinHelp)
             }
             Toggle(AdvancedOptions.stripExtensionsLabel, isOn: $draft.edited.stripExtensions)
+                .controlFill()
                 .accessibilityLabel(AdvancedOptions.stripExtensionsLabel)
                 .help(AdvancedOptions.stripExtensionsHelp)
             // UISupportedDevices is an iOS key (2.6), so an Apple TV app's
@@ -123,11 +127,13 @@ struct AdvancedOptionsSection: View {
                    ? $draft.edited.stripSupportedDevices : .constant(false)) {
                 optionLabel(AdvancedOptions.stripSupportedDevicesLabel, lock: stripSupportedDevicesLock)
             }
+            .controlFill()
             .accessibilityLabel(AdvancedOptions.stripSupportedDevicesLabel)
             .help(stripSupportedDevicesLock ?? AdvancedOptions.stripSupportedDevicesHelp)
             .disabled(stripSupportedDevicesLock != nil)
             Stepper(AdvancedOptions.compressionLabel(draft.edited.compressionLevel),
                     value: $draft.edited.compressionLevel, in: 0...9)
+                .controlFill()
                 .help(AdvancedOptions.compressionHelp)
             if app.reportsAdvancedOptions {
                 PlistKeyListEditor(title: AdvancedOptions.infoPlistLabel, help: AdvancedOptions.infoPlistHelp,
@@ -145,6 +151,7 @@ struct AdvancedOptionsSection: View {
                     Text(AdvancedOptions.fakesignLabel)
                     if let fakesignLock { noteText(fakesignLock) }
                 }
+                .controlFill()
                 .accessibilityLabel(AdvancedOptions.fakesignLabel)
                 .paidOnly(fakesignLock)
                 PlistKeyListEditor(title: AdvancedOptions.entitlementsLabel, help: nil,
@@ -267,7 +274,7 @@ struct GeneralOptionRows: View {
     private var iconRow: some View {
         LabeledContent {
             HStack(spacing: 10) {
-                AppIcon(name: app.shownName, size: 32, image: iconImage)
+                AppIcon(displayName: app.shownName, size: 32, image: iconImage)
                     .accessibilityHidden(true)
                 Button(AdvancedOptions.chooseIcon) { choosingIcon = true }
                     .paidOnly(iconLock)

@@ -60,3 +60,13 @@ def test_scratch_dirs_are_prefixed_graft() -> None:
     # No `graft-cryptid-` folder any more: `main_binary_encrypted` reads the
     # binary in place (06250e5c), with nothing to unpack.
     assert 'prefix="graft-decrypt-"' in source
+
+
+def test_platform_help_says_how_either_account_installs_an_apple_tv_app() -> None:
+    """A free Apple ID builds Apple TV apps through Xcode (spec §5.2's
+    2026-12-18 amendment): `--platform` never ties tvOS to a paid account."""
+    text = _help_text()
+    after = text.split("--platform", 1)[1][:400]
+    assert ("'tvos' (Apple TV, installed by Sideload: with a paid account, or on a free Apple ID through "
+            "Xcode once its setup is done)") in after, after
+    assert "installed by Sideload with a paid account" not in text

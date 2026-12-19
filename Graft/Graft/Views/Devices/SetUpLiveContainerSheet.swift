@@ -93,10 +93,10 @@ struct SetUpLiveContainerSheet: View {
     /// The run's button opened by Set up LiveContainer…; one opened by
     /// Install or Update says that verb (`runLabel`).
     static let setUpLabel = "Set up"
-    /// Set up's style: filled with the app's tint, and the sheet's default
+    /// Set up's style: filled (`FilledButtonStyle`), and the sheet's default
     /// (Return) button, as every other sheet's main action is. A value, so a
     /// test can say which.
-    static let setUpStyle = BorderedProminentButtonStyle()
+    static let setUpStyle = FilledButtonStyle()
     static let installLabel = "Install or update only"
     static let pushLabel = "Copy certificate only"
     static let tickLabel = "Certificate imported"
@@ -510,7 +510,7 @@ struct SetUpLiveContainerSheet: View {
                     store.startSetUp(udid: device.udid, instances: instances, channel: channel)
                 }
                 .buttonStyle(Self.setUpStyle)
-                .keyboardShortcut(.defaultAction)
+                .defaultButton()
                 .disabled(!Self.setUpEnabled(status: status, busy: store.isBusy, instances: instances,
                                              resumes: resumes, keyMissing: keyLine != nil))
                 .help(setUpHelp)
@@ -623,6 +623,7 @@ struct SetUpLiveContainerSheet: View {
                         choose { $0.instances = next }
                     }
                 ))
+                .controlFill()
                 .toggleStyle(.checkbox)
                 .help(Self.instanceLabel(n))
                 .accessibilityLabel(Self.instanceLabel(n))
@@ -635,6 +636,7 @@ struct SetUpLiveContainerSheet: View {
                 Text("nightly").tag("nightly")
                 Text("stable").tag("stable")
             }
+            .controlText()
             .pickerStyle(.menu)
             .labelsHidden()
             .fixedSize()
@@ -761,6 +763,7 @@ struct SetUpLiveContainerSheet: View {
                     Self.tick(on, store: store, udid: device.udid)
                 }
             ))
+            .controlFill()
             .toggleStyle(.checkbox)
             .disabled(!pushed || store.isBusy)
             .help(pushed ? "" : Self.tickWaits(name: device.name, verb: verb))

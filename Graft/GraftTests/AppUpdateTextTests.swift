@@ -147,6 +147,18 @@ final class AppUpdateTextTests: XCTestCase {
         XCTAssertEqual(AppUpdateText.indicator(plan: both, delivery: delivery(.stale)), .update)
     }
 
+    /// The device part reads "for ...", whether the build is delivered
+    /// through LiveContainer or installed by a sideload, so it isn't taken for
+    /// a third thing that's available.
+    func test_the_headline_says_who_it_is_for_for_either_delivery() {
+        for delivery in ["livecontainer", "sideload"] {
+            let plan = F.plan(F.app("example", to: "2.0", targets: [F.target("Example iPhone", delivery: delivery)]))
+            XCTAssertEqual(AppUpdateText.indicatorHelp(plan),
+                           "Update available: App Store 2.0 · for Example iPhone", delivery)
+            XCTAssertEqual(AppUpdateText.installsOn(plan), "for Example iPhone", delivery)
+        }
+    }
+
     /// The mark's tooltip says what, and on which devices.
     func test_the_marks_tooltip_names_the_devices() {
         let newBuild = F.plan(F.app("example", to: "2.0", targets: [
@@ -158,7 +170,7 @@ final class AppUpdateTextTests: XCTestCase {
         ]))
 
         XCTAssertEqual(AppUpdateText.indicatorHelp(newBuild),
-                       "Update available: App Store 2.0 · Example iPhone and Spare iPhone")
+                       "Update available: App Store 2.0 · for Example iPhone and Spare iPhone")
         XCTAssertEqual(AppUpdateText.indicatorHelp(installOnly),
                        "Update available: the latest build isn't on Example iPad yet")
         XCTAssertEqual(AppUpdateText.indicatorHelp(nil), AppUpdateText.badgeLabel)
@@ -172,7 +184,7 @@ final class AppUpdateTextTests: XCTestCase {
         XCTAssertEqual(AppUpdateText.chipLabel(app: "Example+"), "Update Example+…")
         XCTAssertEqual(AppUpdateText.chipAction, "Click to see the update.")
         XCTAssertEqual(AppUpdateText.chipHelp(plan),
-                       "Update available: App Store 2.0 · Example iPhone. Click to see the update.")
+                       "Update available: App Store 2.0 · for Example iPhone. Click to see the update.")
     }
 
     /// A click on the chip always shows the app's page, and opens the
@@ -217,14 +229,14 @@ final class AppUpdateTextTests: XCTestCase {
         let line = AppUpdateText.paneLine(F.plan(F.app("example", to: "2026.47.0",
                                                        tweaks: [F.tweak("a-tweak.deb", name: "A Tweak")])))
 
-        XCTAssertEqual(line, .init(headline: "Update available: App Store 2026.47.0 · 1 tweak · Example iPhone",
+        XCTAssertEqual(line, .init(headline: "Update available: App Store 2026.47.0 · 1 tweak · for Example iPhone",
                                    notes: [], action: .button("Update…")))
     }
 
     func test_only_tweaks_is_update_tweaks_and_install() {
         let line = AppUpdateText.paneLine(F.plan(F.app("example", tweaks: [F.tweak("a.deb"), F.tweak("b.deb")])))
 
-        XCTAssertEqual(line?.headline, "Update available: 2 tweaks · Example iPhone")
+        XCTAssertEqual(line?.headline, "Update available: 2 tweaks · for Example iPhone")
         XCTAssertEqual(line?.action, .button("Update…"))
     }
 
@@ -323,7 +335,7 @@ final class AppUpdateTextTests: XCTestCase {
         ])), title: "Example+")
 
         XCTAssertEqual(line, .init(
-            headline: "Update available: App Store 2.0 · Example iPhone and Spare iPhone", notes: [],
+            headline: "Update available: App Store 2.0 · for Example iPhone and Spare iPhone", notes: [],
             action: .button("Update…"),
             waiting: [.init(udid: F.pad, deviceName: "Example iPad",
                             sentence: "Example iPad isn't connected. Connect it to install this update.",
@@ -461,7 +473,7 @@ final class AppUpdateTextTests: XCTestCase {
         let plan = F.plan(F.app("example", to: "2.0", readinessNote: note))
 
         XCTAssertEqual(AppUpdateText.paneLine(plan),
-                       .init(headline: "Update available: App Store 2.0 · Example iPhone", notes: [note],
+                       .init(headline: "Update available: App Store 2.0 · for Example iPhone", notes: [note],
                              action: .button("Update…")))
         XCTAssertEqual(AppUpdateText.confirmRows(F.record([F.app("example", to: "2.0", readinessNote: note)]),
                                                  names: [:]).first?.readinessNote, note)
@@ -473,7 +485,7 @@ final class AppUpdateTextTests: XCTestCase {
         let line = AppUpdateText.paneLine(F.plan(F.app("example", to: "2.0", skipped: "held at 1.0",
                                                        tweaks: [F.tweak("a.deb")])))
 
-        XCTAssertEqual(line, .init(headline: "Update available: 1 tweak · Example iPhone", notes: [],
+        XCTAssertEqual(line, .init(headline: "Update available: 1 tweak · for Example iPhone", notes: [],
                                    action: .button("Update…")))
     }
 
@@ -602,7 +614,7 @@ final class AppUpdateTextTests: XCTestCase {
 
         XCTAssertTrue(plan.isActionable, "the App Store version and the verified tweak still run")
         XCTAssertEqual(AppUpdateText.paneLine(plan)?.headline,
-                       "Update available: App Store 2.0 · 1 tweak · 1 tweak to confirm · Example iPhone")
+                       "Update available: App Store 2.0 · 1 tweak · 1 tweak to confirm · for Example iPhone")
     }
 
     func test_the_confirmation_shows_where_an_unconfirmed_tweak_comes_from_and_why() {

@@ -71,4 +71,25 @@ final class DateHelpersTests: XCTestCase {
         XCTAssertEqual(BuildLogView.subtitle(for: record), "com.example.app · 1.0 · \(shown)")
         XCTAssertFalse(BuildLogView.subtitle(for: record).contains("T02:49"))
     }
+
+    /// The screenshots' delivery date is computed from the clock, so the
+    /// placeholder apps read "3w ago" on any day the pictures are drawn.
+    func test_the_screenshot_delivery_date_reads_three_weeks_ago_on_any_day() throws {
+        let parse = ISO8601DateFormatter()
+        for days in [0.0, 1, 30, 100, 400] {
+            let clock = now.addingTimeInterval(days * 86_400 + 12_345)
+            let pushed = try XCTUnwrap(parse.date(from: ScreenshotTests.pushedAt(now: clock)))
+            XCTAssertEqual(DateHelpers.relativeToNow(pushed, now: clock), "3w ago", "\(days) days on")
+        }
+    }
+
+    /// With no clock given it is the one the views read: `.now`.
+    func test_the_screenshot_delivery_date_defaults_to_the_views_clock() throws {
+        let before = Date.now
+        let pushed = try XCTUnwrap(ISO8601DateFormatter().date(from: ScreenshotTests.pushedAt()))
+        let after = Date.now
+        let age = before.timeIntervalSince(pushed)
+        XCTAssertEqual(age, 24 * 86_400, accuracy: after.timeIntervalSince(before) + 1.5)
+        XCTAssertEqual(DateHelpers.relativeToNow(pushed), "3w ago")
+    }
 }

@@ -8,6 +8,8 @@ struct ReposView: View {
     static let removeMessage = "This removes the repo from Graft. Downloaded tweaks are kept in the tweaks folder."
 
     @ObservedObject var store: RepoStore
+    /// The filenames in the tweaks library, for the "Downloaded" mark.
+    var downloadedFilenames: Set<String> = []
     @State private var pendingRemove: RepoRecord?
     @State private var selectedRepo: RepoRecord.ID?
     @State private var newRepoURL: String = ""
@@ -15,8 +17,9 @@ struct ReposView: View {
 
     /// `selectedRepo` is the repo the page opens on: none in the app, one in
     /// a test that reads the packages toolbar.
-    init(store: RepoStore, selectedRepo: RepoRecord.ID? = nil) {
+    init(store: RepoStore, selectedRepo: RepoRecord.ID? = nil, downloadedFilenames: Set<String> = []) {
         self.store = store
+        self.downloadedFilenames = downloadedFilenames
         self._selectedRepo = State(initialValue: selectedRepo)
     }
 
@@ -100,7 +103,10 @@ struct ReposView: View {
                             }
                         }
                 }
-                .listStyle(.sidebar)
+                // Inset, as the Library's other lists are: the sidebar style
+                // draws an unfocused selection in a material meant for the
+                // window's sidebar, which reads black on this plain background.
+                .listStyle(.inset)
                 .scrollContentBackground(.hidden)
             }
         }
@@ -336,12 +342,19 @@ struct ReposView: View {
             .help(pkg.section)
     }
 
+    @ViewBuilder
     private func downloadCell(_ pkg: RepoPackage) -> some View {
-        Button("Download") {
-            Task { await download(pkg) }
+        if let file = DownloadedMark.filename(
+            packageId: pkg.packageId, version: pkg.version, in: downloadedFilenames
+        ) {
+            DownloadedMark(filename: file)
+        } else {
+            Button("Download") {
+                Task { await download(pkg) }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
         }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
     }
 
     private var filteredPackages: [RepoPackage] {

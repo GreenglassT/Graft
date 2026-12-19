@@ -109,6 +109,11 @@ struct ContentView: View {
     @StateObject private var devicesStore: DevicesStore
     /// Apple TV (2.6): pairing, Forget, Register.
     @StateObject private var appleTVStore: AppleTVStore
+    /// A free Apple ID's Apple TV through the person's own Xcode (spec §5):
+    /// the setup checklist, read again as the window comes forward
+    /// (`checksXcodeTV`), and the gates it opens. Only handed on: the views
+    /// that show it observe it.
+    @KeptState private var xcodeTVStore: XcodeTVStore
     @StateObject private var settingsStore: SettingsStore
     /// Owned here rather than per-view, because four surfaces draw the same
     /// icons — the sidebar rows, the detail header, and the two builds sheets
@@ -307,6 +312,9 @@ struct ContentView: View {
     /// `openPortal` is the account review's Open developer.apple.com:
     /// `GraftApp` passes the browser; the default, which every test here
     /// takes, opens nothing.
+    /// `openXcode` is the Apple TV setup checklist's Open Xcode and Open App
+    /// Store (`XcodeTVStore`): `GraftApp` passes `XcodeTVLinks.open`; the
+    /// default, which every test here takes, opens nothing.
     /// `jit` is `GraftApp`'s Open with JIT store; nil, the default, offers
     /// no Open with JIT.
     /// `appleTV` is the window's Apple TV store, for a test that checks what
@@ -315,6 +323,8 @@ struct ContentView: View {
     /// `settings` is the window's settings store, likewise, for a test that
     /// checks which Settings row a button landed on and for how long
     /// (`SettingsStore.highlightedRow`).
+    /// `settingsAccount` is Settings' account setup store, likewise, for a
+    /// test that opens Settings on a finished switch.
     /// `commands` is `GraftApp`'s menu bar (`MainWindowCommands`); nil, the
     /// default, which a test of something else takes, registers nothing.
     init(
@@ -327,8 +337,10 @@ struct ContentView: View {
         stagedIPAFiles: StagedIPAFiles = .inert,
         pasteboard: NSPasteboard? = nil,
         openPortal: @escaping @MainActor (URL) -> Void = { _ in },
+        openXcode: @escaping @MainActor (URL) -> Void = { _ in },
         appleTV: AppleTVStore? = nil,
         settings: SettingsStore? = nil,
+        settingsAccount: AccountSetupStore? = nil,
         commands: MainWindowCommands? = nil
     ) {
         self._store = ObservedObject(wrappedValue: store)
@@ -347,6 +359,9 @@ struct ContentView: View {
         self._buildsStore = StateObject(wrappedValue: BuildsStore(runner: store.runner))
         self._devicesStore = StateObject(wrappedValue: DevicesStore(runner: store.runner))
         self._appleTVStore = StateObject(wrappedValue: appleTV ?? AppleTVStore(runner: store.runner))
+        // The busy slot is the store's: a re-sign holds it as a build does.
+        self._xcodeTVStore = KeptState(wrappedValue: XcodeTVStore(runner: store.runner, open: openXcode,
+                                                                  config: store))
         self._settingsStore = StateObject(wrappedValue: settings ?? SettingsStore(runner: store.runner))
         self._artworkStore = KeptState(wrappedValue: ArtworkStore(runner: store.runner))
         self._deviceInfoStore = KeptState(wrappedValue: DeviceInfoStore(runner: store.runner))
@@ -357,7 +372,7 @@ struct ContentView: View {
         self._stagedIPAStore = StateObject(wrappedValue: StagedIPAStore(runner: store.runner))
         self._appStoreStore = StateObject(wrappedValue: AppStoreStore(runner: store.runner, shell: adminShell, openApp: openApp))
         self._accountSetupStore = StateObject(wrappedValue: AccountSetupStore(runner: store.runner))
-        self._settingsAccountStore = KeptState(wrappedValue: AccountSetupStore(runner: store.runner))
+        self._settingsAccountStore = KeptState(wrappedValue: settingsAccount ?? AccountSetupStore(runner: store.runner))
     }
 
     var body: some View {
@@ -370,7 +385,10 @@ struct ContentView: View {
                 appStore: appStoreStore,
                 appUpdates: appUpdates,
                 // Update All waits while an app it covers is open with JIT.
-                jit: jit
+                jit: jit,
+                // Add App's Apple TV IPA on a free Apple ID.
+                xcodeTV: xcodeTVStore,
+                onOpenAppleTVSettings: { openSettings(at: .appleTV) }
             )
                 // Wider than the 200/220/260 this column used to get, because
                 // it now carries the app rows the second column used to: an
@@ -406,6 +424,49 @@ struct ContentView: View {
         .task {
             await checkSetup(.launch)
         }
+        // A free Apple ID with an Apple TV in play: once the first load says
+        // so, ask Xcode's setup, so an Apple TV app's Build & Install and
+        // Builds' Reinstall… don't wait for a visit to Settings or the window
+        // coming back. Again whenever that turns true (a TV paired, a TV app
+        // added); at most once every 5 s. Never on a paid account.
+        .task(id: Self.checksXcodeTV(account: store.account, devices: devicesStore.devices, apps: store.apps)) {
+            guard Self.checksXcodeTV(account: store.account, devices: devicesStore.devices, apps: store.apps)
+            else { return }
+            await xcodeTVStore.refresh(tv: nil)
+        }
+        // Day 7 (spec §5.6): a free Apple ID's Apple TV app stops opening when
+        // its 7-day profile ends, and Xcode renews it only after. While Graft
+        // is open, in the background too, this reads each TV's recorded
+        // expiries and re-signs the apps whose profile has ended while no
+        // build or update is running (`XcodeTVStore.resignLoopStep`), then
+        // sleeps an hour, or until 2 minutes after the earliest expiry.
+        // Whether a TV answers is `--resign-tv`'s to find out as it runs: the
+        // device list is read only while the window is in front. Keyed on the
+        // account and the TVs paired in Graft alone (`resignScope`), so a TV
+        // answering or not, or an iPhone plugged in, doesn't start it again;
+        // and a re-sign it started finishes even when it does. Until Xcode's
+        // setup is ready it re-signs nothing, and checks the setup again at
+        // each wake while an app is due. A failure is on the app's row.
+        .task(id: Self.resignScope(account: store.account, devices: devicesStore.devices)) {
+            guard let scope = Self.resignScope(account: store.account, devices: devicesStore.devices)
+            else { return }
+            while !Task.isCancelled {
+                let wake = await xcodeTVStore.resignLoopStep(tvs: scope.tvs, busy: store.busy != nil)
+                try? await Task.sleep(for: .seconds(wake))
+            }
+        }
+        // A re-sign that came due while a build, a device check or an update
+        // held the busy slot runs when it frees (not when a re-sign frees it:
+        // that would try again at once what just failed).
+        .onChangeWithPrevious(of: store.busy) { previous, busy in
+            guard Self.resignsWhenFreed(from: previous, to: busy),
+                  let scope = Self.resignScope(account: store.account, devices: devicesStore.devices)
+            else { return }
+            Task {
+                guard xcodeTVStore.isReady else { return }
+                await xcodeTVStore.refreshAndResignDue(tvs: scope.tvs, busy: false)
+            }
+        }
         // Coming back to the window is the moment a user who just ran the
         // command in Terminal expects the app to have noticed. On the setup
         // screen that is the setup check again, but with the login shell's
@@ -427,6 +488,12 @@ struct ContentView: View {
         // subprocesses.
         .onChangeWithPrevious(of: controlActiveState) { previous, active in
             guard Self.isReturn(from: previous, to: active) else { return }
+            // A free Apple ID with an Apple TV: the person may have just
+            // done a checklist step in Xcode. At most once every 5 s.
+            if Self.checksXcodeTV(account: store.account, devices: devicesStore.devices, apps: store.apps) {
+                let tv = Self.xcodeTVTarget(selection: selection, devices: devicesStore.devices)
+                Task { await xcodeTVStore.refresh(tv: tv) }
+            }
             if store.setupNeed != nil {
                 Task { await checkSetup(.windowReturn) }
             } else if didLoadApps, returnRefresh.begin() {
@@ -544,6 +611,12 @@ struct ContentView: View {
                 if settingsStore.paths == nil {
                     _ = try? await settingsStore.loadSettings()
                 }
+            }
+            // Canister and Repos mark what the library already holds.
+            // A failed read is dropped: it would latch into the Tweaks alert
+            // and show on the next visit there, with nothing here to fix.
+            if section != .tweaks && DownloadedMark.readsLibrary(section) {
+                _ = try? await tweaksStore.loadTweaks()
             }
             if section == .repos && repoStore.repos.isEmpty {
                 do { _ = try await repoStore.loadRepos() }
@@ -742,6 +815,11 @@ struct ContentView: View {
             guard free else { return }
             Task { await appUpdates?.slotFreed() }
         }
+        // A Canister or Repos Download puts a file in the library: read it
+        // again for the "Downloaded" mark.
+        .modifier(ReloadsLibraryOnDownload(canister: canisterStore, repos: repoStore) {
+            Task { _ = try? await tweaksStore.loadTweaks() }
+        })
         // After a tweak update, every app's plan: several may share it.
         .onChangeWithPrevious(of: tweaksStore.updatingFilename) { previous, current in
             guard previous != nil, current == nil else { return }
@@ -751,11 +829,13 @@ struct ContentView: View {
         // attached or detached, a hold let go, or `graft --set-app-options`
         // in Terminal. The plan of each app it changed, in one check
         // (`AppUpdatesStore.configChanged`); a read that changes no app's
-        // config reads none. Not the first read, which the daily check
-        // covers.
+        // config reads none. Also reruns Settings' checks when
+        // `checksReadAppChange` says the change touches what they read.
+        // Not the first read, which the daily check covers.
         .onChangeWithPrevious(of: store.hasLoadedApps ? store.apps : nil) { previous, current in
             guard let previous, let current else { return }
             Task { await appUpdates?.configChanged(from: previous, to: current) }
+            Task { await Self.rerunChecksAfterAppChange(settings: settingsStore, from: previous, to: current) }
         }
         // What each app is doing that an update of it waits for, and the busy
         // slot doesn't hold: its get or drop, an update of a tweak it uses.
@@ -767,9 +847,6 @@ struct ContentView: View {
         )) { work in
             Task { appUpdates?.setAppWork(work) }
         }
-        // A device connected or gone, once the first listing is in: an
-        // update waiting for that device can run now (spec §11.3). The store
-        // reads the plan again only then, and at most every 10 minutes.
         .onChangeWithPrevious(of: devicesStore.hasLoaded ? Set(devicesStore.devices.map(\.udid)) : nil) { previous, current in
             // Each device that connected, the first listing's included: is it
             // jailbroken? Read only, an SSH banner with no login (spec 2.4
@@ -782,8 +859,17 @@ struct ContentView: View {
                     Task { await deviceAppsStore.detectJailbreakOnConnect(udid: udid) }
                 }
             }
-            guard previous != nil, current != nil else { return }
-            Task { await appUpdates?.deviceSetChanged() }
+        }
+        // Each device listing, the first included, as the CLI counts
+        // connected (`connectedUDIDs`): an update waiting for a listed device
+        // can run (spec §11.3). The launch's plan may have been made before
+        // usbmux listed it. The store reads the plan again only when a plan
+        // waits for a device the listing holds, once for each, and at most
+        // every 10 minutes.
+        .onChange(of: devicesStore.hasLoaded
+                  ? Self.connectedUDIDs(devicesStore.devices, errors: devicesStore.deviceErrors) : nil) { listed in
+            guard let listed else { return }
+            Task { await appUpdates?.deviceSetChanged(listed: listed) }
         }
         // Forget This Apple TV, once a listing leaves the TV out (hands-on
         // C9): the reload after Forget, or a later one when that fails.
@@ -838,21 +924,10 @@ struct ContentView: View {
                 checkAgainNote: store.shellAskedTooRecently ? ShellEnvironment.askedTooRecentlyNote : nil,
                 onContinueWithoutTools: { store.continueWithoutTools() },
                 accountSetup: accountSetupStore,
-                onAccountSetupFinished: {
-                    Task {
-                        // A check already in flight (a window return
-                        // starts one) would make this one return at once,
-                        // and finish() would put Welcome back up until it
-                        // landed. Wait it out, then check.
-                        while store.isCheckingSetup {
-                            try? await Task.sleep(for: .milliseconds(50))
-                        }
-                        await checkSetup(.accountSetupFinished)
-                        accountSetupStore.finish()
-                    }
-                },
+                onAccountSetupFinished: { finishAccountSetup() },
                 pasteboard: pasteboard,
-                openPortal: openPortal
+                openPortal: openPortal,
+                onOpenAppleTVSettings: { finishAccountSetup(thenOpen: .appleTV) }
             )
         } else {
             sectionContent
@@ -882,7 +957,8 @@ struct ContentView: View {
                 // device list is read again, so the bar sees what Set Up
                 // installed; the sheet can't close while one runs.
                 .sheet(isPresented: $addingAppleTV) {
-                    AddAppleTVSheet(store: appleTVStore, settings: settingsStore)
+                    AddAppleTVSheet(store: appleTVStore, settings: settingsStore, account: store.account,
+                                    xcodeTV: xcodeTVStore)
                         .task {
                             appleTVStore.onDevicesChanged = { _ = try? await devicesStore.load() }
                             _ = try? await settingsStore.loadSettings()
@@ -1024,6 +1100,34 @@ struct ContentView: View {
         try? await settings.runChecks()
     }
 
+    /// Whether the apps' config changed in a way Settings' checks read:
+    /// the app list itself (an app added or removed), and for each app its
+    /// delivery (`preflight.deliveries_in_use`, `check_app_deliveries`,
+    /// `developer_mode.needed`, listed as `needs_developer_mode`), its
+    /// LiveContainer pin (`check_livecontainer`),
+    /// and what names the profile that signs it (`signer._plan_profile`: the
+    /// `profile:` path, `auto_profile`, platform and bundle id). A tweak
+    /// attached, a hold, a display name: not read.
+    static func checksReadAppChange(from old: [AppRecord], to new: [AppRecord]) -> Bool {
+        func read(_ apps: [AppRecord]) -> [String: [String]] {
+            Dictionary(apps.map { app in
+                (app.name, [app.delivery.rawValue, app.lcBundleId ?? "", app.profileOverride ?? "",
+                            String(app.autoProfile), app.platform.rawValue, app.bundleId,
+                            String(app.needsDeveloperMode ?? false)])
+            }, uniquingKeysWith: { first, _ in first })
+        }
+        return read(old) != read(new)
+    }
+
+    /// Settings' checks, run again when `checksReadAppChange` says the
+    /// config they read changed: a switch of one app's delivery from its page,
+    /// Edit App… or `graft --set-app-options` in Terminal. Quiet, as
+    /// `configWriteLanded` is.
+    static func rerunChecksAfterAppChange(settings: SettingsStore, from old: [AppRecord], to new: [AppRecord]) async {
+        guard checksReadAppChange(from: old, to: new) else { return }
+        await settings.configWriteLanded()
+    }
+
     /// What an update changed, read again: the app list (its delivery
     /// states, the sidebar's dot), the Builds list, artwork, the tweak
     /// library (a tweak it updated has a new file), and each app's App Store
@@ -1056,6 +1160,15 @@ struct ContentView: View {
     static func jailbreakProbeTargets(new: Set<String>, devices: [DeviceRecord]) -> [String] {
         let tvs = Set(devices.filter(\.isAppleTV).map(\.udid))
         return new.subtracting(tvs).sorted()
+    }
+
+    /// The UDIDs a device listing holds as the CLI counts connected
+    /// (`installer.on_bus`): each device it read that answers, and each one
+    /// on usbmux it couldn't read, by the UDID it was seen as when usbmux
+    /// listed it by its network name (`DeviceErrorRecord.knownUDID`). A
+    /// paired Apple TV that didn't answer isn't connected.
+    static func connectedUDIDs(_ devices: [DeviceRecord], errors: [DeviceErrorRecord]) -> Set<String> {
+        Set(devices.filter(\.isReachable).map(\.udid) + errors.map(\.knownUDID))
     }
 
     /// Each app's name as the sidebar shows it, by config name, for the
@@ -1123,6 +1236,47 @@ struct ContentView: View {
         previous == .inactive && current != .inactive
     }
 
+    /// Whether the window's return reads the Apple TV setup checklist again:
+    /// on a free Apple ID with an Apple TV in play, one paired or an Apple TV
+    /// app. Never on a paid account, which signs a TV itself.
+    static func checksXcodeTV(account: AccountMode?, devices: [DeviceRecord], apps: [AppRecord]) -> Bool {
+        account.isFree && (devices.contains(where: \.isAppleTV) || apps.contains { $0.platform == .tvos })
+    }
+
+    /// The Apple TVs the Day 7 loop covers: every paired one, by UDID, in
+    /// order. The loop's key, with the account: nothing else, so whether a TV
+    /// answers (which flips with each device listing) or an iPhone plugged in
+    /// doesn't start the loop again. Nil, so no loop, on a paid account (it
+    /// signs a TV itself, and a TV app there has no 7-day profile) and with no
+    /// TV paired.
+    struct ResignScope: Hashable {
+        let tvs: [String]
+    }
+
+    static func resignScope(account: AccountMode?, devices: [DeviceRecord]) -> ResignScope? {
+        guard account.isFree else { return nil }
+        let tvs = devices.filter(\.isAppleTV).map(\.udid)
+        guard !tvs.isEmpty else { return nil }
+        return ResignScope(tvs: tvs.sorted())
+    }
+
+    /// Whether the busy slot coming free runs a Day 7 pass: when a build, a
+    /// device check or an update let it go, not a re-sign, whose pass that is.
+    static func resignsWhenFreed(from previous: ConfigStore.Busy?, to current: ConfigStore.Busy?) -> Bool {
+        guard current == nil, let previous else { return false }
+        if case .resigning = previous { return false }
+        return true
+    }
+
+    /// The Apple TV that check asks about: the one whose page is open, else
+    /// nil, the default.
+    static func xcodeTVTarget(selection: SidebarItem?, devices: [DeviceRecord]) -> String? {
+        guard case let .device(udid)? = selection,
+              devices.contains(where: { $0.udid == udid && $0.isAppleTV })
+        else { return nil }
+        return udid
+    }
+
     @ViewBuilder
     private var sectionContent: some View {
         switch selection {
@@ -1181,6 +1335,8 @@ struct ContentView: View {
                     // Open with JIT: the header's button or Build options'
                     // entry, the sheet, and the session line.
                     jit: jit,
+                    // An Apple TV app's Build & Install on a free Apple ID.
+                    xcodeTV: xcodeTVStore,
                     // The App menu's items, as the page's own buttons.
                     commands: commands
                 )
@@ -1203,7 +1359,7 @@ struct ContentView: View {
                 // An Apple TV's own page (2.6).
                 AppleTVDetailView(
                     device: device, appleTV: appleTVStore, config: store, settings: settingsStore,
-                    delivery: deviceDeliveryStore, artwork: artworkStore
+                    delivery: deviceDeliveryStore, artwork: artworkStore, xcodeTV: xcodeTVStore
                 )
                 // One TV's note and working state never carry to the next (review S8).
                 .id(device.udid)
@@ -1241,7 +1397,10 @@ struct ContentView: View {
                     // session's Stop.
                     jit: jit,
                     // Apps from Graft: no Up to date beside an update.
-                    appUpdates: appUpdates
+                    appUpdates: appUpdates,
+                    // Its Add App's Apple TV IPA on a free Apple ID.
+                    xcodeTV: xcodeTVStore,
+                    onOpenAppleTVSettings: { openSettings(at: .appleTV) }
                 )
             } else {
                 // The phone went away — unplugged, or a Wi-Fi device that
@@ -1263,9 +1422,9 @@ struct ContentView: View {
                 chooseFiles: TweaksView.chooseFilesWithPanel
             )
         case .section(.canister):
-            CanisterView(store: canisterStore)
+            CanisterView(store: canisterStore, downloadedFilenames: Set(tweaksStore.tweaks.map(\.filename)))
         case .section(.repos):
-            ReposView(store: repoStore)
+            ReposView(store: repoStore, downloadedFilenames: Set(tweaksStore.tweaks.map(\.filename)))
         case .section(.cache):
             // Three adapters, each as close to nothing as it can be. The pane
             // decides which presses ask first and what every sentence says;
@@ -1307,11 +1466,15 @@ struct ContentView: View {
                     // `add_app` dedups a collision to `name_2`, and selecting
                     // the locally-derived name would select nothing.
                     selection = .app(added)
-                }, prefill: prefill)
+                }, prefill: prefill,
+                // A staged tvOS IPA on a free Apple ID: Xcode's setup gates
+                // it, with the way to Settings › Apple TV, as Add App does.
+                xcodeTV: xcodeTVStore, onOpenAppleTVSettings: { openSettings(at: .appleTV) })
             }
         case .section(.builds):
             BuildsView(store: buildsStore, config: store, artwork: artworkStore, staged: stagedIPAStore,
-                       devices: devicesStore, settings: settingsStore, appUpdates: appUpdates, jit: jit)
+                       devices: devicesStore, settings: settingsStore, appUpdates: appUpdates, jit: jit,
+                       xcodeTV: xcodeTVStore, onOpenAppleTVSettings: { openSettings(at: .appleTV) })
         case .section(.settings):
             SettingsView(
                 store: settingsStore, devicesStore: devicesStore, appStore: appStoreStore,
@@ -1325,7 +1488,8 @@ struct ContentView: View {
                 onAddAppleTV: { addingAppleTV = true },
                 commandLineTool: CommandLineToolSection.isOffered ? .thisApp : nil,
                 pasteboard: pasteboard,
-                openPortal: openPortal
+                openPortal: openPortal,
+                xcodeTV: xcodeTVStore
             )
         case .none:
             // Three ways to be here, and they are not interchangeable: before
@@ -1398,6 +1562,23 @@ struct ContentView: View {
         case .editApp: if pageShows { store.editAppRequest = app }
         case .build: if pageShows { store.buildRequest = app }
         case .update: if pageShows { store.updateRequest = app }
+        }
+    }
+
+    /// The account setup's last screen was read: load the app, let the
+    /// setup go, then, with `row`, open Settings there (the free result's
+    /// Open Apple TV settings).
+    private func finishAccountSetup(thenOpen row: SettingsRow? = nil) {
+        Task {
+            // A check already in flight (a window return starts one) would
+            // make this one return at once, and finish() would put Welcome
+            // back up until it landed. Wait it out, then check.
+            while store.isCheckingSetup {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            await checkSetup(.accountSetupFinished)
+            accountSetupStore.finish()
+            if let row { openSettings(at: row) }
         }
     }
 

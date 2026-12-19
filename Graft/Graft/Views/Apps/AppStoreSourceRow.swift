@@ -214,7 +214,7 @@ struct AppStoreSourceRow: View {
     static let openInStoreButton = "Open in App Store"
     /// Get latest from App Store or Get (free), filled (`filled`): a value,
     /// so a test can say which.
-    static let filledStyle = BorderedProminentButtonStyle()
+    static let filledStyle = FilledButtonStyle()
     static let getAgainButton = "Get again"
     static let olderVersionsButton = "Get an older version…"
     static let checkAppStoreButton = "Check the App Store"

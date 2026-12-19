@@ -192,6 +192,13 @@ enum BuildTarget: Equatable {
     /// the bench matters: the CLI refuses every build of it, dry runs and
     /// skipped installs included, before it looks for a device.
     case needsPaidAccount
+    /// An Apple TV app on a free Apple ID whose Xcode setup isn't ready yet
+    /// (spec §5.1): the CLI refuses every build of it until the checklist
+    /// in Settings › Apple TV passes. The bar says so, with the way there.
+    case needsXcodeTVSetup
+    /// The same app while the first check of Xcode's setup runs: Build &
+    /// Install waits, in a neutral word, with nothing to do yet.
+    case checkingXcodeTV
 
     /// The device a build started on this answer goes to, by name, or nil
     /// when it goes nowhere this bar can name: what a Sideload build's status
@@ -202,7 +209,8 @@ enum BuildTarget: Equatable {
              let .defaultUnreadable(name):
             return name
         case .defaultMissing, .liveContainerMissing, .noDefault, .noDevice, .overrideMissing,
-             .overrideUnreadable, .scanning, .unreadable, .notDelivering, .needsPaidAccount:
+             .overrideUnreadable, .scanning, .unreadable, .notDelivering, .needsPaidAccount,
+             .needsXcodeTVSetup, .checkingXcodeTV:
             return nil
         }
     }
@@ -228,11 +236,11 @@ enum BuildTarget: Equatable {
     var needsAttention: Bool {
         switch self {
         case .noDefault, .overrideMissing, .overrideUnreadable, .unreadable,
-             .needsPaidAccount, .defaultMissing, .defaultUnreadable, .liveContainerMissing:
+             .needsPaidAccount, .needsXcodeTVSetup, .defaultMissing, .defaultUnreadable, .liveContainerMissing:
             return true
         // Nothing is wrong with an empty bench (B4): Build & Install waits for
         // a device, and the bar says so in a neutral voice.
-        case .device, .scanning, .thisBuild, .fallback, .noDevice:
+        case .device, .scanning, .thisBuild, .fallback, .noDevice, .checkingXcodeTV:
             return false
         case let .notDelivering(option, device):
             return option.stillResolvesDevice && device.isCertainDeviceFailure
@@ -274,7 +282,8 @@ enum BuildTarget: Equatable {
         case .overrideMissing: return "the chosen device isn't connected."
         case .noDefault, .defaultMissing: return "several devices are connected and none was chosen."
         case .device, .overrideUnreadable, .scanning, .unreadable, .notDelivering,
-             .needsPaidAccount, .thisBuild, .fallback, .defaultUnreadable, .liveContainerMissing:
+             .needsPaidAccount, .needsXcodeTVSetup, .checkingXcodeTV, .thisBuild, .fallback, .defaultUnreadable,
+             .liveContainerMissing:
             return nil
         }
     }
@@ -302,7 +311,8 @@ enum BuildTarget: Equatable {
         case .noDefault, .defaultMissing, .liveContainerMissing, .overrideMissing, .noDevice:
             return true
         case .device, .thisBuild, .fallback, .defaultUnreadable,
-             .overrideUnreadable, .scanning, .unreadable, .notDelivering, .needsPaidAccount:
+             .overrideUnreadable, .scanning, .unreadable, .notDelivering, .needsPaidAccount,
+             .needsXcodeTVSetup, .checkingXcodeTV:
             return false
         }
     }
@@ -570,12 +580,22 @@ struct BuildTargetBar: View {
         notDelivering: BuildOptions.Option? = nil,
         account: AccountMode? = nil,
         remembered: [SeenDeviceRecord] = [],
-        overrideName: String? = nil
+        overrideName: String? = nil,
+        xcodeTV: XcodeTVReadiness? = nil
     ) -> BuildTarget {
         // Ahead of everything, the build options included: the refusal is the
         // first thing a build of this app does, so no device and no option
-        // changes what Build & Install would do, which is fail.
-        if delivery == .sideload, account.isFree { return .needsPaidAccount }
+        // changes what Build & Install would do, which is fail. An Apple TV
+        // app (`xcodeTV` set) builds through the person's own Xcode once its
+        // setup is ready, and waits for it until then.
+        if delivery == .sideload, account.isFree {
+            switch xcodeTV {
+            case nil: return .needsPaidAccount
+            case .needsSetup?: return .needsXcodeTVSetup
+            case .checking?: return .checkingXcodeTV
+            case .ready?: break
+            }
+        }
         // Guarded on `suppressesDelivery` rather than on the option merely being
         // present: the parameter's name is a promise about which options belong
         // here, and an option that does not suppress delivery must not produce a
@@ -586,7 +606,8 @@ struct BuildTargetBar: View {
                 device: target(
                     devices: devices, delivery: delivery, overrideUDID: overrideUDID,
                     deviceErrors: deviceErrors, hasLoaded: hasLoaded, notDelivering: nil,
-                    account: account, remembered: remembered, overrideName: overrideName
+                    account: account, remembered: remembered, overrideName: overrideName,
+                    xcodeTV: xcodeTV
                 )
             )
         }
@@ -798,6 +819,15 @@ struct BuildTargetBar: View {
             if target == .needsPaidAccount {
                 switchButton(to: .livecontainer)
             }
+            // Beside an Apple TV app's wait for Xcode's setup, the way to
+            // Settings › Apple TV, where the checklist is: the Change menu's
+            // last item, on the line.
+            if let label = Self.settingsOffer(target) {
+                Button(label, action: onChange)
+                    .controlSize(.small)
+                    .fixedSize()
+                    .help(explanation)
+            }
             changeMenu
                 .help(explanation)
         }
@@ -903,6 +933,13 @@ struct BuildTargetBar: View {
         "Switch to \(delivery.displayName)"
     }
 
+    /// The Settings row a line offers to open, by its button's label, or nil
+    /// for none: Settings › Apple TV beside an Apple TV app's wait for Xcode's
+    /// setup (`PaidOnly.xcodeTVSetup`).
+    static func settingsOffer(_ target: BuildTarget) -> String? {
+        target == .needsXcodeTVSetup ? SettingsRow.appleTV.openLabel : nil
+    }
+
     /// The delivery a line offers to switch the app to, or nil for none:
     /// LiveContainer beside a free Apple ID's refusal of Sideload, and
     /// Sideload under a paid account's missing LiveContainer. Never
@@ -990,6 +1027,7 @@ struct BuildTargetBar: View {
                     Text(Self.menuLabel(device, delivery: delivery)).tag(String?.some(device.udid))
                 }
             }
+            .controlFill()
             .pickerStyle(.inline)
             .labelsHidden()
             if !devices.isEmpty { Divider() }
@@ -1094,6 +1132,10 @@ struct BuildTargetBar: View {
             return DevicesStore.scanningLine
         case .needsPaidAccount:
             return BuildTarget.needsPaidAccountLine
+        case .needsXcodeTVSetup:
+            return PaidOnly.xcodeTVSetup
+        case .checkingXcodeTV:
+            return PaidOnly.xcodeTVChecking
         case let .notDelivering(option, device):
             let reason = option.suppressesDelivery ?? option.defaultLabel
             if target.needsAttention, let clause = device.certainFailureClause {
@@ -1154,6 +1196,10 @@ struct BuildTargetBar: View {
         // No switch to offer: LiveContainer runs on iPhone and iPad.
         case .needsPaidAccount:
             return needsPaidAccountTVHelp
+        case .needsXcodeTVSetup:
+            return PaidOnly.xcodeTVSetup
+        case .checkingXcodeTV:
+            return PaidOnly.xcodeTVChecking
         default:
             return explanation(for: target, account: account)
         }
@@ -1315,7 +1361,7 @@ struct BuildTargetBar: View {
             } else {
                 pending(Self.line(for: target, platform: platform))
             }
-        case .scanning:
+        case .scanning, .checkingXcodeTV:
             pending(Self.line(for: target, platform: platform))
         case .notDelivering:
             // Gated on `needsAttention`, the same property `tint` and `symbol`
@@ -1331,7 +1377,7 @@ struct BuildTargetBar: View {
         // bar that must not truncate the Change control off its own
         // right-hand edge, and it names the phone to nobody.
         case .defaultMissing, .defaultUnreadable, .noDefault, .overrideMissing,
-             .overrideUnreadable, .unreadable, .needsPaidAccount:
+             .overrideUnreadable, .unreadable, .needsPaidAccount, .needsXcodeTVSetup:
             missing(Self.line(for: target, platform: platform))
         }
     }
@@ -1406,7 +1452,8 @@ struct BuildTargetBar: View {
         // resolving a device — the glyph has to agree with the amber sentence
         // beside it, or the row says two things at once.
         case .notDelivering: return target.needsAttention ? Symbols.attention : Symbols.notDelivering
-        case .needsPaidAccount: return Symbols.attention
+        case .needsPaidAccount, .needsXcodeTVSetup: return Symbols.attention
+        case .checkingXcodeTV: return Symbols.waiting
         }
     }
 
@@ -1510,6 +1557,10 @@ struct BuildTargetBar: View {
             return "Sideload needs a paid Apple Developer account, so every build of this app "
                 + "stops. \(switchLabel(to: .livecontainer)) changes this app's delivery: LiveContainer "
                 + "signs the app when you import it."
+        case .needsXcodeTVSetup:
+            return PaidOnly.xcodeTVSetup
+        case .checkingXcodeTV:
+            return PaidOnly.xcodeTVChecking
         case .scanning:
             return "Graft is still looking for connected devices, which takes about a second "
                 + "for each. Until it's done, an empty list doesn't mean nothing is connected."
@@ -1542,8 +1593,8 @@ struct BuildTargetBar: View {
             // returns it ahead of the options. Listed so the switch stays
             // exhaustive without a `default:` that would hide a new case.
             case .device, .overrideUnreadable, .scanning, .unreadable, .notDelivering,
-                 .needsPaidAccount, .thisBuild, .fallback, .defaultUnreadable,
-                 .liveContainerMissing:
+                 .needsPaidAccount, .needsXcodeTVSetup, .checkingXcodeTV, .thisBuild, .fallback,
+                 .defaultUnreadable, .liveContainerMissing:
                 return opening
                     + "Note: a dry run still looks up a device, so it can fail with \"no iOS "
                     + "devices connected\" when none is connected. Skip install skips device lookup."

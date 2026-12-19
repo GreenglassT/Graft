@@ -254,7 +254,7 @@ final class AppStoreStoreTests: XCTestCase {
 
         let record = try XCTUnwrap(store.versions["example"])
         XCTAssertNil(record.storeVersion)
-        XCTAssertNotNil(record.error)
+        XCTAssertEqual(record.error, "offline", "the CLI's own wording, as written, after the row's label")
         XCTAssertFalse(record.updateAvailable)
     }
 
@@ -310,7 +310,7 @@ final class AppStoreStoreTests: XCTestCase {
 
         let message = try XCTUnwrap(store.errors["example"])
         XCTAssertTrue(message.contains("doesn't own"), message)
-        XCTAssertTrue(message.contains("tap Get"), message)
+        XCTAssertTrue(message.contains("Tap Get"), message)
         XCTAssertNil(store.stages["example"])
         XCTAssertFalse(store.isGetting("example"))
     }
@@ -533,7 +533,7 @@ final class AppStoreStoreTests: XCTestCase {
 
         XCTAssertEqual(added, "example")
         await waitUntil { store.errors["example"] != nil }
-        XCTAssertTrue(store.errors["example"]?.contains("not an IPA") ?? false, "\(String(describing: store.errors))")
+        XCTAssertTrue(store.errors["example"]?.contains("Not an IPA") ?? false, "\(String(describing: store.errors))")
         XCTAssertNil(store.unverifiedRetry["example"])
         XCTAssertNil(store.staged["example"])
     }

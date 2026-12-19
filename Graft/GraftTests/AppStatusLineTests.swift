@@ -101,6 +101,7 @@ final class AppStatusLineTests: XCTestCase {
                        "no button to name")
         XCTAssertEqual(AppStatusLine.text(.building(app: "Bravo")), "Bravo is building: wait for it to finish.")
         XCTAssertEqual(AppStatusLine.text(.updating), "An update is running: wait for it to finish.")
+        XCTAssertEqual(AppStatusLine.text(.resigning(app: "Bravo")), "Re-signing Bravo: wait for it to finish.")
         XCTAssertEqual(AppStatusLine.text(.openWithJIT(app: "Example+")),
                        "Open with JIT is running: stop it first; an install would close Example+.")
         XCTAssertEqual(AppStatusLine.text(.addingIPA), "An IPA is being added: wait for it to finish.")
@@ -111,13 +112,13 @@ final class AppStatusLineTests: XCTestCase {
     /// a missing one. None while the app itself builds or updates, which the
     /// line already says, and none with nothing in the way.
     func test_the_wait_follows_the_tooltips_order() {
-        func wait(building: String? = nil, updating: [String]? = nil, jit: Bool = false,
+        func wait(building: String? = nil, updating: [String]? = nil, resigning: String? = nil, jit: Bool = false,
                   adding: Bool = false, missing: Bool = false,
                   use: String? = AppStoreSourceRow.getLatestButton) -> AppStatusLine.Wait? {
             AppStatusLine.wait(
                 app: "example", appName: "Example+",
                 building: building.map { (app: $0, name: $0.capitalized) }, updating: updating,
-                openWithJIT: jit, addingIPA: adding, missingIPA: missing, use: use
+                resigning: resigning, openWithJIT: jit, addingIPA: adding, missingIPA: missing, use: use
             )
         }
         XCTAssertNil(wait(), "nothing in the way")
@@ -129,6 +130,12 @@ final class AppStatusLineTests: XCTestCase {
         XCTAssertEqual(wait(building: "bravo", adding: true, missing: true), .building(app: "Bravo"),
                        "named as the sidebar names it")
         XCTAssertEqual(wait(building: "bravo", jit: true, missing: true), .openWithJIT(app: "Example+"))
+        XCTAssertEqual(wait(resigning: "Bravo", adding: true, missing: true), .resigning(app: "Bravo"),
+                       "a re-sign holds the slot as an update does")
+        XCTAssertEqual(wait(resigning: "Example+", missing: true), .resigning(app: "Example+"),
+                       "this app's own re-sign too: its build waits for it")
+        XCTAssertEqual(wait(building: "bravo", updating: ["bravo"], resigning: "Bravo"), .building(app: "Bravo"))
+        XCTAssertEqual(wait(updating: ["bravo"], resigning: "Bravo"), .updating)
         XCTAssertNil(wait(building: "example", jit: true, missing: true), "its own build: the line says so")
         XCTAssertNil(wait(updating: ["bravo", "example"], adding: true, missing: true),
                      "its own update: the line says so")
@@ -142,8 +149,57 @@ final class AppStatusLineTests: XCTestCase {
         XCTAssertEqual(AppStatusRow.dotColor(current, wait: .noIPA(use: AppStoreSourceRow.getLatestButton)),
                        Palette.warn)
         XCTAssertEqual(AppStatusRow.dotColor(.idle(nil, deliveredAt: nil), wait: .noIPA(use: nil)), Palette.warn)
-        XCTAssertEqual(AppStatusRow.dotColor(current, wait: .addingIPA), Palette.success, "the status's dot")
         XCTAssertEqual(AppStatusRow.dotColor(current, wait: nil), Palette.success)
+    }
+
+    /// While the line says a wait, a green dot would read as "go": every wait
+    /// but a missing IPA has the dim dot, whatever the status; with no wait
+    /// the status's colors stand.
+    @MainActor
+    func test_every_wait_but_a_missing_ipa_has_the_dim_dot() {
+        let waits: [AppStatusLine.Wait] = [
+            .openWithJIT(app: "Example+"), .building(app: "Bravo"), .updating, .resigning(app: "Bravo"),
+            .reinstalling(app: "Bravo"), .addingIPA,
+        ]
+        let moments: [AppStatusLine.Moment] = [
+            .idle(.current, deliveredAt: twoMinutesAgo), .idle(.stale, deliveredAt: twoMinutesAgo),
+            .idle(.never, deliveredAt: nil), .overtaken(deliveredAt: twoMinutesAgo),
+        ]
+        for wait in waits {
+            for moment in moments {
+                XCTAssertEqual(AppStatusRow.dotColor(moment, wait: wait), Palette.textDim, "\(wait) over \(moment)")
+            }
+        }
+        for use in [nil, "Get (free)"] {
+            XCTAssertEqual(AppStatusRow.dotColor(.idle(.current, deliveredAt: twoMinutesAgo), wait: .noIPA(use: use)),
+                           Palette.warn)
+        }
+        XCTAssertEqual(AppStatusRow.dotColor(.idle(.stale, deliveredAt: twoMinutesAgo)), Palette.warn)
+        XCTAssertEqual(AppStatusRow.dotColor(.idle(.never, deliveredAt: nil)), Palette.textDim)
+        XCTAssertEqual(AppStatusRow.dotColor(.failed(at: nil)), Palette.danger)
+    }
+
+    /// A Reinstall… holds the slot like a re-sign: the line says so, after an
+    /// update and a re-sign (`ConfigStore.busy`'s order), and says nothing
+    /// while this app's own build or update is the one running.
+    func test_the_line_says_a_reinstall_wait() {
+        XCTAssertEqual(AppStatusLine.text(.reinstalling(app: "Bravo")), "Reinstalling Bravo: wait for it to finish.")
+        func wait(building: String? = nil, updating: [String]? = nil, resigning: String? = nil,
+                  reinstalling: String? = nil, missing: Bool = false) -> AppStatusLine.Wait? {
+            AppStatusLine.wait(
+                app: "example", appName: "Example+",
+                building: building.map { (app: $0, name: $0.capitalized) }, updating: updating,
+                resigning: resigning, reinstalling: reinstalling,
+                openWithJIT: false, addingIPA: false, missingIPA: missing, use: nil
+            )
+        }
+        XCTAssertEqual(wait(reinstalling: "Bravo", missing: true), .reinstalling(app: "Bravo"))
+        XCTAssertEqual(wait(resigning: "Bravo", reinstalling: "Bravo"), .resigning(app: "Bravo"))
+        XCTAssertEqual(wait(updating: ["bravo"], reinstalling: "Bravo"), .updating)
+        XCTAssertEqual(wait(building: "bravo", reinstalling: "Bravo"), .building(app: "Bravo"))
+        XCTAssertNil(wait(building: "example", reinstalling: "Bravo"), "its own build: the line says so")
+        XCTAssertNil(wait(updating: ["example"], reinstalling: "Bravo"), "its own update: the line says so")
+        XCTAssertNil(wait(), "nothing in the way")
     }
 
     /// While a wait stands in for the status, the status is the line's

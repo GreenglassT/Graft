@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>IDEProvisioningTeamByIdentifier</key>
+	<dict>
+		<key>example@example.com</key>
+		<array>
+			<dict>
+				<key>teamID</key>
+				<string>ABCDE12345</string>
+				<key>teamName</key>
+				<string>Example Team</string>
+				<key>isFreeProvisioningTeam</key>
+				<true/>
+			</dict>
+			<dict>
+				<key>teamID</key>
+				<string>FGHIJ67890</string>
+				<key>teamName</key>
+				<string>Example Paid Team</string>
+				<key>isFreeProvisioningTeam</key>
+				<false/>
+			</dict>
+		</array>
+	</dict>
+	<key>IDEProvisioningTeams</key>
+	<dict>
+		<key>example@example.com</key>
+		<array>
+			<dict>
+				<key>teamID</key>
+				<string>ABCDE12345</string>
+				<key>teamName</key>
+				<string>Example Team</string>
+				<key>isFreeProvisioningTeam</key>
+				<true/>
+			</dict>
+		</array>
+	</dict>
+	<key>SomethingElse</key>
+	<string>example@example.com</string>
+</dict>
+</plist>

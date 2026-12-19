@@ -2087,7 +2087,7 @@ extension AppDetailLayoutTests {
             F.target("iPhone 15 Pro"), F.target("iPad mini", udid: F.pad),
         ])
         let line = try XCTUnwrap(AppUpdateText.paneLine(F.plan(app)))
-        XCTAssertEqual(line.headline, "Update available: App Store 4.2.0 · 1 tweak · iPhone 15 Pro and iPad mini")
+        XCTAssertEqual(line.headline, "Update available: App Store 4.2.0 · 1 tweak · for iPhone 15 Pro and iPad mini")
         XCTAssertEqual(line.action?.title, "Update…")
 
         let page = try await page(PageFixture(plan: F.planLine([app])))

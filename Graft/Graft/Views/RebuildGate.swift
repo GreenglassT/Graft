@@ -331,7 +331,7 @@ struct RebuildGate: View {
                     // in a file the user may be about to fix is worse than
                     // saying so and carrying on.
                     Button("Open the previous build") { coordinator.dismissFailure() }
-                        .keyboardShortcut(.defaultAction)
+                        .defaultButton()
                 }
             }
         }

@@ -121,7 +121,7 @@ final class TweaksStore: ObservableObject, CLIStore {
         do {
             try await reload()
         } catch {
-            lastError = "Tweak files added, but couldn't refresh the list: " + error.localizedDescription
+            lastError = "Tweak files added, but couldn't refresh the list: " + CLIFailure.afterLabel(error)
         }
     }
 
@@ -239,7 +239,7 @@ final class TweaksStore: ObservableObject, CLIStore {
             try await reload()
         } catch {
             lastError = "Tweak updated, but couldn't refresh the list: "
-                + error.localizedDescription
+                + CLIFailure.afterLabel(error)
         }
         if record != nil {
             // Cleared for `updated: false` too. That answer means the CLI just
@@ -299,7 +299,7 @@ final class TweaksStore: ObservableObject, CLIStore {
             try await reload()
         } catch {
             lastError = "Tweak deleted, but couldn't refresh the list: "
-                + error.localizedDescription
+                + CLIFailure.afterLabel(error)
         }
         return deleted
     }

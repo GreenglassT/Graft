@@ -70,6 +70,25 @@ final class AppUpdateViewsTests: XCTestCase {
         return (store, config)
     }
 
+    // MARK: The letter tile
+
+    /// An app whose config key and display name differ draws the display
+    /// name's letters on its sidebar row and on its page.
+    func test_an_apps_letter_tile_shows_the_same_letters_on_the_row_and_the_page() async throws {
+        try AccessibilityTree.requireServed()
+        let app = F.appRecord("example-app", displayName: "Photos Plus")
+        func tileLetters(_ found: [AccessibilityTree.Node]) -> Set<String> {
+            Set((found.compactMap { $0.value as? String } + found.map(\.name)).filter { $0 == "PH" || $0 == "EX" })
+        }
+        let row = try nodes(AppSidebarRow(app: app, state: nil, isSelected: false, artwork: nil))
+        XCTAssertEqual(tileLetters(row), ["PH"], "the sidebar row's tile")
+
+        let cli = try fakeCLI()
+        let (appUpdates, config) = try stores(cli, checkApps: false)
+        let page = try nodes(detail(app, config: config, appUpdates: appUpdates), width: 900)
+        XCTAssertEqual(tileLetters(page), ["PH"], "the app page's tile")
+    }
+
     // MARK: The sidebar
 
     /// The chip is a button, named for what it does to which app, and its
@@ -441,7 +460,7 @@ final class AppUpdateViewsTests: XCTestCase {
     /// Whether `updatesWindow`'s window shows Example+'s page: its update
     /// line's headline, which only the page says.
     private func showsExamplePage(_ window: NSWindow) -> Bool {
-        showsPage(window, headline: "Update available: App Store 2.0 · Example iPhone")
+        showsPage(window, headline: "Update available: App Store 2.0 · for Example iPhone")
     }
 
     /// Whether `window` shows the page whose update line says `headline`.
@@ -474,7 +493,7 @@ final class AppUpdateViewsTests: XCTestCase {
     func test_from_another_apps_page_the_chip_opens_only_its_apps_update() async throws {
         try AccessibilityTree.requireServed()
         let (window, appUpdates, config) = try await updatesWindow(on: .app("bravo"))
-        let onBravo = showsPage(window, headline: "Update available: App Store 3.0 · Example iPhone")
+        let onBravo = showsPage(window, headline: "Update available: App Store 3.0 · for Example iPhone")
         XCTAssertTrue(onBravo, "premise: Bravo's page")
 
         try clickButton(named: AppUpdateText.chipLabel(app: "Example+"), in: window)
@@ -586,7 +605,7 @@ final class AppUpdateViewsTests: XCTestCase {
 
         let found = try nodes(AppUpdateLine(line: line, isBusy: false, help: "where it goes") {})
 
-        XCTAssertTrue(found.contains { ($0.value as? String) == "Update available: App Store 2026.47.0 · 1 tweak · Example iPhone" })
+        XCTAssertTrue(found.contains { ($0.value as? String) == "Update available: App Store 2026.47.0 · 1 tweak · for Example iPhone" })
         let button = try XCTUnwrap(found.first { $0.role == kAXButtonRole && $0.name == "Update…" })
         XCTAssertEqual(button.enabled, true)
         XCTAssertEqual(button.help, "where it goes")
@@ -666,7 +685,7 @@ final class AppUpdateViewsTests: XCTestCase {
     func test_update_follows_the_headline_at_the_regular_size_at_1200_and_at_900() async throws {
         try AccessibilityTree.requireServed()
         let regular = try regularButtonHeight(AppUpdateText.buttonTitle)
-        let headline = "Update available: App Store 2026.47.0 · Example iPhone"
+        let headline = "Update available: App Store 2026.47.0 · for Example iPhone"
         for size in [NSSize(width: 1200, height: 780), NSSize(width: Metrics.windowMinWidth, height: 612)] {
             let h = try await updatePage(F.app("example", to: "2026.47.0"), size: size)
             let nodes = try AccessibilityTree.nodes(in: h.window)
@@ -699,7 +718,7 @@ final class AppUpdateViewsTests: XCTestCase {
         let plan = F.app("example", to: version, tweaks: [F.tweak("a.deb"), F.tweak("b.deb"), F.tweak("c.deb")],
                          targets: [F.target("iPhone 15 Pro"), F.target("iPad mini", udid: F.pad),
                                    F.target("Spare iPhone", udid: F.spare)])
-        let headline = "Update available: App Store \(version) · 3 tweaks · iPhone 15 Pro, iPad mini, and Spare iPhone"
+        let headline = "Update available: App Store \(version) · 3 tweaks · for iPhone 15 Pro, iPad mini, and Spare iPhone"
         let size = NSSize(width: Metrics.windowMinWidth, height: 612)
         let h = try await updatePage(plan, size: size)
 
@@ -758,7 +777,7 @@ final class AppUpdateViewsTests: XCTestCase {
 
         let found = try nodes(AppUpdateLine(line: line, isBusy: false) {})
 
-        XCTAssertTrue(found.contains { ($0.value as? String) == "Update available: App Store 2.0 · Example iPhone and Spare iPhone" })
+        XCTAssertTrue(found.contains { ($0.value as? String) == "Update available: App Store 2.0 · for Example iPhone and Spare iPhone" })
         XCTAssertNotNil(found.first { $0.role == kAXButtonRole && $0.name == "Update…" })
     }
 
@@ -887,7 +906,7 @@ final class AppUpdateViewsTests: XCTestCase {
         settle(h)
 
         var found = try AccessibilityTree.nodes(in: h.window)
-        XCTAssertTrue(found.contains { ($0.value as? String) == "Update available: App Store 2026.47.0 · Example iPhone" })
+        XCTAssertTrue(found.contains { ($0.value as? String) == "Update available: App Store 2026.47.0 · for Example iPhone" })
         XCTAssertEqual(found.first { $0.role == kAXButtonRole && $0.name == "Update…" }?.enabled, true)
 
         XCTAssertTrue(config.beginUpdate(apps: ["bravo"]))
@@ -1616,6 +1635,111 @@ final class AppUpdateViewsTests: XCTestCase {
 
         XCTAssertFalse(cli.argv().contains { $0.contains("--plan") }, "no plan sent")
         _ = h
+    }
+
+    /// Composition: one app's delivery switched outside Settings (its page,
+    /// Edit App… or Terminal) is read with the next list, and the window
+    /// then runs Settings' checks once. A change the checks don't read runs
+    /// none.
+    func test_the_window_reruns_settings_checks_when_one_apps_delivery_changes() async throws {
+        let (cli, list) = try listFromFile([F.appLine("bravo"), F.appLine("example")])
+        func checks() -> Int { cli.argv().filter { $0.contains("--check") }.count }
+        let (appUpdates, config) = try stores(cli)
+        let settings = SettingsStore(runner: cli.runner)
+        let h = hosted(ContentView(store: config, adminShell: NoAdminShell(), appUpdates: appUpdates, settings: settings),
+                       size: NSSize(width: 1100, height: 700))
+        await eventually({ config.hasLoadedApps && settings.hasChecked }, timeout: 10, "the list read, the first checks")
+        try await Task.sleep(for: .milliseconds(300))
+        let first = checks()
+
+        try [F.appLine("bravo", with: ["tweaks": ["example.deb"]]), F.appLine("example")].joined(separator: "\n")
+            .write(to: list, atomically: true, encoding: .utf8)
+        try await config.reload()
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(checks(), first, "a tweak attached is not read by the checks")
+
+        try [F.appLine("bravo", with: ["tweaks": ["example.deb"]]), F.appLine("example", delivery: "sideload")]
+            .joined(separator: "\n").write(to: list, atomically: true, encoding: .utf8)
+        try await config.reload()
+        try await Task.sleep(for: .milliseconds(500))
+
+        XCTAssertEqual(config.apps.last?.delivery, .sideload, "premise: the switch was read")
+        XCTAssertEqual(checks(), first + 1, "the checks ran once for the switch: \(cli.argv())")
+        _ = h
+    }
+
+    /// The launch's plan, made before the window's first `--devices` listed
+    /// the iPad, says the iPad isn't connected. That first listing holds
+    /// it, and the window passes it to the store: the plan is read again.
+    func test_the_first_device_listing_reads_again_a_plan_that_waits_for_a_device() async throws {
+        let listed = FileManager.default.temporaryDirectory.appending(path: "devices-go-\(UUID().uuidString)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: listed) }
+        let waiting = F.planLine([F.app("example", targets: [
+            F.target("Example iPhone", install: false),
+            F.target("Example iPad", udid: F.pad, waiting: F.notConnected("Example iPad")),
+        ])])
+        let pad = #"{"type":"device","udid":"\#(F.pad)","name":"Example iPad","model":"iPad14,1","#
+            + #""ios_version":"26.1","connection_type":"USB","device_class":"ipad","livecontainer_bundle_id":null}"#
+        // The first listing answers once `listed` exists; the poll's brief
+        // listing fails, so it lists nothing more.
+        let cli = try ScriptCLI("""
+        case "$*" in
+        *--quick*)
+        cat <<'EOF'
+        \(waiting)
+        EOF
+        ;;
+        *--brief*)
+        exit 1
+        ;;
+        *--devices*)
+        i=0
+        while [ ! -e '\(listed.path)' ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done
+        cat <<'EOF'
+        \(pad)
+        {"type":"devices-end","count":1,"failed":0}
+        EOF
+        ;;
+        *--list*)
+        cat <<'EOF'
+        \(F.appLine("example"))
+        EOF
+        ;;
+        esac
+        """, test: self)
+        func quickPlans() -> Int { cli.argv().filter { $0.hasSuffix("--plan --quick") }.count }
+        let (appUpdates, config) = try stores(cli)
+        let h = hosted(ContentView(store: config, adminShell: NoAdminShell(), appUpdates: appUpdates),
+                       size: NSSize(width: 1100, height: 700))
+        await eventually({ appUpdates.plans["example"]?.waitingTargets.isEmpty == false && !appUpdates.isChecking },
+                         timeout: 10, "premise: the launch's plan waits for the iPad")
+        XCTAssertTrue(cli.argv().contains("--json --devices"), "premise: the first listing has started, and waits")
+        XCTAssertEqual(quickPlans(), 1, "premise")
+
+        FileManager.default.createFile(atPath: listed.path, contents: nil)
+
+        await eventually({ quickPlans() == 2 }, timeout: 10, "the first listing reads the plan again")
+        XCTAssertEqual(cli.argv().filter { $0.hasSuffix("--plan --quick") }.last, "--json --update --all --plan --quick")
+        _ = h
+    }
+
+    /// What the window passes the store as listed is what the CLI counts as
+    /// connected: each device it read, and each one on usbmux it couldn't
+    /// read, by the UDID it was seen as when usbmux listed it by its network
+    /// name. Not a paired Apple TV that didn't answer.
+    func test_the_window_lists_the_devices_the_cli_counts_as_connected() throws {
+        let phoneLine = #"{"type":"device","udid":"\#(F.phone)","name":"Example iPhone","model":"iPhone16,1","#
+            + #""ios_version":"26.1","connection_type":"USB","livecontainer_bundle_id":null}"#
+        let tvLine = #"{"type":"device","udid":"0000XXXX-XXXXXXXXXXXXXX0A","name":"Example TV","model":"AppleTV14,1","#
+            + #""ios_version":null,"os_version":"27.0","connection_type":"Network","device_class":"appletv","#
+            + #""reachable":false}"#
+        guard case let .device(phone) = try BuildEvent.decode(line: phoneLine),
+              case let .device(tv) = try BuildEvent.decode(line: tvLine) else { return XCTFail("not device events") }
+        let lockedOnWiFi = DeviceErrorRecord(udid: "02:00:00:00:00:01@fe80::ff:fe00:1", error: "locked", seenAs: F.pad)
+        let lockedOnUSB = DeviceErrorRecord(udid: F.spare, error: "locked")
+
+        XCTAssertEqual(ContentView.connectedUDIDs([phone, tv], errors: [lockedOnWiFi, lockedOnUSB]),
+                       [F.phone, F.pad, F.spare])
     }
 
     // MARK: The window's height

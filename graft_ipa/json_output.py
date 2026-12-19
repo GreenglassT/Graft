@@ -265,10 +265,20 @@ EVENT_TYPES: frozenset[str] = frozenset(
         # failed. Under `graft --update`, one whose device went away during
         # the build or its install also has `waiting: true`, with the waiting
         # sentence as `error` (`update_run.Built.waits`): the device waits,
-        # as the update's own events say. A failure that is a step only the
-        # person can take also has `next_step` (`GraftError.next_step`):
+        # as the update's own events say. So does `--resign-tv`'s when its
+        # Apple TV didn't answer, before anything was signed: it exits 0
+        # (`cli._TVNotAnswering`). `--resign-tv --if-installed`'s, when the
+        # Apple TV doesn't have the app anymore (the person deleted it), has
+        # `not_on_tv: true` instead, with its sentence as `error`: nothing was
+        # signed or installed, and it exits 0 (`cli._NotOnTheTV`). A failure
+        # that is a step only the person can take also has `next_step`
+        # (`GraftError.next_step`):
         # "developer-mode" for Developer Mode off on the device it installs
-        # on, whose `error` holds the steps. An `--export-ipa`'s also carries
+        # on, whose `error` holds the steps, and "extensions-over-limit" for
+        # an Apple TV app signed through the person's own Xcode whose
+        # extensions need more of the week's App IDs than are left
+        # (`xcode_tv.build.ExtensionsOverLimit`: `--no-extensions` installs
+        # it without them). An `--export-ipa`'s also carries
         # `reason`: null, or why the
         # export failed, one of `cli.EXPORT_FAILURE_REASONS` ("exists",
         # "bad-destination", "unwritable", "no-space", "write-failed",
@@ -395,6 +405,19 @@ EVENT_TYPES: frozenset[str] = frozenset(
         # `--forget-device`: {udid, note}, the note saying how to remove this
         # Mac on the TV too.
         "device-forgotten",
+        # `--xcode-tv-status`, exactly once: `ready` (all six rows ok), `xcode`
+        # {path, version} or null, `team_id` (the free team in use, or null),
+        # `free_teams`, `rows` [{key, ok, waiting, label, fix, action}] in
+        # order (`waiting`: not checked yet because a row above it can't
+        # pass; it still has its `fix`, and no `action`),
+        # `same_apple_id` (true when `team_id` is the team behind a LiveContainer),
+        # and `team_saved` (true when config.yaml's `xcode_tv.team_id` is
+        # `team_id`: builds need it saved, and Xcode's one free team stands in
+        # unsaved, so `--xcode-tv-team` saves it while this is false).
+        "xcode-tv-status",
+        # `--xcode-tv-team`, once config.yaml names the team: `team_id`, the
+        # free team Apple TV builds through Xcode use.
+        "xcode-tv-team",
         # A device Graft has seen before that this `--devices` didn't
         # describe (unplugged, or connected and locked), from
         # `devices-seen.json`: `udid`, `name`, `model`, `ios_version` (each
@@ -876,6 +899,10 @@ CLI_ONLY_EVENTS: dict[str, str] = {
     "jit-plan": (
         "`--jit --dry-run`'s plan, for an agent or a person in Terminal. The app never "
         "previews Open with JIT; its sheet says what will happen in its own words."
+    ),
+    "xcode-tv-team": (
+        "`--xcode-tv-team`'s answer, for an agent or a person in Terminal. The app checks "
+        "Xcode's setup again after it saves a team, and that check's `team_saved` says so."
     ),
 }
 

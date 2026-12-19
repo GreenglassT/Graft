@@ -444,6 +444,38 @@ def test_text_mode_strips_control_characters_from_any_step(
     assert "a name with ]0;pwn and c in it" in result.output
 
 
+def test_text_mode_says_apple_tv_apps_build_through_xcode(
+    cfg_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`--init --account free` in the terminal: the Apple TV apps still on
+    Sideload build through Xcode once its setup is done, on their own line,
+    never with the iPhone apps' "cannot build" or their switch, which the CLI
+    refuses for an Apple TV app."""
+    import yaml
+
+    from graft_ipa import account_setup
+
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    cfg_path.write_text(yaml.safe_dump({"apps": {
+        "side": {"bundle_id": "com.example.side", "delivery": "sideload"},
+        "tv-one": {"bundle_id": "com.example.tv", "delivery": "sideload", "platform": "tvos"},
+    }}))
+
+    def setup(cfg, **kw):
+        return account_setup.InitResult(account="free", config=cfg, change="switched", dry_run=False,
+                                        sideloads=("side", "tv-one"))
+
+    monkeypatch.setattr(account_setup, "setup_account", setup)
+    result = _invoke(["--init", "--account", "free"])
+
+    assert result.exit_code == 0, result.output
+    said = " ".join(result.output.split())
+    assert ("Apple TV apps build through Xcode once the Apple TV setup is done: tv-one. "
+            "`graft --xcode-tv-status` lists what's left.") in said, said
+    assert "which a free Apple ID cannot build: side. Switch each with" in said, said
+    assert "cannot build: side, tv-one" not in said and "tv-one. Switch each" not in said, said
+
+
 # --- --set-p12-password and a blank-password .p12 (combined fix check #17) -----------
 
 

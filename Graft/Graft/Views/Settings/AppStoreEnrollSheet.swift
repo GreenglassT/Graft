@@ -240,14 +240,14 @@ struct AppStoreEnrollSheet: View {
                 }
             case .ready:
                 Button("Continue") { Task { await account.confirmEnrol() } }
-                    .keyboardShortcut(.defaultAction)
+                    .defaultButton()
                     .disabled(account.blockedBy() != nil)
             default:
                 Button(account.isEnrolling ? Self.settingUpLabel : Self.setUpLabel) {
                     guard let chosen else { return }
                     Task { await account.prepareEnrol(appPath: chosen) }
                 }
-                .keyboardShortcut(.defaultAction)
+                .defaultButton()
                 .disabled(chosen == nil || account.isEnrolling || account.blockedBy() != nil)
             }
         }
@@ -345,6 +345,7 @@ struct AppStoreEnrollSheet: View {
                         .tag(Optional(candidate.path))
                 }
             }
+            .controlFill()
             .pickerStyle(.radioGroup)
             .disabled(account.isEnrolling)
         }

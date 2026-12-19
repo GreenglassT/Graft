@@ -26,9 +26,6 @@ struct AccountSetupView: View {
     /// Settings keeps its sheet from closing meanwhile, as while a setup
     /// writes.
     var onSwitchingAll: (Bool) -> Void = { _ in }
-    /// Told once Switch all to LiveContainer has switched an app: Settings
-    /// runs its checks, which read each app's delivery.
-    var onAppsSwitched: () -> Void = {}
     /// Where the review's Copy UDID puts a device's UDID: the general
     /// pasteboard in the app (`GraftApp`, through `ContentView`), a
     /// pasteboard of its own in a test; nil, the default, copies nothing.
@@ -36,6 +33,11 @@ struct AccountSetupView: View {
     /// The review's Open developer.apple.com: the browser in the app
     /// (`GraftApp`, through `ContentView`); the default opens nothing.
     var openPortal: @MainActor (URL) -> Void = { _ in }
+    /// The free result's Open Apple TV settings, after the iPhone steps:
+    /// Settings › Apple TV, where a free Apple ID's Apple TV setup is (as
+    /// `BuildTargetBar`'s button opens it), once this screen is done with.
+    /// Nil hides the button; the line stays.
+    var onOpenAppleTVSettings: (() -> Void)? = nil
 
     @State private var choosing: Choice = .p12
     @State private var showingImporter = false
@@ -76,6 +78,11 @@ struct AccountSetupView: View {
     static let finishLabel = "Start using Graft"
     static let doneLabel = "Done"
     static let freeStepsIntro = "On your iPhone or iPad, if not already done:"
+    /// After the iPhone steps: where a free Apple ID's Apple TV setup is
+    /// (spec §5.2's amendment), with `appleTVSettingsLabel` beside it.
+    static let appleTVSetupLine = "Apple TV: Graft builds Apple TV apps with a free Apple ID through Xcode. "
+        + "Settings › Apple TV walks you through it."
+    static let appleTVSettingsLabel = SettingsRow.appleTV.openLabel
 
     var body: some View {
         VStack(alignment: .leading, spacing: Metrics.sectionGap) {
@@ -88,7 +95,7 @@ struct AccountSetupView: View {
             }
             if let error = store.error {
                 Text(error)
-                    .font(AppFont.monoSmall)
+                    .font(Self.noteFont(error))
                     .foregroundStyle(Palette.danger)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
@@ -122,7 +129,7 @@ struct AccountSetupView: View {
                 note(line)
             }
             Button(Self.startLabel) { store.begin() }
-                .keyboardShortcut(.defaultAction)
+                .defaultButton()
         }
     }
 
@@ -177,7 +184,7 @@ struct AccountSetupView: View {
                         .accessibilityLabel("Checking the signing files")
                 }
                 Button("Continue") { store.startReview() }
-                    .keyboardShortcut(.defaultAction)
+                    .defaultButton()
                     .disabled(!store.form.isReady || store.isRunning)
             }
         }
@@ -240,7 +247,7 @@ struct AccountSetupView: View {
                         .accessibilityLabel("Setting up signing")
                 }
                 Button(Self.setUpLabel) { Task { await store.confirm() } }
-                    .keyboardShortcut(.defaultAction)
+                    .defaultButton()
                     .disabled(store.isRunning)
             }
         }
@@ -274,6 +281,17 @@ struct AccountSetupView: View {
                 deviceList(devices)
             }
         }
+    }
+
+    /// Whether a line is one token with no spaces, as a UDID or a path is,
+    /// rather than a sentence.
+    static func isIdentifier(_ line: String) -> Bool {
+        !line.isEmpty && !line.contains { $0.isWhitespace }
+    }
+
+    /// Sentences in the proportional font; UDIDs and paths stay monospace.
+    static func noteFont(_ line: String) -> Font {
+        isIdentifier(line) ? AppFont.monoSmall : AppFont.body
     }
 
     /// The label beside the profile's device list.
@@ -335,6 +353,7 @@ struct AccountSetupView: View {
                 ForEach(Array(result.steps.enumerated()), id: \.offset) { index, text in
                     FreeStepRow(number: index + 1, text: text)
                 }
+                appleTVSetup
             }
             HStack {
                 Spacer()
@@ -342,7 +361,7 @@ struct AccountSetupView: View {
                     ProgressView().controlSize(.small).accessibilityLabel("Loading your apps")
                 }
                 Button(onCancel == nil ? Self.finishLabel : Self.doneLabel, action: onFinished)
-                    .keyboardShortcut(Self.doneIsDefault(sideloadsLeft: sideloadsLeft(result)) ? .defaultAction : nil)
+                    .defaultButton(Self.doneIsDefault(sideloadsLeft: sideloadsLeft(result)))
                     // Not while Switch all runs: it would close on a run
                     // that's still saying how each app went.
                     .disabled(finishing || switchingAll)
@@ -359,6 +378,25 @@ struct AccountSetupView: View {
             Button("Cancel", role: .cancel) {}
         } message: { apps in
             Text(Self.switchAllMessage(apps.map(\.shownName)))
+        }
+    }
+
+    /// After the iPhone steps: where Apple TV setup is, and the button
+    /// there. It waits while Done does: it closes this screen too.
+    private var appleTVSetup: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Metrics.controlGap) {
+            // Bounded, whole in its tooltip: in Settings' sheet there's no
+            // scroll view, and the steps and lines above it already stack.
+            prose(Self.appleTVSetupLine)
+                .lineLimit(3)
+                .help(Self.appleTVSetupLine)
+            Spacer(minLength: 0)
+            if let onOpenAppleTVSettings {
+                Button(Self.appleTVSettingsLabel, action: onOpenAppleTVSettings)
+                    .controlSize(.small)
+                    .fixedSize()
+                    .disabled(finishing || switchingAll)
+            }
         }
     }
 
@@ -383,7 +421,8 @@ struct AccountSetupView: View {
     /// config.yaml has them: the iPhone and iPad apps, on one line with
     /// Switch all to LiveContainer, the failed switches under it in one
     /// banner, then the Apple TV apps, which stay Sideload. Without the apps
-    /// (`config`), the names the result gave.
+    /// (`config`), the names the result gave, on a line that's true of an
+    /// Apple TV app too (`sideloadsByNameLine`).
     @ViewBuilder
     private func sideloads(_ names: [String]) -> some View {
         if let config {
@@ -409,15 +448,14 @@ struct AccountSetupView: View {
             if !switchedAll.isEmpty { boundedNote(Self.switchedLine(switchedAll.map(config.shownName(of:)))) }
             if !left.appleTV.isEmpty { boundedNote(Self.appleTVSideloadsLine(left.appleTV.map(\.shownName))) }
         } else {
-            boundedNote(Self.sideloadsLine(names))
+            boundedNote(Self.sideloadsByNameLine(names))
         }
     }
 
     /// Switch all to LiveContainer, once its question says Switch: each app
     /// in turn, through its page's switch (`ConfigStore.switchDelivery`). A
     /// failure stops only that app: the others switch, and stay switched.
-    /// What switched is read back from config.yaml, not assumed, and an app
-    /// that switched is told to Settings (`onAppsSwitched`).
+    /// What switched is read back from config.yaml, not assumed.
     private func switchAll(_ apps: [AppRecord]) async {
         guard let config, !switchingAll else { return }
         switchingAll = true
@@ -429,12 +467,10 @@ struct AccountSetupView: View {
         for app in apps {
             await config.switchDelivery(of: app, to: .livecontainer)
         }
-        let before = switchedAll.count
         for app in apps where !switchedAll.contains(app.name) {
             guard config.apps.first(where: { $0.name == app.name })?.delivery == .livecontainer else { continue }
             switchedAll.append(app.name)
         }
-        if switchedAll.count > before { onAppsSwitched() }
     }
 
     // MARK: Words
@@ -507,10 +543,19 @@ struct AccountSetupView: View {
             + apps.joined(separator: ", ") + "."
     }
 
+    /// The apps still set to Sideload, by the names the result gave, when
+    /// the apps aren't read (`config` nil): which are Apple TV apps isn't
+    /// known, and a free Apple ID builds those through Xcode, so the line
+    /// says only what's true of every one of them.
+    static func sideloadsByNameLine(_ apps: [String]) -> String {
+        "Still set to Sideload: " + apps.joined(separator: ", ") + "."
+    }
+
     /// The Apple TV apps among them, which have no switch: LiveContainer
-    /// runs on iPhone and iPad.
+    /// runs on iPhone and iPad. A free Apple ID builds them through the
+    /// person's own Xcode (spec §5.2's amendment).
     static func appleTVSideloadsLine(_ apps: [String]) -> String {
-        "Apple TV apps install by Sideload only, which a free Apple ID can't build: "
+        "Apple TV apps build through Xcode once Settings › Apple TV is set up: "
             + apps.joined(separator: ", ") + "."
     }
 
@@ -521,7 +566,7 @@ struct AccountSetupView: View {
     /// prominent one, the action the result is there for. Done is plain
     /// until none is left (`doneIsDefault`). A value, so a test can say
     /// which.
-    static let switchAllStyle = BorderedProminentButtonStyle()
+    static let switchAllStyle = FilledButtonStyle()
 
     /// Switch all's name for `count` apps still set to Sideload: Switch to
     /// LiveContainer for one, Switch all to LiveContainer for more.
@@ -609,7 +654,7 @@ struct AccountSetupView: View {
 
     private func note(_ text: String) -> some View {
         Text(text)
-            .font(AppFont.monoSmall)
+            .font(Self.noteFont(text))
             .foregroundStyle(Palette.textDim)
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
@@ -690,6 +735,7 @@ struct FreeStepRow: View {
                     .fixedSize(horizontal: false, vertical: true)
                 ForEach(FreeSetupStep.links(in: text), id: \.self) { url in
                     Link(FreeSetupStep.linkLabel(for: url), destination: url)
+                        .linkText()
                         .controlSize(.small)
                 }
             }

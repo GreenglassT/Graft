@@ -74,14 +74,17 @@ too (see [Decrypt on a jailbroken device](#decrypt-on-a-jailbroken-device)).
   `Graft-Intel.zip`; `Graft-Intel.zip` on an Apple silicon Mac runs, with a
   banner saying to download `Graft.zip` for all features.
 - **An iPhone or iPad** paired with this Mac, connected by USB, or on the
-  same network with Wi-Fi sync turned on. With a paid membership, an **Apple
-  TV** paired over Wi-Fi takes tvOS apps built from a decrypted IPA (see
+  same network with Wi-Fi sync turned on. An **Apple TV** paired over Wi-Fi
+  takes tvOS apps built from a decrypted IPA, with a paid membership or with
+  a free Apple ID through your own Xcode (see
   [Apple TV](docs/wiki/apple-tv.md)).
 - **An Apple account,** of one of two kinds. The first run asks which you
   have, and Settings switches later.
   - A **free Apple ID**, with LiveContainer on the device. Graft builds
     unsigned IPAs and delivers them to LiveContainer, which signs them when
-    you import them. Graft never signs anything itself on this account.
+    you import them. Graft signs nothing itself on this account, except an
+    Apple TV app, which it signs with the certificate your own Xcode makes
+    (see [Apple TV with a free Apple ID](docs/wiki/apple-tv.md#apple-tv-with-a-free-apple-id)).
   - A **paid Apple Developer account**, with a development
     certificate exported as a `.p12` and a provisioning profile (a wildcard
     profile is simplest) that includes your device.
@@ -92,6 +95,7 @@ too (see [Decrypt on a jailbroken device](#decrypt-on-a-jailbroken-device)).
 |---|---|
 | Build and deliver to LiveContainer | LiveContainer on the device. With a free Apple ID, install it with SideStore, AltStore, iloader or Impactor, which also refresh it every 7 days. |
 | Install an app as a standalone app (Sideload) | A paid membership, its `.p12` and a profile that includes the device. |
+| Install on an Apple TV | A paid membership, its `.p12` and a tvOS profile that includes the TV. Or a free Apple ID in Xcode 26 or later, with the TV paired in Xcode (see [Apple TV with a free Apple ID](docs/wiki/apple-tv.md#apple-tv-with-a-free-apple-id)). |
 | Install or update LiveContainer from Graft | A paid membership and an App Store Connect API key, set up in Settings › Account and signing. |
 | Make each app's provisioning profile automatically | A paid membership and an App Store Connect API key, set up in Settings › Account and signing. |
 | Search the App Store | Nothing. No Apple ID is involved. |
@@ -382,7 +386,7 @@ and neither does what identifies a device, except for Open with JIT (below).
 | You search, download or update tweaks, or update an app | canister.me, and the repos you add | Tweak listings and downloads |
 | A device's page or its Set up LiveContainer… sheet opens, Edit App opens for a LiveContainer app, or a LiveContainer install, certificate copy or removal on a device ends | GitHub | LiveContainer's releases |
 | Once a day while Graft is open, unless Settings › Updates turns it off, and when you choose Help › Check for Updates… | GitHub (`api.github.com`), with nothing that identifies you or your Mac | Whether a newer Graft is out |
-| At launch and once a day while Graft is open, and after a get, build, tweak update, update or change to an app's options or tweaks, or when a device connects or disconnects while an update waits for one (at most every 10 minutes), unless Settings › Updates › Check apps for updates automatically is off; and when you click Check for updates now | Apple's public iTunes lookup (one request per App Store country), and canister.me for attached tweaks that didn't come from one of your repos | Your apps' bundle IDs and your attached tweaks' package IDs, to see whether newer versions are out. No Apple ID. |
+| At launch and once a day while Graft is open, and after a get, build, tweak update, update or change to an app's options or tweaks, or when Graft finds a device that an update waits for (at most every 10 minutes), unless Settings › Updates › Check apps for updates automatically is off; and when you click Check for updates now | Apple's public iTunes lookup (one request per App Store country), and canister.me for attached tweaks that didn't come from one of your repos | Your apps' bundle IDs and your attached tweaks' package IDs, to see whether newer versions are out. No Apple ID. |
 | A newer Graft is out, unless Settings › Updates turns automatic updates off (then when you choose Update Graft) | GitHub's release files (`github.com`), with nothing that identifies you or your Mac | The new `Graft.zip` (`Graft-Intel.zip` for the Intel build), about 150 MB, once |
 | A paid account with an App Store Connect key makes a profile, or a build signed with a profile Graft makes, or a LiveContainer install, targets a device missing from the saved list (Graft lists your registered devices; it never registers one) | Apple's App Store Connect API | Provisioning profiles |
 | You sign in, get an app or an older version of one, list an app's older versions, or get a free one | Apple's App Store, through the bundled ipatool | Your sign-in, the license, the IPA, the versions' numbers and dates |
@@ -410,7 +414,7 @@ Graft checks your apps for updates at launch and once a day while it's open:
 a newer version on the App Store, a newer build of a tweak an app uses, or a
 build that changed since it was last installed. An app with something to
 update shows an Update chip in the sidebar, and its page says what, followed
-by **Update…**: "Update available: App Store 4.2.0 · 1 tweak · iPhone 15 Pro
+by **Update…**: "Update available: App Store 4.2.0 · 1 tweak · for iPhone 15 Pro
 and iPad mini".
 - **Update…**, on the page or in the App menu, or a click on the app's
   Update chip, shows what will change, app by app, and each device it
@@ -1374,11 +1378,11 @@ indentation) are an error naming them, not a free config.
   moves until you change one.
 - **Switch to a free Apple ID…** removes the `signing:` section and keeps
   everything else. Apps with no delivery mode then go into LiveContainer. One
-  set to Sideload stays set, and a free Apple ID can't build it: the result
-  lists those apps, and **Switch all to LiveContainer** (**Switch to
-  LiveContainer** for one), the filled button until none is left, switches
-  the iPhone and iPad apps among them, after asking. An Apple TV app is
-  Sideload only.
+  set to Sideload stays set: the result lists those apps. A free Apple ID
+  can't build an iPhone or iPad app on Sideload, and **Switch all to
+  LiveContainer** (**Switch to LiveContainer** for one), the filled button
+  until none is left, switches them, after asking. An Apple TV app is
+  Sideload only, and builds through Xcode once Settings › Apple TV is set up.
 - **Replace certificate and profile…** swaps in a new pair, its keychain
   password and the `signing:` section, keeps everything else, and puts the old
   ones back if any step fails. When the new pair belongs to another team, the

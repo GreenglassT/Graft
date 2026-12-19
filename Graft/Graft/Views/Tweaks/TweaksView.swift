@@ -231,6 +231,7 @@ struct TweaksView: View {
                 SearchField(placeholder: Self.filterPlaceholder, text: $query)
                     .help(Self.filterHelp)
                 Toggle(Self.unusedOnlyLabel, isOn: $unusedOnly)
+                    .controlFill()
                     .toggleStyle(.switch)
                     .font(AppFont.body)
                     // The switch style leaves the switch itself unnamed.
@@ -588,7 +589,7 @@ struct TweaksView: View {
         tweak: TweakRecord, detached: [String], remaining: [String], error: Error
     ) -> String {
         var parts = ["Couldn't finish removing \(tweak.displayName): "
-                     + error.localizedDescription]
+                     + CLIFailure.afterLabel(error)]
         if !detached.isEmpty {
             parts.append("It was already detached from \(detached.joined(separator: ", "))"
                          + " — that has been applied.")

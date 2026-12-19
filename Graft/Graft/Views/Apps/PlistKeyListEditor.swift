@@ -166,6 +166,7 @@ struct PlistRow: View {
             Picker(AdvancedOptions.typeLabel, selection: $row.kind) {
                 ForEach(PlistKind.editable, id: \.self) { Text($0.label).tag($0) }
             }
+            .controlText()
             .labelsHidden()
             .fixedSize()
             .accessibilityLabel(AdvancedOptions.typeLabel)
@@ -180,6 +181,7 @@ struct PlistRow: View {
                     GridRow {
                         ForEach(allowed[start..<min(start + 2, allowed.count)], id: \.self) { choice in
                             Toggle(AdvancedOptions.choiceLabel(choice), isOn: chosen(choice, allowed: allowed))
+                                .controlFill()
                                 .toggleStyle(.checkbox)
                         }
                     }
@@ -189,6 +191,7 @@ struct PlistRow: View {
             switch row.kind {
             case .boolean:
                 Toggle(AdvancedOptions.valueLabel, isOn: $row.bool)
+                    .controlFill()
                     .labelsHidden()
                     .accessibilityLabel(AdvancedOptions.valueLabel)
             case .number, .text, .numberList, .textList:

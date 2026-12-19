@@ -171,6 +171,9 @@ final class ScreenshotTests: XCTestCase {
         /// `--check-update` waits for the test (`FakeCLI.release`), so Check
         /// for Updates… is caught asking.
         var holdsUpdateCheck = false
+        /// How many of the five placeholder App Store results `--appstore-search`
+        /// answers with.
+        var searchResults = 5
 
         func opening(_ name: String) -> Fixture {
             var copy = self
@@ -194,6 +197,31 @@ final class ScreenshotTests: XCTestCase {
     /// Add App's: the App Store's icons for the search results, and `clips`
     /// already added, which the results mark.
     private static let marketing = Fixture(apps: apps, open: "clips", devices: [phone], hasBuild: true)
+
+    /// How many results Add App's Search picture lists. Five rows take 230 pt,
+    /// and with a pick's details, Version, Delivery and the download toggle
+    /// the middle is taller than `AddAppSheet.middleMaxHeight` (328 pt), so
+    /// those three scroll out of the picture. Two leave them in.
+    /// `AddAppSearchTests` renders this many and checks they fit.
+    static let addAppSearchResultCount = 2
+
+    /// Add App's Search picture: the marketing fixture, with fewer results.
+    private static let addAppSearch: Fixture = {
+        var fixture = marketing
+        fixture.searchResults = addAppSearchResultCount
+        return fixture
+    }()
+
+    /// How long ago the placeholder apps were last delivered. 24 days reads
+    /// "3w ago" (`DateHelpers.relative`), whichever day the pictures are drawn.
+    nonisolated static let deliveredDaysAgo = 24
+
+    /// The `pushed_at` the placeholder apps' delivery states carry: a point
+    /// `deliveredDaysAgo` days before `now`, from the clock the views read
+    /// their ages against (`.now`).
+    nonisolated static func pushedAt(now: Date = .now) -> String {
+        ISO8601DateFormatter().string(from: now.addingTimeInterval(-TimeInterval(deliveredDaysAgo) * 86_400))
+    }
 
     /// The wiki's: a new user's Graft. Five apps added, none built or
     /// delivered, no phone plugged in, and only Photos' IPA staged; Photos
@@ -678,9 +706,9 @@ final class ScreenshotTests: XCTestCase {
 
     /// Settings with the Apple TV section in view, on a paid account and on a
     /// free one (opt-in pictures for review, not for the wiki): Living Room
-    /// paired and a tvOS profile chosen in both. Free: the row is greyed out,
-    /// "Needs a paid Apple Developer account." under the account row, the
-    /// saved values still shown.
+    /// paired and a tvOS profile chosen in both. Free: the row is grayed out,
+    /// "Needs a paid Apple Developer account." under the account row, and no
+    /// tvOS profile: Xcode makes a free Apple ID's.
     func test_settings_apple_tv_paid_and_free() async throws {
         let out = try Self.outputDirectory()
         for (account, name) in [(AccountMode.paid, "settings-apple-tv-paid.png"),
@@ -722,8 +750,8 @@ final class ScreenshotTests: XCTestCase {
             let reason = nodes.contains {
                 (($0.value as? String) ?? "") == PaidOnly.settings
             }
-            XCTAssertTrue(nodes.contains { $0.role == kAXTextFieldRole && ($0.value as? String) == Self.tvosProfile },
-                          "no tvOS profile shown (\(account))")
+            XCTAssertEqual(nodes.contains { $0.role == kAXTextFieldRole && ($0.value as? String) == Self.tvosProfile },
+                           account == .paid, "the tvOS profile shown on a paid account only (\(account))")
             switch account {
             case .paid:
                 XCTAssertTrue(button.enabled != false, "paid: Add Apple TV… is disabled")
@@ -824,7 +852,7 @@ final class ScreenshotTests: XCTestCase {
     /// homepage's first step.
     func test_add_app_search() async throws {
         let out = try Self.outputDirectory()
-        let cli = try fakeCLI(Self.marketing)
+        let cli = try fakeCLI(Self.addAppSearch)
         let defaults = try scratchDefaults()
         let store = ConfigStore(runner: cli.runner, notify: { _ in })
         let appStore = AppStoreStore(runner: cli.runner, shell: NoAdminShell())
@@ -2165,13 +2193,15 @@ final class ScreenshotTests: XCTestCase {
         let tvosProfile = fixture.tvosProfile.map { #","signing_tvos_profile":"\#($0)""# } ?? ""
         files["settings"] = [#"{"type":"settings","default_device_udid":\#(defaultDevice),"archive_keep":2,"signing_cert":"/signing/development.p12","signing_profile":"/signing/wildcard.mobileprovision","signing_team_id":"ABCDE12345"\#(tvosProfile),"app_store_connect":{"key_id":"EXAMPLEKEY","issuer_id":"00000000-0000-0000-0000-000000000000","key_file":"/keys/AuthKey_EXAMPLEKEY.p8","key_file_exists":true}}"#]
         files["status"] = fixture.appStoreStatus.map { [$0] } ?? [#"{"type":"appstore-status","ipatool":{"path":"/ipatool","present":true,"version":"2.8.0","signed_in":true,"warning":null,"email":"someone@example.com","legacy_signin":false,"source":"bundled"},"unfairplay":{"path":"/unfairplay","present":true,"version":"v0.4.0","enrolled":true,"model_dir":"/model"},"setup_commands":[]}"#]
-        files["search"] = [
+        let found = [
             searchResult(1, "photos", "Example Photos", price: "0", formatted: "Free", icon: "\(icons)/com.example.photos.png"),
             searchResult(2, "clips", "Example Clips", price: "0", formatted: "Free", icon: "\(icons)/com.example.clips.png", configuredAs: "clips"),
             searchResult(3, "audio", "Example Audio", price: "0", formatted: "Free", icon: "\(icons)/com.example.audio.png"),
             searchResult(4, "video", "Example Video", price: "2.99", formatted: "$2.99", icon: "\(icons)/com.example.video.png"),
             searchResult(5, "forum", "Example Forum", price: "0", formatted: "Free", icon: "\(icons)/com.example.forum.png"),
-            #"{"type":"appstore-search-end","term":"\#(searchTerm)","country":"\#(searchCountry)","count":5}"#,
+        ].prefix(fixture.searchResults)
+        files["search"] = found + [
+            #"{"type":"appstore-search-end","term":"\#(searchTerm)","country":"\#(searchCountry)","count":\#(found.count)}"#,
         ]
         files["versions"] = fixture.versions ?? []
 
@@ -2209,7 +2239,7 @@ final class ScreenshotTests: XCTestCase {
     }
 
     private static func deliveryState(_ app: PlaceholderApp) -> String {
-        let pushed = #""pushed_at":"2026-11-20T16:20:00+00:00""#
+        let pushed = #""pushed_at":"\#(pushedAt())""#
         switch app.state {
         case "current":
             return #"{"type":"delivery-state","app":"\#(app.name)","kind":"current","summary":"Up to date with the last delivery.","reasons":[],\#(pushed)}"#
@@ -2433,7 +2463,7 @@ final class ScreenshotTests: XCTestCase {
         func body(content: Content) -> some View {
             content
                 .preferredColorScheme(.dark)
-                .tint(Palette.accentSelect)
+                .tint(Palette.accent)
                 .defaultAppStorage(defaults)
         }
     }
@@ -2805,8 +2835,9 @@ final class ScreenshotTests: XCTestCase {
     private static let buttonColor = NSColor(srgbRed: 59 / 255, green: 65 / 255, blue: 83 / 255, alpha: 1)
 
     /// A selected sidebar row's highlight, which is likewise a material: the
-    /// app's tint (`GraftApp`'s `.tint(Palette.accentSelect)`), in the shape
-    /// macOS gives it.
+    /// app's accent (the AccentColor asset, `Palette.accentSelect`) as macOS
+    /// draws it under the default Multicolor accent, in the shape macOS gives
+    /// it.
     private static let selectionColor = NSColor(Palette.accentSelect)
     private static let selectionRadius: CGFloat = 10
 
@@ -2859,7 +2890,7 @@ final class ScreenshotTests: XCTestCase {
     /// row's highlight, the sidebar's scroll-edge blur, and the vibrant
     /// coloring of the sidebar's text and symbols. Those are left out of the
     /// drawing and put back by hand: the glass as the color macOS shows it,
-    /// the highlight in the app's tint, the vibrant text through its own color
+    /// the highlight in the app's fill, the vibrant text through its own color
     /// matrix (`Vibrant`). The blur stays out; over an unscrolled list it
     /// shows nothing on screen either.
     ///
@@ -3166,5 +3197,190 @@ final class ScreenshotTests: XCTestCase {
         let url = URL(fileURLWithPath: path, isDirectory: true)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
+    }
+}
+
+// MARK: - A free Apple ID's Apple TV, through Xcode (opt-in, for review)
+
+/// The Xcode route's screens, drawn into PNGs for review, each at its default
+/// and its narrowest width (Add Apple TV at its one width): Add Apple TV on
+/// a free Apple ID with two checklist rows to do, a free Apple ID's TV page
+/// once its setup is ready, and Settings › Apple TV with the same-Apple-ID
+/// line. (Not the offer to
+/// install without extensions: it's AppKit's alert, whose glass the window
+/// server draws, so an alert never shown draws blank, and showing one is a
+/// dialog. `XcodeTVTests.testExtensionsOfferWords` holds its words.)
+///
+/// **Drawn off screen.** Each window is placed far off every display before
+/// it's ordered in, and none is made key: nothing appears on the Mac's
+/// screen and nothing takes focus. (The renders above center theirs.) Every
+/// command goes to `XcodeTVFixture`'s stand-in `graft`.
+extension ScreenshotTests {
+    /// Add Apple TV's width, which is fixed.
+    private static let freeTVSheetWidths: [(name: String, width: CGFloat)] = [("default", AddAppleTVSheet.width)]
+    /// The detail pane: the wiki's 1200-point window with the sidebar at its
+    /// ideal 260, and the 900-point minimum with it at its 360 maximum.
+    private static let freeTVPaneWidths: [(name: String, width: CGFloat)] = [("default", 940), ("narrow", 540)]
+
+    /// `sheetWindow`, placed off every display.
+    private static func offscreenWindow<V: View>(_ view: V, width: CGFloat) -> NSWindow {
+        let window = FrontWindow(
+            contentRect: NSRect(x: 0, y: 0, width: width, height: 600),
+            styleMask: [.borderless], backing: .buffered, defer: false
+        )
+        window.animationBehavior = .none
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.backgroundColor = NSColor(Palette.bg)
+        window.contentView = NSHostingView(rootView: view)
+        window.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
+        window.orderFront(nil)
+        HostedWindows.track(window)
+        fitHeight(window)
+        return window
+    }
+
+    func test_free_tv_add_apple_tv_two_rows_to_do() async throws {
+        let out = try Self.outputDirectory()
+        let (xcodeTV, cli) = try await XcodeTVFixture.loaded(rows: XcodeTVFixture.twoFailing, test: self)
+        for (name, width) in Self.freeTVSheetWidths {
+            let defaults = try scratchDefaults()
+            let pairing = AppleTVStore(runner: cli.runner)
+            let root = AddAppleTVSheet(store: pairing, settings: SettingsStore(runner: cli.runner), account: .free,
+                                       xcodeTV: xcodeTV)
+                .frame(width: width)
+                .modifier(AppChrome(defaults: defaults))
+            let window = Self.offscreenWindow(root, width: width)
+            try await settle(window, seconds: 1)
+            Self.fitHeight(window)
+            try await settle(window, seconds: 0.5)
+            try write(Self.picture(ofSheet: window), "free-tv-add-apple-tv-\(name).png", to: out)
+            pairing.cancelPairing()
+        }
+    }
+
+    func test_free_tv_page_ready() async throws {
+        let out = try Self.outputDirectory()
+        let (xcodeTV, cli) = try await XcodeTVFixture.loaded(rows: XcodeTVFixture.allOK, test: self)
+        let config = try await accountTestStore([
+            accountEventLine("free"),
+            AppPageLayoutBTests.appLine(delivery: "sideload", platform: "tvos", name: "video", displayName: "Video",
+                                        bundleId: "com.example.video"),
+        ])
+        let line = XcodeTVFixture.tvLine.replacingOccurrences(of: #""developer_mode":true"#,
+                                                              with: #""developer_mode":true,"registered":true"#)
+        let device = try XcodeTVFixture.device(line)
+        for (name, width) in Self.freeTVPaneWidths {
+            let defaults = try scratchDefaults()
+            let page = AppleTVDetailView(
+                device: device, appleTV: AppleTVStore(runner: cli.runner), config: config,
+                settings: SettingsStore(runner: cli.runner), delivery: DeviceDeliveryStore(runner: cli.runner),
+                artwork: ArtworkStore(runner: cli.runner), xcodeTV: xcodeTV
+            )
+            .frame(width: width, height: 700)
+            .modifier(AppChrome(defaults: defaults))
+            let window = Self.offscreenWindow(page, width: width)
+            try await settle(window, seconds: 1)
+            try write(Self.drawing(of: XCTUnwrap(window.contentView)), "free-tv-page-ready-\(name).png", to: out)
+        }
+    }
+
+    /// A free Apple ID's TV page with one free-signed app (spec §5.6): its
+    /// expiry line and Re-sign, in four states. `ends` is how far from now
+    /// its profile ends (negative: it ended); `failure` is what a re-sign says
+    /// when it fails, pressed once before the picture. `removed`: the loop's
+    /// re-sign found the TV without the app (`not_on_tv`), once before the
+    /// picture.
+    private func freeTVExpiryShot(_ name: String, ends: TimeInterval, failure: String? = nil,
+                                  removed: Bool = false) async throws {
+        let out = try Self.outputDirectory()
+        let tv = XcodeTVFixture.tv
+        let stamp = ISO8601DateFormatter().string(from: Date().addingTimeInterval(ends))
+        let state = #"{"type":"delivery-state","app":"video","kind":"current","summary":"Up to date with the last delivery.","reasons":[],"pushed_at":null,"profile_expires":"\#(stamp)"}"#
+        let status = XcodeTVFixture.statusLine(rows: XcodeTVFixture.allOK)
+        let gone = #"{"type":"build-end","app":"video","ok":false,"stopped":false,"elapsed_seconds":2.0,"error":"video isn't on Example TV anymore, so Graft didn't put it back.","not_on_tv":true}"#
+        let resign = failure.map { "printf 'error: %s\\n' '\($0.replacingOccurrences(of: "'", with: "'\\''"))' >&2; exit 7" }
+            ?? (removed ? "printf '%s\\n' '\(gone.replacingOccurrences(of: "'", with: "'\\''"))'; exit 0" : "exit 0")
+        let cli = try ScriptCLI(#"""
+        case "$*" in
+          *" --xcode-tv-status"*) printf '%s\n' '\#(status)' ;;
+          *" --delivery-state"*) printf '%s\n' '\#(state)' ;;
+          *" --resign-tv "*) \#(resign) ;;
+        esac
+        exit 0
+        """#, test: self)
+        let xcodeTV = XcodeTVFixture.store(cli)
+        await xcodeTV.refresh(tv: nil)
+        await xcodeTV.loadExpiries(tvs: [tv])
+        if failure != nil { await xcodeTV.resign(app: "video", tv: tv) }
+        if removed {
+            await xcodeTV.resignDueApps(busy: false)
+            XCTAssertEqual(xcodeTV.rowExpiry(app: "video", tv: tv, now: Date())?.text, XcodeTVExpiry.removed)
+        }
+        let config = try await accountTestStore([
+            accountEventLine("free"),
+            AppPageLayoutBTests.appLine(delivery: "sideload", platform: "tvos", name: "video", displayName: "Video",
+                                        bundleId: "com.example.video"),
+        ])
+        let line = XcodeTVFixture.tvLine.replacingOccurrences(of: #""developer_mode":true"#,
+                                                              with: #""developer_mode":true,"registered":true"#)
+        let device = try XcodeTVFixture.device(line)
+        for (size, width) in Self.freeTVPaneWidths {
+            let defaults = try scratchDefaults()
+            let page = AppleTVDetailView(
+                device: device, appleTV: AppleTVStore(runner: cli.runner), config: config,
+                settings: SettingsStore(runner: cli.runner), delivery: DeviceDeliveryStore(runner: cli.runner),
+                artwork: ArtworkStore(runner: cli.runner), xcodeTV: xcodeTV
+            )
+            .frame(width: width, height: 700)
+            .modifier(AppChrome(defaults: defaults))
+            let window = Self.offscreenWindow(page, width: width)
+            try await settle(window, seconds: 1)
+            try write(Self.drawing(of: XCTUnwrap(window.contentView)), "free-tv-page-\(name)-\(size).png", to: out)
+        }
+    }
+
+    func test_free_tv_page_expires_in_three_days() async throws {
+        try await freeTVExpiryShot("expires", ends: 3 * 86_400 + 3600)
+    }
+
+    func test_free_tv_page_stopped_opening() async throws {
+        try await freeTVExpiryShot("stopped", ends: -3600)
+    }
+
+    func test_free_tv_page_resign_failed() async throws {
+        try await freeTVExpiryShot(
+            "resign-failed", ends: -3600,
+            failure: "Xcode didn't make a new profile yet. Graft tries again within the hour.")
+    }
+
+    func test_free_tv_page_removed_from_the_tv() async throws {
+        try await freeTVExpiryShot("removed", ends: -3600, removed: true)
+    }
+
+    func test_free_tv_settings_same_apple_id() async throws {
+        let out = try Self.outputDirectory()
+        let (xcodeTV, cli) = try await XcodeTVFixture.loaded(rows: XcodeTVFixture.allOK, sameAppleID: true, test: self)
+        XCTAssertTrue(xcodeTV.isReady)
+        let settings = SettingsStore(runner: cli.runner)
+        settings.announce = { _ in }
+        _ = try await settings.loadSettings()
+        settings.reseedDraftIfIdle()
+        let devices = DevicesStore(runner: cli.runner)
+        devices.announce = { _ in }
+        _ = try await devices.load()
+        for (name, width) in Self.freeTVPaneWidths {
+            let defaults = try scratchDefaults()
+            let card = AppleTVSettingsSection(store: settings, devicesStore: devices, account: .free,
+                                              onAddAppleTV: {}, xcodeTV: xcodeTV)
+                .padding(Metrics.paneGutter)
+                .frame(width: width)
+                .background(Palette.bg)
+                .modifier(AppChrome(defaults: defaults))
+            let window = Self.offscreenWindow(card, width: width)
+            try await settle(window, seconds: 1)
+            Self.fitHeight(window)
+            try await settle(window, seconds: 0.5)
+            try write(Self.drawing(of: XCTUnwrap(window.contentView)), "free-tv-settings-\(name).png", to: out)
+        }
     }
 }

@@ -59,7 +59,7 @@ struct SSHPasswordSheet: View {
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Button(saving ? "Saving…" : "Save") { save() }
-                    .keyboardShortcut(.defaultAction)
+                    .defaultButton()
                     .disabled(password.isEmpty || saving)
             }
         }

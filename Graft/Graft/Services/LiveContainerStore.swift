@@ -68,7 +68,7 @@ final class LiveContainerStore: ObservableObject {
 
     /// One run at a time across devices: they share the signing keychain and
     /// the user's attention. A device that is not the one running says so
-    /// (`busyElsewhere`) rather than greying out without a reason.
+    /// (`busyElsewhere`) rather than graying out without a reason.
     @Published private(set) var run: Run?
     /// Unpublished: bookkeeping, which nothing draws.
     private var actionTask: Task<Void, Never>?

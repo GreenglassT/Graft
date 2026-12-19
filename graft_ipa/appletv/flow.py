@@ -206,6 +206,9 @@ def pair_apple_tv(
     )
     replaced = old is not None
     registered = registered_now(cfg, tv_facts.udid, emitter=emitter)
+    # The developer portal's steps are for a paid account's TV: on a free
+    # Apple ID, Xcode registers it on the first build (spec §11.1).
+    portal = registered is False and not cfg.tv_through_xcode
     note = f"Replaced the earlier pairing for {old.name or tv_name}" if old is not None else None
     kept = (f"The earlier pairing record is kept until you Forget {tv_name}"
             if old is not None and old.pairing_id != paired.pairing_id else None)
@@ -214,7 +217,7 @@ def pair_apple_tv(
             emitter.emit("log", source="graft", line=note)
         if kept:
             emitter.emit("log", source="graft", line=kept)
-        if registered is False:
+        if portal:
             emitter.emit("log", source="graft", line=not_in_account(tv_name, device.udid))
         emitter.emit("appletv-paired", udid=device.udid, replaced=replaced, registered=registered)
         emitter.emit("device", **event_fields(device, is_default=cfg.is_default_tv(device.udid),
@@ -226,7 +229,7 @@ def pair_apple_tv(
             _say(kept)
         _say(f"paired with {device.name} ({device.model_name}, tvOS "
              f"{device.os_version or 'unknown'}), UDID {device.udid}")
-        if registered is False:
+        if portal:
             _say(not_in_account(tv_name, device.udid))
     return device
 
@@ -251,7 +254,13 @@ def registered_now(cfg: Config, udid: str, *, emitter: JsonEmitter | None) -> bo
     list (`app_store_connect.tv_udids`), read again when the TV is new to it
     (`setup_portal.refresh_registered_tvs`, a GET), as for a phone. None
     with no App Store Connect key, or when the account couldn't be read:
-    pairing goes on either way."""
+    pairing goes on either way. On a free Apple ID set up for Xcode, whether
+    the newest profile Graft saw Xcode make for the team lists the TV
+    (`xcode_tv.registry.registered`): Xcode registers it on the first build."""
+    if cfg.tv_through_xcode:
+        from ..xcode_tv import registry
+
+        return registry.registered(cfg, udid)
     asc = cfg.app_store_connect
     if asc is None:
         return None

@@ -14,7 +14,7 @@ from typing import Any
 
 from . import devices_seen, install_hints, mobileprovision
 from . import tools as resolver
-from .config import DELIVERIES, AppConfig, Config, paid_upgrade
+from .config import DELIVERIES, AppConfig, Config, paid_upgrade, tv_kwargs
 from .cyan_runner import CYAN_INSTALL_COMMAND
 from .errors import GraftError, PaidAccountRequiredError, PreflightError, SigningError
 from .signer import ProfilePlan, auto_profile_device_udids, plan_profile_for_app, unreadable_cert
@@ -132,12 +132,12 @@ TEAM_ID_CHECK_NAME = "signing.team_id"
 
 
 def _delivery_refusal(
-    cfg: Config, delivery: str, app: str | None
+    cfg: Config, delivery: str, app: str | None, platform: str = "ios"
 ) -> PaidAccountRequiredError | None:
     """`Config.require_delivery`'s refusal, as a value for a row to carry: the
     same sentence a build of that app would fail with."""
     try:
-        cfg.require_delivery(delivery, app=app)
+        cfg.require_delivery(delivery, app=app, **tv_kwargs(platform))
     except PaidAccountRequiredError as e:
         return e
     return None
@@ -770,6 +770,20 @@ def check_tv(cfg: Config, app: AppConfig, target: str, probe: TVProbe) -> list[C
     the TV and every bundle id. (The certificate's kind is `cert_kind`'s, at
     setup and at signing; the minimum tvOS needs the IPA, and is asked once
     it's acquired: `min_ios.refuse_tv_if_below`.)"""
+    rows, name = _tv_answer(cfg, target, probe)
+    rows.extend(_tv_profile_rows(cfg, app, target, name))
+    # The certificate's kind (spec §2.4 row 5) is `cert_kind`'s (25-certcheck):
+    # refused at setup (`account_setup.read_identity`) and at every signing
+    # (`p12.write_reencrypted`), for every platform. Not a row here: reading
+    # the certificate needs the .p12's password, which the pre-flight doesn't
+    # open.
+    rows.extend(check_bundle_ids_covered(cfg, app))
+    return rows
+
+
+def _tv_answer(cfg: Config, target: str, probe: TVProbe) -> tuple[list[CheckResult], str]:
+    """The TV's own rows: it answers, and its Developer Mode is on; and
+    what to call it."""
     rows: list[CheckResult] = []
     name = (probe.facts.name if probe.facts is not None and probe.facts.name else None) \
         or devices_seen.label(cfg.state_dir, target)
@@ -788,14 +802,46 @@ def check_tv(cfg: Config, app: AppConfig, target: str, probe: TVProbe) -> list[C
             hint=TV_DEVELOPER_MODE_OFF if mode is False else "",
             action_key=WAITS_FOR_DEVELOPER_MODE if mode is False else None,
         ))
-    rows.extend(_tv_profile_rows(cfg, app, target, name))
-    # The certificate's kind (spec §2.4 row 5) is `cert_kind`'s (25-certcheck):
-    # refused at setup (`account_setup.read_identity`) and at every signing
-    # (`p12.write_reencrypted`), for every platform. Not a row here: reading
-    # the certificate needs the .p12's password, which the pre-flight doesn't
-    # open.
-    rows.extend(check_bundle_ids_covered(cfg, app))
-    return rows
+    return rows, name
+
+
+# ---------- Apple TV through the person's own Xcode (free Apple ID) ----------
+
+#: What a free Apple ID's Apple TV build runs besides Xcode: cyan, and
+#: `security` to find Xcode's signing key. No zsign: codesign signs.
+XCODE_TV_TOOLS = ["cyan", "security"]
+
+
+def check_xcode_tv(cfg: Config, target: str | None) -> list[CheckResult]:
+    """Xcode's six setup rows for an Apple TV signed through the person's
+    own Xcode (`xcode_tv.checklist`), for the TV `target` (None: the one a
+    build would go to). Each row's fix is its hint, its action its
+    `action_key`. A row waiting on an earlier one says what to do too, never
+    a bare label (spec §5.2's amendment), and stays a failing row; it comes
+    after the row it waits on, so `first_fix` is never its. Only reads."""
+    from .xcode_tv import checklist
+
+    with checklist.workdir(cfg) as work:
+        result = checklist.run_checklist(cfg, target, runner=checklist.make_runner(), workdir=work)
+    return [CheckResult(name=r.label, ok=r.ok, hint=r.fix or "", action_key=r.action) for r in result.rows]
+
+
+def _xcode_tv_checks(cfg: Config, *, will_install: bool, target: str | None,
+                     tv: TVProbe | None) -> list[CheckResult]:
+    """`run_all_checks` for a free Apple ID's Apple TV app: the tools, the
+    TV's own rows when it installs, then Xcode's (`check_xcode_tv`). No
+    signing files: Xcode has the key."""
+    results = check_tools(XCODE_TV_TOOLS)
+    if will_install and target is not None:
+        results.extend(_tv_answer(cfg, target, tv or TVProbe())[0])
+    results.extend(check_xcode_tv(cfg, target))
+    return results
+
+
+def first_fix(failures: Iterable[CheckResult]) -> str:
+    """What the first failing row that says anything says to do: its hint,
+    else its detail. A free Apple ID's Apple TV build stops with it."""
+    return next((r.hint or r.detail for r in failures if r.hint or r.detail), "a pre-flight check failed")
 
 
 def _tv_profile_rows(cfg: Config, app: AppConfig, target: str, name: str) -> list[CheckResult]:
@@ -882,7 +928,12 @@ def run_all_checks(
     `developer_mode` is `--check`'s: a row for Developer Mode on each
     connected device, when an app needs it (`check_developer_mode`). Never a
     build's, which reads it itself and has the device show the switch.
+
+    An Apple TV app on a free Apple ID set up for Xcode (`tv_through_xcode`)
+    gets its own rows (`_xcode_tv_checks`): the person's Xcode signs it.
     """
+    if app is not None and app.platform == "tvos" and deliveries is None and cfg.tv_through_xcode:
+        return _xcode_tv_checks(cfg, will_install=will_install, target=target, tv=tv)
     modes = [delivery] if deliveries is None else list(deliveries)
     sideloads = "sideload" in modes
     tools: list[str] = []
@@ -1101,15 +1152,19 @@ def run_free_account_checks(
     `installed_apps` is `check_livecontainer`'s, None for the real device.
 
     But an app the config does say to sideload is a failure: every build of
-    it is refused (`check_app_deliveries`).
+    it is refused (`check_app_deliveries`), unless it's an Apple TV app on a
+    config set up for Xcode. Then Xcode's six setup rows follow
+    (`check_xcode_tv`), for the TV its build would go to.
     """
     udids = list_connected_devices()
+    tv_apps = cfg.tv_through_xcode and any(a.platform == "tvos" for a in cfg.apps.values())
     return [
         check_account(cfg),
         *check_app_deliveries(cfg),
         *check_tools(required_tools_for("livecontainer")),
         *check_devices(cfg, check_profile=False, udids=udids, required=False),
         *check_livecontainer(cfg, udids, installed_apps=installed_apps),
+        *(check_xcode_tv(cfg, None) if tv_apps else []),
     ]
 
 
@@ -1120,17 +1175,20 @@ def check_app_deliveries(cfg: Config) -> list[CheckResult]:
     carried over from a paid config: it loads, so `--list` and every other
     verb keep working, and each build of it is refused. The row says so with
     the build's own sentence (`Config.require_delivery`) and the one-line fix.
+    An Apple TV app on a config set up for Xcode (`tv_through_xcode`) isn't
+    refused: Xcode signs it.
     """
     rows = []
     for name, app in sorted(cfg.apps.items()):
-        err = _delivery_refusal(cfg, app.delivery, name)
+        err = _delivery_refusal(cfg, app.delivery, name, app.platform)
         if err is None:
             continue
-        rows.append(CheckResult(
-            name=f"app '{name}'", ok=False, detail=err.message,
-            hint=f"graft --set-app-options --app {name} --delivery livecontainer; or, "
-            f"with a paid membership, {paid_upgrade(cfg.path, short=True)}",
-        ))
+        # An Apple TV app has no LiveContainer to switch to: its refusal's
+        # own hint says where its Xcode setup is (`xcode_tv_setup_required`).
+        hint = (err.hint or "") if app.platform == "tvos" else (
+            f"graft --set-app-options --app {name} --delivery livecontainer; or, "
+            f"with a paid membership, {paid_upgrade(cfg.path, short=True)}")
+        rows.append(CheckResult(name=f"app '{name}'", ok=False, detail=err.message, hint=hint))
     return rows
 
 

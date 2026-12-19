@@ -144,7 +144,7 @@ final class AppOptionsDraftTests: XCTestCase {
 
     func test_each_field_flips_hasChanges_and_diffs_only_itself() throws {
         // The failure this guards: adding a field to the form but not to the
-        // change test greys Save out forever on a real edit, and adding it to
+        // change test grays Save out forever on a real edit, and adding it to
         // neither the change test nor the write drops it silently. One list
         // now, so both follow — but only if every field is actually in it.
         let edits: [(field: String, apply: (inout AppOptionsDraft.Fields) -> Void)] = [

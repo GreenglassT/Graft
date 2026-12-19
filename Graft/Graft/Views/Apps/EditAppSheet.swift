@@ -333,6 +333,14 @@ struct EditAppSheet: View {
     /// make a profile with, beside Open App Store Connect key settings.
     static let autoProfileNeedsKey = "Needs an App Store Connect key."
 
+    /// Whether the Delivery row says Sideload needs a paid account: on a
+    /// free Apple ID, for an iPhone or iPad app. An Apple TV app's Sideload
+    /// is its only delivery, locked as on a paid account, and on a free
+    /// Apple ID it installs through the person's own Xcode (spec §5.1).
+    static func showsFreeDeliveryTag(account: AccountMode?, platform: AppPlatform) -> Bool {
+        account.isFree && platform != .tvos
+    }
+
     /// Why the Delivery picker is locked, or nil: an Apple TV app is
     /// Sideload only (2.6); a free account can't sideload.
     static func deliveryLock(app: AppRecord, account: AccountMode?) -> String? {
@@ -545,6 +553,7 @@ struct EditAppSheet: View {
                     Text(code.map(Storefronts.label) ?? Self.storeUnset).tag(code)
                 }
             }
+            .controlText()
             .help(Self.storeHelp)
         }
     }
@@ -565,10 +574,11 @@ struct EditAppSheet: View {
             // On a free Apple ID, whatever the app's delivery. Warn-colored
             // while the draft is still Sideload: that is an app no build
             // will accept, and this picker is how it gets out of that state.
-            if store.account.isFree {
+            if Self.showsFreeDeliveryTag(account: store.account, platform: app.platform) {
                 line(Self.freeDeliveryTag, warn: draft.edited.delivery == .sideload)
             }
         }
+        .controlText()
         // An Apple TV app is Sideload only (2.6); a free account can't sideload.
         .paidOnly(Self.deliveryLock(app: app, account: store.account))
         if Self.offersLCPin(app: app, delivery: draft.edited.delivery) {
@@ -586,16 +596,19 @@ struct EditAppSheet: View {
                 Text(Self.lcPinLabel)
                 if let lcLine { line(lcLine, warn: lcLine == Self.twoPrimaries) }
             }
+            .controlText()
             .help(Self.lcPinHelp)
         }
         Toggle(isOn: $draft.edited.keepBundleId) {
             Text(Self.keepBundleIdLabel)
             if !draft.edited.keepBundleId { line(Self.keepBundleIdOff, warn: true) }
         }
+        .controlFill()
         .accessibilityLabel(Self.keepBundleIdLabel)
         .help(Self.keepBundleIdHelp)
         if Self.offersAutoProfile(draft.edited.delivery) {
             Toggle(Self.autoProfileLabel, isOn: $draft.edited.autoProfile)
+                .controlFill()
                 .accessibilityLabel(Self.autoProfileLabel)
                 .paidOnly(autoProfileLock)
             // Its own row: inside the locked toggle, the Settings button
@@ -640,7 +653,7 @@ struct EditAppSheet: View {
                     .keyboardShortcut(.cancelAction)
                     .disabled(saving || removing)
                 Button("Save") { startSave() }
-                    .keyboardShortcut(.defaultAction)
+                    .defaultButton()
                     // And while a row has a problem the CLI would
                     // refuse: its line says which.
                     .disabled(saving || removing || !draft.hasChanges || draft.problem != nil)
@@ -651,7 +664,7 @@ struct EditAppSheet: View {
                 // the question's Save is what saved it. A change made since
                 // is asked about first (`done`).
                 Button(Self.doneLabel) { done() }
-                    .keyboardShortcut(.defaultAction)
+                    .defaultButton()
                     // While its question's Save writes, as Save waits.
                     .disabled(saving)
             }
@@ -667,7 +680,7 @@ struct EditAppSheet: View {
             Button(Self.saveFirstSave) {
                 startSave(thenOpenSettings: reason == .openingSettings || settingsAfterSave)
             }
-            .keyboardShortcut(.defaultAction)
+            .defaultButton()
             Button(Self.saveFirstCancel, role: .cancel) {}
         }
     }
@@ -792,7 +805,7 @@ struct EditAppSheet: View {
             // so does wherever the save before this one was going.
             settingsAfterSave = earlier
             if Task.isCancelled {
-                store.lastError = Self.saveFailed(app, error.localizedDescription)
+                store.lastError = Self.saveFailed(app, CLIFailure.afterLabel(error))
             } else {
                 self.error = error.localizedDescription
             }
@@ -806,7 +819,7 @@ struct EditAppSheet: View {
         removing = true
         defer { removing = false }
         error = nil
-        if let why = await SidebarView.removeApp(app, store: store) {
+        if let why = await SidebarView.removeApp(app, store: store, labelForm: true) {
             error = Self.removeFailed(app, why)
         } else {
             onClose()

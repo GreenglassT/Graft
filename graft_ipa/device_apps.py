@@ -35,7 +35,7 @@ class InstalledApp:
     version: str
     #: An App Store app is FairPlay-encrypted and is what there is any point
     #: dumping. One sideloaded or built here (LiveContainer, AltStore) is
-    #: already decrypted, so decrypting it is a no-op worth greying out rather
+    #: already decrypted, so decrypting it is a no-op worth graying out rather
     #: than offering. `SBAppTags` carries `platform-application` for the latter.
     encrypted: bool
     #: Whether this app is on screen *right now*.

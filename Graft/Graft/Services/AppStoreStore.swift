@@ -510,7 +510,7 @@ final class AppStoreStore: ObservableObject {
             }
             answer = heard ?? Self.couldNotTell(app, "no version came back")
         } catch {
-            answer = Self.couldNotTell(app, error.localizedDescription)
+            answer = Self.couldNotTell(app, CLIFailure.afterLabel(error))
         }
         guard !Task.isCancelled else { return }
         versions[app] = answer

@@ -331,3 +331,47 @@ def test_a_refusal_with_nothing_else_answering_is_no_longer_trusted(state) -> No
     FakeService.refusing = {"192.0.2.30"}
     with pytest.raises(locate.TVNoLongerTrusts):
         _connect(state, browse=_browser([]))
+
+
+# MARK: the last address, as an answer without a browse (`--resign-tv`)
+
+
+def _answers_at_last_address(state, **kw) -> bool:
+    return asyncio.run(locate.answers_at_last_address(UDID, state_dir=state, service_factory=FakeService, **kw))
+
+
+def test_a_tv_whose_last_address_answers_is_heard_without_a_browse_and_the_service_is_closed(state) -> None:
+    devices_seen.remember(state, UDID, address="192.0.2.30", port=49152)
+    assert _answers_at_last_address(state) is True
+    (service,) = FakeService.made
+    assert (service.host, service.port) == ("192.0.2.30", 49152)
+    assert service.connect_timeout == locate.LAST_ADDRESS_SECONDS
+    assert service.closed, "nothing is left connected"
+
+
+def test_a_silent_refusing_or_unknown_last_address_is_no_answer(state) -> None:
+    assert _answers_at_last_address(state) is False, "no address remembered"
+    assert FakeService.made == []
+    devices_seen.remember(state, UDID, address="192.0.2.30", port=49152)
+    FakeService.dead = {"192.0.2.30"}
+    assert _answers_at_last_address(state) is False
+    FakeService.dead, FakeService.refusing = set(), {"192.0.2.30"}
+    assert _answers_at_last_address(state) is False, "something else may have that address now"
+
+
+def test_a_tv_that_isnt_paired_has_no_last_address_to_try(state) -> None:
+    devices_seen.remember(state, UDID, address="192.0.2.30", port=49152)
+    records.forget(UDID)
+    assert _answers_at_last_address(state) is False
+    assert FakeService.made == []
+
+
+def test_a_last_address_that_hangs_is_given_up_after_the_short_attempt(state, monkeypatch) -> None:
+    devices_seen.remember(state, UDID, address="192.0.2.30", port=49152)
+    monkeypatch.setattr(locate, "LAST_ADDRESS_SECONDS", 0.05)
+
+    class Hanging(FakeService):
+        async def connect(self, autopair=False):
+            await asyncio.sleep(30)
+
+    assert asyncio.run(locate.answers_at_last_address(UDID, state_dir=state, service_factory=Hanging)) is False

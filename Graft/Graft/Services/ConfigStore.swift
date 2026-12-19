@@ -340,6 +340,17 @@ final class ConfigStore: ObservableObject, CLIStore {
     /// letting a second `--reconcile` race the first on `log.sqlite`.
     @Published private(set) var checkingApp: String?
 
+    /// The app an Apple TV re-sign (`XcodeTVStore.resign`) is signing again
+    /// and installing, or nil. The busy slot, as a build's: a build can't
+    /// start halfway through one, nor one halfway through a build, which
+    /// could put an older archive back over the newer build.
+    @Published private(set) var resigningApp: String?
+
+    /// The app whose build Reinstall… (`ReinstallSheet`) is putting on a
+    /// device, or nil. The busy slot too: it can't overlap a build, or a
+    /// re-sign of the same Apple TV app.
+    @Published private(set) var reinstallingApp: String?
+
     /// What the phone is waiting on while the check runs — the CLI's
     /// `device` line, "Unlock the phone and tap Trust…". Shown live under
     /// Checking…, gone when the check ends, and never part of its result.
@@ -819,6 +830,42 @@ final class ConfigStore: ObservableObject, CLIStore {
         return true
     }
 
+    /// Claim the busy slot for a re-sign of `appName` (config.yaml's key).
+    /// False when it's taken: the re-sign doesn't run.
+    func beginResign(appName: String) -> Bool {
+        guard busy == nil else { return false }
+        resigningApp = appName
+        return true
+    }
+
+    /// Claim the busy slot for a Reinstall… of `appName`'s build (config.yaml's
+    /// key). False when it's taken: the re-install doesn't run.
+    func beginReinstall(appName: String) -> Bool {
+        guard busy == nil else { return false }
+        reinstallingApp = appName
+        return true
+    }
+
+    /// Only the re-install that claimed the slot may release it.
+    func endReinstall(appName: String) {
+        guard reinstallingApp == appName else { return }
+        reinstallingApp = nil
+    }
+
+    /// Whether a build of any app has to wait for what holds the slot: a
+    /// build, an update, a re-sign or a re-install. What Build & Install,
+    /// Build without installing and the App menu's Build wait on, so none
+    /// looks ready while `launchBuild` would refuse it.
+    var buildSlotTaken: Bool {
+        buildingApp != nil || updatingApps != nil || resigningApp != nil || reinstallingApp != nil
+    }
+
+    /// Only the re-sign that claimed the slot may release it.
+    func endResign(appName: String) {
+        guard resigningApp == appName else { return }
+        resigningApp = nil
+    }
+
     /// Whether any exclusive CLI operation holds the store.
     ///
     /// The rule "a build and a device check may not run at once" used to live
@@ -834,6 +881,8 @@ final class ConfigStore: ObservableObject, CLIStore {
         if let buildingApp { return .building(shownName(of: buildingApp)) }
         if let checkingApp { return .checking(shownName(of: checkingApp)) }
         if let updatingApps { return .updating(updatingApps.map(shownName(of:))) }
+        if let resigningApp { return .resigning(shownName(of: resigningApp)) }
+        if let reinstallingApp { return .reinstalling(shownName(of: reinstallingApp)) }
         return nil
     }
 
@@ -855,12 +904,18 @@ final class ConfigStore: ObservableObject, CLIStore {
         case checking(String)
         /// An Update & Install (or Update All) of these apps (`AppUpdatesStore`).
         case updating([String])
+        /// An Apple TV app's Re-sign (`XcodeTVStore.resign`).
+        case resigning(String)
+        /// A Reinstall… of one of this app's builds (`ReinstallSheet`).
+        case reinstalling(String)
 
         var explanation: String {
             switch self {
             case let .building(app): return "\(app) is building — wait for it to finish"
             case .checking: return "Checking the device — wait for it to finish"
             case .updating: return "Updating apps — wait for it to finish"
+            case let .resigning(app): return "Re-signing \(app) — wait for it to finish"
+            case let .reinstalling(app): return "Reinstalling \(app) — wait for it to finish"
             }
         }
     }
@@ -897,6 +952,8 @@ final class ConfigStore: ObservableObject, CLIStore {
             return nil
         }.sorted { $0.name < $1.name }
         hasLoadedApps = true
+        // CLI text may begin with an app's key or name, which stays as written.
+        CLIFailure.knownNames = Set(apps.flatMap { [$0.name, String($0.shownName.split(separator: " ").first ?? "")] })
 
         // The join is across two spellings: the `app` event calls the config
         // key `name`, `delivery-state` calls it `app`. Both are pinned by
@@ -1080,7 +1137,7 @@ final class ConfigStore: ObservableObject, CLIStore {
             // it was refreshing stay wrong with nothing said about it.
             guard !Task.isCancelled else { return }
             lastError = "Couldn't refresh the delivery badges: "
-                + error.localizedDescription
+                + CLIFailure.afterLabel(error)
         }
     }
 
@@ -1776,7 +1833,7 @@ final class ConfigStore: ObservableObject, CLIStore {
             try await updateAppOptions(appName: app.name, draft: draft)
             return nil
         } catch {
-            return failed(app, error.localizedDescription)
+            return failed(app, CLIFailure.afterLabel(error))
         }
     }
 

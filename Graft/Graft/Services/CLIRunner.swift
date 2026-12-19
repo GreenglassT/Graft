@@ -925,9 +925,78 @@ enum CLIFailure {
         /// the iPhone in via USB and tap 'Trust this Computer'" is the whole
         /// point of surfacing this — so it is never dropped for brevity.
         var summary: String {
-            guard let hint, !hint.isEmpty else { return error }
-            return "\(error) — hint: \(hint)"
+            guard let hint, !hint.isEmpty else { return CLIFailure.sentence(error) }
+            return CLIFailure.twoSentences(CLIFailure.sentence(error), CLIFailure.sentence(hint))
         }
+    }
+
+    /// Two pieces of text read as two sentences: the first closes with a
+    /// period unless it already ends in ".", "!" or "?". `sentence` adds no
+    /// period after a path, file name, URL or ")", so a bare space would run
+    /// the error into the hint.
+    static func twoSentences(_ first: String, _ second: String) -> String {
+        let closed = first.last.map { ".!?".contains($0) } ?? true
+        return first + (closed ? " " : ". ") + second
+    }
+
+    /// App config keys and display names that a message may begin with.
+    /// `ConfigStore` keeps this current as it reads the app list.
+    private static let knownNamesLock = NSLock()
+    private static var knownNamesStorage: Set<String> = []
+    static var knownNames: Set<String> {
+        get { knownNamesLock.lock(); defer { knownNamesLock.unlock() }; return knownNamesStorage }
+        set { knownNamesLock.lock(); defer { knownNamesLock.unlock() }; knownNamesStorage = newValue }
+    }
+
+    /// Tools and the CLI itself, which the CLI names in lowercase.
+    private static let toolNames: Set<String> = [
+        "graft", "ipatool", "zsign", "cyan", "ldid", "frida", "usbmuxd",
+        "iloader", "codesign", "xcodebuild", "bagbak", "pipx", "brew",
+    ]
+
+    /// CLI text as a sentence for the app: the CLI writes lowercase with no
+    /// period (terminal convention), the app reads it as prose.
+    ///
+    /// The first letter is capitalized only when the first word is a plain
+    /// lowercase word. A name the app knows, a tool, a flag, a path, a bundle
+    /// id, or anything with a digit, dot, slash, hyphen, underscore or capital
+    /// stays as written. A period closes the text only when it ends in a
+    /// letter or digit and the last word isn't a path, file name or URL.
+    static func sentence(_ text: String, names: Set<String>? = nil) -> String {
+        var out = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let first = out.first else { return text }
+        let known = names ?? knownNames
+        let firstWord = out.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
+        let core = firstWord.trimmingCharacters(in: CharacterSet(charactersIn: ",:;)("))
+        let plain = core.allSatisfy { $0.isLetter || $0 == "'" || $0 == "\u{2019}" }
+            && core == core.lowercased()
+        if first.isLowercase, plain, !known.contains(core), !toolNames.contains(core) {
+            out = first.uppercased() + out.dropFirst()
+        }
+        if let last = out.last, last.isLetter || last.isNumber {
+            let lastWord = out.split(whereSeparator: \.isWhitespace).last.map(String.init) ?? ""
+            if !lastWord.contains("/") && !lastWord.contains(".") { out += "." }
+        }
+        return out
+    }
+
+    /// What follows an app's own label ("Couldn't check for updates: ..."): the
+    /// CLI's wording as it wrote it, lowercase with no closing period, and its
+    /// hint as a sentence after it. Any other error keeps its description.
+    static func afterLabel(_ error: Error) -> String {
+        if case let CLIError.exited(_, code, stderr) = error {
+            guard !stderrLines(stderr).isEmpty else { return error.localizedDescription }
+            return afterLabel(exitCode: code, stderr: stderr)
+        }
+        return error.localizedDescription
+    }
+
+    /// The same for a finished run: the CLI's own words, or `summary` when
+    /// stderr isn't `_fatal`'s shape.
+    static func afterLabel(exitCode: Int32, stderr: String) -> String {
+        guard let parsed = parse(stderr: stderr) else { return summary(exitCode: exitCode, stderr: stderr) }
+        guard let hint = parsed.hint, !hint.isEmpty else { return parsed.error }
+        return twoSentences(parsed.error, sentence(hint))
     }
 
     private static let errorMarker = "error:"
@@ -1059,7 +1128,7 @@ enum CLIFailure {
     /// event stream never explained.
     ///
     /// The parsed form deliberately omits the exit code: "no iOS devices
-    /// connected — hint: plug the iPhone in…" already says everything the user
+    /// connected. Plug the iPhone in…" already says everything the user
     /// can act on, and a number in front of it is noise. The unparsed
     /// fallbacks keep it, because there the text may be a fragment of
     /// something else entirely and the status is the only thing we're sure of.
@@ -1160,9 +1229,16 @@ extension CLIRunner {
     /// Throws `CLIError.exited` if the CLI exits non-zero. `stdin` is written
     /// as one line and closed (`runOnce`): a secret goes there, never in `args`.
     func runEvents(_ args: [String], failing doing: String, stdin: String? = nil) async throws -> [BuildEvent] {
+        try await runOutput(args, failing: doing, stdin: stdin).buildEvents()
+    }
+
+    /// As `runEvents`, with stdout as it came rather than decoded: for a
+    /// caller that also reads a field no `BuildEvent` carries
+    /// (`XcodeTVStore.notOnTV`), and decodes the events itself.
+    func runOutput(_ args: [String], failing doing: String, stdin: String? = nil) async throws -> String {
         let result = try await runOnce(arguments: args, stdin: stdin)
         try Self.checkExit(result.exitCode, stderr: result.stderr, doing: doing)
-        return result.stdout.buildEvents()
+        return result.stdout
     }
 
     /// As `runEvents`, keeping every event `pick` matches.
@@ -1321,7 +1397,7 @@ extension CLIStore {
             try await reload()
         } catch {
             lastError = "\(succeeded), but couldn't refresh the list: "
-                + error.localizedDescription
+                + CLIFailure.afterLabel(error)
         }
         return events
     }

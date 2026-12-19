@@ -122,6 +122,7 @@ struct AttachTweaksSheet: View {
         return Toggle(isOn: isSelected(tweak)) {
             rowLabel(for: tweak, isAttached: isAttached)
         }
+        .controlFill()
         .toggleStyle(TweakCheckboxStyle(isAttached: isAttached))
         .disabled(isAttached)
         .accessibilityLabel(tweak.displayName)
@@ -187,7 +188,7 @@ struct AttachTweaksSheet: View {
                     Text(pendingAttach.isEmpty ? "Attach" : "Attach \(pendingAttach.count)")
                 }
             }
-            .keyboardShortcut(.defaultAction)
+            .defaultButton()
             .disabled(isWorking || pendingAttach.isEmpty)
         }
         .padding(20)
@@ -204,7 +205,7 @@ struct AttachTweaksSheet: View {
                 do {
                     _ = try await store.attachTweak(appName: app.name, filename: filename)
                 } catch {
-                    errorMessage = "Failed to attach \(filename): \(error.localizedDescription)"
+                    errorMessage = "Failed to attach \(filename): \(CLIFailure.afterLabel(error))"
                     return  // leave already-attached ones in place; user can retry
                 }
             }

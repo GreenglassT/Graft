@@ -194,7 +194,7 @@ final class SettingsStore: ObservableObject {
         do {
             try await runChecks(askingShellAgain: true)
         } catch {
-            announce("Checks couldn't run: \(error.localizedDescription)")
+            announce("Checks couldn't run: \(CLIFailure.afterLabel(error))")
             throw error
         }
         announce(summaryLine)
@@ -400,15 +400,53 @@ final class SettingsStore: ObservableObject {
         return record
     }
 
-    /// A write of config.yaml that isn't a settings write landed: Switch all
-    /// to LiveContainer's, whose apps the checks read. The checks then run
+    /// A write of config.yaml that isn't a settings write landed, one the
+    /// checks read: ContentView's apps hook calls it for any app change they
+    /// read (`rerunChecksAfterAppChange`), and Switch all's writes reach it
+    /// through the hold. The checks then run
     /// as after a settings write, within `timeLimit`, and once more if a
     /// check was already running as it landed (`runChecks`). A failure of
     /// theirs is dropped, as one after a settings write is.
+    ///
+    /// While writes are held (`holdConfigWrites`), the landing is noted and
+    /// the checks wait for the release.
     func configWriteLanded() async {
+        guard configWriteHolds == 0 else {
+            configWriteLandedWhileHeld = true
+            return
+        }
         writesLanded += 1
         try? await runChecks(limited: true)
     }
+
+    /// How long a release waits before it counts what landed while held: a
+    /// change the window reports to `configWriteLanded` arrives a moment
+    /// after the write that made it.
+    /// Unpublished: a setting, drawn nowhere, which a test shortens.
+    var holdSettle: Duration = .milliseconds(300)
+
+    /// Switch all's writes are many, one per app, and each lands in
+    /// `configWriteLanded`. Held from its start, they run the checks once,
+    /// at `releaseConfigWrites`.
+    func holdConfigWrites() {
+        configWriteHolds += 1
+    }
+
+    /// Let the held writes through: after `holdSettle`, one run of the checks
+    /// if any landed while held, none if none did.
+    func releaseConfigWrites() async {
+        try? await Task.sleep(for: holdSettle)
+        guard configWriteHolds > 0 else { return }
+        configWriteHolds -= 1
+        guard configWriteHolds == 0, configWriteLandedWhileHeld else { return }
+        configWriteLandedWhileHeld = false
+        await configWriteLanded()
+    }
+
+    /// Unpublished: a count of open holds, drawn nowhere.
+    private var configWriteHolds = 0
+    /// Unpublished: bookkeeping for the hold, drawn nowhere.
+    private var configWriteLandedWhileHeld = false
 
     /// Write `group`'s edits, re-read, and refresh the preflight: that
     /// group's Save (D§6.3).
@@ -465,7 +503,7 @@ final class SettingsStore: ObservableObject {
                 // back into fields the user successfully saved — the write is
                 // on disk and the pane would be showing that it isn't, which is
                 // worse than showing a draft that still reads as unsaved.
-                saveFailure[group] = Self.savedButUnreadPrefix + error.localizedDescription
+                saveFailure[group] = Self.savedButUnreadPrefix + CLIFailure.afterLabel(error)
             }
         }
         // The signing paths are exactly what preflight checks, so a save that
@@ -697,7 +735,7 @@ final class SettingsStore: ObservableObject {
                     _ = try await loadSettings()
                 } catch {
                     if wanted[key] == value {
-                        atOnceFailure[key] = Self.savedButUnreadPrefix + error.localizedDescription
+                        atOnceFailure[key] = Self.savedButUnreadPrefix + CLIFailure.afterLabel(error)
                     }
                 }
             }

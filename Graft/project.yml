@@ -35,8 +35,8 @@ targets:
       path: Graft/Info.plist
       properties:
         CFBundleDisplayName: Graft
-        CFBundleShortVersionString: "2.7"
-        CFBundleVersion: "22"
+        CFBundleShortVersionString: "2.8"
+        CFBundleVersion: "23"
         CFBundleIdentifier: $(PRODUCT_BUNDLE_IDENTIFIER)
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
         NSPrincipalClass: NSApplication
@@ -52,6 +52,11 @@ targets:
         INFOPLIST_FILE: Graft/Info.plist
         ENABLE_APP_SANDBOX: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # Graft's own accent, Assets.xcassets/AccentColor (Palette.accentSelect).
+        # macOS uses it when the Mac's accent is Multicolor, the default, for
+        # what AppKit draws: the selected sidebar row, focus rings and text
+        # selection. GraftApp's .tint covers SwiftUI's controls.
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
       configs:
         # Debug, Xcode's Run and the test suite's host, has its own, so its
         # preferences aren't the real Graft's: under the release id AppKit and

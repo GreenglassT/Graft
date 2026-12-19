@@ -122,6 +122,10 @@ final class AppUpdatesStore: ObservableObject {
         /// Each device it installs on, waits for or is blocked on (spec
         /// §11.3), in the plan's order.
         var targets: [TargetRow] = []
+        /// Its Apple TV build stopped because its extensions need more of
+        /// the week's App IDs than are left: the sheet says where it can
+        /// install without them (`XcodeTVText.updateExtensionsLine`).
+        var extensionsOverLimit = false
         var id: String { app }
     }
 
@@ -214,6 +218,7 @@ final class AppUpdatesStore: ObservableObject {
                               blocked: app.blockedReason, updatesTweaks: !app.tweakUpdates.isEmpty)
                 row.phase = old?.phase ?? (app.blockedReason.map { .blocked($0) } ?? .waiting)
                 row.result = old?.result
+                row.extensionsOverLimit = old?.extensionsOverLimit ?? false
                 // The run's own plan names the devices; each keeps how far
                 // it got.
                 row.targets = TargetRow.rows(for: app).map { target in
@@ -470,15 +475,24 @@ final class AppUpdatesStore: ObservableObject {
     /// it.
     /// Unpublished: a setting, drawn nowhere.
     var forceStopTick: Duration = .seconds(1)
-    /// When a change in the connected devices last read the plan.
+    /// When a device listing last read the plan.
     /// Unpublished: nothing draws it.
     private var lastDeviceRecheck: Date?
-    /// Waits out `deviceRecheckInterval` for a change that came inside it.
+    /// Waits out `deviceRecheckInterval` for a listing that came inside it.
     /// Unpublished: nothing draws it.
     private var deviceRecheckWatch: Task<Void, Never>?
     /// How often that wait looks at the clock; a test shortens it.
     /// Unpublished: a setting, drawn nowhere.
     var deviceRecheckTick: Duration = .seconds(30)
+    /// The window's last device listing, each UDID in lowercase
+    /// (`deviceSetChanged(listed:)`); nil before the first.
+    /// Unpublished: nothing draws it.
+    private var listedDevices: Set<String>?
+    /// The listed devices a plan waited for when the plan was last read
+    /// again for them (`listedButWaiting`), so the same ones don't read it
+    /// once more. Emptied when they change.
+    /// Unpublished: nothing draws it.
+    private var readAgainFor: Set<String> = []
     /// Watches a held kill until it has been held `forceStopAfter`.
     /// Unpublished: nothing draws it; `progress.offersForceStop` says what it
     /// found.
@@ -619,31 +633,69 @@ final class AppUpdatesStore: ObservableObject {
         await recheck(apps: changed)
     }
 
-    /// How often a change in the connected devices may read the plan again.
+    /// How often a device listing may read the plan again.
     static let deviceRecheckInterval: TimeInterval = 10 * 60
 
-    /// A device was connected or went away (`DevicesStore`'s set changed).
-    /// When an update waits for a device that isn't connected (spec §11.3),
-    /// the plan is read again for every app, so the pane offers the install
-    /// once that device is back, without a relaunch. At most once every
-    /// `deviceRecheckInterval`, as the check goes online: a change inside it
-    /// is read once it's up. With nothing waiting for a device, a change
-    /// reads nothing; the confirmation's full plan sees the devices anyway.
-    /// With the switch off, nothing either (spec §11.4).
-    func deviceSetChanged() async {
-        guard checkApps, plans.values.contains(where: { !$0.waitingTargets.isEmpty }) else { return }
+    /// The window listed the connected devices (`ContentView`), the first
+    /// listing included. `listed` is what the CLI counts as connected: each
+    /// device's UDID, and a device it couldn't read by the UDID it was seen
+    /// as.
+    ///
+    /// The plan is read again for every app only when it contradicts the
+    /// listing: an update waits for a device (spec §11.3) that the window
+    /// lists. That plan was made before usbmux listed the device; read
+    /// again, it lets the pane offer the install without a relaunch. A
+    /// listing no plan contradicts reads nothing; the confirmation's full
+    /// plan sees the devices anyway.
+    /// - Once for each contradiction (`readAgainFor`): a plan read again
+    ///   that still waits for the same listed devices isn't read once more.
+    ///   Other devices are, and so is the same device unplugged and plugged
+    ///   in again.
+    /// - At most once every `deviceRecheckInterval`, as the check goes
+    ///   online: one inside it is read once it's up.
+    /// - While a check runs, the listing is kept, and the plan the check
+    ///   lands is held up against it (`check`).
+    /// - A check of every app waiting to run stands in for the read.
+    /// - With the switch off, nothing (spec §11.4).
+    func deviceSetChanged(listed: Set<String>) async {
+        listedDevices = Set(listed.map { $0.lowercased() })
+        await readAgainIfAListedDeviceWaits()
+    }
+
+    /// The UDIDs, in lowercase, that some plan waits for and `listed`
+    /// (lowercase) holds. A UDID matches whatever its case, as the CLI
+    /// matches one (`installer._same_udid`).
+    static func listedButWaiting(_ plans: [String: UpdatePlanApp], listed: Set<String>) -> Set<String> {
+        Set(plans.values.flatMap(\.waitingTargets).map { $0.udid.lowercased() }).intersection(listed)
+    }
+
+    /// The plan read again when it waits for a device the last listing
+    /// holds, by `deviceSetChanged(listed:)`'s rules.
+    private func readAgainIfAListedDeviceWaits() async {
+        guard checkApps, !isChecking, let listed = listedDevices else { return }
+        let contradicted = Self.listedButWaiting(plans, listed: listed)
+        guard contradicted != readAgainFor else { return }
+        readAgainFor = []
+        guard !contradicted.isEmpty else { return }
+        if let queued = pending, queued.apps == nil {
+            readAgainFor = contradicted
+            return
+        }
         let now = now()
         if let last = lastDeviceRecheck, now >= last, now.timeIntervalSince(last) < Self.deviceRecheckInterval {
             watchDeviceRecheck()
             return
         }
         lastDeviceRecheck = now
-        await recheck(apps: nil)
+        readAgainFor = contradicted
+        // `check`, not `recheck`: a device doesn't make Check for updates
+        // now's line stale, so it stays.
+        await check(apps: nil)
     }
 
     /// Look at the clock every `deviceRecheckTick` until the interval since
-    /// the last device re-check is up, then take the change that came
-    /// inside it, once.
+    /// the last device re-check is up, then hold the plan up against the
+    /// last listing, once.
     private func watchDeviceRecheck() {
         guard deviceRecheckWatch == nil else { return }
         let tick = deviceRecheckTick
@@ -657,7 +709,7 @@ final class AppUpdatesStore: ObservableObject {
             }
             guard !Task.isCancelled, let self else { return }
             self.deviceRecheckWatch = nil
-            await self.deviceSetChanged()
+            await self.readAgainIfAListedDeviceWaits()
         }
     }
 
@@ -744,6 +796,9 @@ final class AppUpdatesStore: ObservableObject {
             }
         }
         if byHand { report(Self.result(of: answer, apps: apps)) }
+        // What it landed, held up against the last device listing, which may
+        // have come while it ran or before it started.
+        await readAgainIfAListedDeviceWaits()
         if let waiting = pending, config.busy == nil {
             pending = nil
             await check(apps: waiting.apps, byHand: waiting.byHand)
@@ -954,9 +1009,9 @@ final class AppUpdatesStore: ObservableObject {
         do {
             result = try await runner.runOnce(arguments: Self.quickArguments(apps: apps))
         } catch {
-            return .failed(error.localizedDescription)
+            return .failed(CLIFailure.afterLabel(error))
         }
-        guard result.exitCode == 0 else { return .failed(result.failureSummary) }
+        guard result.exitCode == 0 else { return .failed(CLIFailure.afterLabel(exitCode: result.exitCode, stderr: result.stderr)) }
         let plan = result.stdout.buildEvents().lazy.compactMap { event -> UpdatePlanRecord? in
             if case let .updatePlan(record) = event { return record }
             return nil
@@ -1323,11 +1378,22 @@ final class AppUpdatesStore: ObservableObject {
         }
     }
 
+    /// The app whose build `event` ended at `extensions-over-limit`, or nil.
+    nonisolated static func extensionsOverLimit(in event: BuildEvent) -> String? {
+        guard case let .buildEnd(app, ok, _, _, _, _, nextStep) = event, !ok,
+              nextStep == CLIContract.NextStep.extensionsOverLimit
+        else { return nil }
+        return app
+    }
+
     /// One event of the run: the rows and the Stop's state on `progress`,
     /// published only when they change, and the transcript on `log`.
     private func note(_ event: BuildEvent) {
         guard var p = progress else { return }
         var lines: [LogLine] = []
+        if let app = Self.extensionsOverLimit(in: event), let i = p.rows.firstIndex(where: { $0.app == app }) {
+            p.rows[i].extensionsOverLimit = true
+        }
         // A download that staged a file succeeded, whatever version it names
         // at its end (`UpdateLog.flush`).
         switch event {

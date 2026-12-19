@@ -177,7 +177,7 @@ struct SetupJailbreakDumpingSheet: View {
                 }
                 Spacer()
                 Button("Done") { dismiss() }
-                    .keyboardShortcut(.defaultAction)
+                    .defaultButton()
             }
             .padding(Metrics.popoverGutter)
         }

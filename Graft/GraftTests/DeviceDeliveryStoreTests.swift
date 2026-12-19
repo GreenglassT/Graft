@@ -209,6 +209,55 @@ final class DeviceAppsSectionCopyTests: XCTestCase {
         }
     }
 
+    /// An app delivered through LiveContainer, on a device with none, never
+    /// reads Up to date: the line says when it was delivered, as the app page's
+    /// does, and the tooltip says what's missing in the bar's words. A
+    /// sideloaded app's row, and a row whose device LiveContainer is unknown
+    /// to be missing from, read as before.
+    func test_a_livecontainer_app_where_livecontainer_is_gone_reads_as_the_app_page_does() {
+        let pushed = "2026-05-13T16:20:00+00:00"
+        let current = DeliveryStateRecord(app: "example", kind: .current, summary: "Up to date with the last delivery.",
+                                          reasons: [], pushedAt: pushed)
+        let readout = DeviceDeliveryStore.Readout.ready(["example": current])
+        let now = Date()
+        let delivered = AppStatusLine.delivered(at: DateHelpers.parseISO8601(pushed), now: now)
+        XCTAssertEqual(
+            DeviceAppsSection.statusLine(of: "example", in: readout, kind: "iPad",
+                                         liveContainerMissingOn: "iPad mini", now: now), delivered)
+        XCTAssertEqual(
+            DeviceAppsSection.statusHelp(of: "example", in: readout, kind: "iPad",
+                                         liveContainerMissingOn: "iPad mini"),
+            BuildTargetBar.liveContainerMissingLine(name: "iPad mini"))
+        XCTAssertEqual(
+            DeviceAppsSection.statusHelp(of: "example", in: readout, kind: "iPad",
+                                         liveContainerMissingOn: "iPad mini"),
+            "LiveContainer isn't on iPad mini")
+        // Present or unknown: nil says nothing, so the row is as before.
+        XCTAssertEqual(DeviceAppsSection.statusLine(of: "example", in: readout, kind: "iPad", now: now),
+                       "Up to date")
+        XCTAssertEqual(DeviceAppsSection.statusHelp(of: "example", in: readout, kind: "iPad"),
+                       "Up to date with the last delivery.")
+        // Another state keeps its own words.
+        let stale = DeviceDeliveryStore.Readout.ready([
+            "example": Self.record(kind: .stale, summary: "Changed since the last delivery.")])
+        XCTAssertEqual(DeviceAppsSection.statusLine(of: "example", in: stale, kind: "iPad",
+                                                    liveContainerMissingOn: "iPad mini"), "Out of date")
+    }
+
+    /// The device's side of the rule: known missing only when the listing
+    /// could read the phone's apps and found no LiveContainer.
+    func test_a_device_is_known_to_lack_livecontainer_only_when_the_listing_could_tell() throws {
+        func device(_ json: String) throws -> DeviceRecord {
+            try JSONDecoder().decode(DeviceRecord.self, from: Data(json.utf8))
+        }
+        let base = #""udid":"u","name":"iPad mini","model":"iPad14,1","ios_version":"27.0","connection_type":"USB""#
+        XCTAssertTrue(try device("{\(base),\"livecontainer_known\":true}").liveContainerKnownMissing)
+        XCTAssertFalse(try device("{\(base),\"livecontainer_known\":false}").liveContainerKnownMissing)
+        XCTAssertFalse(try device(
+            "{\(base),\"livecontainer_known\":true,\"livecontainer_bundle_id\":\"com.example.lc\"}"
+        ).liveContainerKnownMissing)
+    }
+
     /// Bar one: `never` on a device's page is about that device. The CLI's
     /// "Not sent to a device yet." was untrue of an app delivered to another
     /// one (the 2.3.2 review), so the tooltip says it of this device, by its
@@ -497,6 +546,34 @@ final class DeviceAppsSectionCopyTests: XCTestCase {
         XCTAssertEqual(greens, 0, "no green dot in the list")
     }
 
+    /// On a device with no LiveContainer, a LiveContainer app's row says when
+    /// it was delivered with the missing LiveContainer as its tooltip, and
+    /// draws no green dot; a sideloaded app's row says Up to date.
+    func test_a_livecontainer_app_row_where_livecontainer_is_gone_is_not_up_to_date() throws {
+        try AccessibilityTree.requireServed()
+        let pushed = "2026-05-13T16:20:00+00:00"
+        func current(_ app: String) -> DeliveryStateRecord {
+            DeliveryStateRecord(app: app, kind: .current, summary: "Up to date with the last delivery.", reasons: [],
+                                pushedAt: pushed)
+        }
+        let sideloaded = UpdatePlanFixture.appRecord("example-beta", displayName: "Example Beta", delivery: "sideload")
+        let lc = UpdatePlanFixture.appRecord("example", displayName: "Example+")
+        let runner = CLIRunner(executable: URL(fileURLWithPath: "/bin/sh"))
+        let section = DeviceAppsSection(
+            apps: [lc, sideloaded],
+            readout: .ready(["example": current("example"), "example-beta": current("example-beta")]),
+            kind: "iPad", artwork: ArtworkStore(runner: runner), onSelectApp: { _ in },
+            liveContainerMissingOn: "iPad mini"
+        )
+        let box = hosted(section.padding(.horizontal, Metrics.paneGutter), width: 520)
+        settle(box)
+        let rows = buttons(try AccessibilityTree.nodes(in: box.window))
+        let delivered = AppStatusLine.delivered(at: DateHelpers.parseISO8601(pushed), now: Date())
+        XCTAssertEqual(rows.map(\.name), ["Example+", "Example Beta"])
+        XCTAssertEqual(rows.map { $0.value as? String }, [delivered, DeliveryKind.current.statusLabel])
+        XCTAssertEqual(rows.map(\.help), ["LiveContainer isn't on iPad mini", "Up to date with the last delivery."])
+    }
+
     /// Without a way to open an app (the Apple TV's page), a row is no
     /// button, and says its status as it does on the page.
     func test_rows_that_open_nothing_are_no_buttons() throws {
@@ -533,15 +610,16 @@ final class DeviceAppsSectionCopyTests: XCTestCase {
         XCTAssertEqual(DeviceAppDeliveryRow.highlight(hovering: true), Palette.hover)
     }
 
-    /// Graft's hover fill is lighter than a selected row's (`Palette.surface`,
-    /// Add App's picked search result): less opaque, and over the window's
-    /// background (`Palette.bg`) less contrast with it. A hover never reads
-    /// as a selection. No tree read.
+    /// Graft's hover fill is `Palette.surface`, the card color, and shows
+    /// against the window's background (`Palette.bg`) with less contrast than
+    /// a selected row's fill (`Palette.accentSelect`, Add App's picked search
+    /// result). A hover never reads as a selection. No tree read.
     func test_the_hover_fill_is_lighter_than_a_selected_row() throws {
         let hover = try XCTUnwrap(NSColor(Palette.hover).usingColorSpace(.sRGB))
-        let selected = try XCTUnwrap(NSColor(Palette.surface).usingColorSpace(.sRGB))
+        let selected = try XCTUnwrap(NSColor(Palette.accentSelect).usingColorSpace(.sRGB))
         let bg = try XCTUnwrap(NSColor(Palette.bg).usingColorSpace(.sRGB))
-        XCTAssertLessThan(hover.alphaComponent, selected.alphaComponent, "less opaque than the selected fill")
+        XCTAssertEqual(hover, try XCTUnwrap(NSColor(Palette.surface).usingColorSpace(.sRGB)),
+                       "the card color, opaque: a half-opaque one is too faint over the background")
         // WCAG relative luminance of `color` drawn over `bg`.
         func luminance(_ color: NSColor) -> CGFloat {
             func channel(_ c: CGFloat, _ under: CGFloat) -> CGFloat {

@@ -345,7 +345,7 @@ final class ArtworkStoreCustomIconTests: XCTestCase {
         let detail = try source("Apps/AppDetailView.swift")
         XCTAssertEqual(try count(#"artwork\s*:\s*"# + Self.forApp, in: sidebar), 1, "the sidebar row")
         XCTAssertEqual(try count(Self.forBundleID, in: sidebar), 0, "the sidebar row")
-        XCTAssertEqual(try count(#"AppIcon\s*\(\s*name\s*:\s*app\s*\.\s*name\s*,\s*size\s*:\s*44\s*,\s*image\s*:\s*"#
+        XCTAssertEqual(try count(#"AppIcon\s*\(\s*displayName\s*:\s*app\s*\.\s*shownName\s*,\s*size\s*:\s*44\s*,\s*image\s*:\s*"#
                                  + Self.forApp, in: detail), 1, "the header")
         XCTAssertEqual(try count(#"appIcon\s*:\s*"# + Self.forBundleID, in: detail), 1,
                        "the Edit sheet asks for the bundle id's artwork")

@@ -178,14 +178,33 @@ final class AppleTVTests: XCTestCase {
     func test_the_tv_page_says_whether_the_account_has_it() throws {
         let yes = try device(Self.tvLine.replacingOccurrences(of: #""developer_mode":true}"#,
                                                              with: #""developer_mode":true,"registered":true}"#))
-        XCTAssertEqual(AppleTVDetailView.facts(of: yes).first { $0.label == "Developer account" }?.value,
+        XCTAssertEqual(AppleTVDetailView.facts(of: yes, account: .paid).first { $0.label == "Developer account" }?.value,
                        "Registered")
         let no = try device(Self.tvLine.replacingOccurrences(of: #""developer_mode":true}"#,
                                                             with: #""developer_mode":true,"registered":false}"#))
-        XCTAssertEqual(AppleTVDetailView.facts(of: no).first { $0.label == "Developer account" }?.value,
+        XCTAssertEqual(AppleTVDetailView.facts(of: no, account: .paid).first { $0.label == "Developer account" }?.value,
                        "Not registered")
-        XCTAssertNil(AppleTVDetailView.facts(of: try device(Self.tvLine)).first { $0.label == "Developer account" },
+        XCTAssertNil(AppleTVDetailView.facts(of: try device(Self.tvLine), account: .paid).first { $0.label == "Developer account" },
                      "with no key, Graft can't tell")
+    }
+
+    /// "Developer account" is a paid account's idea. On a free Apple ID,
+    /// Xcode registers the TV in the free team, and the checklist on the
+    /// page says so, so the page has no such row, registered or not. A paid
+    /// account's page keeps it, and so does one whose account isn't known
+    /// yet, as before. The other rows are the same either way.
+    func test_a_free_apple_ids_tv_page_has_no_developer_account_row() throws {
+        for registered in ["true", "false"] {
+            let tv = try device(Self.tvLine.replacingOccurrences(
+                of: #""developer_mode":true}"#, with: #""developer_mode":true,"registered":\#(registered)}"#))
+            let paid = AppleTVDetailView.facts(of: tv, account: .paid)
+            XCTAssertEqual(paid.filter { $0.label == "Developer account" }.map(\.value),
+                           [registered == "true" ? "Registered" : "Not registered"], "premise: paid shows it")
+            let free = AppleTVDetailView.facts(of: tv, account: .free)
+            XCTAssertFalse(free.contains { $0.label == "Developer account" }, "registered \(registered): \(free)")
+            XCTAssertEqual(free, paid.filter { $0.label != "Developer account" }, "only that row goes")
+            XCTAssertEqual(AppleTVDetailView.facts(of: tv, account: nil), paid, "not known yet: as before")
+        }
     }
 
     // MARK: the build bar's devices
@@ -394,7 +413,7 @@ final class AppleTVTests: XCTestCase {
     }
 
     func test_the_tv_page_s_facts() throws {
-        let facts = AppleTVDetailView.facts(of: try device(Self.tvLine))
+        let facts = AppleTVDetailView.facts(of: try device(Self.tvLine), account: .paid)
         XCTAssertEqual(facts.map(\.label), ["Model", "Developer Mode", "Status", "UDID"], "no tvOS fact")
         XCTAssertEqual(facts.map(\.value),
                        ["Apple TV 4K (3rd generation)", "On", "Not reachable", Self.tv])
@@ -408,7 +427,7 @@ final class AppleTVTests: XCTestCase {
         XCTAssertEqual(AppleTVDetailView.subtitle(of: reachable), "tvOS 26.1 · Wi-Fi")
         let silent = try device(Self.tvLine.replacingOccurrences(of: #""os_version":"27.0""#, with: #""os_version":"26.1""#))
         XCTAssertEqual(AppleTVDetailView.subtitle(of: silent), "tvOS 26.1")
-        let facts = AppleTVDetailView.facts(of: reachable)
+        let facts = AppleTVDetailView.facts(of: reachable, account: .paid)
         XCTAssertEqual(facts.map(\.label), ["Model", "Developer Mode", "UDID"],
                        "a reachable TV shows no status, no tvOS fact and no last-reached row")
     }
@@ -419,14 +438,14 @@ final class AppleTVTests: XCTestCase {
         let seen = try device(Self.tvLine.replacingOccurrences(
             of: #""developer_mode":true}"#, with: #""developer_mode":true,"last_seen":"2026-11-30T21:15:00+00:00"}"#))
         XCTAssertEqual(seen.lastSeen, "2026-11-30T21:15:00+00:00")
-        let row = try XCTUnwrap(AppleTVDetailView.facts(of: seen).first { $0.label == "Last reached" })
+        let row = try XCTUnwrap(AppleTVDetailView.facts(of: seen, account: .paid).first { $0.label == "Last reached" })
         XCTAssertEqual(row.value, DateHelpers.readable("2026-11-30T21:15:00+00:00"))
         XCTAssertNotEqual(row.value, "2026-11-30T21:15:00+00:00", "a date a person reads")
         XCTAssertNil(try device(Self.tvLine).lastSeen)
         let reachable = try device(Self.tvLine.replacingOccurrences(of: #""reachable":false"#, with: #""reachable":true"#)
             .replacingOccurrences(of: #""developer_mode":true}"#,
                                   with: #""developer_mode":true,"last_seen":"2026-11-30T21:15:00+00:00"}"#))
-        XCTAssertNil(AppleTVDetailView.facts(of: reachable).first { $0.label == "Last reached" })
+        XCTAssertNil(AppleTVDetailView.facts(of: reachable, account: .paid).first { $0.label == "Last reached" })
     }
 
     // MARK: Edit App
@@ -1443,10 +1462,12 @@ final class AppleTVSettingsSectionTests: XCTestCase {
         XCTAssertFalse(lines(dir, "argv.txt").contains { $0.contains(CLIContract.Flag.pairAppleTV) }, "\(lines(dir, "argv.txt"))")
     }
 
-    /// A free Apple ID can't sign for a TV: the row stays, every control in
-    /// it is disabled with the reason on its tooltip, the one shared line
-    /// under the account row says why (D§6.3), and what is saved still shows
-    /// (Review Focus 1).
+    /// With no Xcode route in the view, a free Apple ID can't sign for a TV:
+    /// the row stays, every control in it is disabled with the reason on its
+    /// tooltip, the one shared line under the account row says why (D§6.3),
+    /// and the saved default still shows (Review Focus 1). The tvOS profile
+    /// isn't shown: a free Apple ID's Apple TV apps get their profile from
+    /// Xcode (spec §5.2's 2026-12-18 amendment).
     func testAppleTVSectionIsDisabledOnAFreeAppleID() async throws {
         let presses = Presses()
         let (box, _, _) = try await pane(account: .free, tvPaired: true, defaultTV: Self.tv,
@@ -1464,11 +1485,9 @@ final class AppleTVSettingsSectionTests: XCTestCase {
         let add = try XCTUnwrap(buttons(nodes, AppleTVSettingsSection.addLabel).first, "Add Apple TV… is hidden")
         XCTAssertEqual(add.enabled, false, "Add Apple TV… is live on a free Apple ID")
         XCTAssertEqual(add.help, PaidOnly.settings)
-        let field = try XCTUnwrap(nodes.first {
-            $0.role == kAXTextFieldRole && ($0.value as? String) == Self.savedProfile
-        }, "the saved tvOS profile doesn't show")
-        XCTAssertTrue(area.contains(try frame(field).midY))
-        XCTAssertEqual(field.enabled, false, "the tvOS profile is editable on a free Apple ID")
+        XCTAssertNil(nodes.first { $0.role == kAXTextFieldRole && ($0.value as? String) == Self.savedProfile },
+                     "a free Apple ID's Settings shows the tvOS profile")
+        XCTAssertEqual(texts(nodes, "tvOS profile").count, 0, "the tvOS profile's label")
         let pickers = try nodes.filter { $0.role == kAXPopUpButtonRole }.filter { area.contains(try frame($0).midY) }
         XCTAssertEqual(pickers.map { $0.value as? String }, [Self.tvName], "the saved default Apple TV doesn't show")
         XCTAssertTrue(pickers.allSatisfy { $0.enabled == false }, "the Default Apple TV is live on a free Apple ID")
@@ -1589,7 +1608,7 @@ final class AppleTVSettingsSectionTests: XCTestCase {
         settle(box, seconds: 0.2)
         try await eventually(box) { !settings.isApplying && settings.atOnceFailure[.defaultTV] != nil }
 
-        let words = "config.yaml is read-only"
+        let words = "config.yaml is read-only."
         XCTAssertEqual(settings.atOnceFailure[.defaultTV], words, "Save's words for the refusal")
         let nodes = try AccessibilityTree.nodes(in: box.window)
         let area = try section(AppleTVSettingsSection.sectionTitle, in: nodes)

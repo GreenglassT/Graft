@@ -91,6 +91,7 @@ from .config import (
     default_tweaks_dir,
     detach_tweak,
     free_app_key,
+    free_sideload_notes,
     load_config,
     paid_account_required,
     read_app_store_connect,
@@ -100,6 +101,7 @@ from .config import (
     repoint_tweak,
     set_app_options,
     set_settings,
+    tv_kwargs,
 )
 from .cyan_runner import injection_warnings, renamed_bundle_id, run_cyan
 from .data_dirs import (
@@ -134,6 +136,7 @@ from .errors import (
     IPAUnusableError,
     IPAValidationError,
     NoDeviceConnectedError,
+    SigningError,
     StagedIPAInUseError,
     Stopped,
     TweakInUseError,
@@ -305,7 +308,7 @@ def _narration_on_stderr(json_mode: bool) -> Iterator[None]:
 
 def _warn(
     emitter: JsonEmitter | None, message: str, *, carried_by: str | None = None,
-    startup: bool = False,
+    startup: bool = False, detail: str | None = None,
 ) -> None:
     """A warning that reaches both front-ends. The only way this module warns.
 
@@ -374,10 +377,47 @@ def _warn(
         if startup:
             emitter.emit("log", source="startup", line=message)
         else:
-            emitter.emit("log", source="warning", line=message)
+            extra = {"detail": detail} if detail else {}
+            emitter.emit("log", source="warning", line=message, **extra)
     # Stderr only: the `log` event above keeps the text exactly, and JSON
     # escapes it (`terminal_safe`).
     err_console.print(f"[yellow]warning:[/yellow] {escape(message)}")
+    if detail:
+        err_console.print(f"[dim]  {escape(detail)}[/dim]")
+
+
+def _sign_through_xcode(
+    cfg: Config, app_cfg: AppConfig, tweaked: Path, signed: Path, *, report: _BuildReport,
+    planned: Target | None, device: str | None, emitter: JsonEmitter | None, dry_run: bool,
+    keep_extensions: bool,
+) -> None:
+    """Stage 4 for a free Apple ID's Apple TV app: the person's own Xcode
+    signs it (`xcode_tv.build.sign_for_tv`) for the TV stage 5 installs on,
+    or, with Skip install, the one a build would go to. What it can't sign
+    with is said once. A dry run signs nothing: the stub would make App IDs
+    and could register the TV."""
+    console.print("→ stage 4: signing through Xcode")
+    if emitter:
+        emitter.emit("stage", name="sign", status="start")
+    if dry_run:
+        console.print("   [dim]would sign it through Xcode[/dim]")
+    else:
+        from .installer import resolve_tv
+        from .xcode_tv import expiry
+        from .xcode_tv.build import dropped_warning, sign_for_tv
+
+        tv = planned.udid if planned is not None else resolve_tv(cfg, device).udid
+        result = sign_for_tv(cfg, app_cfg, tweaked, signed, tv_udid=tv, emitter=emitter,
+                             keep_extensions=keep_extensions)
+        console.print(f"   [green]✓[/green] team={escape(result.team_id)} "
+                      f"expires={result.expires.astimezone():%Y-%m-%d}")
+        report.signing_team = result.team_id
+        report.profile_expires = expiry.to_iso(result.expires)
+        said = dropped_warning(app_cfg.cyan.display_name or app_cfg.name, result.dropped)
+        if said:
+            _warn(emitter, said)
+    if emitter:
+        emitter.emit("stage", name="sign", status="end")
 
 
 def _warn_ungranted_capabilities(
@@ -642,6 +682,7 @@ def _record_build_row(
     ipa_path: Path | None, log_path: Path | None, signing_team: str | None,
     udid: str | None, success: bool, error: str | None, for_playcover: bool,
     delivery: str | None = None, next_step: str | None = None,
+    profile_expires: str | None = None,
 ) -> None:
     """Write the build row, translating the flag into the recorded target.
 
@@ -657,6 +698,7 @@ def _record_build_row(
         target="mac" if for_playcover else "device",
         delivery=delivery,
         next_step=next_step,
+        profile_expires=profile_expires,
     )
 
 
@@ -737,6 +779,9 @@ class _BuildReport:
         self.version: str | None = None
         self.ipa_path: Path | None = None
         self.signing_team: str | None = None
+        # When the free profile an Apple TV app was signed with ends
+        # (`xcode_tv.expiry.to_iso`), from the signed profiles.
+        self.profile_expires: str | None = None
         self.udid: str | None = None
         self.log_path: Path | None = None
         # This run's share of `retention.lock` (`hold_archives`), and the
@@ -748,6 +793,9 @@ class _BuildReport:
         # `build-end`'s `next_step` for a failure that is the person's step
         # (`GraftError.next_step`), set on the way out.
         self._next_step: str | None = None
+        # `build-end`'s `not_on_tv`: `--resign-tv --if-installed` found the
+        # Apple TV without the app (`_NotOnTheTV`), set on the way out.
+        self._not_on_tv = False
 
     @property
     def elapsed(self) -> float:
@@ -908,6 +956,7 @@ class _BuildReport:
                 # The app keeps a refusal that is the person's step neutral
                 # after a relaunch, as `build-end` said it.
                 next_step=None if ok else self._next_step,
+                profile_expires=self.profile_expires if ok else None,
             )
         except Exception as exc:
             _warn(self._emitter, f"couldn't record this build in the history log: {exc}")
@@ -932,6 +981,8 @@ class _BuildReport:
         self._reason = None if error is None else _export_reason(exc)
         # A step for the person, not a failure (Developer Mode off).
         self._next_step = None if error is None else getattr(exc, "next_step", None)
+        # An app the person deleted from the Apple TV, left alone.
+        self._not_on_tv = error is not None and getattr(exc, "not_on_tv", False) is True
         # Asked before the mask, not under it: the answer can be a usbmux
         # query, and a usbmux that hung held a Stop for as long as it hung. A
         # Stop during it ends the query (no `waiting`, then); the records
@@ -1019,6 +1070,10 @@ class _BuildReport:
         `error` ("iPad mini isn't connected. Connect it to install this
         update."), as the update's own events say it. The history row keeps
         what failed.
+
+        `not_on_tv` only for `--resign-tv --if-installed` whose Apple TV
+        doesn't have the app (`_NotOnTheTV`): `not_on_tv: true`, with its
+        sentence as `error`. Nothing was signed or installed.
         """
         if not self._emitter:
             return
@@ -1040,6 +1095,8 @@ class _BuildReport:
             # as that step and not in red.
             if self._next_step is not None:
                 fields["next_step"] = self._next_step
+            if self._not_on_tv:
+                fields["not_on_tv"] = True
         # An export's, always: null unless it failed for one of
         # `EXPORT_FAILURE_REASONS`. A build's has none.
         if self._export_to is not None:
@@ -1307,7 +1364,9 @@ def _do_reinstall_build(cfg: Config, build_id: int, emitter: JsonEmitter | None 
         refuse_legacy_build(app_cfg, free_account=cfg.free_account)
         # A sideload archive is installed as a normal app, under the paid
         # team's profile — the same requirement a sideload build has.
-        cfg.require_delivery(app_cfg.delivery, app=app_cfg.name)
+        cfg.require_delivery(
+            app_cfg.delivery, app=app_cfg.name, **tv_kwargs(app_cfg.platform)
+        )
         if not row["success"]:
             raise GraftError(
                 f"build {build_id} did not produce a signed IPA — nothing to re-install",
@@ -1380,15 +1439,266 @@ def _do_reinstall_build(cfg: Config, build_id: int, emitter: JsonEmitter | None 
                 keep_sealed=app_cfg.delivery == "sideload",
             )
             _reship(cfg, row=row, app_cfg=app_cfg, ipa=shipped, udid=udid,
-                    transport=transport, log_path=log_path, emitter=emitter)
+                    transport=transport, log_path=log_path, emitter=emitter,
+                    archive=Path(ipa_path))
+
+
+def _do_resign_tv(
+    cfg: Config, app_name: str, *, device: str | None, emitter: JsonEmitter | None = None,
+    if_installed: bool = False,
+) -> None:
+    """`--resign-tv APP [--device UDID]`: sign the archive last installed on
+    that Apple TV again through the person's own Xcode, install it, and record
+    the new expiry (`_reship`'s `force_resign`). Before the old profile ends
+    Xcode hands back the same one, so the date doesn't move; after, it's a new
+    7 days. A profile that comes back already ended installs nothing
+    (`_sign_again`). The same envelope as a Re-install: `build-start`, stages,
+    `build-end`, no history row.
+
+    `if_installed` is the app's automatic re-sign's (`--if-installed`, spec
+    §5.6): once the TV answers, and before anything is held or signed, Xcode's
+    device tool is asked whether the TV still has the app (`_tv_still_has`).
+    One the person deleted is left alone (`_NotOnTheTV`); when the tool can't
+    tell, one warning, and the re-sign goes ahead."""
+    app_cfg = cfg.apps.get(app_name)
+    with _BuildReport(
+        emitter, app_name=app_name, bundle_id=app_cfg.bundle_id if app_cfg else "",
+        delivery=app_cfg.delivery if app_cfg else None, waits=_waits_for_the_tv,
+    ) as report:
+        app_cfg = cfg.get_app(app_name)
+        if not cfg.free_account:
+            from .config import free_account_required
+
+            raise free_account_required("--resign-tv")
+        if app_cfg.platform != "tvos":
+            raise ConfigError(f"{app_name} isn't an Apple TV app.", hint="--resign-tv is for Apple TV apps.")
+        if not cfg.tv_through_xcode:
+            raise ConfigError("Apple TV isn't set up through your own Xcode.",
+                              hint="--xcode-tv-status shows what it still needs.")
+        tv = resolve_target(cfg, app_cfg, explicit_udid=device)
+        log_path = cfg.state_dir / "log.sqlite"
+        log = BuildLog(log_path)
+        # What is installed on this TV: its last delivery, whose archive is
+        # found by its bytes. A TV the app was never delivered to (a build
+        # with Skip install) goes by the build that was signed through Xcode.
+        row = log.latest_delivery(app_name, udid=tv.udid)
+        archive: Path | None = None
+        version = bundle_id = None
+        if row is not None and row["profile_expires"]:
+            archive = log.archive_of(app_name, row["ipa_sha256"])
+            version, bundle_id = row["source_version"], row["bundle_id"]
+        else:
+            built = log.free_signed_build(app_name, tv.udid)
+            if built is not None:
+                archive = Path(built["ipa_path"])
+                version, bundle_id = built["version"], built["bundle_id"]
+            elif row is None or not row["profile_expires"]:
+                raise ConfigError(f"{app_name} isn't signed through Xcode on this Apple TV.",
+                                  hint="Build and install it first.")
+        if archive is None:
+            raise GraftError("The build installed on this Apple TV is gone.",
+                             hint=f"Build {app_name} again to install a new copy.")
+        # Before anything is signed: the app's hourly re-sign runs this for
+        # every app whose profile ended, whether or not its TV is on.
+        if not _tv_answers(tv.udid, state_dir=cfg.state_dir):
+            from .appletv import locate
+
+            raise _TVNotAnswering(str(locate.TVUnreachable(tv.label)))
+        if if_installed:
+            has, why = _tv_still_has(cfg, tv.udid, archive)
+            if has is False:
+                raise _NotOnTheTV(f"{app_name} isn't on {tv.label} anymore, so Graft didn't put it back.")
+            if has is None:
+                _warn(emitter, CANT_ASK_XCODE_FOR_APPS, detail=why)
+        report.hold_archives(cfg)
+        report.udid = tv.udid
+        _reship(cfg, row={"version": version, "bundle_id": bundle_id},
+                app_cfg=app_cfg, ipa=archive, udid=tv.udid, transport=tv.transport,
+                log_path=log_path, emitter=emitter, archive=archive, force_resign=True)
+
+
+class _TVNotAnswering(GraftError):
+    """`--resign-tv`'s Apple TV didn't answer the short check (`_tv_answers`),
+    so nothing was signed or installed. Not a failure: the TV is off or
+    away, and the app's hourly re-sign tries again. `build-end` says it as
+    waiting (`_waits_for_the_tv`), and the command ends quietly, exit 0
+    (`_verb_resign_tv`)."""
+
+
+def _waits_for_the_tv(exc: BaseException | None) -> str | None:
+    """`--resign-tv`'s `waits`: a TV that didn't answer leaves the re-sign
+    waiting for it, in its sentence."""
+    return str(exc) if isinstance(exc, _TVNotAnswering) else None
+
+
+class _NotOnTheTV(GraftError):
+    """`--resign-tv --if-installed`'s Apple TV doesn't have the app anymore:
+    the person deleted it there, so nothing was signed, installed or recorded.
+    Not a failure, and not a wait: `build-end` says it with `not_on_tv`
+    (`_BuildReport`), and the command ends quietly, exit 0
+    (`_verb_resign_tv`). The app's row says the app was removed, and its
+    automatic re-sign leaves it alone until its expiry changes."""
+
+    not_on_tv = True
+
+
+#: `--resign-tv --if-installed`'s one warning when Xcode's device tool
+#: couldn't say whether the TV has the app: the re-sign goes ahead.
+CANT_ASK_XCODE_FOR_APPS = "Couldn't ask Xcode which apps the Apple TV has, so Graft re-signs it anyway."
+
+
+def _tv_still_has(cfg: Config, udid: str, archive: Path) -> tuple[bool | None, str | None]:
+    """Whether the paired Apple TV `udid` still has the app `archive` was
+    installed there as, and why it couldn't tell: (True or False, None), or
+    (None, the cause's class and first line). The question is Xcode's
+    (`checklist.installed_on_tv`); this reads the archive's own bundle ID,
+    which is the one the TV has (the delivery and build rows record the
+    app's ID before the free path appended the team). Any failure, an
+    unreadable archive included, is "can't tell": a renewal never stops on
+    it (spec §5.6), so the catch is broad and the cause rides on the
+    warning's `detail`."""
+    from .xcode_tv import checklist
+
+    try:
+        return checklist.installed_on_tv(cfg, udid, read_info_plist(archive).bundle_id), None
+    except Exception as exc:
+        first = next((ln.strip() for ln in str(exc).splitlines() if ln.strip()), "")
+        return None, f"{type(exc).__name__}: {first}" if first else type(exc).__name__
+
+
+def _tv_answers(udid: str, *, state_dir: Path) -> bool:
+    """Whether the paired Apple TV `udid` answers a short check: the browse
+    `--devices` makes (`appletv.locate.reachable`), which connects to
+    nothing, and when that misses, one short connection to the address it was
+    last reached at, which the install dials first too (a network that
+    filters the browse, or a record with no `peer_alt_irk`, misses the
+    browse only). A browse that breaks is no answer."""
+    import asyncio
+
+    from .appletv import locate
+
+    async def ask() -> bool:
+        try:
+            heard = await locate.reachable()
+        except Exception:
+            heard = set()
+        if udid.casefold() in {h.casefold() for h in heard}:
+            return True
+        return await locate.answers_at_last_address(udid, state_dir=state_dir)
+
+    try:
+        return asyncio.run(ask())
+    except Exception:
+        return False
 
 
 def _reship(
     cfg: Config, *, row: Mapping[str, Any], app_cfg: AppConfig, ipa: Path, udid: str | None,
     transport: str, log_path: Path, emitter: JsonEmitter | None,
     for_update: bool = False, inputs: InputsDigest | None = None,
+    archive: Path | None = None, force_resign: bool = False,
+) -> None:
+    """`_reship_signed`, after signing again an Apple TV app of a free Apple
+    ID whose archive's profile has expired (spec §5.6).
+
+    Xcode makes a new profile only after the old one has ended, so before that
+    a re-sign gets back the same profile and the archive goes as it is, with
+    the expiry it was recorded with. `archive` is the archive's own file, whose
+    bytes say which delivery recorded that expiry (`ipa` can be a copy of it);
+    a re-sign leaves it as it is. `force_resign` is `--resign-tv`'s: sign again whatever the date."""
+    if app_cfg.platform != "tvos" or not cfg.tv_through_xcode or udid is None:
+        return _reship_signed(cfg, row=row, app_cfg=app_cfg, ipa=ipa, udid=udid, transport=transport,
+                              log_path=log_path, emitter=emitter, for_update=for_update, inputs=inputs)
+    from .xcode_tv import expiry
+
+    source = archive or ipa
+    recorded: str | None = None
+    try:
+        recorded = BuildLog(log_path).archive_expires(app_cfg.name, sha256_of(source))
+    except Exception as exc:
+        # A log that won't open costs the date, never the install.
+        _warn(emitter, f"couldn't read the profile's expiry: {exc}")
+    expires = expiry.from_iso(recorded)
+    if not force_resign and (expires is None or not expiry.profile_expired(expires, datetime.now(UTC))):
+        return _reship_signed(
+            cfg, row=row, app_cfg=app_cfg, ipa=ipa, udid=udid, transport=transport, log_path=log_path,
+            emitter=emitter, for_update=for_update, inputs=inputs, profile_expires=recorded)
+    with tempfile.TemporaryDirectory(prefix="graft-resign-") as work:
+        signed = _sign_again(cfg, app_cfg, ipa, Path(work) / "re-signed.ipa", tv=udid, emitter=emitter)
+        # The row names the archive it was signed from, not the new bytes: the
+        # archive stays as it is (another TV's delivery may point at it), and
+        # its own expiry is still the one `archive_expires` finds.
+        _reship_signed(
+            cfg, row=row, app_cfg=app_cfg, ipa=signed.output_ipa, udid=udid, transport=transport,
+            log_path=log_path, emitter=emitter, for_update=for_update, inputs=inputs,
+            profile_expires=expiry.to_iso(signed.expires), record_path=source)
+
+
+def _free_signed(cfg: Config, platform: str) -> dict[str, bool]:
+    """`install`'s `free_signed` for an Apple TV app signed through the
+    person's own Xcode, and only then: every other install makes the very
+    call it always made."""
+    return {"free_signed": True} if platform == "tvos" and cfg.tv_through_xcode else {}
+
+
+def _app_id_limit(cfg: Config) -> Exception:
+    """`StubError` `app-id-limit` with the date the team's oldest App ID of
+    the week frees up (a week from now when Graft saw none)."""
+    from .xcode_tv import registry, stub
+
+    now = datetime.now(UTC)
+    try:
+        frees_up = registry.weekly_room(BuildLog(cfg.state_dir / "log.sqlite"), cfg.xcode_tv.team_id, now)[1]
+    except sqlite3.Error:
+        frees_up = None
+    return stub.StubError("app-id-limit", stub.app_id_limit_message(frees_up or now + registry.WEEK))
+
+
+def _sign_again(
+    cfg: Config, app_cfg: AppConfig, ipa_in: Path, ipa_out: Path, *, tv: str, emitter: JsonEmitter | None,
+) -> Any:
+    """Sign `ipa_in` for `tv` through the person's own Xcode again
+    (`sign_for_tv`, which takes an archive that's already signed). A profile
+    that comes back already ended (Xcode hasn't made a new one) installs
+    nothing: `expiry.NOT_RENEWED`, and the app's hourly check tries again."""
+    from .xcode_tv import expiry
+    from .xcode_tv.build import ExtensionsOverLimit, dropped_warning, sign_for_tv
+
+    console.print(f"→ signing [cyan]{escape(app_cfg.name)}[/cyan] through Xcode again")
+    if emitter:
+        emitter.emit("stage", name="sign", status="start")
+    try:
+        result = sign_for_tv(cfg, app_cfg, ipa_in, ipa_out, tv_udid=tv, emitter=emitter, keep_extensions=True)
+    except ExtensionsOverLimit:
+        # It signs again what is installed, so "install without its extensions"
+        # isn't an offer it can make: when the week can't cover it, say when an
+        # App ID frees up, as the app's own ID refusal does.
+        raise _app_id_limit(cfg) from None
+    if expiry.profile_expired(result.expires, datetime.now(UTC)):
+        raise SigningError(expiry.NOT_RENEWED)
+    console.print(f"   [green]✓[/green] team={escape(result.team_id)} "
+                  f"expires={result.expires.astimezone():%Y-%m-%d}")
+    said = dropped_warning(app_cfg.cyan.display_name or app_cfg.name, result.dropped)
+    if said:
+        _warn(emitter, said)
+    if emitter:
+        emitter.emit("stage", name="sign", status="end")
+    return result
+
+
+def _reship_signed(
+    cfg: Config, *, row: Mapping[str, Any], app_cfg: AppConfig, ipa: Path, udid: str | None,
+    transport: str, log_path: Path, emitter: JsonEmitter | None,
+    for_update: bool = False, inputs: InputsDigest | None = None,
+    profile_expires: str | None = None, record_path: Path | None = None,
 ) -> None:
     """`_do_reinstall_build`'s push or install of `ipa`, and its record.
+
+    `profile_expires` is the expiry of the free profile `ipa` is signed with
+    (an Apple TV app signed through Xcode), recorded with the delivery.
+    `record_path` is the archive the delivery is recorded as (by its bytes,
+    and so by the digest of what went into it) when `ipa` is a re-signing of
+    it; `ipa` itself otherwise.
 
     `for_update` is `graft --update`'s (`_do_update_install`): the archive its
     build just made, recorded with that build's digest (`inputs`) and origin
@@ -1455,7 +1765,8 @@ def _reship(
             emitter.emit("stage", name="install", status="start")
         ir = install(ipa, udid=udid, transport=transport, dry_run=False,
                      app=min_ios.app_label(app_cfg), device=where,
-                     platform=app_cfg.platform, state_dir=cfg.state_dir)
+                     platform=app_cfg.platform, state_dir=cfg.state_dir,
+                     **_free_signed(cfg, app_cfg.platform))
         if emitter:
             emitter.emit("stage", name="install", status="end")
         _emit_log_lines(emitter, "install", ir.stdout)
@@ -1477,9 +1788,9 @@ def _reship(
             _warn(emitter, f"couldn't record delivery: {exc}")
             return
         _record_delivery_if_pushed(
-            log, app_name=app_name, inputs=inputs, ipa_path=ipa,
+            log, app_name=app_name, inputs=inputs, ipa_path=record_path or ipa,
             lc_bundle_id=lc_bundle_id, remote_name=remote_name, udid=udid, dry_run=False,
-            emitter=emitter, origin=ORIGIN_UPDATE,
+            emitter=emitter, origin=ORIGIN_UPDATE, profile_expires=profile_expires,
         )
         return
     _record_reinstall_delivery(
@@ -1487,12 +1798,13 @@ def _reship(
         app_name=app_name,
         bundle_id=row["bundle_id"],
         version=row["version"],
-        ipa_path=ipa,
+        ipa_path=record_path or ipa,
         delivery=app_cfg.delivery,
         lc_bundle_id=lc_bundle_id,
         remote_name=remote_name,
         udid=udid,
         emitter=emitter,
+        profile_expires=profile_expires,
     )
 
 
@@ -1523,7 +1835,9 @@ def _do_update_install(
         from .lc_manage import refuse_legacy_build
 
         refuse_legacy_build(app_cfg, free_account=cfg.free_account)
-        cfg.require_delivery(app_cfg.delivery, app=app_cfg.name)
+        cfg.require_delivery(
+            app_cfg.delivery, app=app_cfg.name, **tv_kwargs(app_cfg.platform)
+        )
         report.hold_archives(cfg)
         ipa = built.archive
         if ipa is None or not ipa.exists():
@@ -1548,7 +1862,7 @@ def _do_update_install(
         _reship(cfg, row={"version": built.version or "?", "bundle_id": app_cfg.bundle_id},
                 app_cfg=app_cfg, ipa=ipa, udid=udid, transport=transport,
                 log_path=cfg.state_dir / "log.sqlite", emitter=emitter, for_update=True,
-                inputs=built.inputs)
+                inputs=built.inputs, archive=ipa)
 
 
 def _archived_delivery(row: sqlite3.Row, ipa_path: Path) -> str | None:
@@ -1686,6 +2000,7 @@ def _record_reinstall_delivery(
     remote_name: str | None,
     udid: str | None,
     emitter: JsonEmitter | None = None,
+    profile_expires: str | None = None,
 ) -> None:
     """Record that an *archived* build was re-shipped to the device.
 
@@ -1734,6 +2049,7 @@ def _record_reinstall_delivery(
                 origin="reinstall-recorded",
                 # The digest hashed it, so it goes with the digest.
                 held_version_id=recorded["held_version_id"],
+                profile_expires=profile_expires,
             )
             return
         log.record_delivery(
@@ -1756,6 +2072,7 @@ def _record_reinstall_delivery(
             remote_name=remote_name,
             udid=udid,
             origin="reinstall",
+            profile_expires=profile_expires,
         )
     except Exception as exc:
         _warn(emitter, f"couldn't record delivery: {exc}")
@@ -2547,6 +2864,31 @@ def _delivery_state_for(
     udid: str | None = None,
     or_unrecorded: bool = False,
 ) -> dict[str, Any]:
+    """`_delivery_state_of`, plus `profile_expires` when the last delivery to
+    `udid` was signed through the person's own Xcode: when that app stops
+    opening (spec §5.6). Absent for an unscoped call, which says nothing about
+    one device, and for a delivery with no recorded expiry."""
+    payload = _delivery_state_of(cfg, app_name, app_cfg, log, udid=udid, or_unrecorded=or_unrecorded)
+    if udid is None or log is None:
+        return payload
+    try:
+        row = log.latest_delivery(app_name, udid=udid, or_unrecorded=or_unrecorded)
+    except sqlite3.Error:
+        return payload
+    if row is not None and row["profile_expires"]:
+        payload["profile_expires"] = row["profile_expires"]
+    return payload
+
+
+def _delivery_state_of(
+    cfg: Config,
+    app_name: str,
+    app_cfg: AppConfig,
+    log: BuildLog | _UnreadableLog | None,
+    *,
+    udid: str | None = None,
+    or_unrecorded: bool = False,
+) -> dict[str, Any]:
     """The delivery state of one app, as an event payload.
 
     Resolves the source version the same way a build would, so the digest is
@@ -2840,6 +3182,12 @@ def _do_delivery_state(
         else:
             mark = _DELIVERY_MARKS.get(payload["kind"], "?")
             console.print(f"{mark} [bold]{name}[/bold] — {payload['summary']}")
+            if payload.get("profile_expires"):
+                from .xcode_tv import expiry
+
+                ends = expiry.from_iso(payload["profile_expires"])
+                if ends is not None:
+                    console.print(f"    {expiry.expiry_text(ends, datetime.now().astimezone())[0]}")
             for reason in payload["reasons"]:
                 console.print(f"    [dim]{reason}[/dim]")
 
@@ -3352,9 +3700,10 @@ def _do_add_app_manual(
         raise ConfigError(f"invalid platform {platform!r} (must be 'ios' or 'tvos')")
     if platform == "tvos":
         # An Apple TV app is Sideload only (2.6): LiveContainer is iPhone and
-        # iPad's, and a free Apple ID can't sign for a TV in this version.
+        # iPad's. A free Apple ID's builds through Xcode once its setup is
+        # done (`require_delivery`).
         delivery = "sideload"
-    cfg.require_delivery(delivery)
+    cfg.require_delivery(delivery, **tv_kwargs(platform))
     desired = app_key(name, bundle_id)
     # Resolve the post-dedup label preview now; if a collision pushes us to
     # `name_2`, the display name still tracks what the user typed (or the
@@ -5007,7 +5356,7 @@ def _do_set_app_options(
                 hint=f"{current.cyan.display_name or app_name} is an Apple TV app",
             )
     if delivery is not None:
-        cfg.require_delivery(delivery)
+        cfg.require_delivery(delivery, **tv_kwargs(current.platform))
 
     # `is not None`, not truthiness: an explicit `--display-name ""` must still
     # count as changed even though set_app_options() responds to that empty
@@ -5594,12 +5943,8 @@ def _do_init_account(
             f"  delivery: livecontainer written into {escape(', '.join(result.pinned))}, so "
             "they stay in LiveContainer"
         )
-    if result.sideloads:
-        console.print(
-            f"  [yellow]![/yellow] still delivery: sideload, which a free Apple ID cannot "
-            f"build: {escape(', '.join(result.sideloads))}. Switch each with `graft "
-            "--set-app-options --app <name> --delivery livecontainer`."
-        )
+    for line in free_sideload_notes(config_path, result.sideloads):
+        console.print(f"  [yellow]![/yellow] {escape(line)}")
     if result.steps:
         console.print("To finish setting up, on the device:")
         for n, step in enumerate(result.steps, 1):
@@ -6471,15 +6816,16 @@ def _trust_keys(values: list[str] | None) -> dict[str, str]:
     return keys
 
 
-def _update_pipeline(emitter: JsonEmitter | None) -> Any:
-    """What `update_run` borrows from this module (`update_run.Pipeline`)."""
+def _update_pipeline(emitter: JsonEmitter | None, *, keep_extensions: bool = True) -> Any:
+    """What `update_run` borrows from this module (`update_run.Pipeline`).
+    `keep_extensions` False is `--no-extensions`, for each build it runs."""
     from . import update_run
 
     def build(*, cfg: Config, app_name: str, device: str | None, emitter: JsonEmitter | None,
               built: update_run.Built | None = None) -> None:
         _build_one(cfg=cfg, app_name=app_name, dry_run=False, skip_install=False,
                    skip_decrypt_check=False, verbose=False, device=device, emitter=emitter,
-                   outcome=built)
+                   outcome=built, keep_extensions=keep_extensions)
 
     def install(*, cfg: Config, app_name: str, device: str, built: update_run.Built,
                 emitter: JsonEmitter | None) -> None:
@@ -6506,13 +6852,18 @@ def _verb_update(
     with_affected: bool | None,
     trust_tweak: list[str] | None,
     json_mode: bool,
+    no_extensions: bool = False,
     **_: Any,
 ) -> int:
     """`--update`: the plan (`--plan`), or the plan and the work (`update_run`).
 
     `--trust-tweak FILE`: the person's OK for that tweak's update although it
     isn't verified (2.3.1 A1). Each must be a library tweak: a typo would
-    otherwise trust nothing, without a word."""
+    otherwise trust nothing, without a word.
+
+    `--no-extensions`: each Apple TV app the update builds through the
+    person's own Xcode is installed without its extensions, as a plain
+    build's is: such a build can run out of the week's App IDs too."""
     from . import update_readiness, update_run
 
     names = list(apps or [])
@@ -6541,7 +6892,7 @@ def _verb_update(
                 hint="graft --update … --plan --json gives each tweak's confirm_key",
             )
     emitter = JsonEmitter() if json_mode else None
-    pipeline = _update_pipeline(emitter)
+    pipeline = _update_pipeline(emitter, keep_extensions=not no_extensions)
     targets = sorted(cfg.apps) if update_all else names
     if plan_only:
         probe = (update_readiness.QuickProbe(cfg.state_dir) if quick_plan
@@ -7590,6 +7941,23 @@ def _verb_reinstall_build(
         _do_reinstall_build(cfg, reinstall_build, emitter=JsonEmitter() if json_mode else None)
 
 
+def _verb_resign_tv(
+    *, cfg: Config, resign_tv: str | None, device: str | None, json_mode: bool, if_installed: bool = False,
+    **_: Any,
+) -> None:
+    from . import lc_manage
+
+    # A Stop mid-install ends the envelope as stopped, as a build's does.
+    with lc_manage.exit_on_termination(), _narration_on_stderr(json_mode):
+        try:
+            _do_resign_tv(cfg, (resign_tv or "").strip(), device=(device or "").strip() or None,
+                          emitter=JsonEmitter() if json_mode else None, if_installed=if_installed)
+        except (_TVNotAnswering, _NotOnTheTV) as e:
+            # Quietly, exit 0: nothing was signed or installed, and `build-end`
+            # said it as waiting, or as `not_on_tv`.
+            console.print(f"[yellow]→[/yellow] {escape(str(e))}")
+
+
 def _verb_build_log(*, cfg: Config, build_log: int | None, **_: Any) -> None:
     _do_build_log(cfg, build_log)
 
@@ -8105,6 +8473,73 @@ def _verb_pair_apple_tv(*, cfg: Config, add_app_name: str | None, json_mode: boo
                        emitter=JsonEmitter() if json_mode else None)
 
 
+def _verb_xcode_tv_status(*, cfg: Config, device: str | None, json_mode: bool, **_: Any) -> None:
+    """`--xcode-tv-status [--device UDID]`: the six setup rows for an Apple TV
+    signed through the person's own Xcode (`xcode_tv.checklist`)."""
+    import shutil
+    import tempfile
+
+    from .xcode_tv import checklist, same_team
+
+    scratch = cfg.cache_dir / "xcode-tv"
+    scratch.mkdir(parents=True, exist_ok=True)
+    workdir = Path(tempfile.mkdtemp(dir=scratch))
+    try:
+        result = checklist.run_checklist(
+            cfg, (device or "").strip() or None, runner=checklist.make_runner(), workdir=workdir)
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+    xcode = None
+    if result.xcode is not None:
+        xcode = {"path": str(result.xcode.app), "version": ".".join(str(n) for n in result.xcode.version)}
+    rows = [{"key": r.key, "ok": r.ok, "waiting": r.waiting, "label": r.label, "fix": r.fix,
+             "action": r.action} for r in result.rows]
+    # Builds go by config.yaml's `xcode_tv` (`Config.tv_through_xcode`), and
+    # Xcode's one free team stands in here without being written: the app
+    # runs `--xcode-tv-team` while this is false.
+    saved = (result.team_id is not None and cfg.xcode_tv is not None
+             and cfg.xcode_tv.team_id == result.team_id)
+    if json_mode:
+        same = same_team.same_apple_id(cfg, result.team_id)
+        JsonEmitter().emit("xcode-tv-status", ready=result.ready, xcode=xcode, team_id=result.team_id,
+                           free_teams=result.free_teams, rows=rows, same_apple_id=same, team_saved=saved)
+        return
+    for r in result.rows:
+        console.print(f"{'ok' if r.ok else 'no'} {escape(r.label)}"
+                      + (f": {escape(r.fix)}" if r.fix else ""))
+    # Every row ok and the team not saved yet on a free config: a build is
+    # still refused until it is, so the step is said here, where the
+    # refusal points. A paid config signs itself, and refuses the step.
+    if cfg.free_account and result.ready and result.team_id is not None and not saved:
+        team = result.team_id
+        console.print(escape(f"Uses the free team {team}. Save it with `graft --xcode-tv-team {team}`."))
+
+
+def _verb_xcode_tv_team(*, cfg: Config, config_path: Path, xcode_tv_team: str | None,
+                        json_mode: bool, **_: Any) -> None:
+    """`--xcode-tv-team TEAMID`: use one of Xcode's free teams for Apple TV
+    builds. The team is checked against what Xcode lists before it's written."""
+    from .config import free_account_required, set_xcode_tv_team
+    from .xcode_tv import checklist
+    from .xcode_tv.teams import free_team_ids, xcode_teams
+
+    team = (xcode_tv_team or "").strip()
+    if not cfg.free_account:
+        raise _fatal(free_account_required("--xcode-tv-team", config_path))
+    teams = xcode_teams(checklist.make_runner())
+    if team not in free_team_ids(teams):
+        known = any(t.team_id == team for t in teams)
+        raise _fatal(ConfigError(
+            f"{team} is a paid team, which Graft doesn't use for an Apple TV through Xcode"
+            if known else f"Xcode doesn't list a free team {team}",
+            hint="--xcode-tv-status lists the free teams Xcode has"))
+    set_xcode_tv_team(config_path, team)
+    if json_mode:
+        JsonEmitter().emit("xcode-tv-team", team_id=team)
+    else:
+        console.print(f"Apple TV builds will use team {escape(team)}.")
+
+
 def _verb_forget_device(*, cfg: Config, forget_device: str | None, json_mode: bool, **_: Any) -> None:
     """`--forget-device UDID`: `appletv.flow.forget_device`."""
     from .appletv import flow
@@ -8290,6 +8725,7 @@ def _verb_build_apps(
     verbose: bool,
     device: str | None,
     json_mode: bool,
+    no_extensions: bool = False,
     **_: Any,
 ) -> int:
     """What `graft` does when no verb flag was given: build the named apps.
@@ -8337,6 +8773,7 @@ def _verb_build_apps(
                     verbose=verbose,
                     device=device,
                     emitter=em,
+                    keep_extensions=not no_extensions,
                 )
             except Exception as e:
                 # `Exception`, matching what `_build_one` re-raises. Catching
@@ -8736,6 +9173,14 @@ _MODIFIERS: dict[str, str] = {
     "skip_install": "--skip-install",
     "for_playcover": "--for-playcover",
     "skip_decrypt_check": "--skip-decrypt-check",
+    # A free Apple ID's Apple TV app without its extensions: dropped, the
+    # build would spend the week's App IDs on them. Read by the verbs whose
+    # builds sign through Xcode: a build and `--update`.
+    "no_extensions": "--no-extensions",
+    # The automatic re-sign's: only if the Apple TV still has the app.
+    # Dropped by another verb that installs, it would put back an app the
+    # person deleted from the TV. Read by `--resign-tv` alone.
+    "if_installed": "--if-installed",
     "fetch_sha": "--fetch-sha",
     # A tweak update the person confirmed although its source isn't
     # verified: dropped by another verb, it would read as a trust given.
@@ -9041,12 +9486,19 @@ _VERBS: tuple[_Verb | _TwoVerbsGate | _StrayFlagGate | _DryRunGate | _ModifierGa
     _Verb("--reveal-build", "reveal_build", _verb_reveal_build),
     _Verb("--reinstall-build", "reinstall_build", _verb_reinstall_build),
     _Verb("--build-log", "build_log", _verb_build_log),
+    # Sign an Apple TV app again through the person's own Xcode, install it,
+    # and record the new expiry. `--device` is global, as for `--device-info`.
+    _Verb("--resign-tv", "resign_tv", _verb_resign_tv),
     _Verb("--prune-builds", "prune_builds", _verb_prune_builds, accepts=frozenset({"--keep"})),
     _Verb("--devices", "list_devices_flag", _verb_devices, accepts=frozenset({"--brief"})),
     # Apple TV (2.6). Pairing needs the person at the TV, typing the PIN it
     # shows; an agent never sends one (AGENTS.md).
     _Verb("--pair-apple-tv", "pair_apple_tv", _verb_pair_apple_tv, accepts=frozenset({"--name"})),
     _Verb("--forget-device", "forget_device", _verb_forget_device),
+    # An Apple TV signed through the person's own Xcode (free Apple ID).
+    # `--device` is global, as for `--device-info`.
+    _Verb("--xcode-tv-status", "xcode_tv_status", _verb_xcode_tv_status),
+    _Verb("--xcode-tv-team", "xcode_tv_team", _verb_xcode_tv_team),
     _Verb("--artwork", "artwork_flag", _verb_artwork, accepts=frozenset({"--app"})),
     _Verb(
         "--device-apps", "device_apps_flag", _verb_device_apps,
@@ -9121,6 +9573,7 @@ def main(
     skip_decrypt_check: bool = typer.Option(
         False, "--skip-decrypt-check", help="Skip cryptid verification (advanced)."
     ),
+    no_extensions: bool = typer.Option(False, "--no-extensions", help="With a build or --update of an Apple TV app signed through your own Xcode (a free Apple ID): install it without its app extensions, which each use one of the week's 10 App IDs."),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Verbose output and keep temp dir."),
     device: str | None = typer.Option(None, "--device", help="UDID of target device (overrides config default)."),
     config_path: Path | None = typer.Option(None, "--config", **_GRAFT_CHECKS_THE_FILE, help="Path to config.yaml."),
@@ -9163,7 +9616,7 @@ def main(
     add_app_bundle_id: str | None = typer.Option(None, "--bundle-id", help="With --add-app-manual: the iOS bundle identifier (e.g. com.example.app)."),
     add_app_display_name: str | None = typer.Option(None, "--display-name", help="With --add-app-manual: display name shown in the launcher."),
     add_app_delivery: str | None = typer.Option(None, "--delivery", help="With --add-app or --add-app-manual: 'sideload' or 'livecontainer' (defaults to sideload with a paid account, livecontainer with a free Apple ID; sideload needs a paid account). With --set-app-options: change the app's delivery mode."),
-    add_app_platform: str | None = typer.Option(None, "--platform", help="With --add-app-manual: 'ios' (iPhone and iPad, the default) or 'tvos' (Apple TV, installed by Sideload with a paid account)."),
+    add_app_platform: str | None = typer.Option(None, "--platform", help="With --add-app-manual: 'ios' (iPhone and iPad, the default) or 'tvos' (Apple TV, installed by Sideload: with a paid account, or on a free Apple ID through Xcode once its setup is done)."),
     add_app_store_country: str | None = typer.Option(None, "--store-country", help="With --add-app-manual or --set-app-options: the App Store the app was found in, as a two-letter code such as GB. --appstore-check and --artwork then look it up there (default: the store of this Mac's region, else the US)."),
     provide_ipa_path: Path | None = typer.Option(None, "--provide-ipa", **_GRAFT_CHECKS_THE_FILE, help="Validate a .ipa and stage it in cache_dir under the canonical filename. Requires --app, or --add-app-manual to add the app from it."),
     provide_ipa_app: str | None = typer.Option(None, "--app", help="With --provide-ipa / --attach-tweak / --detach-tweak / --appstore-get / --appstore-versions / --appstore-claim: the configured app name (YAML key). With --appstore-enroll-command: the installed app's path."),
@@ -9263,6 +9716,10 @@ def main(
     list_devices_flag: bool = typer.Option(False, "--devices", help="List connected iOS devices, and paired Apple TVs."),
     pair_apple_tv: bool = typer.Option(False, "--pair-apple-tv", help="Pair an Apple TV over Wi-Fi. On the TV, open Settings › Remotes and Devices › Remote App and Devices first. Type the PIN the TV shows when asked (it's read from stdin, never an argument). --name picks one of several TVs."),
     forget_device: str | None = typer.Option(None, "--forget-device", help="Forget a paired Apple TV: remove this Mac's pairing with it and what Graft remembers of it. An iPhone's or iPad's pairing is macOS's, not Graft's."),
+    xcode_tv_status: bool = typer.Option(False, "--xcode-tv-status", help="Check what an Apple TV built through your own Xcode still needs: Xcode, a free Apple ID in it, the TV paired in it. --device picks a TV."),
+    resign_tv: str | None = typer.Option(None, "--resign-tv", help="Sign this Apple TV app again through your own Xcode and install it, so it opens for another 7 days. --device picks a TV. Xcode makes a new profile only after the old one ends."),
+    if_installed: bool = typer.Option(False, "--if-installed", help="With --resign-tv: re-sign only if the Apple TV still has the app (asks Xcode). The automatic re-sign uses it."),
+    xcode_tv_team: str | None = typer.Option(None, "--xcode-tv-team", help="Use this free Apple ID team (from --xcode-tv-status) for Apple TV builds through Xcode."),
     # `bool | None` / default `None`, not the plain `bool` default-False that
     # `list_devices_flag` next door uses: this one goes in `_VERB_ONLY_FLAGS`
     # (a verb-only flag, not a verb selector), and that table's stray-flag
@@ -9539,6 +9996,7 @@ def _record_delivery_if_pushed(
     dry_run: bool,
     emitter: JsonEmitter | None = None,
     origin: str = "build",
+    profile_expires: str | None = None,
 ) -> None:
     """Record that this build reached a device.
 
@@ -9582,6 +10040,7 @@ def _record_delivery_if_pushed(
             udid=udid,
             origin=origin,
             held_version_id=inputs.held_version_id,
+            profile_expires=profile_expires,
         )
     except Exception as exc:
         _warn(emitter, f"couldn't record delivery: {exc}")
@@ -10109,6 +10568,7 @@ def _build_one(
     export_to: Path | None = None,
     overwrite: bool = False,
     outcome: update_run.Built | None = None,
+    keep_extensions: bool = True,
 ) -> None:
     """Build one app, start to finish, entirely inside the report envelope.
 
@@ -10128,6 +10588,10 @@ def _build_one(
     begins, and told when that install is recorded, so the update can put
     the same archive on the app's other devices, with the same digest,
     whether or not this build's own install worked (spec §11.3).
+
+    `keep_extensions` False (`--no-extensions`) installs an Apple TV app
+    signed through the person's own Xcode without its extensions, which
+    each cost one of the week's App IDs (`xcode_tv.build.sign_for_tv`).
     """
     # `.get`, not `cfg.get_app`. A `with` header is evaluated before `__enter__`
     # runs, so a lookup that raises here is outside the envelope just as surely
@@ -10183,7 +10647,9 @@ def _build_one(
             # has neither. Here rather than at load, so the rest of a free
             # config (and every other app in it) keeps working; inside the
             # envelope, so the refusal is this build's `build-end`.
-            cfg.require_delivery(app_cfg.delivery, app=app_cfg.name)
+            cfg.require_delivery(
+                app_cfg.delivery, app=app_cfg.name, **tv_kwargs(app_cfg.platform)
+            )
             # Opened here, not by the caller. `BuildLog.__init__` does a
             # `mkdir` and an `executescript` in the same state directory the
             # tee lives in, so a read-only or full volume makes it raise — and
@@ -10224,6 +10690,9 @@ def _build_one(
             tv_probe = (_probe_tv(cfg, planned, emitter)
                         if planned is not None and planned.platform == "tvos" else None)
 
+            # A free Apple ID's Apple TV app: the person's own Xcode signs it
+            # (`xcode_tv`), from the pre-flight's rows to stage 4.
+            xcode_tv = not exporting and cfg.tv_through_xcode and app_cfg.platform == "tvos"
             # Pre-flight — only the checks this app's delivery mode actually needs.
             # (The full, mode-agnostic check set is available via `--check`.)
             # An export needs cyan and nothing else, whatever the mode.
@@ -10236,6 +10705,9 @@ def _build_one(
                 if not emitter:
                     _print_checks(checks)
                 from .errors import PreflightError
+                if xcode_tv:
+                    # The person's own Xcode signs it: the first row's fix is the step to take.
+                    raise PreflightError(preflight_module.first_fix(failures))
                 names = ", ".join(c.name for c in failures)
                 raise PreflightError(
                     f"{len(failures)} pre-flight check(s) failed: {names}",
@@ -10611,54 +11083,61 @@ def _build_one(
                     if outcome is not None:
                         outcome.installed = True
             else:
-                # Classic sideload: zsign + install over usbmux.
-                console.print("→ stage 4: signing with zsign")
-                if emitter:
-                    emitter.emit("stage", name="sign", status="start")
+                # Classic sideload: zsign + install over usbmux. A free Apple
+                # ID's Apple TV app is signed by the person's own Xcode
+                # instead, then archived and installed the same way.
                 signed = tmp_root / f"{app_name}-signed.ipa"
-                sg = run_zsign(
-                    cfg, tweaked, signed, app=app_cfg, dry_run=dry_run,
-                    # The device stage 5 installs on, which an auto-provisioned
-                    # profile must include (`signer.target_profile_udids`).
-                    target=planned.udid if planned else None,
-                    # And, under `graft --update`, the app's other devices the
-                    # same archive goes to next: one profile covers them all.
-                    also=outcome.also_for if outcome is not None else (),
-                    # Read from `source`, the app as it came: a dry run's
-                    # cyan made no `tweaked`, and cyan adds no entitlements.
-                    before_signing=lambda profile: _warn_ungranted_capabilities(
-                        emitter, app_cfg, source, profile
-                    ),
-                )
-                if outcome is not None:
-                    # Devices App Store Connect doesn't have, so the profile
-                    # doesn't cover them: their installs are refused unpushed.
-                    outcome.not_in_profile = tuple(sg.unregistered_devices)
-                for note in sg.profile_notes:
-                    # An expired or device-stale auto-provisioning cache is
-                    # refreshed silently by `ensure_profile_for_bundle` — which
-                    # is what makes the old dead end escapable — but a round
-                    # trip to Apple that nothing mentions is one the user has to
-                    # reverse-engineer later. Same for a configured device ASC
-                    # does not have: the build carries on without it rather than
-                    # refusing to run, so the only thing standing between the
-                    # user and a mystery "install failed" on that phone is this
-                    # line.
-                    _warn(emitter, note)
-                if dry_run:
-                    console.print(f"   [dim]{escape(sg.stdout)}[/dim]")
+                if xcode_tv:
+                    _sign_through_xcode(cfg, app_cfg, tweaked, signed, report=report, planned=planned,
+                                        device=device, emitter=emitter, dry_run=dry_run,
+                                        keep_extensions=keep_extensions)
                 else:
-                    # Each escaped: the subject and the team (the certificate's
-                    # OU) are whatever made the .p12 says (combined fix check #27).
-                    console.print(
-                        f"   [green]✓[/green] team={escape(sg.team_id or '?')} "
-                        f"subject={escape(sg.cert_subject or '?')} expiry={escape(sg.expiry or '?')}"
+                    console.print("→ stage 4: signing with zsign")
+                    if emitter:
+                        emitter.emit("stage", name="sign", status="start")
+                    sg = run_zsign(
+                        cfg, tweaked, signed, app=app_cfg, dry_run=dry_run,
+                        # The device stage 5 installs on, which an auto-provisioned
+                        # profile must include (`signer.target_profile_udids`).
+                        target=planned.udid if planned else None,
+                        # And, under `graft --update`, the app's other devices the
+                        # same archive goes to next: one profile covers them all.
+                        also=outcome.also_for if outcome is not None else (),
+                        # Read from `source`, the app as it came: a dry run's
+                        # cyan made no `tweaked`, and cyan adds no entitlements.
+                        before_signing=lambda profile: _warn_ungranted_capabilities(
+                            emitter, app_cfg, source, profile
+                        ),
                     )
-                    report.signing_team = sg.team_id
-                if emitter:
-                    emitter.emit("stage", name="sign", status="end")
-                _emit_log_lines(emitter, "zsign", sg.stdout)
-                _emit_log_lines(emitter, "zsign", sg.stderr)
+                    if outcome is not None:
+                        # Devices App Store Connect doesn't have, so the profile
+                        # doesn't cover them: their installs are refused unpushed.
+                        outcome.not_in_profile = tuple(sg.unregistered_devices)
+                    for note in sg.profile_notes:
+                        # An expired or device-stale auto-provisioning cache is
+                        # refreshed silently by `ensure_profile_for_bundle` — which
+                        # is what makes the old dead end escapable — but a round
+                        # trip to Apple that nothing mentions is one the user has to
+                        # reverse-engineer later. Same for a configured device ASC
+                        # does not have: the build carries on without it rather than
+                        # refusing to run, so the only thing standing between the
+                        # user and a mystery "install failed" on that phone is this
+                        # line.
+                        _warn(emitter, note)
+                    if dry_run:
+                        console.print(f"   [dim]{escape(sg.stdout)}[/dim]")
+                    else:
+                        # Each escaped: the subject and the team (the certificate's
+                        # OU) are whatever made the .p12 says (combined fix check #27).
+                        console.print(
+                            f"   [green]✓[/green] team={escape(sg.team_id or '?')} "
+                            f"subject={escape(sg.cert_subject or '?')} expiry={escape(sg.expiry or '?')}"
+                        )
+                        report.signing_team = sg.team_id
+                    if emitter:
+                        emitter.emit("stage", name="sign", status="end")
+                    _emit_log_lines(emitter, "zsign", sg.stdout)
+                    _emit_log_lines(emitter, "zsign", sg.stderr)
 
                 if not dry_run:
                     # Shared until the history row is written (`hold_archives`).
@@ -10697,6 +11176,7 @@ def _build_one(
                             # An Apple TV installs over its tunnel (2.6).
                             platform=planned.platform,
                             state_dir=cfg.state_dir,
+                            **_free_signed(cfg, planned.platform),
                         )
                     except InstallError as e:
                         # installd's MismatchedApplicationIdentifierEntitlement:
@@ -10719,7 +11199,7 @@ def _build_one(
                     _record_delivery_if_pushed(
                         log, app_name=app_name, inputs=inputs, ipa_path=report.ipa_path,
                         lc_bundle_id=None, remote_name=None, udid=report.udid,
-                        dry_run=dry_run, emitter=emitter,
+                        dry_run=dry_run, emitter=emitter, profile_expires=report.profile_expires,
                     )
                     if outcome is not None:
                         outcome.installed = True

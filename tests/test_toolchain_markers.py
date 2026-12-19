@@ -37,6 +37,7 @@ TOOL_USING = (
     "tests/test_real_cyan_options.py",
     "tests/test_tweak_sources.py",
     "tests/test_verify_bundle.py",
+    "tests/test_xcode_tv_sign.py",
 )
 _SHIMS = ("clang", "make", "lipo", "git", "xcrun", "otool", "install_name_tool", "codesign")
 _RUNS_A_SHIM = re.compile(r'\["(?:%s)"' % "|".join(_SHIMS))

@@ -90,12 +90,13 @@ enum AppUpdateText {
     /// opens it only while it doesn't wait (`AppDetailView.updateOpens`).
     static let chipAction = "Click to see the update."
 
-    /// "iPhone 15 Pro and iPad mini": where a new build goes, the headline's
-    /// last part (D§6.1 item 5). Nil when only installs are due, which the
-    /// headline names already.
+    /// "for iPhone 15 Pro and iPad mini": who a new build is for, the
+    /// headline's last part (D§6.1 item 5). The word keeps the names from
+    /// reading as another thing that's available. Nil when only installs are
+    /// due, which the headline names already.
     static func installsOn(_ plan: UpdatePlanApp) -> String? {
         guard plan.changesBuild, !plan.installTargets.isEmpty else { return nil }
-        return devices(plan.installTargets)
+        return "for \(devices(plan.installTargets))"
     }
 
     /// The devices' names, as a list.
@@ -106,8 +107,8 @@ enum AppUpdateText {
     // MARK: The app pane
 
     struct PaneLine: Equatable {
-        /// "Update available: App Store 2026.47.0 · 1 tweak · iPhone 15 Pro
-        /// and iPad mini" (D§6.1 item 5); nil when there is only a note to
+        /// "Update available: App Store 2026.47.0 · 1 tweak · for iPhone 15
+        /// Pro and iPad mini" (D§6.1 item 5); nil when there is only a note to
         /// make.
         let headline: String?
         /// A newer App Store version this Mac can't get, or was refused; a

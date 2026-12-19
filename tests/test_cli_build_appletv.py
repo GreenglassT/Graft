@@ -122,6 +122,7 @@ def test_a_tvos_build_asks_the_tv_once_signs_for_it_and_installs_over_its_tunnel
     (call,) = install.call_args_list
     assert call.kwargs["udid"] == TV and call.kwargs["platform"] == "tvos"
     assert call.kwargs["state_dir"] == tmp_path / "state"
+    assert "free_signed" not in call.kwargs, "a paid account's install is the call it always was"
     (end,) = [e for e in events if e["type"] == "build-end"]
     assert end["ok"] is True
 

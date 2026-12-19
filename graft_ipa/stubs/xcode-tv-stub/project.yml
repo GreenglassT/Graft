@@ -1,0 +1,28 @@
+# The Apple TV stub's project: one tvOS app target, nothing else. Graft builds
+# it once per bundle ID with the person's free team, so Xcode makes a 7-day
+# profile for that ID. It carries no team and no real bundle ID: both, and the
+# entitlements file, are passed to xcodebuild as build settings
+# (graft_ipa/xcode_tv/stub.py). Regenerate Stub.xcodeproj from this file with
+# xcodegen (see README.md).
+name: Stub
+options:
+  deploymentTarget:
+    tvOS: "17.0"
+settings:
+  base:
+    CODE_SIGN_STYLE: Automatic
+targets:
+  Stub:
+    type: application
+    platform: tvOS
+    sources:
+      - Stub
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.stub
+        CODE_SIGN_STYLE: Automatic
+        GENERATE_INFOPLIST_FILE: YES
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+    scheme: {}

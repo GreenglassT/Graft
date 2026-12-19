@@ -456,6 +456,49 @@ final class AddAppSearchTests: XCTestCase {
             .filter { ($0.documentView?.frame.height ?? 0) > $0.contentView.bounds.height + 1 }
     }
 
+    /// `--appstore-status` for a signed-in, set-up App Store: Get is offered.
+    private static let signedInStatus = #"{"type":"appstore-status","ipatool":{"path":"/ipatool","present":true,"version":"2.8.0","signed_in":true,"warning":null,"email":"someone@example.com","legacy_signin":false,"source":"bundled"},"unfairplay":{"path":"/unfairplay","present":true,"version":"v0.4.0","enrolled":true,"model_dir":"/model"},"setup_commands":[]}"#
+
+    /// Add App's Search picture lists `ScreenshotTests.addAppSearchResultCount`
+    /// results, and with the first picked the middle, which has Version,
+    /// Delivery and the download toggle in it, is no taller than its cap: none
+    /// of it scrolls out of the picture.
+    func test_the_search_picture_keeps_version_delivery_and_download_under_the_cap() async throws {
+        try AccessibilityTree.requireServed()
+        let count = ScreenshotTests.addAppSearchResultCount
+        let lines = (1...count).map { "'\(Self.resultLine($0))'" }.joined(separator: " ")
+        let cli = try ScriptCLI("""
+        case "$*" in
+          *"--appstore-search="*) printf '%s\\n' \(lines) '\(Self.endLine("example", count: count, country: "US"))' ;;
+          *"--appstore-status"*) printf '%s\\n' '\(Self.signedInStatus)' ;;
+          *) exit 0 ;;
+        esac
+        """, test: self)
+        let config = ConfigStore(runner: cli.runner, notify: { _ in })
+        let appStore = AppStoreStore(runner: cli.runner, shell: NoAdminShell())
+        let (box, sheet) = try await addAppInWindow(height: 612) { AddAppSheet(store: config, appStore: appStore) }
+        appStore.search.update(term: "example")
+        await eventually({ !appStore.search.isSearching && appStore.search.state != .idle }, timeout: 10, "the results")
+        settle(box, seconds: 1)
+        let pick = try XCTUnwrap(try AccessibilityTree.nodes(in: box.window).first {
+            $0.role == kAXButtonRole && $0.name == "Example 1, Dev 1, Free"
+        }, "no result to pick")
+        AccessibilityTree.press(pick)
+        await eventually({ appStore.hasLoadedStatus }, timeout: 10, "the App Store status for Get")
+        settle(box, seconds: 1.5)
+
+        let nodes = try AccessibilityTree.nodes(in: box.window)
+        let texts = nodes.flatMap { [$0.name, $0.value as? String ?? ""] }
+        XCTAssertTrue(texts.contains("Delivery"), "premise: Delivery is in the picked form")
+        XCTAssertTrue(texts.contains { $0.hasPrefix("Version 1.0") }, "the Version line is there")
+        XCTAssertTrue(texts.contains(AddAppSheet.getToggleLabel), "the download toggle is there")
+        XCTAssertTrue(scrolling(in: sheet).isEmpty,
+                      "the middle fits under its \(AddAppSheet.middleMaxHeight(withBanner: false)) pt cap with "
+                      + "\(count) results, so nothing scrolls out of the picture: "
+                      + "\(scrolling(in: sheet).map { $0.documentView?.frame.height ?? 0 })")
+        box.window.endSheet(sheet)
+    }
+
     private func assertSearchFits(height: CGFloat) async throws {
         let lines = (1...6).map { "'\(Self.resultLine($0))'" }.joined(separator: " ")
         let cli = try ScriptCLI("""
@@ -809,6 +852,26 @@ final class AddAppSearchTests: XCTestCase {
         settle(hosted)
         let texts = try AccessibilityTree.texts(in: hosted.window)
         XCTAssertFalse(texts.contains { $0.hasPrefix("From the ") }, "\(texts)")
+    }
+
+    /// The idle hint sits directly under the search field, above the Store
+    /// row, as the field's own line.
+    func test_the_idle_hint_sits_between_the_field_and_the_store_row() async throws {
+        try AccessibilityTree.requireServed()
+        let cli = try ScriptCLI(":", test: self)
+        let search = AppStoreSearchStore(runner: cli.runner, debounce: .milliseconds(50), region: { "US" })
+        let hosted = hosted(FormHarness(search: search, box: FormBox()), width: 440)
+        settle(hosted)
+        let nodes = try AccessibilityTree.nodes(in: hosted.window)
+        func top(_ match: (AccessibilityTree.Node) -> Bool, _ what: String) throws -> CGFloat {
+            let node = try XCTUnwrap(nodes.first(where: match), "\(what): \(nodes.map(\.name))")
+            return try XCTUnwrap(AccessibilityTree.frame(of: node), "\(what) has no frame").minY
+        }
+        let field = try top({ $0.role == kAXTextFieldRole }, "the search field")
+        let hint = try top({ ($0.value as? String) == AppStoreSearchForm.idle }, "the hint")
+        let store = try top({ ($0.value as? String) == AppStoreSearchForm.storeLabel }, "the Store label")
+        XCTAssertLessThan(field, hint, "the hint is under the field")
+        XCTAssertLessThan(hint, store, "the hint is above the Store row")
     }
 
     func test_each_state_says_what_it_is() {

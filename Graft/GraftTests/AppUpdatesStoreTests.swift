@@ -1492,8 +1492,8 @@ final class AppUpdatesStoreTests: XCTestCase {
         await store.recheck(apps: ["example"])
         // A tweak update ended, or an update did.
         await store.recheck(apps: nil)
-        // A device came or went while the iPad waits.
-        await store.deviceSetChanged()
+        // The iPad listed while an update waits for it.
+        await store.deviceSetChanged(listed: [F.phone, F.pad])
         // An update ran and finished.
         XCTAssertTrue(store.start(apps: ["example"], withAffected: false, plan: nil))
         await eventually { store.lastFinished != nil }
@@ -1626,56 +1626,239 @@ final class AppUpdatesStoreTests: XCTestCase {
         ])])
     }
 
-    /// A device connected or gone, while an update waits for one: the plan
-    /// is read again for every app, so the pane offers the install once the
-    /// device is back, without a relaunch.
-    func test_a_change_in_the_connected_devices_reads_the_plan_again_when_a_device_waits() async throws {
+    /// One quick plan of every app, and that plan read again once.
+    private static let once = ["--json --update --all --plan --quick"]
+    private static let twice = once + once
+
+    /// A listing that holds the device an update waits for (spec §11.3):
+    /// the plan, made before usbmux listed it, is read again for every app,
+    /// so the pane offers the install without a relaunch. Once: the plan
+    /// read again still waits for it (the stand-in says so), and the same
+    /// listing again reads nothing more, past the 10 minutes too.
+    func test_a_listing_with_the_device_a_plan_waits_for_reads_the_plan_again_once() async throws {
         let cli = try fakeCLI(quick: waitingPlan)
         let (store, _) = try makeStore(cli)
         await store.checkIfDue()
 
-        await store.deviceSetChanged()
+        await store.deviceSetChanged(listed: [F.phone, F.pad])
+        XCTAssertEqual(cli.argv(), Self.twice)
 
-        XCTAssertEqual(cli.argv(), ["--json --update --all --plan --quick", "--json --update --all --plan --quick"])
+        clock.now += AppUpdatesStore.deviceRecheckInterval + 1
+        await store.deviceSetChanged(listed: [F.phone, F.pad])
+        XCTAssertEqual(cli.argv(), Self.twice, "the same devices, waited for and listed, aren't read again")
     }
 
-    /// With no update waiting for a device, a change reads nothing: the
+    /// With no update waiting for a device, a listing reads nothing: the
     /// check goes online, and nothing is waiting to be offered.
-    func test_a_change_in_the_connected_devices_reads_nothing_when_no_device_waits() async throws {
+    func test_a_listing_reads_nothing_when_no_device_waits() async throws {
         let cli = try fakeCLI(quick: F.planLine([F.app("example", to: "2.0")]))
         let (store, _) = try makeStore(cli)
         await store.checkIfDue()
 
-        await store.deviceSetChanged()
+        await store.deviceSetChanged(listed: [F.phone, F.pad])
 
-        XCTAssertEqual(cli.argv(), ["--json --update --all --plan --quick"])
+        XCTAssertEqual(cli.argv(), Self.once)
     }
 
-    /// At most once every 10 minutes. A change inside them is read once
-    /// they're up, so a device plugged back in soon after another change is
+    /// The iPad an update waits for is away at launch and plugged in three
+    /// minutes later. The first listing, without it, contradicts no plan:
+    /// it reads nothing and leaves the 10 minutes alone, so the plug-in
+    /// reads the plan at once.
+    func test_a_device_away_at_launch_and_plugged_in_later_reads_the_plan_at_once() async throws {
+        let cli = try fakeCLI(quick: waitingPlan)
+        let (store, _) = try makeStore(cli)
+        await store.checkIfDue()
+
+        await store.deviceSetChanged(listed: [F.phone])
+        XCTAssertEqual(cli.argv(), Self.once, "a listing without the iPad reads nothing")
+
+        clock.now += 3 * 60
+        await store.deviceSetChanged(listed: [F.phone, F.pad])
+        XCTAssertEqual(cli.argv(), Self.twice, "the iPad plugged in: read at once")
+    }
+
+    /// A UDID matches whatever its case, as the CLI matches one.
+    /// Both sides are compared in lowercase: an uppercase plan against a
+    /// lowercase listing, and a lowercase plan against an uppercase one.
+    func test_a_listed_device_matches_the_one_a_plan_waits_for_whatever_its_case() async throws {
+        let pad = "0000XXXX-XXXXXXXXXXXXXX02"
+        for (planned, listed) in [(pad, pad.lowercased()), (pad.lowercased(), pad)] {
+            let cli = try fakeCLI(quick: F.planLine([F.app("example", targets: [
+                F.target("Example iPad", udid: planned, waiting: F.notConnected("Example iPad")),
+            ])]))
+            let (store, _) = try makeStore(cli)
+            await store.checkIfDue()
+
+            await store.deviceSetChanged(listed: [listed])
+
+            XCTAssertEqual(cli.argv(), Self.twice, "plan \(planned), listing \(listed)")
+        }
+    }
+
+    /// A device re-read is no reason to drop Check for updates now's line:
+    /// it names no device.
+    func test_a_device_re_read_keeps_check_nows_line() async throws {
+        let cli = try fakeCLI(quick: waitingPlan)
+        let (store, _) = try makeStore(cli)
+        await store.checkIfDue()
+        await store.deviceSetChanged(listed: [F.phone])
+        await store.checkNow()
+        XCTAssertNotNil(store.checkResult, "premise: the check landed a line")
+
+        await store.deviceSetChanged(listed: [F.phone, F.pad])
+
+        XCTAssertEqual(cli.argv().count, 3, "premise: the device re-read ran")
+        XCTAssertNotNil(store.checkResult)
+    }
+
+    /// The iPad an update waits for, listed, unplugged and plugged in
+    /// again: listed again, it reads the plan again, once the 10 minutes
+    /// allow.
+    func test_a_device_unplugged_and_plugged_in_again_reads_the_plan_again() async throws {
+        let cli = try fakeCLI(quick: waitingPlan)
+        let (store, _) = try makeStore(cli)
+        await store.checkIfDue()
+        await store.deviceSetChanged(listed: [F.phone, F.pad])
+        XCTAssertEqual(cli.argv(), Self.twice, "premise: listed, it reads the plan")
+
+        await store.deviceSetChanged(listed: [F.phone])
+        clock.now += AppUpdatesStore.deviceRecheckInterval + 1
+        await store.deviceSetChanged(listed: [F.phone, F.pad])
+
+        XCTAssertEqual(cli.argv(), Self.twice + Self.once, "plugged in again: read again")
+    }
+
+    /// At most once every 10 minutes. A device listed inside them is read
+    /// once they're up, so a device plugged back in soon after a read is
     /// still noticed.
-    func test_device_changes_read_the_plan_at_most_once_every_ten_minutes() async throws {
+    func test_device_listings_read_the_plan_at_most_once_every_ten_minutes() async throws {
         XCTAssertEqual(AppUpdatesStore.deviceRecheckInterval, 10 * 60)
         let cli = try fakeCLI(quick: waitingPlan)
         let (store, _) = try makeStore(cli)
         store.deviceRecheckTick = .milliseconds(20)
         await store.checkIfDue()
-        await store.deviceSetChanged()
-        XCTAssertEqual(cli.argv().count, 2, "premise: the first change reads it")
+        await store.deviceSetChanged(listed: [F.phone, F.pad])
+        XCTAssertEqual(cli.argv().count, 2, "premise: the first listing with the iPad reads it")
 
         clock.now += 5 * 60
-        await store.deviceSetChanged()
-        await store.deviceSetChanged()
+        await store.deviceSetChanged(listed: [F.phone])
+        await store.deviceSetChanged(listed: [F.phone, F.pad])
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertEqual(cli.argv().count, 2, "not within the 10 minutes")
 
         clock.now += 5 * 60
         await eventually { cli.argv().count == 3 }
         try await Task.sleep(for: .milliseconds(200))
-        XCTAssertEqual(cli.argv().count, 3, "the changes inside them, read once")
+        XCTAssertEqual(cli.argv().count, 3, "the plug-in inside them, read once")
 
-        await store.deviceSetChanged()
+        await store.deviceSetChanged(listed: [F.phone])
+        await store.deviceSetChanged(listed: [F.phone, F.pad])
         XCTAssertEqual(cli.argv().count, 3, "and that one counts as the last")
+    }
+
+    /// A `graft` whose quick plan prints `quick` once `go` exists, so a
+    /// test can act while a check runs. It gives up after 10 seconds.
+    private func heldQuickCLI(_ quick: String, until go: URL) throws -> ScriptCLI {
+        try ScriptCLI("""
+        case "$*" in
+        *--quick*)
+        i=0
+        while [ ! -e '\(go.path)' ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done
+        cat <<'EOF'
+        \(quick)
+        EOF
+        ;;
+        esac
+        """, test: self)
+    }
+
+    /// A listing while the launch's check runs is kept, and the plan the
+    /// check lands is held up against it: waiting for the listed iPad, it's
+    /// read once more. That read lands still waiting for it, against the
+    /// same listing: nothing more, past the 10 minutes too.
+    func test_a_listing_during_a_check_reads_the_plan_it_lands_again_once() async throws {
+        let go = temporaryURL("update-devices-go")
+        let cli = try heldQuickCLI(waitingPlan, until: go)
+        let (store, _) = try makeStore(cli)
+        store.deviceRecheckTick = .milliseconds(20)
+
+        let launch = Task { await store.checkIfDue() }
+        await eventually({ store.isChecking }, "premise: the launch's check runs")
+        await store.deviceSetChanged(listed: [F.phone, F.pad])
+        FileManager.default.createFile(atPath: go.path, contents: nil)
+        await launch.value
+        XCTAssertEqual(cli.argv(), Self.twice, "the landed plan waits for the listed iPad: read once more")
+
+        clock.now += AppUpdatesStore.deviceRecheckInterval + 1
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(cli.argv(), Self.twice, "the read's own landing reads nothing more")
+        XCTAssertFalse(store.isChecking)
+    }
+
+    /// The same, but the plan that lands waits for no device: nothing more
+    /// runs.
+    func test_a_listing_during_a_check_reads_nothing_more_when_the_plan_waits_for_none() async throws {
+        let go = temporaryURL("update-devices-go")
+        let cli = try heldQuickCLI(F.planLine([F.app("example", to: "2.0")]), until: go)
+        let (store, _) = try makeStore(cli)
+
+        let launch = Task { await store.checkIfDue() }
+        await eventually({ store.isChecking }, "premise: the launch's check runs")
+        await store.deviceSetChanged(listed: [F.phone, F.pad])
+        FileManager.default.createFile(atPath: go.path, contents: nil)
+        await launch.value
+        try await Task.sleep(for: .milliseconds(200))
+
+        XCTAssertEqual(cli.argv(), Self.once)
+    }
+
+    /// A listing before any check, then the launch's plan, from a CLI whose
+    /// own usbmux lookup missed the listed iPad: it waits for it, and is
+    /// read once more as it lands.
+    func test_a_listing_before_the_launch_check_reads_the_plan_it_lands_again() async throws {
+        let cli = try fakeCLI(quick: waitingPlan)
+        let (store, _) = try makeStore(cli)
+        await store.deviceSetChanged(listed: [F.phone, F.pad])
+        XCTAssertEqual(cli.argv(), [], "no plan to read yet")
+
+        await store.checkIfDue()
+
+        XCTAssertEqual(cli.argv(), Self.twice)
+    }
+
+    /// A check of every app waiting to run when the plan lands waiting for
+    /// a listed device stands in for the read: one more plan, not two.
+    func test_a_check_of_every_app_waiting_to_run_stands_in_for_the_read() async throws {
+        let go = temporaryURL("update-devices-go")
+        let cli = try heldQuickCLI(waitingPlan, until: go)
+        let (store, _) = try makeStore(cli)
+
+        let launch = Task { await store.checkIfDue() }
+        await eventually({ store.isChecking }, "premise: the launch's check runs")
+        await store.deviceSetChanged(listed: [F.phone, F.pad])
+        // A tweak update ended meanwhile: a check of every app waits for this one.
+        await store.recheck(apps: nil)
+        FileManager.default.createFile(atPath: go.path, contents: nil)
+        await launch.value
+        try await Task.sleep(for: .milliseconds(200))
+
+        XCTAssertEqual(cli.argv(), Self.twice)
+    }
+
+    /// A listing while the busy slot is held, with no check running, waits
+    /// for the slot as any check does (`PendingCheck`), then reads the plan.
+    func test_a_listing_while_the_slot_is_held_reads_the_plan_once_it_frees() async throws {
+        let cli = try fakeCLI(quick: waitingPlan)
+        let (store, config) = try makeStore(cli)
+        await store.checkIfDue()
+        XCTAssertTrue(config.beginUpdate(apps: ["bravo"]))
+
+        await store.deviceSetChanged(listed: [F.phone, F.pad])
+        XCTAssertEqual(cli.argv(), Self.once, "it waits")
+
+        config.endUpdate()
+        await store.slotFreed()
+        XCTAssertEqual(cli.argv(), Self.twice)
     }
 
     /// A plan from a run that then failed isn't kept, and doesn't count as
@@ -2468,7 +2651,7 @@ final class AppUpdatesStoreTests: XCTestCase {
         await eventually { store.lastFinished != nil }
 
         XCTAssertEqual(store.progress?.isRunning, false)
-        XCTAssertTrue(store.progress?.failure?.contains("the delivery log is locked") == true)
+        XCTAssertTrue(store.progress?.failure?.contains("The delivery log is locked") == true)
         XCTAssertEqual(store.progress?.unfinished, ["example"])
     }
 

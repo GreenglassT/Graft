@@ -29,6 +29,14 @@ struct BuildsView: View {
     /// its Build & Install does. Observed, so Re-install… comes back when
     /// the session ends. Nil in a test that hosts this pane for something else.
     @ObservedOptionalObject var jit: JITStore? = nil
+    /// A free Apple ID's Apple TV through Xcode: an Apple TV app's Re-install
+    /// opens once its setup is ready. Nil, in a test of something else,
+    /// keeps the paid-only refusal.
+    @ObservedOptionalObject var xcodeTV: XcodeTVStore? = nil
+    /// Settings › Apple TV, from the line under the header while an Apple TV
+    /// build's Reinstall… waits for Xcode's setup (`xcodeTVLine`). Nil hides
+    /// the button; the line stays.
+    var onOpenAppleTVSettings: (() -> Void)? = nil
     @State private var selected: BuildRecord.ID?
     /// Install to Mac…: the app being waited for, then what it did, until
     /// dismissed (`MacInstallStrip`).
@@ -153,19 +161,58 @@ struct BuildsView: View {
     /// an app that is still `delivery: sideload` — by the app's mode *now*,
     /// which is what the CLI reads, not the mode it was built with. Disabled
     /// with this as its tooltip rather than offered and failed.
+    ///
+    /// An Apple TV app on a free Apple ID re-installs through the person's
+    /// own Xcode once its setup is ready (`xcodeTV`; nil for no Xcode
+    /// route, as before it).
+    ///
+    /// While another run holds Graft's busy slot (`busy`), it waits, with
+    /// the busy reason (`ConfigStore.Busy.explanation`), as Build & Install
+    /// does: the sheet would refuse it anyway.
     static func reinstallRefusal(
-        for build: BuildRecord, apps: [AppRecord], account: AccountMode?
+        for build: BuildRecord, apps: [AppRecord], account: AccountMode?, xcodeTV: XcodeTVReadiness? = nil,
+        busy: ConfigStore.Busy? = nil
+    ) -> String? {
+        permanentRefusal(for: build, apps: apps, account: account, xcodeTV: xcodeTV) ?? busy?.explanation
+    }
+
+    private static func permanentRefusal(
+        for build: BuildRecord, apps: [AppRecord], account: AccountMode?, xcodeTV: XcodeTVReadiness?
     ) -> String? {
         guard account.isFree, let app = apps.first(where: { $0.name == build.app }),
               app.delivery == .sideload
         else { return nil }
-        return PaidOnly.sideloadRefusalInBuilds(app.platform)
+        guard app.platform == .tvos else { return PaidOnly.sideloadRefusalInBuilds(app.platform) }
+        return PaidOnly.appleTV(account, xcodeTV: xcodeTV, otherwise: PaidOnly.sideloadTVApp)
+    }
+
+    /// The line under the header while an Apple TV build's Reinstall… waits
+    /// for Xcode's setup, so the reason is on the page and not only in the
+    /// row's tooltip (spec §5.2's amendment): `PaidOnly.xcodeTVSetup`, or
+    /// `xcodeTVChecking` while the first check runs. Nil when no build's
+    /// Reinstall… waits for it, and with no Xcode route (`xcodeTV` nil).
+    static func xcodeTVLine(
+        builds: [BuildRecord], apps: [AppRecord], account: AccountMode?, xcodeTV: XcodeTVReadiness?
+    ) -> String? {
+        guard xcodeTV != nil else { return nil }
+        let waits = [PaidOnly.xcodeTVSetup, PaidOnly.xcodeTVChecking]
+        return builds.lazy.filter { action(for: $0) == .reinstall }
+            .compactMap { permanentRefusal(for: $0, apps: apps, account: account, xcodeTV: xcodeTV) }
+            .first { waits.contains($0) }
+    }
+
+    /// Whether Builds asks Xcode's setup as it appears: a free Apple ID with
+    /// an Apple TV app set to Sideload, whose Reinstall… waits for the answer.
+    private var asksXcodeTV: Bool {
+        xcodeTV != nil && config.account.isFree
+            && config.apps.contains { $0.platform == .tvos && $0.delivery == .sideload }
     }
 
     private func reinstallRefusal(for build: BuildRecord) -> String? {
         JITStore.buildWait(appName: Self.appName(for: build, apps: config.apps),
                            running: jit?.isRunning(app: build.app) == true)
-            ?? Self.reinstallRefusal(for: build, apps: config.apps, account: config.account)
+            ?? Self.reinstallRefusal(for: build, apps: config.apps, account: config.account,
+                                     xcodeTV: xcodeTV?.readiness, busy: config.busy)
     }
 
     /// The build's app by the name the sidebar shows (`AppRecord.shownName`):
@@ -328,12 +375,19 @@ struct BuildsView: View {
         action(for: build) == .installToMac ? PlayCover.expectations : nil
     }
 
+    /// How every `ConfigStore.Busy.explanation` ends.
+    private static let busySuffix = " — wait for it to finish"
+
     /// A refused Re-install…'s reason, as its title says it (a menu draws no
-    /// tooltip): the paid account's (`PaidOnly.sideloadRefusalInBuilds`), or
-    /// the app's Open with JIT session (`JITStore.buildWait`), the only two
-    /// `reinstallRefusal(for:)` gives.
+    /// tooltip): the paid account's (`PaidOnly.sideloadRefusalInBuilds`),
+    /// Xcode's setup for an Apple TV app on a free Apple ID (as Settings ›
+    /// Apple TV's row says it), or the app's Open with JIT session
+    /// (`JITStore.buildWait`), the only three `reinstallRefusal(for:)` gives.
     static func refusalNote(_ refusal: String) -> String {
-        [PaidOnly.sideloadAppInBuilds, PaidOnly.sideloadTVApp].contains(refusal)
+        if refusal == PaidOnly.xcodeTVSetup { return XcodeTVText.needsSetup.lowercased() }
+        if refusal == PaidOnly.xcodeTVChecking { return "checking Xcode" }
+        if refusal.hasSuffix(busySuffix) { return refusal.prefix(1).lowercased() + refusal.dropFirst() }
+        return [PaidOnly.sideloadAppInBuilds, PaidOnly.sideloadTVApp].contains(refusal)
             ? "needs a paid account" : "stop Open with JIT first"
     }
 
@@ -427,6 +481,10 @@ struct BuildsView: View {
             header
                 .padding(.horizontal, Metrics.paneGutter).padding(.vertical, 10)
             Divider().background(Palette.line)
+            if let line = Self.xcodeTVLine(builds: store.builds, apps: config.apps, account: config.account,
+                                           xcodeTV: xcodeTV?.readiness) {
+                xcodeTVLine(line)
+            }
             if let line = Self.pruneResultLine(store.pruneResult) {
                 if line.failed {
                     ErrorBanner(
@@ -513,6 +571,11 @@ struct BuildsView: View {
             }
         } message: { preview in
             Text(Self.pruneConfirmation(preview).message)
+        }
+        // An Apple TV app's Reinstall… on a free Apple ID waits for Xcode's
+        // setup: ask it as Builds appears (at most once every 5 s).
+        .task(id: asksXcodeTV) {
+            if asksXcodeTV { await xcodeTV?.refresh(tv: nil) }
         }
     }
 
@@ -734,6 +797,30 @@ struct BuildsView: View {
             .menuIndicator(.hidden)
             .fixedSize()
         }
+    }
+
+    /// Why an Apple TV build's Reinstall… waits, on the page, with Open Apple
+    /// TV settings once an answer says the setup isn't ready (as Add App's
+    /// line has it); while the first check runs there's nothing to finish.
+    private func xcodeTVLine(_ line: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Metrics.controlGap) {
+            // Bounded, whole in its tooltip: it sits above the table, which
+            // takes the room it leaves.
+            Text(line)
+                .font(AppFont.monoSmall)
+                .foregroundStyle(line == PaidOnly.xcodeTVSetup ? Palette.warn : Palette.textDim)
+                .lineLimit(3)
+                .fixedSize(horizontal: false, vertical: true)
+                .help(line)
+            Spacer(minLength: 0)
+            if let onOpenAppleTVSettings, xcodeTV?.readiness == .needsSetup {
+                Button(SettingsRow.appleTV.openLabel, action: onOpenAppleTVSettings)
+                    .controlSize(.small)
+                    .fixedSize()
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Metrics.paneGutter).padding(.vertical, 8)
     }
 
     // MARK: - Widths

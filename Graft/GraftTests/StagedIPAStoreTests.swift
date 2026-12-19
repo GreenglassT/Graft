@@ -343,7 +343,7 @@ final class StagedIPAStoreTests: XCTestCase {
 
         XCTAssertEqual(
             answer,
-            .inUse(objection: "\(Self.stubObjection) — hint: \(Self.stubHint)"),
+            .inUse(objection: "\(Self.stubObjection). Deleting it leaves nothing for the next build to use."),
             "the objection the pane shows has to be the sentence the CLI wrote, "
             + "not one composed here from used_by"
         )
@@ -382,7 +382,7 @@ final class StagedIPAStoreTests: XCTestCase {
             argsOverride: ["-c", #"echo "error: no staged IPA named gone.ipa" >&2; exit 4"#]
         )
 
-        XCTAssertEqual(answer, .failed("no staged IPA named gone.ipa"))
+        XCTAssertEqual(answer, .failed("No staged IPA named gone.ipa"))
     }
 
     // MARK: - The handoff's events (spec 5d)
@@ -587,7 +587,7 @@ final class StagedIPAStoreTests: XCTestCase {
             argsOverride: ["-c", #"echo "error: PlayCover is not installed, or could not launch" >&2; exit 1"#]
         )
 
-        XCTAssertEqual(install.complaint, "PlayCover is not installed, or could not launch")
+        XCTAssertEqual(install.complaint, "PlayCover is not installed, or could not launch.")
         XCTAssertNil(install.handed)
     }
 

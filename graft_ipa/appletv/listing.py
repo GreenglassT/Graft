@@ -91,7 +91,13 @@ def event_fields(t: TVDevice, *, is_default: bool, registered: bool | None = Non
 
 def registered_in(cfg, udid: str) -> bool | None:
     """`registered` for a listing, from the saved list alone: no App Store
-    Connect call."""
+    Connect call. On a free Apple ID set up for Xcode, whether the newest
+    profile Graft saw Xcode make for the team lists the TV
+    (`xcode_tv.registry.registered`)."""
+    if cfg.tv_through_xcode:
+        from ..xcode_tv import registry
+
+        return registry.registered(cfg, udid)
     asc = cfg.app_store_connect
     if asc is None or asc.tv_udids is None:
         return None

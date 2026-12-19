@@ -289,21 +289,27 @@ struct DeliveryStateRecord: Decodable, Hashable {
     let summary: String
     let reasons: [String]
     let pushedAt: String?
+    /// When the free profile the app was signed with ends, for an Apple TV
+    /// app signed through the person's own Xcode (spec §5.6); nil otherwise.
+    /// Only `--delivery-state --device` says it, for the last delivery there.
+    let profileExpires: String?
 
     enum CodingKeys: String, CodingKey {
         case app, kind, summary, reasons
         case pushedAt = "pushed_at"
+        case profileExpires = "profile_expires"
     }
 
     init(
         app: String, kind: DeliveryKind, summary: String,
-        reasons: [String], pushedAt: String?
+        reasons: [String], pushedAt: String?, profileExpires: String? = nil
     ) {
         self.app = app
         self.kind = kind
         self.summary = summary
         self.reasons = reasons
         self.pushedAt = pushedAt
+        self.profileExpires = profileExpires
     }
 
     init(from decoder: Decoder) throws {
@@ -313,6 +319,12 @@ struct DeliveryStateRecord: Decodable, Hashable {
         summary = try c.decode(String.self, forKey: .summary)
         reasons = try c.decodeIfPresent([String].self, forKey: .reasons) ?? []
         pushedAt = try c.decodeIfPresent(String.self, forKey: .pushedAt)
+        profileExpires = try c.decodeIfPresent(String.self, forKey: .profileExpires)
+    }
+
+    /// `profileExpires` as a date; nil when absent or unparseable.
+    var profileExpiresDate: Date? {
+        profileExpires.flatMap(DateHelpers.parseISO8601)
     }
 
     /// `pushedAt` as a date; nil when absent or unparseable.

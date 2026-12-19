@@ -204,7 +204,7 @@ final class SetupTests: XCTestCase {
         let store = store(script: "printf 'error: config missing signing section\\n' >&2; exit 2")
         _ = await store.checkSetup()
         XCTAssertNil(store.setupNeed)
-        XCTAssertEqual(store.lastError, "config missing signing section")
+        XCTAssertEqual(store.lastError, "Config missing signing section.")
     }
 
     /// Check again: the same store, the same runner, and the user has since

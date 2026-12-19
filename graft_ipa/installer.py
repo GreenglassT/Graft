@@ -266,6 +266,12 @@ _PAIR_ONE = ("pair one with Add Apple TV… in Graft's Settings › Apple TV "
              "with Settings › Remotes and Devices › Remote App and Devices open on the TV")
 
 
+def resolve_tv(cfg: Config, explicit_udid: str | None) -> Target:
+    """The Apple TV a build goes to: `--device`, else the default, else the
+    only one paired. Raises an `InstallError` when there's none or no choice."""
+    return _resolve_tv(cfg, explicit_udid)
+
+
 def _resolve_tv(cfg: Config, explicit_udid: str | None) -> Target:
     """`resolve_target` for a tvOS app (2.6): a paired Apple TV, from the
     pairing index alone (no browse, so `--update --plan --quick` can ask it
@@ -333,6 +339,7 @@ def install(
     device: str | None = None,
     platform: str = "ios",
     state_dir: Path | None = None,
+    free_signed: bool = False,
 ) -> InstallResult:
     """Install `ipa` on `udid` (USB or Wi-Fi; usbmux reaches both).
 
@@ -342,6 +349,10 @@ def install(
     `app` and `device` are what to call them if installd refuses the app's
     minimum iOS: then the failure is `min_ios.too_old`'s sentence, as the
     build's own check says it, not installd's text with its staging path.
+
+    `free_signed`: an Apple TV app signed through the person's own Xcode,
+    whose refusal for the free-app limit (`FREE_APP_LIMIT`) is said as one.
+    Never for an app a paid account signed.
     """
     if dry_run:
         return InstallResult(
@@ -349,7 +360,7 @@ def install(
         )
     if platform == "tvos":
         # An Apple TV (2.6): over its userspace tunnel (`appletv.locate`).
-        return _install_on_tv(ipa, udid, app=app, device=device, state_dir=state_dir)
+        return _install_on_tv(ipa, udid, app=app, device=device, state_dir=state_dir, free_signed=free_signed)
     if udid is None:
         udid, _ = select_device(None, state_dir=state_dir)
     try:
@@ -368,10 +379,26 @@ def install(
     return InstallResult(udid=udid, stdout="Install: Complete", stderr="")
 
 
+#: installd's refusal when the device has as many apps signed with a free
+#: Apple ID's profiles as it allows (D4): one row per phrasing, matched
+#: case-insensitively, each with a fixture line in
+#: tests/test_cli_build_xcode_tv.py. UNVERIFIED on an Apple TV: these are
+#: iOS's words and code as SideStore and AltStore users report them; what
+#: tvOS says hasn't been seen. A phrasing found later is one more row.
+FREE_APP_LIMIT: tuple[str, ...] = (
+    r"maximum number of apps for free development profiles",
+    r"0xe8008021",
+)
+FREE_APP_LIMIT_MESSAGE = (
+    "This Apple TV has as many apps from a free Apple ID as it allows. Remove one, then try again."
+)
+
+
 def _install_on_tv(ipa: Path, udid: str | None, *, app: str | None, device: str | None,
-                   state_dir: Path | None) -> InstallResult:
+                   state_dir: Path | None, free_signed: bool = False) -> InstallResult:
     """`install` for an Apple TV: `device_install` over the TV's RSD tunnel,
-    its failures in words about the TV (spec §6)."""
+    its failures in words about the TV (spec §6). The free-app limit is said
+    only for an app signed through the person's own Xcode (`free_signed`)."""
     from .appletv import flow, locate
     from .errors import AppleTVError
     from .rsd_tunnel import TunnelBusy, TunnelTimedOut
@@ -397,6 +424,8 @@ def _install_on_tv(ipa: Path, udid: str | None, *, app: str | None, device: str 
                 min_ios.too_old(app or "This app", need, name, have, os_name="tvOS"),
                 hint=f"update the Apple TV to tvOS {need} or later",
             ) from e
+        if free_signed and any(re.search(pattern, e.output, re.IGNORECASE) for pattern in FREE_APP_LIMIT):
+            raise InstallError(FREE_APP_LIMIT_MESSAGE) from e
         err = refusal(e.output)
         if any(w in e.output for w in ("PhoneWentSilentError", "ConnectionTerminatedError",
                                        "ConnectionResetError", "ConnectionAbortedError",

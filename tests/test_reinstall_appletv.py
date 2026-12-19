@@ -58,3 +58,4 @@ def test_a_tvos_build_is_reinstalled_on_its_tv_over_the_tunnel(temp_config_env: 
     cli_mod._do_reinstall_build(cfg, build_id)
     assert seen["udid"] == TV and seen["platform"] == "tvos"
     assert seen["state_dir"] == cfg.state_dir
+    assert "free_signed" not in seen, "a paid account's install is the call it always was"

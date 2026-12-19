@@ -95,6 +95,12 @@ class PaidAccountRequiredError(ConfigError):
     """
 
 
+class FreeAccountRequiredError(ConfigError):
+    """Raised when a paid config asks for something only a free Apple ID uses
+    (the Apple TV through the person's own Xcode). The opposite of
+    `PaidAccountRequiredError`, and the same exit code."""
+
+
 class PreflightError(GraftError):
     """Raised when a required CLI tool, cert, profile, or device is missing."""
 

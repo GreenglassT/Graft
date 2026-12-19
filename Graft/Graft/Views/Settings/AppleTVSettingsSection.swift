@@ -13,6 +13,14 @@ import SwiftUI
 /// **On a free Apple ID it's shown disabled, never hidden**, as the signing
 /// rows are: an Apple TV build signs. The reason is the one shared line under
 /// Settings' account row (`PaidOnly.settings`), and each control's tooltip.
+/// **Except through the person's own Xcode** (spec §5.1), when the window has
+/// that route (`xcodeTV`): the row says "Free Apple ID through Xcode", Ready
+/// or Needs setup, with the setup checklist until it's ready. Add Apple TV…
+/// opens at once, since its sheet holds the checklist; the Default Apple TV
+/// once the setup is ready (or the checklist asks for one). **The tvOS
+/// profile isn't shown on a free Apple ID** (spec §5.2's amendment): Xcode
+/// makes a free Apple ID's profiles, so the field could only show grayed
+/// out, which read as locked.
 ///
 /// **The Default Apple TV applies at once**, as Settings' other pickers do
 /// (`SettingsView.appliedAtOnce`), and a pick that moves it re-reads the
@@ -29,6 +37,9 @@ struct AppleTVSettingsSection: View {
     /// Add Apple TV…, which opens the pairing sheet. Nil hides the button
     /// (`SettingsView.onAddAppleTV`).
     var onAddAppleTV: (() -> Void)?
+    /// A free Apple ID's Apple TV through Xcode: `ContentView`'s store. Nil,
+    /// in a test of something else, keeps every control paid-only, as before.
+    @ObservedOptionalObject var xcodeTV: XcodeTVStore? = nil
 
     /// The row's name: what anything pointing here names ("Settings › Apple
     /// TV").
@@ -36,7 +47,28 @@ struct AppleTVSettingsSection: View {
     static let note = "Install Apple TV apps on a TV paired over Wi-Fi."
     static let addLabel = "Add Apple TV…"
 
-    private var paidReason: String? { account.isFree ? PaidOnly.settings : nil }
+    /// Why Add Apple TV… is disabled, or nil: on a free Apple ID with no
+    /// Xcode route here, as before it. With one, it opens before the setup
+    /// is ready: its sheet holds the checklist (spec §5.1).
+    static func addLock(account: AccountMode?, xcodeTVRoute: Bool) -> String? {
+        account.isFree && !xcodeTVRoute ? PaidOnly.settings : nil
+    }
+
+    /// Why the Default Apple TV is disabled, or nil: a free Apple ID's opens
+    /// once Xcode's setup is ready, and while the checklist asks for a
+    /// default (several Apple TVs paired, none the default), since this
+    /// picker is how. `xcodeTV` nil: no Xcode route, as before it.
+    static func defaultTVLock(account: AccountMode?, xcodeTV: XcodeTVReadiness?, asksForDefaultTV: Bool = false) -> String? {
+        if asksForDefaultTV, xcodeTV != nil { return nil }
+        return PaidOnly.appleTV(account, xcodeTV: xcodeTV, otherwise: PaidOnly.settings)
+    }
+
+    /// Whether the tvOS profile shows: on a paid account (or one not known
+    /// yet), never on a free Apple ID, whose Apple TV apps get their profile
+    /// from Xcode.
+    static func showsProfile(account: AccountMode?) -> Bool {
+        !account.isFree
+    }
 
     var body: some View {
         settingRow(Self.sectionTitle) {
@@ -44,14 +76,21 @@ struct AppleTVSettingsSection: View {
                 HStack(alignment: .firstTextBaseline) {
                     Text(Self.note)
                         .font(AppFont.body)
-                        .foregroundStyle(account.isFree ? Palette.textDim : Palette.textMuted)
+                        // Dim while the row is a paid account's alone.
+                        .foregroundStyle(Self.addLock(account: account, xcodeTVRoute: xcodeTV != nil) != nil
+                                         ? Palette.textDim : Palette.textMuted)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                     if let onAddAppleTV {
                         Button(Self.addLabel, action: onAddAppleTV)
                             .controlSize(.small)
-                            .paidOnly(paidReason)
+                            .paidOnly(Self.addLock(account: account, xcodeTVRoute: xcodeTV != nil))
                     }
+                }
+                // A free Apple ID's way to an Apple TV: Ready, or the
+                // checklist that says what's left.
+                if account.isFree, let xcodeTV {
+                    XcodeTVChecklistView(store: xcodeTV, tv: nil, rowsWhenReady: false)
                 }
                 // With no settings read there's nothing to edit, and the
                 // account group says why.
@@ -59,21 +98,23 @@ struct AppleTVSettingsSection: View {
                     if SettingsView.showsDefaultTV(devices: devicesStore.devices,
                                                    saved: store.settings?.defaultTVUDID) {
                         defaultTVPicker
-                            .paidOnly(paidReason)
+                            .paidOnly(Self.defaultTVLock(account: account, xcodeTV: xcodeTV?.readiness,
+                                                         asksForDefaultTV: xcodeTV?.asksForDefaultTV ?? false))
                             // Usable while a write runs, as Builds' controls
                             // are; frozen while config.yaml doesn't parse.
                             .disabled(store.parseError != nil)
                     }
-                    Group {
-                        // A tvOS App Development profile, which the iPhone
-                        // one can't stand in for.
-                        signingField("tvOS profile", $store.draft.edited.signingTvosProfile)
-                        SettingsDraftButtons(store: store, group: .appleTV)
+                    if Self.showsProfile(account: account) {
+                        Group {
+                            // A tvOS App Development profile, which the
+                            // iPhone one can't stand in for.
+                            signingField("tvOS profile", $store.draft.edited.signingTvosProfile)
+                            SettingsDraftButtons(store: store, group: .appleTV)
+                        }
+                        // Frozen for a save's round trip, and while
+                        // config.yaml doesn't parse, as the other rows are.
+                        .disabled(store.isSaving || store.parseError != nil)
                     }
-                    .paidOnly(paidReason)
-                    // Frozen for a save's round trip, and while config.yaml
-                    // doesn't parse, as the other rows are.
-                    .disabled(store.isSaving || store.parseError != nil)
                 }
             }
         }
@@ -98,6 +139,7 @@ struct AppleTVSettingsSection: View {
                             .tag(saved)
                     }
                 }
+                .controlText()
                 .labelsHidden()
                 .pickerStyle(.menu)
                 AtOnceFailureLine(text: store.atOnceFailure[.defaultTV])

@@ -58,7 +58,7 @@ struct ReinstallSheet: View {
         HStack(spacing: 12) {
             // Keyed on the build's own bundle id — see the same call in
             // `BuildLogView` for why that is the right key here.
-            AppIcon(name: build.app, size: 36, image: artwork.image(for: build.bundleId))
+            AppIcon(displayName: BuildsView.appName(for: build, apps: config.apps), size: 36, image: artwork.image(for: build.bundleId))
             VStack(alignment: .leading, spacing: 2) {
                 Text(Self.title(appName: BuildsView.appName(for: build, apps: config.apps)))
                     .font(AppFont.bodyMedium)
@@ -127,6 +127,12 @@ struct ReinstallSheet: View {
         }
     }
 
+    /// What the sheet says when the slot is taken, naming what holds it.
+    static func busyMessage(_ busy: ConfigStore.Busy?) -> String {
+        guard let busy else { return "Graft is busy. Wait for it to finish, then choose Reinstall… again." }
+        return "\(busy.explanation), then choose Reinstall… again."
+    }
+
     /// `--reinstall-build` for the build with this `id`, with sudden and
     /// automatic termination held off from start to end, however it ends
     /// (the try14 delta audit, D14-APP-2). It pushes to the phone and records
@@ -146,6 +152,15 @@ struct ReinstallSheet: View {
 
     @MainActor
     private func runReinstall() async {
+        // The busy slot, as a build takes it: no build, update or re-sign of
+        // this app starts halfway through, and with the slot taken the
+        // re-install doesn't run. Let go when it ends; the slot coming free
+        // starts the Day 7 pass (`ContentView.resignsWhenFreed`).
+        guard config.beginReinstall(appName: build.app) else {
+            state = .failed(message: Self.busyMessage(config.busy))
+            return
+        }
+        defer { config.endReinstall(appName: build.app) }
         state = .running(stage: "starting")
         do {
             let result = try await Self.reinstall(build: build.id, runner: runner, hold: hold) { event in

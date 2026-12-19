@@ -119,10 +119,10 @@ struct DeviceLiveContainerSection: View {
         setUpButton(installed: !status.instances.isEmpty, updateAvailable: status.updateAvailable, account: account)
     }
 
-    /// Update LiveContainer…'s style: filled with the app's tint, as Get
+    /// Update LiveContainer…'s style: filled (`FilledButtonStyle`), as Get
     /// latest from App Store is on an app's page without an IPA. A value,
     /// so a test can say which.
-    static let filledStyle = BorderedProminentButtonStyle()
+    static let filledStyle = FilledButtonStyle()
     /// What LiveContainer is for, on the not-installed line's tooltip. It
     /// signs each app as you import it, which is how a guest app runs (the
     /// README's LiveContainer section).
@@ -138,10 +138,47 @@ struct DeviceLiveContainerSection: View {
     /// failed), the copy and its version alone. A legacy copy, which the CLI
     /// never counts as having an update, gets no status.
     nonisolated static func instanceLine(_ instance: LCInstanceRecord, latest: LCStatusRecord.Latest?) -> String {
-        let copy = "\(instance.displayName) \(instance.version)"
-        guard let latest, instance.role != "legacy" else { return copy }
-        let behind = instance.version.compare(latest.version, options: .numeric) == .orderedAscending
+        versionLine(name: instance.displayName, version: instance.version,
+                    legacy: instance.role == "legacy", latest: latest)
+    }
+
+    nonisolated private static func versionLine(name: String, version: String, legacy: Bool,
+                                                latest: LCStatusRecord.Latest?) -> String {
+        let copy = "\(name) \(version)"
+        guard let latest, !legacy else { return copy }
+        let behind = version.compare(latest.version, options: .numeric) == .orderedAscending
         return behind ? "\(copy) · \(latest.version) available" : "\(copy) · up to date"
+    }
+
+    /// One line of the copies' list. `instance` is the copy the line is
+    /// about, so the view can warn under a wildcard-signed one; nil for a
+    /// line that speaks for several.
+    struct InstanceListLine: Equatable {
+        let text: String
+        let dim: Bool
+        let instance: LCInstanceRecord?
+    }
+
+    /// The copies' lines. Two or more copies on one version, none wildcard
+    /// signed or legacy, say it once, as "LiveContainer 3.7.2 · 3.8.15
+    /// available", with a dim line naming them. Any other set gets one line
+    /// per copy (`instanceLine`), so a version that differs, a warning or a
+    /// legacy copy is never folded away.
+    nonisolated static func instanceLines(_ instances: [LCInstanceRecord],
+                                          latest: LCStatusRecord.Latest?) -> [InstanceListLine] {
+        if instances.count >= 2, let version = instances.first?.version,
+           instances.allSatisfy({ $0.version == version && !$0.wildcardSigned && $0.role != "legacy" }) {
+            return [
+                InstanceListLine(text: versionLine(name: "LiveContainer", version: version, legacy: false, latest: latest),
+                                 dim: false, instance: nil),
+                InstanceListLine(text: "\(instances.count) copies on this device: "
+                                    + instances.map(\.displayName).joined(separator: ", "),
+                                 dim: true, instance: nil),
+            ]
+        }
+        return instances.map {
+            InstanceListLine(text: instanceLine($0, latest: latest), dim: false, instance: $0)
+        }
     }
 
     /// The line under a copy signed with a wildcard profile, naming the
@@ -310,21 +347,26 @@ struct DeviceLiveContainerSection: View {
                 .help(Self.whatItDoes)
         } else {
             VStack(alignment: .leading, spacing: 4) {
-                ForEach(status.instances) { instance in
+                ForEach(Array(Self.instanceLines(status.instances, latest: status.latest).enumerated()), id: \.offset) { _, line in
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(Self.instanceLine(instance, latest: status.latest))
-                            .font(AppFont.monoSmall)
-                            .foregroundStyle(instance.wildcardSigned ? Palette.warn : Palette.text)
-                            .lineLimit(1)
-                            // Where builds go, once one can (2.4): a copy
-                            // that isn't signed for any app.
-                            .help(instance.wildcardSigned ? wildcardSaid : Self.readyLine(name: device.name))
-                        if instance.wildcardSigned {
-                            Text(wildcardSaid)
+                        if line.dim {
+                            dim(line.text)
+                        } else {
+                            let wildcard = line.instance?.wildcardSigned ?? false
+                            Text(line.text)
                                 .font(AppFont.monoSmall)
-                                .foregroundStyle(Palette.warn)
-                                .lineLimit(3)
-                                .fixedSize(horizontal: false, vertical: true)
+                                .foregroundStyle(wildcard ? Palette.warn : Palette.text)
+                                .lineLimit(1)
+                                // Where builds go, once one can: a copy
+                                // that isn't signed for any app.
+                                .help(wildcard ? wildcardSaid : Self.readyLine(name: device.name))
+                            if wildcard {
+                                Text(wildcardSaid)
+                                    .font(AppFont.monoSmall)
+                                    .foregroundStyle(Palette.warn)
+                                    .lineLimit(3)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                     }
                 }

@@ -1,8 +1,8 @@
 import SwiftUI
 
 /// The app pane's update line (spec 4.2, D§6.1 item 5), under the header:
-/// "Update available: App Store 4.2.0 · 1 tweak · iPhone 15 Pro and iPad
-/// mini" and Update… right after it, at the regular size, where it's seen
+/// "Update available: App Store 4.2.0 · 1 tweak · for iPhone 15 Pro and
+/// iPad mini" and Update… right after it, at the regular size, where it's seen
 /// beside what it updates (under the headline when the two don't fit on one
 /// line, `headlineAndUpdate`), with notes for a newer version this Mac can't get and
 /// for a device block, which is advisory (review S3). The headline names the

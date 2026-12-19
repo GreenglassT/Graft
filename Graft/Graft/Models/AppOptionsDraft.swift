@@ -6,7 +6,7 @@ import Foundation
 /// The seven fields used to be written out four times over in EditAppSheet —
 /// `@State` declarations, `init` seeds, the `hasChanges` disjunction, and the
 /// `save()` ternaries — so adding an eighth meant four correct edits with
-/// nothing to catch a miss. Forgetting `hasChanges` greys Save out forever on a
+/// nothing to catch a miss. Forgetting `hasChanges` grays Save out forever on a
 /// real change; forgetting `save()` drops the field silently. Neither is a
 /// compile error and neither shows up in a test of the view.
 ///

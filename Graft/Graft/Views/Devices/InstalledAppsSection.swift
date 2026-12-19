@@ -442,7 +442,7 @@ struct DeviceAppTile: View {
             // configured apps; this one runs to everything on the phone, so a
             // slightly denser row is worth it over the length this section
             // actually reaches.
-            AppIcon(name: app.name, size: 20, image: icon)
+            AppIcon(displayName: app.name, size: 20, image: icon)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 8) {
                     Text(app.name)

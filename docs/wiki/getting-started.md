@@ -48,7 +48,9 @@ too (see [Decrypt on a jailbroken device](getting-an-ipa.md#decrypt-on-a-jailbro
   have, and Settings switches later.
   - A **free Apple ID**, with LiveContainer on the device. Graft builds
     unsigned IPAs and delivers them to LiveContainer, which signs them when
-    you import them. Graft never signs anything itself on this account.
+    you import them. Graft signs nothing itself on this account, except an
+    Apple TV app, which it signs with the certificate your own Xcode makes
+    (see [Apple TV with a free Apple ID](apple-tv.md#apple-tv-with-a-free-apple-id)).
   - A **paid Apple Developer account**, with a development
     certificate exported as a `.p12` and a provisioning profile (a wildcard
     profile is simplest) that includes your device.
@@ -59,6 +61,7 @@ too (see [Decrypt on a jailbroken device](getting-an-ipa.md#decrypt-on-a-jailbro
 |---|---|
 | Build and deliver to LiveContainer | LiveContainer on the device. With a free Apple ID, install it with SideStore, AltStore, iloader or Impactor, which also refresh it every 7 days. |
 | Install an app as a standalone app (Sideload) | A paid membership, its `.p12` and a profile that includes the device. |
+| Install on an Apple TV | A paid membership, its `.p12` and a tvOS profile that includes the TV. Or a free Apple ID in Xcode 26 or later, with the TV paired in Xcode (see [Apple TV with a free Apple ID](apple-tv.md#apple-tv-with-a-free-apple-id)). |
 | Install or update LiveContainer from Graft | A paid membership and an App Store Connect API key, set up in Settings › Account and signing. |
 | Make each app's provisioning profile automatically | A paid membership and an App Store Connect API key, set up in Settings › Account and signing. |
 | Search the App Store | Nothing. No Apple ID is involved. |

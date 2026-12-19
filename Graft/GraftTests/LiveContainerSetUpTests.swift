@@ -44,6 +44,8 @@ struct FakeLiveContainerCLI {
           if [ -f "$D/behind" ]; then V=3.8.0; U=true; fi
           I='[{"bundle_id":"\(p)","version":"'"$V"'","role":"primary","wildcard_signed":false}]'
           if [ -f "$D/no-primary" ]; then I='[]'; fi
+          if [ -f "$D/three-same" ]; then I='[{"bundle_id":"\(p)","version":"3.7.2","role":"primary","wildcard_signed":false},{"bundle_id":"\(p)2","version":"3.7.2","role":"2","wildcard_signed":false},{"bundle_id":"\(p)3","version":"3.7.2","role":"3","wildcard_signed":false}]'; fi
+          if [ -f "$D/three-mixed" ]; then I='[{"bundle_id":"\(p)","version":"3.7.2","role":"primary","wildcard_signed":false},{"bundle_id":"\(p)2","version":"3.8.14","role":"2","wildcard_signed":false},{"bundle_id":"\(p)3","version":"3.7.2","role":"3","wildcard_signed":false}]'; fi
           M=graft
           if [ -f "$D/altstore" ]; then M=altstore; fi
           printf '%s\\n' '{"type":"lc-status","udid":"\(udid)","reachable":true,"instances":'"$I"',"managed_by":"'"$M"'","latest":{"version":"3.8.14","channel":"nightly"},"update_available":'"$U"',"sources":{},"certificate_pushed":'"$P"',"free_setup_steps":[\(steps)]}'
@@ -92,7 +94,7 @@ struct FakeLiveContainerCLI {
     }
 
     /// Turn a marker on or off: `fail-check`, `fail-install`, `hang-install`,
-    /// `fail-push`, `no-primary`, `behind` (an older copy, with an update
+    /// `fail-push`, `no-primary`, `three-same` and `three-mixed` (three copies), `behind` (an older copy, with an update
     /// out), `altstore`, `hold-status`, `no-key`,
     /// `devmode-off`, `devmode-on`, or `cert.mark` (the certificate's record).
     func set(_ marker: String, _ on: Bool = true) throws {
@@ -241,7 +243,7 @@ final class LiveContainerSetUpTests: XCTestCase {
         guard case let .failed(message)? = setUp.states[.install] else {
             return XCTFail("the install should have failed: \(setUp.states)")
         }
-        XCTAssertTrue(message.contains("installing"), message)
+        XCTAssertTrue(message.contains("Installing"), message)
         XCTAssertEqual(setUp.states[.pushCert], .notRun)
         XCTAssertEqual(setUp.left, [.install, .pushCert])
     }
@@ -1064,7 +1066,7 @@ final class LiveContainerSetUpTests: XCTestCase {
     }
 
     /// The share of `node`'s own pixels in a saturated, bright color: the
-    /// app's tint, where a button is filled with it.
+    /// app's fill, where a button is filled with it.
     private func tintShare(of node: AccessibilityTree.Node, in box: Hosted) throws -> Double {
         let found = AccessibilityTree.frame(of: node)
         let frame = try XCTUnwrap(found, "\(node.name) has no frame")
@@ -1131,13 +1133,13 @@ final class LiveContainerSetUpTests: XCTestCase {
         XCTAssertFalse(store.isBusy, "nothing is running")
     }
 
-    /// Set up is filled with the app's tint (a prominent style), and keeps
+    /// Set up is filled with the app's fill (`FilledButtonStyle`), and keeps
     /// its place: the sheet's first button, with Close the footer's last.
     /// The pixels skip when a prominent button draws gray (the test host
     /// isn't the active app), and are read with the sheet's window key
     /// again once the probe has taken key from it (`makeKeyForDrawing`).
     func test_set_up_is_filled_and_keeps_its_place() async throws {
-        XCTAssertTrue(type(of: SetUpLiveContainerSheet.setUpStyle) == BorderedProminentButtonStyle.self, "prominent")
+        XCTAssertTrue(type(of: SetUpLiveContainerSheet.setUpStyle) == FilledButtonStyle.self, "prominent")
         let cli = try FakeLiveContainerCLI(for: self, udid: Self.udid)
         let (box, _) = try await hostedSheet(account: .paid, cli: cli, optionsOpen: false)
         let nodes = try AccessibilityTree.nodes(in: box.window)
@@ -1273,6 +1275,40 @@ final class LiveContainerSetUpTests: XCTestCase {
             XCTAssertTrue(titled, "the sheet's title is \(title)")
             XCTAssertTrue(buttons.contains(expected.verb), "its run button is \(expected.verb): \(buttons)")
             takeDown(sheet)
+        }
+    }
+
+    /// The card draws what `instanceLines` decides: three copies on one
+    /// version show one status line and the dim line naming them; copies on
+    /// different versions show a line each.
+    func test_the_card_folds_copies_on_one_version_into_one_line() async throws {
+        try AccessibilityTree.requireServed()
+        for (marker, expected, absent) in [
+            ("three-same",
+             ["LiveContainer 3.7.2 · 3.8.14 available",
+              "3 copies on this device: LiveContainer, LiveContainer2, LiveContainer3"],
+             ["LiveContainer2 3.7.2 · 3.8.14 available", "LiveContainer3 3.7.2 · 3.8.14 available"]),
+            ("three-mixed",
+             ["LiveContainer 3.7.2 · 3.8.14 available", "LiveContainer2 3.8.14 · up to date",
+              "LiveContainer3 3.7.2 · 3.8.14 available"],
+             ["3 copies on this device: LiveContainer, LiveContainer2, LiveContainer3"]),
+        ] {
+            let cli = try FakeLiveContainerCLI(for: self, udid: Self.udid)
+            try cli.set(marker)
+            let store = LiveContainerStore(runner: cli.runner)
+            await store.load(udid: Self.udid)
+            let device = try XCTUnwrap(deviceRecord())
+            let card = hosted(
+                DeviceLiveContainerSection(device: device, store: store, account: .paid,
+                                           confirmingRemove: .constant(false)),
+                width: 700
+            )
+            try await Task.sleep(nanoseconds: 300_000_000)
+            settle(card)
+            let texts = try AccessibilityTree.texts(in: card.window)
+            for line in expected { XCTAssertTrue(texts.contains(line), "\(marker): \(line) in \(texts)") }
+            for line in absent { XCTAssertFalse(texts.contains(line), "\(marker): \(line) in \(texts)") }
+            takeDown(card)
         }
     }
 

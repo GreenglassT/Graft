@@ -4,6 +4,8 @@ import SwiftUI
 
 struct CanisterView: View {
     @ObservedObject var store: CanisterStore
+    /// The filenames in the tweaks library, for the "Downloaded" mark.
+    var downloadedFilenames: Set<String> = []
     @State private var query: String = ""
     @State private var selected: CanisterPackage.ID?
     @State private var searchTask: Task<Void, Never>?
@@ -89,11 +91,17 @@ struct CanisterView: View {
                     // empty header is a sort button with no name, and VoiceOver
                     // announces the column by it on every row.
                     TableColumn(Self.downloadLabel) { pkg in
-                        Button(Self.downloadLabel) {
-                            Task { await runDownload(pkg) }
+                        if let file = DownloadedMark.filename(
+                            packageId: pkg.packageId, version: pkg.version, in: downloadedFilenames
+                        ) {
+                            DownloadedMark(filename: file)
+                        } else {
+                            Button(Self.downloadLabel) {
+                                Task { await runDownload(pkg) }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
                     }
                     .width(Self.downloadWidth)
                 }
@@ -169,6 +177,85 @@ struct CanisterView: View {
         } catch {
             store.lastError = error.localizedDescription
         }
+    }
+}
+
+/// The label a Canister or Repos row shows in place of its Download button
+/// when the tweaks library already holds that package's file. Graft names a
+/// fetched file `<package id>_<version>[_<arch>].deb`, so a row matches a
+/// library file with exactly that start, followed by `_` or the extension: a
+/// longer id or version that shares the start (`com.a.b_1.0` against
+/// `com.a.bc_1.0`, or `_1.0` against `_1.0.1`) doesn't match. The id and
+/// version are written as the CLI writes them into a name (`libraryPart`).
+struct DownloadedMark: View {
+    let filename: String
+
+    static let label = "Downloaded"
+
+    /// "In your tweaks: example-tweak_1.0.0_iphoneos-arm64.deb. Delete it
+    /// there to download it again."
+    static func help(_ filename: String) -> String {
+        "In your tweaks: \(filename). Delete it there to download it again."
+    }
+
+    /// A name's part as the CLI writes it into a library filename: anything
+    /// but letters, digits and `.+~-` becomes `_` (an epoch's `1:2.0` is
+    /// `1_2.0`).
+    static func libraryPart(_ part: String) -> String {
+        String(part.unicodeScalars.map { scalar -> Character in
+            switch scalar {
+            case "A"..."Z", "a"..."z", "0"..."9", ".", "+", "~", "-": return Character(scalar)
+            default: return "_"
+            }
+        })
+    }
+
+    /// Whether a section's pane shows the mark, so the library is read when
+    /// it opens.
+    static func readsLibrary(_ section: SidebarSection) -> Bool {
+        section == .canister || section == .repos
+    }
+
+    /// The library file for this package and version, the first by name when
+    /// the library holds several architectures of it; nil when none.
+    static func filename(packageId: String, version: String, in files: Set<String>) -> String? {
+        // The CLI drops leading dots from the whole name.
+        var stem = "\(libraryPart(packageId))_\(libraryPart(version))"
+        while stem.hasPrefix(".") { stem.removeFirst() }
+        return files.sorted().first { file in
+            file == stem + ".deb" || file.hasPrefix(stem + "_")
+        }
+    }
+
+    var body: some View {
+        Text(Self.label)
+            .font(AppFont.monoSmall)
+            .foregroundStyle(Palette.textDim)
+            .lineLimit(1)
+            .help(Self.help(filename))
+    }
+}
+
+/// Runs `reload` each time a Canister or Repos Download lands, so the library
+/// the "Downloaded" mark reads holds the new file.
+struct ReloadsLibraryOnDownload: ViewModifier {
+    @ObservedObject var canister: CanisterStore
+    @ObservedObject var repos: RepoStore
+    let reload: () -> Void
+
+    static func landed(_ note: FetchNote?) -> Bool {
+        if case .downloaded? = note { return true }
+        return false
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: canister.fetchResult) { note in
+                if Self.landed(note) { reload() }
+            }
+            .onChange(of: repos.fetchResult) { note in
+                if Self.landed(note) { reload() }
+            }
     }
 }
 

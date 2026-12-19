@@ -995,6 +995,21 @@ final class SidebarSectionRowTests: XCTestCase {
         }
     }
 
+    /// The numbers above are what a Mac shows: AppKit draws the selected
+    /// sidebar row in the app's accent when the Mac's accent is Multicolor,
+    /// the default. The built app names AccentColor as that accent, and the
+    /// asset is `Palette.accentSelect`.
+    func test_the_apps_accent_is_the_selection_fill() throws {
+        XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "NSAccentColorName") as? String, "AccentColor",
+                       "the app names no accent, so macOS draws the selection in system blue")
+        let asset = try XCTUnwrap(NSColor(named: "AccentColor", bundle: .main), "no AccentColor asset in the app")
+        let got = try XCTUnwrap(asset.usingColorSpace(.sRGB), "no sRGB for the AccentColor asset")
+        let want = try Self.components(Palette.accentSelect)
+        XCTAssertEqual(got.redComponent, want.r, accuracy: 0.5 / 255)
+        XCTAssertEqual(got.greenComponent, want.g, accuracy: 0.5 / 255)
+        XCTAssertEqual(got.blueComponent, want.b, accuracy: 0.5 / 255)
+    }
+
     /// A selected section row's words and icon are `Palette.text`, as a
     /// selected app's are: drawn where the list's own color is dark (the
     /// light scheme's), the selected row still draws light on the

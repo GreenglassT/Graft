@@ -38,6 +38,7 @@
 		1BCF3016E6A27829A95B9FEE /* BuildsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52FE48F1CFA1DA5B6B157143 /* BuildsView.swift */; };
 		1C0112A9BFC90E013E977E3A /* StagedIPAStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 827D0A73347230D501EBEA39 /* StagedIPAStoreTests.swift */; };
 		1D3946F7C061B794B95EE006 /* CanisterView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBDC72958241033BEECCCD36 /* CanisterView.swift */; };
+		1DA22969ECD2DBDB230B85D0 /* XcodeTVChecklistView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D319EA88567B787E35791B0C /* XcodeTVChecklistView.swift */; };
 		1E9109BF0D248863C63A0FE7 /* BuildLogPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 465AF463271CA55351FBA299 /* BuildLogPanel.swift */; };
 		1E97B24946CC8CEB37FED658 /* TerminationHoldTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B35A83A236F741FDEF0161EB /* TerminationHoldTests.swift */; };
 		1F16E49E8A73F6534225F64B /* BuildNotifier.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10CF03145D237FE5A0383DD /* BuildNotifier.swift */; };
@@ -69,10 +70,12 @@
 		31725A38940DF1325BC91E89 /* DumpSetting.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC955738AFC800107F300810 /* DumpSetting.swift */; };
 		3174DF43CEC58CBFBC2F2FAA /* AddAppFromIPA.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00B804F74CDE905C2E751FB9 /* AddAppFromIPA.swift */; };
 		318C1EB46EB5EA0DB30D6761 /* TweaksStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68D90901180E6C3CF79F938E /* TweaksStoreTests.swift */; };
+		324DE3947D02C49024DE4EF6 /* XcodeTVTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34AC6EB22A9EFFA559FDAB43 /* XcodeTVTests.swift */; };
 		33640C400A31B2468437FF3E /* DevicesStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BC7F60819606BBFED7FB350 /* DevicesStore.swift */; };
 		341B1307D831981240B87A2A /* BuildEventTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 562BDF92D52A938C5D6CC905 /* BuildEventTests.swift */; };
 		34E2365B4F2EA8C2F80A2BE8 /* DumpedIPAFileTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6748FFC6224DA846C2F46C8 /* DumpedIPAFileTests.swift */; };
 		354435E355D6EFEE8440EC83 /* LoginShell.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5034CF1F34027C3D871A7F9 /* LoginShell.swift */; };
+		3707FAAE051173D748039C5C /* XcodeTVExpiryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02B18CD0A70BCD6F6A0366F6 /* XcodeTVExpiryTests.swift */; };
 		384812F33D749CC4EF1CC61B /* ReposView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B547B954FA6F948A77DAEA2 /* ReposView.swift */; };
 		387EE73F429E8427C4BBEFD8 /* JailbreakDumpingSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 41AE9F70A4F2A502CDC74649 /* JailbreakDumpingSection.swift */; };
 		3A2FEF7F4BE2BFB9E6BF1463 /* AppStoreVersionsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D1147AA71283F9505153FDC /* AppStoreVersionsSheet.swift */; };
@@ -106,15 +109,18 @@
 		520CC0C065E4902B55369595 /* GraftApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E6BA115F456EAD93F39687F /* GraftApp.swift */; };
 		52E5C31F4046B43D0E748BB4 /* ObservableStoresTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6AAEDA81B754618E471E350D /* ObservableStoresTests.swift */; };
 		53D1D23D643EF815B0B1DDCC /* DeviceDecryptSectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 061CE2182497C1A950EB92FB /* DeviceDecryptSectionTests.swift */; };
+		54DA38A6B5121DAB5FA96C75 /* XcodeTVStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 932C61718889C61EC862ED8A /* XcodeTVStore.swift */; };
 		553182D6E69FBAD51B9247AE /* AddAppSearchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 236BC0EFD3809669C9355452 /* AddAppSearchTests.swift */; };
 		56AAD88D894CA2C99A268261 /* Palette.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA7A30BFB48A42A0CAC29B65 /* Palette.swift */; };
 		5956415B9C1C8B8BA76C867E /* DeviceAppsSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = DBFCD708D41D5E2C7D04A05D /* DeviceAppsSection.swift */; };
 		5985FE01D1573FF7963854CC /* OpenWithJITSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = D434F864CDEBD26F1E1EFC0E /* OpenWithJITSheet.swift */; };
 		59E186780B9845AFC26D770D /* AccessibilityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5418BBFDE7984E3B4715272E /* AccessibilityTests.swift */; };
 		5BCA6D475E886966C965B1CD /* PlistKeyListEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF5586AE33E17C2C16661C61 /* PlistKeyListEditor.swift */; };
+		5D517D533B94509B2D604920 /* XcodeTVRecords.swift in Sources */ = {isa = PBXBuildFile; fileRef = 03A47362924624AD6BBFD2BD /* XcodeTVRecords.swift */; };
 		5E265441F4D62126ADE78547 /* SaveIPA.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33F4B40C5E3FA9E3DCD854E5 /* SaveIPA.swift */; };
 		5E8CA6F83A1794E9769FB61D /* FreeAccountTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50369F58C82B45F6E106BF6D /* FreeAccountTests.swift */; };
 		5EA68D5FBE5A5D9DE8273BCC /* Yams in Frameworks */ = {isa = PBXBuildFile; productRef = 1AD89431959359FEEE245ABE /* Yams */; };
+		641C9B420745EC54217336B6 /* XcodeTVExpiry.swift in Sources */ = {isa = PBXBuildFile; fileRef = 41778505459B99C6041FD2DC /* XcodeTVExpiry.swift */; };
 		6550883F509556011F28BEE3 /* SetupJailbreakDumpingSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D6E738883725DE33175B2D6 /* SetupJailbreakDumpingSheet.swift */; };
 		660895BA174F2D3F271E84E7 /* TweaksStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 279E3FABBF55948036363465 /* TweaksStore.swift */; };
 		6BF56D97635F62B29DCD71B6 /* WhatsNew.swift in Sources */ = {isa = PBXBuildFile; fileRef = 383D36964C2805EF5ABB2B65 /* WhatsNew.swift */; };
@@ -277,8 +283,10 @@
 		00B804F74CDE905C2E751FB9 /* AddAppFromIPA.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddAppFromIPA.swift; sourceTree = "<group>"; };
 		02A25C89581A6C6C7EFDC5CC /* RebuildGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RebuildGate.swift; sourceTree = "<group>"; };
 		02AB88EF6C89E114CBDC41D5 /* JITRecords.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JITRecords.swift; sourceTree = "<group>"; };
+		02B18CD0A70BCD6F6A0366F6 /* XcodeTVExpiryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XcodeTVExpiryTests.swift; sourceTree = "<group>"; };
 		02E0E18795BD52B69411574C /* DeviceSidebarRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceSidebarRow.swift; sourceTree = "<group>"; };
 		02E3AEB0732341826F671101 /* PlayCoverNoticeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayCoverNoticeTests.swift; sourceTree = "<group>"; };
+		03A47362924624AD6BBFD2BD /* XcodeTVRecords.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XcodeTVRecords.swift; sourceTree = "<group>"; };
 		0508AEF38B810C42DDAA9321 /* DeliveryState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeliveryState.swift; sourceTree = "<group>"; };
 		061CE2182497C1A950EB92FB /* DeviceDecryptSectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceDecryptSectionTests.swift; sourceTree = "<group>"; };
 		077AFE5691571F2E6C3AE3CB /* CachePaneView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CachePaneView.swift; sourceTree = "<group>"; };
@@ -336,6 +344,7 @@
 		3374C409C1A649D4E2ADD6E4 /* CLIContract.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CLIContract.swift; sourceTree = "<group>"; };
 		33F4B40C5E3FA9E3DCD854E5 /* SaveIPA.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SaveIPA.swift; sourceTree = "<group>"; };
 		34760AF5379D74859489D030 /* ExportStagingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportStagingTests.swift; sourceTree = "<group>"; };
+		34AC6EB22A9EFFA559FDAB43 /* XcodeTVTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XcodeTVTests.swift; sourceTree = "<group>"; };
 		364E79246A6E9F789B3B9394 /* DeviceSwitcherTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceSwitcherTests.swift; sourceTree = "<group>"; };
 		36D8CE0127BC73F5CB3C75DA /* MainWindowCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainWindowCommands.swift; sourceTree = "<group>"; };
 		383D36964C2805EF5ABB2B65 /* WhatsNew.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WhatsNew.swift; sourceTree = "<group>"; };
@@ -344,6 +353,7 @@
 		40ED98D30D2316CBAE242EAD /* ReinstallSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReinstallSheet.swift; sourceTree = "<group>"; };
 		4125306C494486DDC1CABA93 /* NoDeviceLine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoDeviceLine.swift; sourceTree = "<group>"; };
 		415624CD9ED8A29759E7C036 /* AppleSilicon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleSilicon.swift; sourceTree = "<group>"; };
+		41778505459B99C6041FD2DC /* XcodeTVExpiry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XcodeTVExpiry.swift; sourceTree = "<group>"; };
 		41AE9F70A4F2A502CDC74649 /* JailbreakDumpingSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JailbreakDumpingSection.swift; sourceTree = "<group>"; };
 		4305FDCE7C917D494D28C93D /* SecretField.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecretField.swift; sourceTree = "<group>"; };
 		45F65AD23775191BA961E9AA /* ObservedOptionalObject.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ObservedOptionalObject.swift; sourceTree = "<group>"; };
@@ -429,6 +439,7 @@
 		9174B0AFB5B0969F8EB78A59 /* JITRecordsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JITRecordsTests.swift; sourceTree = "<group>"; };
 		91AB85E6AFA5087849244E26 /* ChildInputTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChildInputTests.swift; sourceTree = "<group>"; };
 		92BBBA2AC2B20E9747DC5124 /* TweakRecordTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TweakRecordTests.swift; sourceTree = "<group>"; };
+		932C61718889C61EC862ED8A /* XcodeTVStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XcodeTVStore.swift; sourceTree = "<group>"; };
 		93A3762DC36DDCA438F1E9C5 /* AddAppFromIPATests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddAppFromIPATests.swift; sourceTree = "<group>"; };
 		93C857673066298A1CDEF564 /* JITSessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JITSessionTests.swift; sourceTree = "<group>"; };
 		9820B3BE7DF36BCF55170B21 /* DeviceDeveloperModeRowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceDeveloperModeRowTests.swift; sourceTree = "<group>"; };
@@ -488,6 +499,7 @@
 		CF09509EF404F37506F04CC8 /* DecryptUnavailableTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DecryptUnavailableTests.swift; sourceTree = "<group>"; };
 		D01249DBF67E2A1413636723 /* AppPageLayoutBTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppPageLayoutBTests.swift; sourceTree = "<group>"; };
 		D0C315A2DB10AE8630D4F9BA /* PassedThrough.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PassedThrough.swift; sourceTree = "<group>"; };
+		D319EA88567B787E35791B0C /* XcodeTVChecklistView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XcodeTVChecklistView.swift; sourceTree = "<group>"; };
 		D3C0E8614B0B09B0E52A5D55 /* AdvancedOptionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdvancedOptionsTests.swift; sourceTree = "<group>"; };
 		D434F864CDEBD26F1E1EFC0E /* OpenWithJITSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenWithJITSheet.swift; sourceTree = "<group>"; };
 		D59DDBC6B3A9457D989A748E /* AddAppDeliveryDefaultTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddAppDeliveryDefaultTests.swift; sourceTree = "<group>"; };
@@ -637,6 +649,8 @@
 				677555A8552AD2397888C10F /* SetupNeed.swift */,
 				9A03FA2B8A9419559AED6AFF /* Storefronts.swift */,
 				611E184E3656859548882EA0 /* UpdateRecords.swift */,
+				41778505459B99C6041FD2DC /* XcodeTVExpiry.swift */,
+				03A47362924624AD6BBFD2BD /* XcodeTVRecords.swift */,
 			);
 			path = Models;
 			sourceTree = "<group>";
@@ -822,6 +836,8 @@
 				F496F0939020337B219015B0 /* UpdateStoreTests.swift */,
 				9FEE9DEB4ACB4D08E2A3AE1E /* WhatsNewTests.swift */,
 				1329F38DF601CEC2E6944512 /* WindowLayoutTests.swift */,
+				02B18CD0A70BCD6F6A0366F6 /* XcodeTVExpiryTests.swift */,
+				34AC6EB22A9EFFA559FDAB43 /* XcodeTVTests.swift */,
 			);
 			path = GraftTests;
 			sourceTree = "<group>";
@@ -867,6 +883,7 @@
 				2D8B566702C44EC8361BAB6C /* TerminationHold.swift */,
 				279E3FABBF55948036363465 /* TweaksStore.swift */,
 				249BFFE7D84838A99163904A /* UpdateStore.swift */,
+				932C61718889C61EC862ED8A /* XcodeTVStore.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -913,6 +930,7 @@
 				4D6E738883725DE33175B2D6 /* SetupJailbreakDumpingSheet.swift */,
 				EA78DB2BDFB5920FA1E2672B /* SetUpLiveContainerSheet.swift */,
 				15C9DE4AD0DFDF6D1A3C763D /* SSHPasswordSheet.swift */,
+				D319EA88567B787E35791B0C /* XcodeTVChecklistView.swift */,
 			);
 			path = Devices;
 			sourceTree = "<group>";
@@ -1172,6 +1190,10 @@
 				FC9E41B4072AE01E6982B459 /* UpdateRecords.swift in Sources */,
 				9BE29911CAE3D105F0B28804 /* UpdateStore.swift in Sources */,
 				6BF56D97635F62B29DCD71B6 /* WhatsNew.swift in Sources */,
+				1DA22969ECD2DBDB230B85D0 /* XcodeTVChecklistView.swift in Sources */,
+				641C9B420745EC54217336B6 /* XcodeTVExpiry.swift in Sources */,
+				5D517D533B94509B2D604920 /* XcodeTVRecords.swift in Sources */,
+				54DA38A6B5121DAB5FA96C75 /* XcodeTVStore.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1292,6 +1314,8 @@
 				F3F02D4D5B6E9FCD994640F0 /* UpdateStoreTests.swift in Sources */,
 				2D76E2D7DE3B5E0B9C2B7AEC /* WhatsNewTests.swift in Sources */,
 				D40DFDFE414425879E07F77F /* WindowLayoutTests.swift in Sources */,
+				3707FAAE051173D748039C5C /* XcodeTVExpiryTests.swift in Sources */,
+				324DE3947D02C49024DE4EF6 /* XcodeTVTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1388,6 +1412,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				COMBINE_HIDPI_IMAGES = YES;
 				ENABLE_APP_SANDBOX = NO;
 				INFOPLIST_FILE = Graft/Info.plist;
@@ -1422,6 +1447,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				COMBINE_HIDPI_IMAGES = YES;
 				ENABLE_APP_SANDBOX = NO;
 				INFOPLIST_FILE = Graft/Info.plist;

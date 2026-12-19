@@ -89,6 +89,88 @@ final class AccountSettingsTests: XCTestCase {
         XCTAssertEqual(settings.account, .paid)
     }
 
+    // MARK: - One app's switch reruns Settings' checks
+
+    /// The config the checks read: each app's delivery, pin and signing, and
+    /// which apps there are. Not the tweaks, hold or name shown.
+    func test_the_checks_rerun_for_each_config_field_they_read() {
+        let was = [UpdatePlanFixture.appRecord("example")]
+        let fields: [String: Any] = [
+            "delivery": "sideload", "lc_bundle_id": "com.example.livecontainer", "auto_profile": true,
+            "profile_override": "profiles/example.mobileprovision", "platform": "tvos",
+            "bundle_id": "com.example.other", "needs_developer_mode": true,
+        ]
+        for (key, value) in fields.sorted(by: { $0.key < $1.key }) {
+            let now = [UpdatePlanFixture.appRecord("example", with: [key: value])]
+            XCTAssertTrue(ContentView.checksReadAppChange(from: was, to: now), "\(key) changed")
+        }
+        XCTAssertTrue(ContentView.checksReadAppChange(from: was, to: was + [UpdatePlanFixture.appRecord("sample")]))
+        XCTAssertTrue(ContentView.checksReadAppChange(from: was, to: []))
+    }
+
+    func test_the_checks_do_not_rerun_for_config_they_do_not_read() {
+        let was = [UpdatePlanFixture.appRecord("example")]
+        let fields: [String: Any] = [
+            "tweaks": ["example.deb"], "preferred_version": "1.2.0", "display_name": "Example+",
+            "store_country": "gb", "compression_level": 9,
+        ]
+        for (key, value) in fields.sorted(by: { $0.key < $1.key }) {
+            let now = [UpdatePlanFixture.appRecord("example", with: [key: value])]
+            XCTAssertFalse(ContentView.checksReadAppChange(from: was, to: now), "\(key) changed")
+        }
+        XCTAssertFalse(ContentView.checksReadAppChange(from: was, to: was))
+    }
+
+    /// Switching one app to Sideload from its page, Edit App or Terminal
+    /// changes the list the next read returns; the checks then run once.
+    func test_one_apps_delivery_switch_reruns_the_checks() async throws {
+        let cli = try ScriptCLI(#"""
+        dir=$(dirname "$0")
+        case " $* " in
+          *" --list "*) cat "$dir/list.txt" ;;
+          *" --check "*) printf '%s\n' '{"type":"preflight-end","ok_count":1,"fail_count":0,"account":"paid"}' ;;
+        esac
+        exit 0
+        """#, test: self)
+        let dir = cli.log.deletingLastPathComponent()
+        let list = dir.appending(path: "list.txt")
+        try UpdatePlanFixture.appLine("example", delivery: "livecontainer").write(to: list, atomically: true, encoding: .utf8)
+        let config = ConfigStore(runner: cli.runner, notify: { _ in })
+        let settings = SettingsStore(runner: cli.runner)
+        try await config.reload()
+        let before = config.apps
+        try UpdatePlanFixture.appLine("example", delivery: "sideload").write(to: list, atomically: true, encoding: .utf8)
+        try await config.reload()
+        XCTAssertEqual(before.map(\.delivery), [.livecontainer])
+        XCTAssertEqual(config.apps.map(\.delivery), [.sideload])
+
+        await ContentView.rerunChecksAfterAppChange(settings: settings, from: before, to: config.apps)
+
+        XCTAssertEqual(cli.argv().filter { $0.contains("--check") }.count, 1)
+        XCTAssertTrue(settings.hasChecked)
+
+        await ContentView.rerunChecksAfterAppChange(settings: settings, from: config.apps, to: config.apps)
+        XCTAssertEqual(cli.argv().filter { $0.contains("--check") }.count, 1, "a read that changed nothing runs none")
+    }
+
+    /// A release with no hold before it leaves the count at zero, so a later
+    /// config write still reruns the checks instead of waiting for a release.
+    func test_an_unpaired_release_leaves_later_config_writes_running_the_checks() async throws {
+        let cli = try ScriptCLI(#"""
+        case " $* " in
+          *" --check "*) printf '%s\n' '{"type":"preflight-end","ok_count":1,"fail_count":0,"account":"paid"}' ;;
+        esac
+        exit 0
+        """#, test: self)
+        let settings = SettingsStore(runner: cli.runner)
+        settings.holdSettle = .milliseconds(1)
+
+        await settings.releaseConfigWrites()
+        await settings.configWriteLanded()
+
+        XCTAssertEqual(cli.argv().filter { $0.contains("--check") }.count, 1)
+    }
+
     // MARK: - While a setup writes, nothing offers to stop it (APP-1)
 
     private static let paidReview = #"{"type":"init-result","account":"paid","config":"/tmp/x/config.yaml","change":"replaced","dry_run":true,"summary":"Everything checks out.","team_id":"ABCDE12345","profile_name":"Test Wildcard","certificate":"Apple Development: Test Person (XYZ9876543)","device_count":1,"devices":["0000XXXX-XXXXXXXXXXXXXX01"],"expires":"2027-06-01T12:00:00Z","pinned":[],"sideloads":[],"steps":[],"warnings":["GRAFT_P12_PASS is set in your shell and overrides the Keychain."]}"#
@@ -345,7 +427,7 @@ final class AccountSettingsTests: XCTestCase {
     /// front window's: what a filled button draws in this run, or about 0
     /// when this run draws none.
     private func defaultButtonFill(_ title: String) throws -> Double {
-        let probe = hosted(Button(title) {}.keyboardShortcut(.defaultAction).padding(8)
+        let probe = hosted(Button(title) {}.defaultButton().padding(8)
             .environment(\.controlActiveState, .key), width: 220)
         settle(probe, seconds: 0.2)
         defer { takeDown(probe) }
@@ -394,6 +476,25 @@ final class AccountSettingsTests: XCTestCase {
         }
         XCTAssertGreaterThan(setUpFill, 0.3, "premise: Set up is filled: \(setUpFill)")
         XCTAssertLessThan(checkFill, 0.05, "Check again isn't filled: \(checkFill)")
+    }
+
+    /// A sentence reads in the proportional font; a UDID or a path stays
+    /// monospace.
+    func test_setup_lines_are_proportional_sentences_and_monospace_identifiers() {
+        let cases: [(String, Bool)] = [
+            ("0000XXXX-XXXXXXXXXXXXXX01", true),
+            ("/Users/example/signing/dev.p12", true),
+            ("~/Library/Example/file.mobileprovision", true),
+            ("Photos and Forum stay set to Sideload.", false),
+            ("The profile covers 2 devices.", false),
+            ("Photos", true),
+            ("", false),
+        ]
+        for (line, identifier) in cases {
+            XCTAssertEqual(AccountSetupView.isIdentifier(line), identifier, line)
+            XCTAssertEqual(AccountSetupView.noteFont(line),
+                           identifier ? AppFont.monoSmall : AppFont.body, line)
+        }
     }
 
     /// The review's device list has a label, UDID, as the rows above it
@@ -561,6 +662,158 @@ final class AccountSettingsTests: XCTestCase {
         XCTAssertTrue(AccountSetupView.questionBody.contains("SideStore or a similar tool"),
                       AccountSetupView.questionBody)
         XCTAssertEqual(AccountSetupView.freeStepsIntro, "On your iPhone or iPad, if not already done:")
+    }
+
+    // MARK: - Where a free Apple ID's Apple TV setup is (spec §5.2's 2026-12-18 amendment)
+
+    /// The free result's iPhone steps, the last of them, and the result,
+    /// naming `sideloads`, the apps it left set to Sideload.
+    private static let lastFreeStep = "In LiveContainer, open Settings and tap Import Certificate from SideStore."
+    private static func freeResult(sideloads: [String] = []) -> String {
+        #"{"type":"init-result","account":"free","config":"/tmp/x/config.yaml","#
+            + #""change":"created","dry_run":false,"summary":"Set up for a free Apple ID.","team_id":null,"#
+            + #""profile_name":null,"certificate":null,"device_count":null,"devices":[],"expires":null,"pinned":[],"#
+            + #""sideloads":[\#(sideloads.map { "\"\($0)\"" }.joined(separator: ","))],"#
+            + #""steps":["Install SideStore (https://sidestore.io).","\#(lastFreeStep)"]}"#
+    }
+
+    /// The free result's screen, as a person reaches it: Get started, Free
+    /// Apple ID. The stand-in reads no stdin: a free setup sends none.
+    private func freeDone(sideloads: [String] = []) async throws -> AccountSetupStore {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("graft-account-free-tv-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        let script = dir.appendingPathComponent("graft")
+        try "#!/bin/sh\nprintf '%s\\n' '\(Self.freeResult(sideloads: sideloads))'\n"
+            .write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let store = AccountSetupStore(runner: CLIRunner(executable: script))
+        store.begin()
+        await store.chooseFree()
+        guard case let .done(result) = store.step else {
+            XCTFail("premise: on the done screen, \(store.step)")
+            throw CancellationError()
+        }
+        XCTAssertEqual(result.steps.count, 2, "premise: the iPhone steps")
+        return store
+    }
+
+    /// How many times Open Apple TV settings was pressed.
+    private final class Pressed { var count = 0 }
+
+    func test_the_apple_tv_setup_words() {
+        XCTAssertEqual(AccountSetupView.appleTVSetupLine,
+                       "Apple TV: Graft builds Apple TV apps with a free Apple ID through Xcode. "
+                       + "Settings › Apple TV walks you through it.")
+        XCTAssertEqual(AccountSetupView.appleTVSettingsLabel, SettingsRow.appleTV.openLabel)
+        XCTAssertEqual(AccountSetupView.appleTVSettingsLabel, "Open Apple TV settings")
+    }
+
+    /// The free result's screen says where Apple TV setup is, after the
+    /// iPhone steps, with Open Apple TV settings beside it, which hands the
+    /// press to the screen's owner; bounded, and whole in its tooltip. No
+    /// line says a free Apple ID can't build Apple TV apps: the result
+    /// leaves an Apple TV app set to Sideload, so its line is there to
+    /// check, with the apps read and without them. With no way to Settings
+    /// given, the line stays and the button doesn't show.
+    func test_the_free_result_says_where_apple_tv_setup_is_after_the_iphone_steps() async throws {
+        try AccessibilityTree.requireServed()
+        let store = try await freeDone(sideloads: ["tvexample"])
+        let apps = try switchCLI(apps: [("tvexample", "Example TV", "tvos", "sideload")])
+        let config = ConfigStore(runner: apps.runner, notify: { _ in })
+        _ = try await config.loadApps()
+        let pressed = Pressed()
+        let box = hosted(
+            AccountSetupView(store: store, onFinished: {}, config: config,
+                             onOpenAppleTVSettings: { pressed.count += 1 })
+                .padding(Metrics.paneGutter).frame(width: 560),
+            size: NSSize(width: 600, height: 800)
+        )
+        settle(box)
+        let nodes = try AccessibilityTree.nodes(in: box.window)
+        let shown = nodes.compactMap { $0.value as? String }
+        XCTAssertTrue(shown.contains(AccountSetupView.appleTVSideloadsLine(["Example TV"])),
+                      "premise: the Apple TV app's line, to check: \(shown)")
+        let line = try XCTUnwrap(nodes.first { ($0.value as? String) == AccountSetupView.appleTVSetupLine },
+                                 "no Apple TV line: \(shown)")
+        XCTAssertEqual(line.help, AccountSetupView.appleTVSetupLine, "whole in its tooltip")
+        let step = try XCTUnwrap(nodes.first { ($0.value as? String) == Self.lastFreeStep }, "\(shown)")
+        let top = { (node: AccessibilityTree.Node) in AccessibilityTree.frame(of: node)?.minY ?? 0 }
+        XCTAssertGreaterThan(top(line), top(step), "after the iPhone steps")
+        let button = try XCTUnwrap(nodes.first {
+            $0.role == kAXButtonRole && $0.name == AccountSetupView.appleTVSettingsLabel
+        }, "no \(AccountSetupView.appleTVSettingsLabel)")
+        XCTAssertNotEqual(button.enabled, false)
+        let said = try XCTUnwrap(AccessibilityTree.frame(of: line))
+        let drawn = try XCTUnwrap(AccessibilityTree.frame(of: button))
+        XCTAssertTrue(said.minY < drawn.midY && drawn.midY < said.maxY, "beside the line: \(said), \(drawn)")
+        XCTAssertFalse(shown.contains { $0.contains("can't build") }, "\(shown)")
+        try clickButton(named: AccountSetupView.appleTVSettingsLabel, in: box.window)
+        settle(box, seconds: 0.2)
+        XCTAssertEqual(pressed.count, 1)
+
+        let bare = hosted(AccountSetupView(store: store, onFinished: {}).padding(Metrics.paneGutter).frame(width: 560),
+                          size: NSSize(width: 600, height: 800))
+        settle(bare)
+        let bareNodes = try AccessibilityTree.nodes(in: bare.window)
+        let bareShown = bareNodes.compactMap { $0.value as? String }
+        XCTAssertTrue(bareNodes.contains { ($0.value as? String) == AccountSetupView.appleTVSetupLine }, "the line stays")
+        XCTAssertFalse(bareNodes.contains { $0.role == kAXButtonRole && $0.name == AccountSetupView.appleTVSettingsLabel })
+        // Without the apps, the line names them as the result does, in
+        // words true of an Apple TV app too.
+        XCTAssertTrue(bareShown.contains(AccountSetupView.sideloadsByNameLine(["tvexample"])),
+                      "premise: the apps' line, to check: \(bareShown)")
+        XCTAssertFalse(bareShown.contains { $0.contains("can't build") }, "\(bareShown)")
+    }
+
+    /// The first run's free screen: Open Apple TV settings is there when the
+    /// window gives it a way to Settings, and its press goes there.
+    func test_the_first_run_free_screen_passes_open_apple_tv_settings_through() async throws {
+        try AccessibilityTree.requireServed()
+        let store = try await freeDone()
+        let pressed = Pressed()
+        let box = hosted(
+            SetupView(need: .config(path: nil), isChecking: false, onCheckAgain: {}, accountSetup: store,
+                      isRelease: true, onOpenAppleTVSettings: { pressed.count += 1 }),
+            size: NSSize(width: 800, height: 900)
+        )
+        settle(box)
+        let nodes = try AccessibilityTree.nodes(in: box.window)
+        XCTAssertTrue(nodes.contains { ($0.value as? String) == AccountSetupView.appleTVSetupLine })
+        try clickButton(named: AccountSetupView.appleTVSettingsLabel, in: box.window)
+        settle(box, seconds: 0.2)
+        XCTAssertEqual(pressed.count, 1)
+    }
+
+    /// In Settings' sheet, Open Apple TV settings closes the sheet and lands
+    /// on the page's Apple TV row, as a button elsewhere does.
+    func test_in_settings_open_apple_tv_settings_closes_the_sheet_and_lands_on_apple_tv() async throws {
+        try AccessibilityTree.requireServed()
+        let setup = try await freeDone()
+        let cli = try SettingsStandIn(test: self, tv: SettingsStandIn.tv)
+        let settings = SettingsStore(runner: cli.runner)
+        settings.announce = { _ in }
+        _ = try await settings.loadSettings()
+        settings.reseedDraftIfIdle()
+        let devices = DevicesStore(runner: cli.runner)
+        devices.announce = { _ in }
+        _ = try await devices.load()
+        // A done setup opens its sheet as the page appears.
+        let pane = SettingsView(store: settings, devicesStore: devices,
+                                appStore: AppStoreStore(runner: cli.runner, shell: NoAdminShell()),
+                                account: .free, accountSetup: setup, onAddAppleTV: {})
+        let box = hosted(pane, size: NSSize(width: 900, height: 900))
+        await eventually({ box.window.attachedSheet != nil }, "the result's sheet never opened")
+        settle(box, seconds: 0.3)
+        // Read off the window the sheet is over: the sheet's own window
+        // isn't in the tree, and its controls are in that window's.
+        let withSheet = try AccessibilityTree.nodes(in: box.window)
+        let open = withSheet.first { $0.role == kAXButtonRole && $0.name == AccountSetupView.appleTVSettingsLabel }
+        AccessibilityTree.press(try XCTUnwrap(open, "no \(AccountSetupView.appleTVSettingsLabel) in the sheet"))
+        await eventually({ box.window.attachedSheet == nil }, "the sheet didn't close")
+        await eventually({ settings.highlightedRow == .appleTV }, timeout: 8, "Settings › Apple TV wasn't landed on")
+        XCTAssertNil(settings.requestedRow, "the request was taken")
     }
 
     /// Spec 7.12: the question is a noun heading with two named buttons, and
@@ -832,7 +1085,12 @@ final class AccountSettingsTests: XCTestCase {
         XCTAssertEqual(AccountSetupView.sideloadsLine(["Example+", "Bravo"]),
                        "Still set to Sideload, which a free Apple ID can't build: Example+, Bravo.")
         XCTAssertEqual(AccountSetupView.appleTVSideloadsLine(["Example TV"]),
-                       "Apple TV apps install by Sideload only, which a free Apple ID can't build: Example TV.")
+                       "Apple TV apps build through Xcode once Settings › Apple TV is set up: Example TV.")
+        XCTAssertFalse(AccountSetupView.appleTVSideloadsLine(["Example TV"]).contains("can't"),
+                       "a free Apple ID builds Apple TV apps through Xcode")
+        // Without the apps read, which are Apple TV apps isn't known.
+        XCTAssertEqual(AccountSetupView.sideloadsByNameLine(["Example+", "Example TV"]),
+                       "Still set to Sideload: Example+, Example TV.")
         XCTAssertEqual(AccountSetupView.switchAllTitle(1), "Switch 1 app to LiveContainer?")
         XCTAssertEqual(AccountSetupView.switchAllTitle(2), "Switch 2 apps to LiveContainer?")
         XCTAssertEqual(AccountSetupView.switchAllMessage(["Example+", "Bravo"]), "Example+, Bravo")
@@ -850,7 +1108,7 @@ final class AccountSettingsTests: XCTestCase {
     func test_switch_all_is_the_prominent_button_while_an_app_is_still_on_sideload() async throws {
         XCTAssertEqual(AccountSetupView.switchLabel(count: 2), "Switch all to LiveContainer")
         XCTAssertEqual(AccountSetupView.switchLabel(count: 1), "Switch to LiveContainer")
-        XCTAssertTrue(type(of: AccountSetupView.switchAllStyle) == BorderedProminentButtonStyle.self, "prominent")
+        XCTAssertTrue(type(of: AccountSetupView.switchAllStyle) == FilledButtonStyle.self, "prominent")
         XCTAssertFalse(AccountSetupView.doneIsDefault(sideloadsLeft: 1))
         XCTAssertTrue(AccountSetupView.doneIsDefault(sideloadsLeft: 0))
         try AccessibilityTree.requireServed()
@@ -1134,26 +1392,28 @@ final class AccountSettingsTests: XCTestCase {
     /// stand-in's `--check` answers from the switched apps, and the page
     /// shows every check passing, with none of the earlier failures.
     /// Settings opens its account sheet on the switch's result, as it does
-    /// on the way back to the pane.
+    /// on the way back to the pane. The window is the app's: its hook on the
+    /// app list reruns the checks after each switch, and Settings holds
+    /// those, so the three apps' switches are one run.
     func test_switch_all_runs_the_checks_once_its_switches_land() async throws {
         try AccessibilityTree.requireServed()
         let apps: [StandInApp] = [("example", "Example+", "ios", "sideload"), ("bravo", "Bravo", "ios", "sideload"),
-                                  ("charlie", "Charlie", "ios", "livecontainer")]
+                                  ("delta", "Delta", "ios", "sideload"), ("charlie", "Charlie", "ios", "livecontainer")]
         let cli = try switchCLI(apps: apps)
         let config = ConfigStore(runner: cli.runner, notify: { _ in })
         _ = try await config.loadApps()
         let settings = SettingsStore(runner: cli.runner)
         settings.announce = { _ in }
         try await settings.runChecks()
-        let failing = ["app example", "app bravo"]
+        let failing = ["app example", "app bravo", "app delta"]
         XCTAssertEqual(settings.checks.filter { !$0.ok }.map(\.name), failing, "premise: both apps fail their checks")
         let setup = AccountSetupStore(runner: cli.runner)
         await setup.switchToFree()
         guard case .done = setup.step else { return XCTFail("premise: the switch's result: \(setup.step)") }
         let box = hosted(
-            SettingsView(store: settings, devicesStore: DevicesStore(runner: cli.runner),
-                         appStore: AppStoreStore(runner: cli.runner, shell: NoAdminShell()), account: .free,
-                         accountSetup: setup, config: config),
+            ContentView(store: config, selection: .section(.settings), adminShell: NoAdminShell(),
+                        settings: settings, settingsAccount: setup)
+                .defaultAppStorage(throwawayDefaults("SwitchAllChecks")),
             size: NSSize(width: 1000, height: 1400)
         )
         settle(box)
@@ -1161,8 +1421,8 @@ final class AccountSettingsTests: XCTestCase {
         let sheet = try XCTUnwrap(box.window.attachedSheet)
         settle(box)
         let before = try AccessibilityTree.texts(in: box.window)
-        let beforeLine = SettingsView.checksLine(ok: 1, fail: 2, waiting: 0)
-        XCTAssertEqual(beforeLine, "1 of 3 checks pass")
+        let beforeLine = SettingsView.checksLine(ok: 1, fail: 3, waiting: 0)
+        XCTAssertEqual(beforeLine, "1 of 4 checks pass")
         XCTAssertTrue(before.contains(beforeLine), "premise: the failures, behind the sheet: \(before)")
 
         // Read off the window the sheet is over: the sheet's own window
@@ -1171,7 +1431,7 @@ final class AccountSettingsTests: XCTestCase {
         let switchAll = withSheet.first { $0.role == kAXButtonRole && $0.name == AccountSetupView.switchAllLabel }
         AccessibilityTree.press(try XCTUnwrap(switchAll, "no \(AccountSetupView.switchAllLabel) in the sheet"))
         try questionButton(AccountSetupView.switchAllConfirm, in: try await question(over: sheet)).performClick(nil)
-        await eventually({ self.setAppOptionsCalls(cli).count == 2 && config.switchingDelivery.isEmpty },
+        await eventually({ self.setAppOptionsCalls(cli).count == 3 && config.switchingDelivery.isEmpty },
                          timeout: 15, "Switch all never ended: \(cli.argv())")
         // The checks' run, for up to 10 s: the page says whether it came.
         let deadline = Date().addingTimeInterval(10)
@@ -1181,13 +1441,14 @@ final class AccountSettingsTests: XCTestCase {
         settle(box)
         let after = try AccessibilityTree.texts(in: box.window)
         XCTAssertEqual(config.apps.filter { $0.delivery == .livecontainer }.map(\.name).sorted(),
-                       ["bravo", "charlie", "example"], "premise: both apps switched")
+                       ["bravo", "charlie", "delta", "example"], "premise: the apps switched")
         XCTAssertFalse(after.contains(beforeLine), "the checks from before Switch all: \(after)")
         XCTAssertFalse(after.contains { failing.contains($0) }, "a switched app's failing row: \(after)")
-        XCTAssertTrue(after.contains(SettingsView.checksLine(ok: 3, fail: 0, waiting: 0)),
+        XCTAssertTrue(after.contains(SettingsView.checksLine(ok: 4, fail: 0, waiting: 0)),
                       "the checks of the switched apps: \(after)")
+        try await Task.sleep(for: settings.holdSettle + .milliseconds(500))
         XCTAssertEqual(cli.argv().filter { $0 == "--json --check" }.count, 2,
-                       "one run before Switch all, one after it: \(cli.argv())")
+                       "one run before Switch all, one after it, not one per app: \(cli.argv())")
     }
 }
 
@@ -1199,7 +1460,7 @@ final class AccountSettingsTests: XCTestCase {
 /// order, Checks in one line, Revert and Save only with an edit, the App
 /// Store Connect key's row and form, the App Store rows, Builds' note,
 /// Updates' captions and tooltips, Other's rows, and a free Apple ID's
-/// greyed rows under one line.
+/// grayed rows under one line.
 @MainActor
 final class SettingsPageTests: XCTestCase {
     private final class InertControl: TerminationControl, @unchecked Sendable {
@@ -1325,6 +1586,28 @@ final class SettingsPageTests: XCTestCase {
         all = try nodes(box)
         XCTAssertTrue(texts(all).contains("check 1"), "Show lists the rows: \(texts(all))")
         XCTAssertTrue(buttons(all).map(\.name).contains("Hide"))
+    }
+
+    /// With a failing check: Show lists the passing rows and reads Hide;
+    /// Hide leaves the failing row alone and reads Show.
+    func test_show_and_hide_toggle_the_passing_rows_beside_a_failing_check() async throws {
+        let (box, _) = try await page(account: .paid, checks: Array(Self.passingChecks.prefix(7)) + [Self.failingCheck])
+        var all = try nodes(box)
+        XCTAssertTrue(buttons(all).map(\.name).contains("Show"), "\(buttons(all).map(\.name))")
+        try clickButton(named: "Show", in: box.window)
+        settle(box)
+        all = try nodes(box)
+        XCTAssertTrue(texts(all).contains("check 1"), "Show lists the passing rows: \(texts(all))")
+        XCTAssertTrue(texts(all).contains("signing.team_id"), "\(texts(all))")
+        XCTAssertTrue(buttons(all).map(\.name).contains("Hide"), "\(buttons(all).map(\.name))")
+        XCTAssertFalse(buttons(all).map(\.name).contains("Show"))
+        try clickButton(named: "Hide", in: box.window)
+        settle(box)
+        all = try nodes(box)
+        XCTAssertFalse(texts(all).contains("check 1"), "Hide takes them away: \(texts(all))")
+        XCTAssertTrue(texts(all).contains("signing.team_id"), "the failing row stays: \(texts(all))")
+        XCTAssertTrue(buttons(all).map(\.name).contains("Show"), "\(buttons(all).map(\.name))")
+        XCTAssertFalse(buttons(all).map(\.name).contains("Hide"))
     }
 
     /// A failing check shows up front, with its fix and Copy hint, as before.
@@ -1683,8 +1966,8 @@ final class SettingsPageTests: XCTestCase {
                        + "your Apple ID or a Mac ID.")
         XCTAssertEqual(AppUpdatesToggle.help,
                        "Once a day; after each download, build, tweak update, update or change to an app's "
-                       + "options or tweaks; and when a device connects or disconnects while an update waits "
-                       + "for one, at most every 10 minutes.")
+                       + "options or tweaks; and when Graft finds a device that an update waits for, at most "
+                       + "every 10 minutes.")
         XCTAssertEqual(SettingsView.keepCount(3) + " "
                        + SettingsView.archiveKeepNote(parseError: nil, archiveKeep: 3).text,
                        "3 per app version; older builds move to the Trash")
@@ -1709,7 +1992,9 @@ final class SettingsPageTests: XCTestCase {
     /// Review focus 2: on a free Apple ID the paid-only rows — certificate,
     /// profile, Team ID, App Store Connect key and Apple TV — are present
     /// and disabled, "Needs a paid Apple Developer account." says why once,
-    /// and there's no App Store Connect form.
+    /// and there's no App Store Connect form. The tvOS profile isn't shown:
+    /// Xcode makes a free Apple ID's Apple TV profiles (spec §5.2's
+    /// 2026-12-18 amendment).
     func test_free_account_shows_paid_rows_greyed_with_one_reason() async throws {
         let (box, _) = try await page(account: .free)
         let all = try nodes(box)
@@ -1718,13 +2003,15 @@ final class SettingsPageTests: XCTestCase {
         XCTAssertTrue(shown.contains("Free Apple ID: apps run in LiveContainer"), "\(shown)")
         XCTAssertTrue(shown.contains("LiveContainer signs each app as you import it."), "\(shown)")
         XCTAssertTrue(buttons(all).map(\.name).contains("Add a paid account…"))
-        for label in ["CERTIFICATE (.P12)", "PROFILE", "TEAM ID", "APP STORE CONNECT KEY", "APPLE TV", "TVOS PROFILE"] {
+        for label in ["CERTIFICATE (.P12)", "PROFILE", "TEAM ID", "APP STORE CONNECT KEY", "APPLE TV"] {
             XCTAssertTrue(shown.contains(label), "\(label) is hidden: \(shown)")
         }
+        XCTAssertFalse(shown.contains { $0.caseInsensitiveCompare("tvOS profile") == .orderedSame },
+                       "a free Apple ID's tvOS profile: \(shown)")
         let fields = all.filter { $0.role == kAXTextFieldRole }
         XCTAssertTrue(Set(fields.compactMap { $0.value as? String })
             .isSuperset(of: ["/signing/dev.p12", "/signing/dev.mobileprovision", "ABCDE12345"]), "\(fields.map(\.value))")
-        XCTAssertEqual(fields.count, 4, "the three signing fields and the tvOS profile, and no Key ID or Issuer ID")
+        XCTAssertEqual(fields.count, 3, "the three signing fields, and no tvOS profile, Key ID or Issuer ID")
         XCTAssertTrue(fields.allSatisfy { $0.enabled == false }, "\(fields.map(\.enabled))")
         for name in ["Add key…", AppleTVSettingsSection.addLabel] {
             let button = try XCTUnwrap(buttons(all).first { $0.name == name }, "\(name) is hidden")
@@ -1733,10 +2020,10 @@ final class SettingsPageTests: XCTestCase {
         }
         XCTAssertFalse(shown.contains("KEY ID"), "no App Store Connect form: \(shown)")
         XCTAssertFalse(buttons(all).map(\.name).contains("Save and test"))
-        // Both groups' Revert and Save, each disabled with the reason as its
-        // own tooltip.
+        // Account and signing's Revert and Save, disabled with the reason as
+        // its own tooltip. The Apple TV row's go with its tvOS profile.
         let pairs = buttons(all).filter { ["Revert", "Save"].contains($0.name) }
-        XCTAssertEqual(pairs.map(\.name).sorted(), ["Revert", "Revert", "Save", "Save"], "\(buttons(all).map(\.name))")
+        XCTAssertEqual(pairs.map(\.name).sorted(), ["Revert", "Save"], "\(buttons(all).map(\.name))")
         for button in pairs {
             XCTAssertEqual(button.enabled, false, "\(button.name) is live on a free Apple ID")
             XCTAssertEqual(button.help, PaidOnly.settings, "\(button.name)'s tooltip")
@@ -2237,7 +2524,7 @@ final class SettingsAppliesAtOnceTests: XCTestCase {
 
         let words = CLIError.exited(doing: "Save settings", code: 2,
                                     stderr: "error: \(SettingsStandIn.refusal)\n").localizedDescription
-        XCTAssertEqual(words, SettingsStandIn.refusal, "premise: Save's words for this refusal")
+        XCTAssertEqual(words, SettingsStandIn.shownRefusal, "premise: Save's words for this refusal")
         var nodes = try AccessibilityTree.nodes(in: box.window)
         let lines = try placed(words, in: nodes)
         XCTAssertEqual(lines.count, 1, "no line says why, or more than one: \(lines.map { $0.frame })")
@@ -2275,10 +2562,10 @@ final class SettingsAppliesAtOnceTests: XCTestCase {
         try await eventually(box) { !settings.isApplying && settings.atOnceFailure[.archiveKeep] != nil }
 
         let nodes = try AccessibilityTree.nodes(in: box.window)
-        let lines = try placed(SettingsStandIn.refusal, in: nodes)
+        let lines = try placed(SettingsStandIn.shownRefusal, in: nodes)
         XCTAssertEqual(lines.count, 1, "no line says why, or more than one: \(lines.map { $0.frame })")
         let lineFrame = try XCTUnwrap(lines.first?.frame)
-        XCTAssertEqual(lines.first?.node.help, SettingsStandIn.refusal, "its tooltip is the whole line")
+        XCTAssertEqual(lines.first?.node.help, SettingsStandIn.shownRefusal, "its tooltip is the whole line")
         let row = try frame(label("Archived builds kept", in: nodes))
         let builds = try section(SettingsView.buildsTitle, in: nodes)
         XCTAssertGreaterThan(lineFrame.minY, row.maxY - 1, "the line isn't under the stepper's row")
@@ -2375,7 +2662,7 @@ final class SettingsAppliesAtOnceTests: XCTestCase {
     /// save, Save is plain too, as neither can be clicked. Drawn as the
     /// front window's.
     func test_an_enabled_save_is_the_prominent_button_and_revert_stays_plain() async throws {
-        XCTAssertTrue(Swift.type(of: SettingsDraftButtons.saveStyle) == BorderedProminentButtonStyle.self, "prominent")
+        XCTAssertTrue(Swift.type(of: SettingsDraftButtons.saveStyle) == FilledButtonStyle.self, "prominent")
         let cli = try SettingsStandIn(test: self)
         let settings = SettingsStore(runner: cli.runner)
         settings.announce = { _ in }
@@ -2488,10 +2775,10 @@ final class SettingsAppliesAtOnceTests: XCTestCase {
         try await eventually(box) { !settings.isSaving && settings.saveFailure[.signing] != nil }
 
         nodes = try AccessibilityTree.nodes(in: box.window)
-        let lines = try placed(SettingsStandIn.refusal, in: nodes)
+        let lines = try placed(SettingsStandIn.shownRefusal, in: nodes)
         XCTAssertEqual(lines.count, 1, "no line says why, or more than one: \(lines.map { $0.frame })")
         let line = try XCTUnwrap(lines.first)
-        XCTAssertEqual(line.node.help, SettingsStandIn.refusal, "its tooltip is the whole line")
+        XCTAssertEqual(line.node.help, SettingsStandIn.shownRefusal, "its tooltip is the whole line")
         let field = try frame(field(showing: "TEAM2", in: nodes))
         key = try frame(label("App Store Connect key", in: nodes))
         let after = try pair(between: field.maxY - 1, and: key.minY + 1, in: nodes)
@@ -2511,7 +2798,7 @@ final class SettingsAppliesAtOnceTests: XCTestCase {
 
         try type("TEAM3", intoFieldShowing: "TEAM2", in: box)
         nodes = try AccessibilityTree.nodes(in: box.window)
-        let left = try placed(SettingsStandIn.refusal, in: nodes)
+        let left = try placed(SettingsStandIn.shownRefusal, in: nodes)
         XCTAssertTrue(left.isEmpty, "the line outlived the next edit")
         XCTAssertNil(settings.saveFailure[.signing])
     }
@@ -3133,7 +3420,7 @@ final class SettingsLandingTests: XCTestCase {
         XCTAssertEqual(add?.enabled, false, "Add Apple TV… is live on a free Apple ID")
         XCTAssertEqual(add?.help, PaidOnly.settings, "Add Apple TV…'s tooltip")
         let profile = nodes.first { $0.role == kAXTextFieldRole && ($0.value as? String) == SettingsStandIn.tvosProfile }
-        XCTAssertEqual(profile?.enabled, false, "the tvOS profile is live on a free Apple ID")
+        XCTAssertNil(profile, "a free Apple ID's Settings shows the tvOS profile")
     }
 
     // MARK: The window

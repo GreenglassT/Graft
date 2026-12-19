@@ -84,6 +84,21 @@ enum CLIContract {
         static let pairAppleTV = "--pair-apple-tv"
         static let forgetDevice = "--forget-device"
         static let platform = "--platform"
+        /// A free Apple ID's Apple TV, through the person's own Xcode: the
+        /// setup checklist (`--device` picks the TV), using one of Xcode's
+        /// free teams, and a build that leaves the app's extensions out when
+        /// the week's App IDs can't take them (`NextStep.extensionsOverLimit`).
+        static let xcodeTVStatus = "--xcode-tv-status"
+        static let xcodeTVTeam = "--xcode-tv-team"
+        /// Sign an Apple TV app of a free Apple ID again, install it, and
+        /// record the new expiry (`--device` picks the TV). Xcode makes a new
+        /// profile only after the old one has ended.
+        static let resignTV = "--resign-tv"
+        /// With `--resign-tv`: only if the Apple TV still has the app, asked of
+        /// Xcode. The automatic re-sign passes it; Re-sign, the button, doesn't
+        /// (`XcodeTVStore.resign`).
+        static let ifInstalled = "--if-installed"
+        static let noExtensions = "--no-extensions"
         /// The App Store Connect key, without `--setup-portal`'s prompts:
         /// checked against App Store Connect first, written only if that
         /// worked. Settings' "App Store Connect" section sends it with the
@@ -512,7 +527,7 @@ enum CLIContract {
             preferredVersion,
             settings, setSettings, defaultDevice, archiveKeep,
             signingCert, signingProfile, signingTeamId, signingTvosProfile, defaultTV,
-            pairAppleTV, forgetDevice, platform,
+            pairAppleTV, forgetDevice, platform, xcodeTVStatus, xcodeTVTeam, resignTV, ifInstalled, noExtensions,
             setPortal, clearPortal, ascKeyId, ascIssuerId, ascKeyFile,
             keepBundleId, noKeepBundleId, stripExtensions, noStripExtensions,
             stripSupportedDevices, noStripSupportedDevices, compressionLevel,
@@ -958,6 +973,11 @@ enum CLIContract {
         /// installs on. A real build has made the switch appear; the
         /// `error`'s hint says where it is.
         static let developerMode = "developer-mode"
+        /// An Apple TV app signed through the person's own Xcode, whose
+        /// extensions need more of the week's App IDs than are left. The
+        /// `error` says how many; the app page offers the same build with
+        /// `Flag.noExtensions`.
+        static let extensionsOverLimit = "extensions-over-limit"
     }
 
     /// Exit statuses the GUI reacts to specifically, rather than as "the CLI
@@ -1075,6 +1095,7 @@ enum CLIContract {
         "appletv-paired",
         "appletv-pair-failed",
         "device-forgotten",
+        "xcode-tv-status",
         "device-info",
         "lc-status",
         "lc-install-progress",
@@ -1187,6 +1208,9 @@ enum CLIContract {
         "jit-prepared",
         // `--jit --dry-run`'s plan: the app never previews Open with JIT.
         "jit-plan",
+        // `--xcode-tv-team`'s answer: the app checks Xcode's setup again after
+        // it saves a team (`XcodeTVStore`), and that check's `team_saved` says so.
+        "xcode-tv-team",
     ]
 
     /// The field names `ConfigStore.updateAppOptions` puts in its

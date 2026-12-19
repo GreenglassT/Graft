@@ -38,7 +38,7 @@ struct BuildLogView: View {
             // `--artwork` caches under. A build whose app has since been removed
             // from config has nothing cached and falls back to the tile, which
             // is the right answer for a history that outlives the config.
-            AppIcon(name: build.app, size: 36, image: artwork.image(for: build.bundleId))
+            AppIcon(displayName: appName, size: 36, image: artwork.image(for: build.bundleId))
             VStack(alignment: .leading, spacing: 2) {
                 Text(Self.title(appName))
                     .font(AppFont.bodyMedium)

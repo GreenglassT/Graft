@@ -1289,6 +1289,51 @@ final class TerminationHoldTests: XCTestCase {
         box.window.orderOut(nil)
     }
 
+    /// The re-install takes Graft's busy slot while it runs, as a build does:
+    /// a re-sign of the same Apple TV app can't start halfway through it, and
+    /// the slot is let go when it ends. With the slot taken it doesn't run.
+    func test_the_reinstall_sheet_holds_the_busy_slot_while_it_runs() async throws {
+        let runner = try cli("""
+            case "$*" in
+              *"--reinstall-build 7"*)
+                touch '\(dir.path)/ran'
+                \(wait)
+                printf '%s\\n' '\(Self.reinstallEnd)' ;;
+            esac
+            """)
+        let line = #"{"type":"build-record","id":7,"timestamp":"2026-11-17T10:00:00Z","app":"example","bundle_id":"com.example.app","version":"1.0","tweaks":[],"ipa_path":"/b/x.ipa","ipa_sha256":null,"log_path":null,"signing_team":null,"udid":null,"target":"device","success":true,"error":null}"#
+        guard case let .buildRecord(build)? = line.buildEvents().first else {
+            return XCTFail("build-record fixture did not decode")
+        }
+        let sh = CLIRunner(executable: URL(fileURLWithPath: "/bin/sh"))
+        let config = ConfigStore(runner: sh, cliArgs: ["-c", "true"], notify: { _ in })
+        func sheet() -> ReinstallSheet {
+            ReinstallSheet(
+                build: build, runner: runner, config: config, artwork: ArtworkStore(runner: sh), appUpdates: nil,
+                hold: TerminationHold(control: FakeControl()), onClose: {}
+            )
+        }
+        // Taken: nothing runs, and the sheet says what holds it.
+        XCTAssertTrue(config.beginResign(appName: "example"))
+        let blocked = hosted(sheet(), size: NSSize(width: 640, height: 460))
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appending(path: "ran").path), "it didn't run")
+        XCTAssertEqual(ReinstallSheet.busyMessage(config.busy),
+                       "Re-signing example — wait for it to finish, then choose Reinstall… again.")
+        blocked.window.orderOut(nil)
+        config.endResign(appName: "example")
+
+        // Free: it takes the slot, and no re-sign starts during it.
+        let box = hosted(sheet(), size: NSSize(width: 640, height: 460))
+        await eventually { config.busy == .reinstalling("example") }
+        XCTAssertFalse(config.beginResign(appName: "example"), "no re-sign during a re-install")
+        XCTAssertFalse(config.launchBuild(appName: "other", delivery: .unknown) {}, "nor a build")
+        try go()
+        await eventually { config.busy == nil }
+        XCTAssertTrue(config.beginResign(appName: "example"), "let go when it ends")
+        box.window.orderOut(nil)
+    }
+
     // MARK: Decrypt (the try14 delta audit, D14-APP-2)
 
     private static let decryptEnd = #"{"type":"decrypt-end","bundle_id":"com.example.app","version":"2.0","path":"/c/com.example.app_2.0.ipa","binaries":1}"#

@@ -272,6 +272,9 @@ PHRASES = [
 ALLOWED: dict[tuple[str, str], str] = {
     ("Models/BuildEvent.swift", "cyan"):
         "the CLI's stage name, a key StageName maps to the shown \"Adding tweaks\"",
+    ("Services/CLIRunner.swift", "cyan"):
+        "a tool the CLI's messages start with, matched in lowercase so the app's "
+        "sentence casing leaves it as written; never shown",
 }
 
 

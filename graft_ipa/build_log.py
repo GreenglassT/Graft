@@ -37,6 +37,10 @@ CREATE TABLE IF NOT EXISTS builds (
                                  -- reads the archive itself then.
     success INTEGER NOT NULL,
     error TEXT,
+    profile_expires TEXT,        -- when the free profile an Apple TV app was
+                                 -- signed with ends (ISO 8601 UTC, ending in
+                                 -- Z), read from the signed profiles; NULL
+                                 -- for any other build.
     next_step TEXT               -- a failure that is the person's step to
                                  -- take (`GraftError.next_step`), as
                                  -- `build-end` said it; NULL for any other
@@ -88,7 +92,13 @@ CREATE TABLE IF NOT EXISTS deliveries (
     -- `InputsDigest.held_version_id`: the App Store version id of the build
     -- the app was held at, which the digest hashed. NULL: no hold by build,
     -- or a row from before the column (whose digest hashed none).
-    held_version_id TEXT
+    held_version_id TEXT,
+    -- When the free profile an Apple TV app was signed with ends: ISO 8601
+    -- UTC, ending in Z, read from the signed profiles (`TVSigned.expires`),
+    -- never worked out from the clock. NULL for every delivery that wasn't
+    -- signed through the person's own Xcode, and for a row from before the
+    -- column.
+    profile_expires TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_deliveries_app ON deliveries(app);
@@ -116,6 +126,27 @@ CREATE TABLE IF NOT EXISTS cert_pushes (
     udid TEXT NOT NULL,
     bundle_id TEXT NOT NULL,
     name TEXT NOT NULL
+);
+
+-- A free Apple ID's Apple TV, through the person's own Xcode (2.8). Xcode
+-- makes a free team at most 10 App IDs a week; these are the App IDs Graft
+-- saw it make, by when Graft first saw each in its current week
+-- (`xcode_tv.registry`). Times are UTC ISO 8601.
+CREATE TABLE IF NOT EXISTS xcode_app_ids (
+    team_id TEXT,
+    app_id TEXT,                 -- the bundle ID
+    first_seen TEXT,
+    PRIMARY KEY(team_id, app_id)
+);
+
+-- Each profile Xcode made for the stub that Graft read and kept, newest
+-- last. `devices` is a JSON list of the UDIDs it lists.
+CREATE TABLE IF NOT EXISTS xcode_profiles (
+    team_id TEXT,
+    bundle_id TEXT,
+    expires TEXT,
+    devices TEXT,
+    seen_at TEXT
 );
 """
 
@@ -198,8 +229,10 @@ class BuildLog:
             # ALTER TABLE ADD COLUMN can do; every nullable column here already
             # reads NULL as "written before this existed". `builds` had three
             # hand-written ALTERs (ipa_path, log_path, target) before it got
-            # this general form too, with `delivery`.
-            for table in ("builds", "deliveries"):
+            # this general form too, with `delivery`. The Xcode tables (2.8)
+            # are in it from the start, so a column added to them later
+            # reaches a database that already has them.
+            for table in ("builds", "deliveries", "xcode_app_ids", "xcode_profiles"):
                 live = _live_columns(conn, table)
                 for name, decl in _declared_columns(table):
                     if name not in live:
@@ -239,6 +272,7 @@ class BuildLog:
         target: str = "device",
         delivery: str | None = None,
         next_step: str | None = None,
+        profile_expires: str | None = None,
     ) -> int:
         """One build's row. `delivery` is the app's mode the build ran in,
         which decides what the archive is: zsign-signed for `sideload`,
@@ -251,8 +285,8 @@ class BuildLog:
                 INSERT INTO builds (
                     timestamp, app, bundle_id, version, tweaks,
                     ipa_sha256, ipa_path, log_path, signing_team, udid, target,
-                    delivery, success, error, next_step
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    delivery, success, error, next_step, profile_expires
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     datetime.now(UTC).isoformat(),
@@ -270,6 +304,7 @@ class BuildLog:
                     1 if success else 0,
                     error,
                     next_step,
+                    profile_expires,
                 ),
             )
             return int(cur.lastrowid or 0)
@@ -379,6 +414,7 @@ class BuildLog:
         udid: str | None,
         origin: str = "build",
         held_version_id: str | None = None,
+        profile_expires: str | None = None,
     ) -> int:
         """Record that an artifact reached a device.
 
@@ -400,8 +436,8 @@ class BuildLog:
                 INSERT INTO deliveries (
                     timestamp, app, bundle_id, inputs_digest, digest_version, cyan,
                     tweaks, source_version, ipa_sha256, delivery, lc_bundle_id,
-                    remote_name, udid, origin, held_version_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    remote_name, udid, origin, held_version_id, profile_expires
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     datetime.now(UTC).isoformat(),
@@ -426,9 +462,40 @@ class BuildLog:
                     udid,
                     origin,
                     held_version_id,
+                    profile_expires,
                 ),
             )
             return int(cur.lastrowid or 0)
+
+    def archive_expires(self, app: str, ipa_sha256: str) -> str | None:
+        """When the profile signed into the archive with these bytes ends: the
+        earliest expiry recorded for them by the build that made it or by a
+        delivery of them, or None (not signed through Xcode, or recorded
+        before the column). The earliest, because a re-sign installs a newer
+        profile without changing the archive."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT MIN(e) FROM ("
+                " SELECT profile_expires AS e FROM builds WHERE app = ? AND ipa_sha256 = ?"
+                " AND profile_expires IS NOT NULL"
+                " UNION ALL"
+                " SELECT profile_expires FROM deliveries WHERE app = ? AND ipa_sha256 = ?"
+                " AND profile_expires IS NOT NULL)",
+                (app, ipa_sha256, app, ipa_sha256),
+            ).fetchone()
+        return str(row[0]) if row and row[0] else None
+
+    def free_signed_build(self, app: str, udid: str) -> sqlite3.Row | None:
+        """The newest successful build of `app` for `udid` (or for no device
+        named) signed through Xcode whose archive is still on disk: what
+        `--resign-tv` signs again for a TV the app was never delivered to."""
+        with self._connect() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT * FROM builds WHERE app = ? AND success = 1 AND profile_expires IS NOT NULL"
+                " AND ipa_path IS NOT NULL AND (udid IS NULL OR lower(udid) = lower(?))"
+                " ORDER BY id DESC", (app, udid)).fetchall()
+        return next((r for r in rows if Path(r["ipa_path"]).is_file()), None)
 
     def last_sideload_team(self, app: str, udid: str) -> str | None:
         """The team that signed the newest build of `app` installed on `udid`:
@@ -566,6 +633,15 @@ class BuildLog:
         for bundle_id, name in rows:
             out.setdefault(bundle_id, set()).add(name)
         return out
+
+    def lc_bundle_ids(self) -> set[str]:
+        """Every LiveContainer bundle id a delivery went into, on any device.
+        Read only."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT lc_bundle_id FROM deliveries WHERE lc_bundle_id IS NOT NULL"
+            ).fetchall()
+        return {row[0] for row in rows}
 
     def forget_pushes(self, *, udid: str, bundle_id: str) -> None:
         """`--lc-clean` emptied `bundle_id` of what Graft pushed to `udid`: those

@@ -10,9 +10,21 @@ import SwiftUI
 /// removing the device doesn't give back). The sheet shows the UDID with
 /// Copy, and unless the account has the TV, the developer-portal steps; with
 /// no App Store Connect key, a tvOS profile picker too.
+///
+/// **A free Apple ID** (spec §5.1) opens it before Xcode's setup is ready:
+/// the setup checklist is above pairing, and pairing is still the PIN on the
+/// TV. Its row for the TV paired in Graft (`tv-in-graft`) says to pair it
+/// below, not to open this sheet. Once paired, the checklist is read again;
+/// there are no developer-portal steps and no tvOS profile, since the
+/// person's own Xcode registers the TV and signs.
 struct AddAppleTVSheet: View {
     @ObservedObject var store: AppleTVStore
     @ObservedObject var settings: SettingsStore
+    /// `ConfigStore.account`: a free Apple ID's sheet holds the checklist.
+    var account: AccountMode? = nil
+    /// The window's Xcode route (`XcodeTVStore`). Nil, in a test of
+    /// something else, shows the sheet as before it.
+    @ObservedOptionalObject var xcodeTV: XcodeTVStore? = nil
     @Environment(\.dismiss) private var dismiss
 
     @State private var pin = ""
@@ -21,6 +33,14 @@ struct AddAppleTVSheet: View {
     @FocusState private var pinFocused: Bool
 
     static let title = "Add Apple TV"
+    /// The sheet's width. Fixed, as the app's other sheets are: a sheet
+    /// with a range opened at the narrow end of it (520 of 520 to 560).
+    static let width: CGFloat = 560
+    /// The height it opens at. A free Apple ID's sheet before pairing (the
+    /// checklist, with Xcode's pairing how-to whole, then the instructions
+    /// and "Looking for an Apple TV…") needs about 496; 520 leaves room, and
+    /// fits under the window's toolbar at its minimum size (560 high).
+    static let idealHeight: CGFloat = 520
     static let instructions = "On the Apple TV, open Settings › Remotes and Devices › Remote App and Devices "
         + "and leave it open. Keep this Mac on the same network."
     static let searchingLine = "Looking for an Apple TV waiting to pair…"
@@ -61,6 +81,10 @@ struct AddAppleTVSheet: View {
                         .font(AppFont.title)
                         .foregroundStyle(Palette.text)
                         .accessibilityAddTraits(.isHeader)
+                    if let checklist = freeChecklist {
+                        XcodeTVChecklistView(store: checklist, tv: pairedUDID, pairsHere: true)
+                        Divider().background(Palette.line)
+                    }
                     Text(Self.instructions)
                         .font(AppFont.body)
                         .foregroundStyle(Palette.textMuted)
@@ -84,12 +108,26 @@ struct AddAppleTVSheet: View {
             }
             .padding(Metrics.paneGutter)
         }
-        .frame(minWidth: 520, idealWidth: 560, minHeight: 380, idealHeight: 460)
+        .frame(width: Self.width)
+        .frame(minHeight: 380, idealHeight: Self.idealHeight)
         .background(Palette.bg)
         .task {
             store.reset()
             if store.pairing == .idle { store.startPairing() }
         }
+    }
+
+    /// The Xcode route's store on a free Apple ID; nil otherwise.
+    private var freeChecklist: XcodeTVStore? {
+        account.isFree ? xcodeTV : nil
+    }
+
+    /// The TV this run paired, once it has: the checklist asks about it
+    /// then, which reads it again (a TV not asked about yet isn't held back
+    /// by the 5 s between checks).
+    private var pairedUDID: String? {
+        if case let .paired(udid, _, _, _) = store.pairing { return udid }
+        return nil
     }
 
     @ViewBuilder
@@ -123,7 +161,7 @@ struct AddAppleTVSheet: View {
                         .accessibilityLabel("PIN")
                         .onAppear { pinFocused = true }
                     Button("Pair", action: submit)
-                        .keyboardShortcut(.defaultAction)
+                        .defaultButton()
                         .disabled(!AppleTVStore.isPIN(pin))
                 }
             }
@@ -150,18 +188,23 @@ struct AddAppleTVSheet: View {
                 .font(AppFont.bodyMedium)
                 .foregroundStyle(Palette.success)
             let hasKey = settings.settings?.appStoreConnect != nil
+            // A free Apple ID's TV: Xcode registers it, as the checklist
+            // above says; no portal steps and no tvOS profile.
+            let free = freeChecklist != nil
             HStack(spacing: 6) {
                 Text("UDID \(udid)").font(AppFont.monoSmall).foregroundStyle(Palette.textDim)
                     .textSelection(.enabled)
                 // With the steps showing, Copy UDID is in step 1.
-                if registered == true { Button("Copy") { Pasteboard.copy(udid) } }
+                if registered == true || free { Button("Copy") { Pasteboard.copy(udid) } }
             }
-            if registered == true {
-                Text(Self.registeredLine).font(AppFont.body).foregroundStyle(Palette.textMuted)
-            } else {
-                PortalStepsView(hasKey: hasKey, udid: udid)
+            if !free {
+                if registered == true {
+                    Text(Self.registeredLine).font(AppFont.body).foregroundStyle(Palette.textMuted)
+                } else {
+                    PortalStepsView(hasKey: hasKey, udid: udid)
+                }
             }
-            if !hasKey {
+            if !hasKey, !free {
                 Button(Self.chooseProfileLabel, action: chooseProfile)
                 if let profileError {
                     Text(profileError).font(AppFont.monoSmall).foregroundStyle(Palette.danger)

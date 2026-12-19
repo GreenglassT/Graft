@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from rich.console import Console
+from rich.markup import escape
 from rich.prompt import Confirm, Prompt
 
 from .account_setup import config_state, prepare_dirs
@@ -38,6 +39,7 @@ from .config import (
     default_cache_dir,
     default_config_path,
     default_tweaks_dir,
+    free_sideload_notes,
     remove_signing_section,
     write_default_config,
 )
@@ -124,12 +126,8 @@ def _switch_to_free(console: Console, cfg_path: Path) -> Path:
     console.rule("Updating config")
     sideloads = remove_signing_section(cfg_path)
     console.print(f"[green]✓[/green] removed the signing: section from {cfg_path}")
-    if sideloads:
-        console.print(
-            f"  [yellow]![/yellow] still delivery: sideload, which a free Apple ID cannot "
-            f"build: {', '.join(sideloads)}. Switch each with `graft --set-app-options "
-            "--app <name> --delivery livecontainer`."
-        )
+    for line in free_sideload_notes(cfg_path, sideloads):
+        console.print(f"  [yellow]![/yellow] {escape(line)}")
     console.rule("[bold green]Setup complete: free Apple ID[/bold green]")
     console.print("To finish setting up:")
     for n, step in enumerate(FREE_SETUP_STEPS, 1):

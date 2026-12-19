@@ -145,7 +145,7 @@ struct DeviceHeader: View {
     /// the chip draws it in capitals).
     static let defaultChip = "Default"
 
-    /// Filled with the app's tint rather than drawn like the connection pill
+    /// Filled with the app's fill rather than drawn like the connection pill
     /// beside it, because this one is a *claim about configuration* — the one
     /// phone a build goes to when nothing else is named — and it should be
     /// findable across a bench of several pages that otherwise look alike.

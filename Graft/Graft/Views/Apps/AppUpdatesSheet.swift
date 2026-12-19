@@ -147,6 +147,7 @@ private struct UpdateConfirmPane: View {
                         AppUpdateText.alsoInstallTitle(affected.map { names[$0] ?? $0 }),
                         isOn: Binding(get: { confirmation.alsoInstall }, set: { store.setAlsoInstall($0) })
                     )
+                    .controlFill()
                     .font(AppFont.body)
                 }
             }
@@ -167,7 +168,7 @@ private struct UpdateConfirmPane: View {
             Button("Cancel", role: .cancel) { store.cancelConfirmation() }
                 .keyboardShortcut(.cancelAction)
             Button(AppUpdatesSheet.confirmTitle(confirmation)) { store.confirm() }
-                .keyboardShortcut(.defaultAction)
+                .defaultButton()
                 // Only while the full plan is read: once it is, Done (nothing
                 // can run) closes the sheet, and Update runs what can.
                 .disabled(confirmation.isLoading)
@@ -232,6 +233,7 @@ private struct UpdateConfirmRow: View {
                     get: { store.confirmation?.trusted.contains(trust.filename) ?? false },
                     set: { store.setTrusted(trust.filename, $0) }
                 ))
+                .controlFill()
                 .font(AppFont.body)
                 .disabled(store.isUpdating)
                 .help(AppUpdateText.trustHelp)
@@ -300,7 +302,7 @@ private struct UpdateProgressPane: View {
                     Button("Try again") { store.tryAgain() }
                 }
                 Button("Done") { store.closeSheet() }
-                    .keyboardShortcut(.defaultAction)
+                    .defaultButton()
             }
         }
     }
@@ -329,6 +331,17 @@ private struct UpdateProgressPane: View {
             }
             ForEach(row.targets) { target in
                 UpdateTargetProgressRow(store: store, app: row, target: target, isRunning: progress.isRunning)
+            }
+            // After the CLI's words about it, wherever they are: an Apple TV
+            // app's extensions need more of the week's App IDs than are
+            // left, and the app's page offers to install it without them.
+            if row.extensionsOverLimit, row.result?.ok != true {
+                Text(XcodeTVText.updateExtensionsLine)
+                    .font(AppFont.monoSmall)
+                    .foregroundStyle(Palette.textMuted)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .help(XcodeTVText.updateExtensionsLine)
             }
         }
     }

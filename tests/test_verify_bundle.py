@@ -1784,6 +1784,37 @@ def test_the_apps_frida_ios_dump_must_be_exactly_the_files_pinned(tmp_path):
     assert vb.frida_ios_dump_problems(tmp_path / "absent", pinned) == ["absent/ is missing"]
 
 
+def test_the_app_must_carry_the_apple_tv_stub_project(tmp_path):
+    """2.8: graft's package carries the Apple TV stub project (it ships in
+    graft's wheel as any file under graft_ipa does), and verify-bundle says
+    so for the app's site-packages."""
+    gb = vb._stage_module()
+    template = REPO / "graft_ipa" / "stubs" / "xcode-tv-stub"
+    assert gb.XCODE_TV_STUB_IN_APP.as_posix() == \
+        "Resources/GraftPython/lib/python3.13/site-packages/graft_ipa/stubs/xcode-tv-stub"
+    assert "Stub.xcodeproj/project.pbxproj" in gb.XCODE_TV_STUB_FILES
+    assert all((template / rel).is_file() for rel in gb.XCODE_TV_STUB_FILES)
+
+    app = _fake_app(tmp_path)
+    contents = app / "Contents"
+    report = vb.Report()
+    vb.check_xcode_tv_stub(app, report)
+    assert report.results == [(f"{gb.XCODE_TV_STUB_IN_APP} holds the Apple TV stub project", False)]
+    assert gb.xcode_tv_stub_problems(contents) == [
+        f"{gb.XCODE_TV_STUB_IN_APP}/{rel} is missing" for rel in gb.XCODE_TV_STUB_FILES]
+
+    shutil.copytree(template, contents / gb.XCODE_TV_STUB_IN_APP)
+    report = vb.Report()
+    vb.check_xcode_tv_stub(app, report)
+    assert report.results == [(f"{gb.XCODE_TV_STUB_IN_APP} holds the Apple TV stub project", True)]
+
+    pbxproj = contents / gb.XCODE_TV_STUB_IN_APP / "Stub.xcodeproj" / "project.pbxproj"
+    pbxproj.unlink()
+    pbxproj.symlink_to(template / "Stub.xcodeproj" / "project.pbxproj")
+    assert gb.xcode_tv_stub_problems(contents) == [
+        f"{gb.XCODE_TV_STUB_IN_APP}/Stub.xcodeproj/project.pbxproj is missing"]
+
+
 def test_png_bytes_is_a_png_of_its_size() -> None:
     data = vb.png_bytes(180)
     assert data.startswith(b"\x89PNG\r\n\x1a\n")

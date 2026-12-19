@@ -1,0 +1,28 @@
+{
+  "info": {"outcome": "success"},
+  "result": {
+    "devices": [
+      {
+        "properties": {
+          "hardware": {"platform": "tvOS", "udid": "0000XXXX-XXXXXXXXXXXXXX0A"},
+          "connection": {"pairingState": "paired"},
+          "software": {"osVersionNumber": {"components": [26, 1], "originalComponentsCount": 2, "stringValue": "26.1"}}
+        }
+      },
+      {
+        "properties": {
+          "hardware": {"platform": "tvOS", "udid": "0000XXXX-XXXXXXXXXXXXXX0B"},
+          "connection": {"pairingState": "unpaired"},
+          "software": {"osVersionNumber": {"components": [18, 2, 1], "originalComponentsCount": 3, "stringValue": "18.2.1"}}
+        }
+      },
+      {
+        "properties": {
+          "hardware": {"platform": "iOS", "udid": "0000XXXX-XXXXXXXXXXXXXX0C"},
+          "connection": {"pairingState": "paired"},
+          "software": {"osVersionNumber": {"components": [26, 0], "originalComponentsCount": 2, "stringValue": "26.0"}}
+        }
+      }
+    ]
+  }
+}

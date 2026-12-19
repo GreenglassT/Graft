@@ -145,7 +145,7 @@ final class CanisterStoreTests: XCTestCase {
         let texts = try AccessibilityTree.texts(in: box.window)
         XCTAssertFalse(texts.contains(Self.sentence), "no line after a failure: \(texts)")
         XCTAssertTrue(texts.contains("Couldn't finish that"), "the banner's title: \(texts)")
-        XCTAssertTrue(texts.contains { $0.contains("not a .deb of com.example.exampletweak") },
+        XCTAssertTrue(texts.contains { $0.contains("Not a .deb of com.example.exampletweak") },
                       "the CLI's words: \(texts)")
         XCTAssertTrue(texts.contains("1 result"), "the toolbar's count: \(texts)")
     }
@@ -243,6 +243,99 @@ final class CanisterStoreTests: XCTestCase {
                        ["--json", "--fetch", "com.example.ctweak"])
         XCTAssertEqual(CanisterStore.fetchArguments("com.example.ctweak", repository: ""),
                        ["--json", "--fetch", "com.example.ctweak"])
+    }
+
+    // MARK: The Downloaded mark
+
+    /// A row is downloaded when the library holds its file: the id and
+    /// version exactly, then an architecture or the extension. Another
+    /// version, another package, and an id or version that only shares the
+    /// start are not.
+    func test_a_row_is_downloaded_only_when_its_file_is_in_the_library() {
+        let files: Set<String> = [
+            "com.a.b_1.0_iphoneos-arm64.deb", "com.a.bc_2.0.deb", "com.a.d_1.0.1.deb", "com.a.e_1.0_a.deb",
+            "com.a.e_1.0_b.deb",
+        ]
+        XCTAssertEqual(DownloadedMark.filename(packageId: "com.a.b", version: "1.0", in: files),
+                       "com.a.b_1.0_iphoneos-arm64.deb", "arch suffix")
+        XCTAssertEqual(DownloadedMark.filename(packageId: "com.a.bc", version: "2.0", in: files),
+                       "com.a.bc_2.0.deb", "no arch")
+        XCTAssertNil(DownloadedMark.filename(packageId: "com.a.b", version: "2.0", in: files), "other version")
+        XCTAssertNil(DownloadedMark.filename(packageId: "com.a.bc", version: "1.0", in: files), "other package")
+        XCTAssertNil(DownloadedMark.filename(packageId: "com.a.c", version: "2.0", in: files), "other package")
+        XCTAssertNil(DownloadedMark.filename(packageId: "com.a", version: "b_1.0", in: files), "id prefix")
+        XCTAssertNil(DownloadedMark.filename(packageId: "com.a.d", version: "1.0", in: files), "version prefix")
+        XCTAssertEqual(DownloadedMark.filename(packageId: "com.a.e", version: "1.0", in: files),
+                       "com.a.e_1.0_a.deb", "several arches: the first by name")
+        XCTAssertNil(DownloadedMark.filename(packageId: "com.a.b", version: "1.0", in: []), "empty library")
+        XCTAssertEqual(DownloadedMark.label, "Downloaded")
+        XCTAssertEqual(DownloadedMark.help("x_1.deb"),
+                       "In your tweaks: x_1.deb. Delete it there to download it again.")
+        // The CLI's name for a file: anything but letters, digits and .+~- is _.
+        let odd: Set<String> = ["com.a.f_1_2.0_iphoneos-arm64.deb", "com.a.g_1_0_beta.deb", "h_1.0.deb"]
+        XCTAssertEqual(DownloadedMark.filename(packageId: "com.a.f", version: "1:2.0", in: odd),
+                       "com.a.f_1_2.0_iphoneos-arm64.deb", "epoch")
+        XCTAssertEqual(DownloadedMark.filename(packageId: "com.a.g", version: "1 0_beta", in: odd),
+                       "com.a.g_1_0_beta.deb", "unsafe character")
+        XCTAssertEqual(DownloadedMark.filename(packageId: ".h", version: "1.0", in: odd),
+                       "h_1.0.deb", "leading dot dropped")
+    }
+
+    /// A Download in Canister or Repos leads to a library reload, which is
+    /// what makes the row say Downloaded without a visit to Tweaks.
+    @MainActor
+    func test_a_download_reloads_the_library() async throws {
+        final class Count { var n = 0 }
+        let cli = try Self.paneCLI(test: self)
+        let store = CanisterStore(runner: cli.runner)
+        let repos = RepoStore(runner: cli.runner)
+        let count = Count()
+        _ = hosted(Color.clear.modifier(ReloadsLibraryOnDownload(canister: store, repos: repos) { count.n += 1 }),
+                   size: Self.paneSize)
+        _ = try await store.search(query: "example")
+        try await store.fetch("com.example.exampletweak", repository: "example-repo", name: "example-tweak")
+        await eventually({ count.n == 1 }, timeout: 10, "the reload after a Canister download")
+        repos.fetchResult = .downloaded(DownloadedTweak(name: "x", filename: "x_1.deb", sizeBytes: 1))
+        await eventually({ count.n == 2 }, timeout: 10, "the reload after a Repos download")
+        repos.fetchResult = .status("Downloading x…")
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(count.n, 2, "a status reloads nothing")
+    }
+
+    /// Canister and Repos read the library when they open, and ContentView's
+    /// section load goes through that rule.
+    func test_canister_and_repos_read_the_library_when_they_open() throws {
+        XCTAssertTrue(DownloadedMark.readsLibrary(.canister))
+        XCTAssertTrue(DownloadedMark.readsLibrary(.repos))
+        XCTAssertFalse(DownloadedMark.readsLibrary(.builds))
+        let url = try SourceScan.appSources().appendingPathComponent("Views/ContentView.swift")
+        let text = try String(contentsOf: url, encoding: .utf8)
+        XCTAssertTrue(text.contains("DownloadedMark.readsLibrary(section)"), "the section load asks the rule")
+        XCTAssertTrue(text.contains("ReloadsLibraryOnDownload(canister: canisterStore, repos: repoStore)"),
+                      "ContentView reloads the library after a download")
+    }
+
+    /// In the pane: the row whose file is in the library says Downloaded and
+    /// has no Download button; otherwise it has the button.
+    @MainActor
+    func test_the_row_says_downloaded_only_when_its_file_is_in_the_library() async throws {
+        try AccessibilityTree.requireServed()
+        let cli = try Self.paneCLI(test: self)
+        let store = CanisterStore(runner: cli.runner)
+        _ = try await store.search(query: "example")
+        func state(_ files: Set<String>) throws -> (marked: Bool, buttons: Int) {
+            let box = hosted(CanisterView(store: store, downloadedFilenames: files), size: Self.paneSize)
+            settle(box)
+            let nodes = try AccessibilityTree.nodes(in: box.window)
+            return (nodes.contains { ($0.value as? String) == "Downloaded" },
+                    nodes.filter { $0.role == kAXButtonRole && $0.name == "Download" }.count)
+        }
+        let held = try state(["com.example.exampletweak_1.0.0_iphoneos-arm64.deb"])
+        XCTAssertTrue(held.marked, "marked when held")
+        XCTAssertEqual(held.buttons, 1, "only the column header when held")
+        let other = try state(["com.example.exampletweak_2.0.0.deb"])
+        XCTAssertFalse(other.marked, "other version unmarked")
+        XCTAssertEqual(other.buttons, 2, "header and the row's button")
     }
 }
 

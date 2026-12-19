@@ -1043,6 +1043,8 @@ struct SettingsStandIn {
     static let pad = "0000XXXX-XXXXXXXXXXXXXX02"
     static let tv = "0000XXXX-XXXXXXXXXXXXXX0A"
     static let refusal = "config.yaml is read-only"
+    /// What the app shows for `refusal`: the CLI text as a sentence.
+    static let shownRefusal = "config.yaml is read-only."
     static let cert = "/signing/dev.p12"
     static let profile = "/signing/dev.mobileprovision"
     static let team = "ABCDE12345"
@@ -1309,7 +1311,7 @@ final class SettingsAtOnceTests: XCTestCase {
             await store.apply(value)
 
             XCTAssertEqual(store.atOnceFailure[value.key], saveSaid, "\(value)")
-            XCTAssertEqual(saveSaid, SettingsStandIn.refusal, "the CLI's own words")
+            XCTAssertEqual(saveSaid, SettingsStandIn.shownRefusal, "the CLI's own words")
             XCTAssertNil(store.lastError, "\(value): an alert over the page as well as the line")
             XCTAssertEqual(store.shown(value.key), before, "\(value): the control kept a value that isn't saved")
             XCTAssertNil(store.wanted[value.key])
@@ -1754,15 +1756,15 @@ final class SettingsAtOnceTests: XCTestCase {
         await store.saveDraft(.signing)
         await store.saveDraft(.appleTV)
 
-        XCTAssertEqual(store.saveFailure[.signing], SettingsStandIn.refusal)
-        XCTAssertEqual(store.saveFailure[.appleTV], SettingsStandIn.refusal)
+        XCTAssertEqual(store.saveFailure[.signing], SettingsStandIn.shownRefusal)
+        XCTAssertEqual(store.saveFailure[.appleTV], SettingsStandIn.shownRefusal)
         XCTAssertNil(store.lastError, "a Save's refusal raised the alert")
         XCTAssertEqual(store.draft.edited.signingTeamId, "TEAM9", "the draft wasn't kept")
         XCTAssertTrue(store.draft.hasChanges(in: .signing), "Save isn't enabled to try again")
 
         store.draft.edited.signingTeamId = "TEAM8"
         XCTAssertNil(store.saveFailure[.signing], "an edit kept the line")
-        XCTAssertEqual(store.saveFailure[.appleTV], SettingsStandIn.refusal, "another group's edit cleared its line")
+        XCTAssertEqual(store.saveFailure[.appleTV], SettingsStandIn.shownRefusal, "another group's edit cleared its line")
         store.revertDraft(.appleTV)
         XCTAssertNil(store.saveFailure[.appleTV], "Revert kept the line")
 

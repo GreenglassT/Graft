@@ -23,7 +23,7 @@ from typing import Any, Literal, TypeVar
 import yaml
 
 from . import app_icons, app_options, child_env, data_dirs, mobileprovision, storefronts
-from .errors import ConfigError, PaidAccountRequiredError
+from .errors import ConfigError, FreeAccountRequiredError, PaidAccountRequiredError
 
 T = TypeVar("T")
 
@@ -377,6 +377,17 @@ PAID_UPGRADE_SHORT = (
 )
 #: How a free Apple ID builds instead.
 FREE_ALTERNATIVE = "With a free Apple ID, use delivery: livecontainer"
+#: What `--init` says of the iPhone and iPad apps a switch to a free Apple ID
+#: left on Sideload, which it can't build, with the switch that fixes them.
+FREE_SIDELOADS = ("still delivery: sideload, which a free Apple ID cannot build: {apps}. Switch each "
+                  "with `graft --set-app-options --app <name> --delivery livecontainer`.")
+#: An Apple TV app on a free Apple ID: Sideload only, which builds through the
+#: person's own Xcode once its setup is done (`xcode_tv`), as the app's line
+#: for those apps says it (`AccountSetupView.appleTVSideloadsLine`). There's
+#: no LiveContainer to switch it to.
+FREE_TV_SETUP = "Apple TV apps build through Xcode once the Apple TV setup is done"
+#: Where a terminal sees what's left of that setup: the checklist's rows.
+FREE_TV_STATUS = "`graft --xcode-tv-status` lists what's left"
 #: Where the Mac app sets up and changes the account, for every hint that
 #: sends someone to `graft --init`: the app has no Terminal to run it in.
 #: (`\u203a` is the right-pointing angle quote the app's own panes use.)
@@ -486,6 +497,12 @@ def account_of(path: Path) -> str:
     return ACCOUNT_PAID if _signing_section(_load_raw(path)) is not None else ACCOUNT_FREE
 
 
+def tv_kwargs(platform: str) -> dict[str, str]:
+    """`require_delivery`'s `platform=` for a caller that knows it, only when it
+    is tvOS: an iPhone or iPad caller makes the very call it always made."""
+    return {"platform": platform} if platform == "tvos" else {}
+
+
 def paid_account_required(what: str, path: Path | None = None) -> PaidAccountRequiredError:
     """The one refusal every paid-only path raises in free mode.
 
@@ -502,6 +519,28 @@ def paid_account_required(what: str, path: Path | None = None) -> PaidAccountReq
         "set up for a free Apple ID (it has no signing: section)",
         hint=f"with a paid membership, {paid_upgrade(path, short=True)}. {FREE_ALTERNATIVE}",
     )
+
+
+def xcode_tv_setup_required(app: str | None = None) -> PaidAccountRequiredError:
+    """A free config's refusal of an Apple TV app before its Xcode setup is
+    saved (`xcode_tv`): never a paid membership's to give, nor a switch to
+    LiveContainer, which has nothing for a TV. It builds through the
+    person's own Xcode once the setup is done: the terminal sees what's left
+    with `--xcode-tv-status`, the app in Settings › Apple TV. The class every
+    free-config refusal shares, so it exits 2, and `--check` makes it a row
+    (`preflight._delivery_refusal`)."""
+    what = f"Apple TV app '{app}'" if app else "An Apple TV app"
+    return PaidAccountRequiredError(
+        f"{what} builds through Xcode once the Apple TV setup is done",
+        hint=f"{FREE_TV_STATUS}; in Graft.app, Settings \u203a Apple TV walks you through it",
+    )
+
+
+def free_account_required(what: str, path: Path | None = None) -> FreeAccountRequiredError:
+    """The refusal for a free-only setting on a paid config. No way forward to
+    offer: the paid account already signs everything itself."""
+    return FreeAccountRequiredError(
+        f"{what} is for a free Apple ID. This config signs with a paid Apple Developer account.")
 
 
 @dataclass
@@ -982,6 +1021,31 @@ class ConfiguredRepo:
         return cls(url=url, name=str(entry.get("name") or url))
 
 
+@dataclass(frozen=True)
+class XcodeTVConfig:
+    """A free account's `xcode_tv:` section: the team the person's own Xcode
+    signs an Apple TV app with. Its presence is the opt-in."""
+
+    team_id: str
+
+    @classmethod
+    def from_dict(cls, data: Any, *, notices: list[str]) -> XcodeTVConfig | None:
+        """None for no section. A section that is not a mapping is a notice
+        and None; a team that is not shaped like one is a ConfigError."""
+        if data is None:
+            return None
+        if not isinstance(data, dict):
+            notices.append("xcode_tv must be a mapping with a team_id; ignoring it")
+            return None
+        team = str(data.get("team_id") or "").strip()
+        if not mobileprovision.is_team_id(team):
+            raise ConfigError(
+                f"xcode_tv.team_id {team!r} is not an Apple team ID",
+                hint="a team ID is ten letters and digits, as in ABCDE12345",
+            )
+        return cls(team_id=team)
+
+
 @dataclass
 class Config:
     path: Path
@@ -1001,6 +1065,9 @@ class Config:
     #: or iPad one.
     default_tv_udid: str | None = None
     app_store_connect: AppStoreConnectConfig | None = None
+    #: A free account's Apple TV team, signed with through Xcode. Always None
+    #: on a paid config, which signs a TV itself.
+    xcode_tv: XcodeTVConfig | None = None
     archive_keep: int = DEFAULT_ARCHIVE_KEEP
     appstore: AppStoreToolsConfig = field(default_factory=AppStoreToolsConfig)
     #: What the file got wrong but was loaded anyway, one sentence each, for
@@ -1013,6 +1080,11 @@ class Config:
     def free_account(self) -> bool:
         """A free Apple ID: no `signing:` section, LiveContainer delivery only."""
         return self.signing is None
+
+    @property
+    def tv_through_xcode(self) -> bool:
+        """A free account that set up Apple TV through its own Xcode."""
+        return self.free_account and self.xcode_tv is not None
 
     @property
     def account(self) -> str:
@@ -1067,14 +1139,17 @@ class Config:
             raise paid_account_required(what, self.path)
         return self.signing
 
-    def require_delivery(self, delivery: str, *, app: str | None = None) -> None:
+    def require_delivery(
+        self, delivery: str, *, app: str | None = None, platform: str = "ios"
+    ) -> None:
         """Refuse a delivery mode this account cannot do, before anything acts on it.
 
         The one check behind every door a delivery mode comes through: a
         build or re-install of an app (`app` names it), `--delivery` on
         `--add-app`, `--add-app-manual` and `--set-app-options`, and the
         pre-flight row for a sideload app on a free config. An unknown mode is
-        a ConfigError; sideload on a free Apple ID is the paid-only refusal.
+        a ConfigError; sideload on a free Apple ID is the paid-only refusal,
+        except a tvOS app on a free account set up for Xcode (`xcode_tv`).
         Signing itself keeps a guard of its own at the boundary
         (`signer._signing_for`), for any path that reaches it some other way.
         """
@@ -1083,7 +1158,10 @@ class Config:
                 f"invalid delivery {delivery!r} (must be one of: "
                 f"{', '.join(sorted(DELIVERIES))})"
             )
-        if delivery == "sideload":
+        if delivery == "sideload" and not (platform == "tvos" and self.tv_through_xcode):
+            if platform == "tvos" and self.free_account:
+                # Not a paid account's to give: Xcode's, once set up.
+                raise xcode_tv_setup_required(app)
             self.require_paid_account(
                 f"delivery: sideload (app '{app}')" if app else "--delivery sideload"
             )
@@ -1136,6 +1214,15 @@ def load_config(path: Path | None = None) -> Config:
     section = _signing_section(raw)
     signing = SigningConfig.from_dict(section) if section is not None else None
     default_delivery = _default_delivery(free_account=signing is None)
+    notices: list[str] = []
+    xcode_tv: XcodeTVConfig | None = None
+    if signing is None:
+        xcode_tv = XcodeTVConfig.from_dict(raw.get("xcode_tv"), notices=notices)
+    elif raw.get("xcode_tv") is not None:
+        notices.append(
+            "xcode_tv is for a free Apple ID; this config has a signing: section, "
+            "which signs an Apple TV itself, so xcode_tv is ignored"
+        )
 
     cache_dir = _expand(raw.get("cache_dir") or default_cache_dir())
     built_dir = _expand(raw.get("built_dir") or default_built_dir())
@@ -1162,7 +1249,6 @@ def load_config(path: Path | None = None) -> Config:
                 hint=f"edit {cfg_path}: delete the `{name}:` entry under `apps:`, or make "
                 "it a mapping with a `bundle_id:` key",
             )
-    notices: list[str] = []
     apps = {
         name: AppConfig.from_dict(name, data, default_delivery=default_delivery, notices=notices)
         for name, data in apps_raw.items()
@@ -1190,6 +1276,7 @@ def load_config(path: Path | None = None) -> Config:
         default_device_udid=_text(raw.get("default_device_udid")),
         default_tv_udid=_text(raw.get("default_tv_udid")),
         app_store_connect=asc,
+        xcode_tv=xcode_tv,
         archive_keep=_archive_keep(raw.get("archive_keep")),
         appstore=AppStoreToolsConfig.from_dict(raw.get("appstore"), notices=notices),
         notices=notices,
@@ -1356,6 +1443,33 @@ def remove_signing_section(path: Path, *, write: bool = True) -> list[str]:
     return sideloads
 
 
+def free_sideload_notes(path: Path, apps: Collection[str]) -> list[str]:
+    """What `--init` says, in a terminal, of `apps`: those a switch to a free
+    Apple ID left on Sideload (`remove_signing_section`). The iPhone and
+    iPad apps on one line, which a free Apple ID can't build, with the switch
+    that fixes them; the Apple TV apps on another, which build through Xcode
+    once its setup is done (`FREE_TV_SETUP`), never with that switch, which
+    the CLI refuses for them. An app's platform is config.yaml's at `path`;
+    one it doesn't list, or a config that doesn't read, counts as an iPhone
+    app."""
+    try:
+        listed = _load_raw(path).get("apps")
+    except ConfigError:
+        listed = None
+    entries = listed if isinstance(listed, dict) else {}
+
+    def on_tv(name: str) -> bool:
+        entry = entries.get(name)
+        return isinstance(entry, dict) and str(entry.get("platform", "")).lower() == "tvos"
+
+    phones = [name for name in apps if not on_tv(name)]
+    tvs = [name for name in apps if on_tv(name)]
+    lines = [FREE_SIDELOADS.format(apps=", ".join(phones))] if phones else []
+    if tvs:
+        lines.append(f"{FREE_TV_SETUP}: {', '.join(tvs)}. {FREE_TV_STATUS}.")
+    return lines
+
+
 def _comment(text: str) -> str:
     """`text` as YAML comment lines. Never `#   `-indented, which is how the
     starter tests find the commented app example, and never split inside a
@@ -1506,6 +1620,30 @@ def set_app_store_connect(path: Path, section: dict[str, Any]) -> None:
         else:
             merged.pop("device_udids", None)
     raw["app_store_connect"] = merged
+    _atomic_write_yaml(path, raw)
+
+
+@_locked
+def set_xcode_tv_team(path: Path, team_id: str) -> None:
+    """Write config.yaml's `xcode_tv.team_id`, the opt-in for an Apple TV
+    signed through the person's own Xcode, keeping every other key.
+
+    Free accounts only: a paid config signs a TV itself. Under the config
+    lock, like every writer; only the `xcode_tv:` section changes.
+
+    Note: rewrites config.yaml via yaml.safe_dump — YAML comments are not preserved.
+    """
+    if not mobileprovision.is_team_id(team_id):
+        raise ConfigError(
+            f"xcode_tv.team_id {team_id!r} is not an Apple team ID",
+            hint="a team ID is ten letters and digits, as in ABCDE12345",
+        )
+    raw = _load_raw(path)
+    if _signing_section(raw) is not None:
+        raise free_account_required("xcode_tv", path)
+    existing = raw.get("xcode_tv")
+    existing = existing if isinstance(existing, dict) else {}
+    raw["xcode_tv"] = {**existing, "team_id": team_id}
     _atomic_write_yaml(path, raw)
 
 

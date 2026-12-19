@@ -452,6 +452,73 @@ final class LiveContainerStoreTests: XCTestCase {
         XCTAssertEqual(S.notInstalledLine, "LiveContainer not installed")
     }
 
+    /// Copies from (role, version, wildcard) triples, in the order given.
+    private func copies(_ specs: [(role: String, version: String, wildcard: Bool)]) throws -> [LCInstanceRecord] {
+        let items = specs.enumerated().map { i, c in
+            #"{"bundle_id":"com.kdt.livecontainer.C\#(i)","version":"\#(c.version)","role":"\#(c.role)","wildcard_signed":\#(c.wildcard)}"#
+        }.joined(separator: ",")
+        let line = #"{"type":"lc-status","udid":"U","reachable":true,"instances":[\#(items)],"managed_by":"graft","latest":null,"update_available":false,"sources":{}}"#
+        guard case let .lcStatus(status)? = line.buildEvents().first else { throw XCTSkip("fixture did not decode") }
+        return status.instances
+    }
+
+    private func three(version: String = "3.7.2", wildcard: Bool = false, role: String? = nil)
+        throws -> [LCInstanceRecord] {
+        try copies([("primary", version, false), ("2", version, wildcard), (role ?? "3", version, false)])
+    }
+
+    /// Copies on one version share a line, with a dim one naming them; any
+    /// other set is one line per copy.
+    func test_copies_on_the_same_version_share_one_line() throws {
+        typealias S = DeviceLiveContainerSection
+        let behind = LCStatusRecord.Latest(version: "3.8.15", channel: "nightly")
+        let names = "3 copies on this device: LiveContainer, LiveContainer2, LiveContainer3"
+
+        let one = try copies([("primary", "3.7.2", false)])
+        XCTAssertEqual(S.instanceLines(one, latest: behind),
+                       [.init(text: "LiveContainer 3.7.2 · 3.8.15 available", dim: false, instance: one[0])])
+
+        let same = try three()
+        XCTAssertEqual(S.instanceLines(same, latest: behind), [
+            .init(text: "LiveContainer 3.7.2 · 3.8.15 available", dim: false, instance: nil),
+            .init(text: names, dim: true, instance: nil),
+        ])
+        XCTAssertEqual(S.instanceLines(same, latest: .init(version: "3.7.2", channel: "nightly")), [
+            .init(text: "LiveContainer 3.7.2 · up to date", dim: false, instance: nil),
+            .init(text: names, dim: true, instance: nil),
+        ])
+        XCTAssertEqual(S.instanceLines(same, latest: nil), [
+            .init(text: "LiveContainer 3.7.2", dim: false, instance: nil),
+            .init(text: names, dim: true, instance: nil),
+        ])
+        XCTAssertEqual(S.instanceLines(Array(same.prefix(2)), latest: nil).last?.text,
+                       "2 copies on this device: LiveContainer, LiveContainer2")
+
+        let mixed = try copies([("primary", "3.7.2", false), ("2", "3.8.15", false), ("3", "3.7.2", false)])
+        XCTAssertEqual(S.instanceLines(mixed, latest: behind).map(\.text), [
+            "LiveContainer 3.7.2 · 3.8.15 available",
+            "LiveContainer2 3.8.15 · up to date",
+            "LiveContainer3 3.7.2 · 3.8.15 available",
+        ])
+        XCTAssertEqual(S.instanceLines(mixed, latest: behind).map(\.instance), mixed.map { $0 })
+        XCTAssertEqual(S.instanceLines(mixed, latest: behind).map(\.dim), [false, false, false])
+
+        let wildcard = try three(wildcard: true)
+        XCTAssertEqual(S.instanceLines(wildcard, latest: behind).map(\.text), [
+            "LiveContainer 3.7.2 · 3.8.15 available",
+            "LiveContainer2 3.7.2 · 3.8.15 available",
+            "LiveContainer3 3.7.2 · 3.8.15 available",
+        ], "a wildcard-signed copy keeps its own line and warning")
+        XCTAssertEqual(S.instanceLines(wildcard, latest: behind).map { $0.instance?.wildcardSigned }, [false, true, false])
+
+        let legacy = try three(role: "legacy")
+        XCTAssertEqual(S.instanceLines(legacy, latest: behind).map(\.text), [
+            "LiveContainer 3.7.2 · 3.8.15 available",
+            "LiveContainer2 3.7.2 · 3.8.15 available",
+            "com.kdt.livecontainer.C2 3.7.2",
+        ], "a legacy copy is never folded in")
+    }
+
     /// The card's button, named for what the device needs (the usability
     /// batch, item 9): Install with none there, Update when the CLI says a
     /// newer release is out (`update_available`), Set up otherwise. A free

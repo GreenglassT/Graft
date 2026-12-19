@@ -416,8 +416,8 @@ struct WhatsNewView: View {
         }
         .frame(minWidth: Self.minWidth, minHeight: Self.minHeight)
         .background(Palette.bg)
-        // Links take the tint: `accent`, a foreground color, not the
-        // app's `accentSelect`, which is a fill (`Palette.accentSelect`).
+        // Links take the tint: `accent`, a foreground color, as in the main
+        // window (`GraftApp`). This window is its own scene, so it sets it.
         .tint(Palette.accent)
         .environment(\.openURL, OpenURLAction { WhatsNew.follow($0, open: open) })
     }

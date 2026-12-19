@@ -619,7 +619,7 @@ def _check_ssh(udid: str | None) -> tuple[bool, str, str | None, str | None]:
         # pre-empt.
         # The frida-ios-dump backend prefers a key over the password, so a phone
         # configured that way authenticates fine while a password attempt fails.
-        # Reporting that as "the login was rejected" greys out the only backend
+        # Reporting that as "the login was rejected" grays out the only backend
         # that reliably decrypts the main binary, and advises storing a password
         # the user deliberately does not use.
         auth = tunnel.over_ssh(udid, lambda _client: True, key=tunnel.ssh_key(), failed=False)

@@ -1,20 +1,22 @@
 # Apple TV
 
 Graft builds tvOS apps from an IPA and installs them on an Apple TV over
-Wi-Fi, with a paid Apple Developer account. No Xcode, no admin
-rights and no cable: an Apple TV 4K has no port.
+Wi-Fi, with a paid Apple Developer account, or with a free Apple ID through
+your own Xcode ([Apple TV with a free Apple ID](#apple-tv-with-a-free-apple-id)).
+No admin rights and no cable: an Apple TV 4K has no port.
 
 ## What you need
 
 - **A paid Apple Developer account**, with an Apple Development
   certificate exported as a `.p12` (the same one that signs your iPhone
-  apps). A free Apple ID doesn't sign for an Apple TV in this version.
+  apps). With a free Apple ID, you need Xcode instead: see
+  [Apple TV with a free Apple ID](#apple-tv-with-a-free-apple-id).
 - **A decrypted tvOS IPA.** Graft decrypts iPhone and iPad apps on this Mac,
   but a tvOS app doesn't run on a Mac, so Graft can't decrypt one. The App
   Store tabs stay iPhone and iPad; bring a decrypted IPA.
 - **An Apple TV on tvOS 17 or later**, on the same network as this Mac.
-- **A tvOS App Development profile** that includes the Apple TV, or an App
-  Store Connect API key so Graft makes one (see below).
+- With a paid account, **a tvOS App Development profile** that includes the
+  Apple TV, or an App Store Connect API key so Graft makes one (see below).
 
 ## Pair the Apple TV
 
@@ -58,7 +60,9 @@ front, and whenever you open its page.
 
 Graft never registers a device. A registration takes one of your developer
 account's yearly device slots, and removing the device doesn't give it back,
-so adding the Apple TV is yours to do.
+so adding the Apple TV is yours to do. (With a free Apple ID, Xcode registers
+it with your free team on the first build: see
+[Apple TV with a free Apple ID](#apple-tv-with-a-free-apple-id).)
 
 After pairing, the sheet shows the TV's UDID with a Copy button. With an App
 Store Connect API key (Settings › Account and signing), Graft reads your
@@ -140,6 +144,148 @@ removes what was left on it.
   and a developer disk image, which this version doesn't set up. Open it from
   the TV's Home screen.
 - **Open with JIT**: it's for iPhone and iPad apps in this version.
-- **A free Apple ID**: this version signs with a paid account's
-  certificate and profiles; signing with a free Apple ID is planned
-  separately.
+
+## Apple TV with a free Apple ID
+
+With a free Apple ID, Graft installs on an Apple TV through your own Xcode.
+Xcode signs in to Apple with your Apple ID, makes the signing certificate
+and a 7-day profile, and registers the TV with your free team. Graft does
+the rest, as for a paid account. Graft reads Xcode and never changes it:
+not `xcode-select`, not Xcode's settings, not your projects. It never asks
+for your Apple ID password or a code, and runs nothing with admin rights.
+
+You need:
+
+- **Xcode 26 or later**, free from the Mac App Store (about 4 GB). The
+  command line tools alone aren't enough. Graft finds Xcode under any name,
+  in Applications or wherever Spotlight finds it, and with several, uses the
+  newest that supports your TV.
+- **Your Apple ID in Xcode**, in Xcode's Settings › Apple Accounts.
+- **The Apple TV paired in Graft**, and in Xcode once.
+- **A decrypted tvOS IPA**, as with a paid account.
+
+### The checklist
+
+**Settings › Apple TV** shows **Free Apple ID through Xcode**, with Ready or
+Needs setup. Once it's ready, a line under it names the team Graft uses.
+Until then, the checklist under it says what's left, one line per step, in
+the order you can do them. A step done in Xcode has a link on its line that
+opens Xcode or Xcode's page in the Mac App Store; choosing among several
+free Apple IDs is a list on its line; and for pairing in Graft,
+**Add Apple TV…** is the button on the same row. A step that waits on one
+above it has an empty circle and still says what to do, dimmed. The steps
+themselves are yours: a link only opens Xcode or its page.
+
+The Apple TV is paired twice: Graft installs apps over its own pairing, and
+Xcode makes the free profile over its own.
+
+1. **Xcode installed.** "Install Xcode from the App Store." **Open App
+   Store** opens Xcode's page.
+2. **Xcode opened once.** "Open Xcode once and finish its setup." **Open
+   Xcode**.
+3. **A free Apple ID in Xcode.** "In Xcode, open Settings › Apple Accounts
+   and add your Apple ID." With several free Apple IDs in Xcode, the step
+   lists their team IDs: choose the one for Apple TV builds. With one, Graft
+   uses it, with nothing to choose. Once it's done, the step names the team
+   Graft uses, such as "Uses the free team ABCDE12345."
+4. **The Apple TV paired in Graft:** **Add Apple TV…**. With several Apple
+   TVs paired and none the default, it says "Choose a Default Apple TV in
+   Settings › Apple TV."
+5. **The Apple TV paired in Xcode.** In Xcode, choose **Product ›
+   Destination › Manage Devices…**, select the Apple TV and click **Pair**,
+   with the TV on Settings › Remotes and Devices › Remote App and Devices.
+   In Xcode 26, pair it in Xcode's devices window. Graft checks this with
+   the Xcode from steps 1 and 2, for the Apple TV from step 4, so the step
+   waits until those are done. If Xcode's device tool times out or fails,
+   the step says "Graft couldn't read Xcode's device list. Try again."
+   instead.
+6. **Xcode supports this tvOS.** "Update Xcode to use this Apple TV." While
+   it waits on a step above, it says "Checked once the rows above are done."
+
+Graft checks again whenever its window comes forward, so after a step in
+Xcode, come back to Graft. **Add Apple TV…** opens before the checklist
+is done: its sheet shows the checklist above pairing, where step 4 says
+"Pair it below." Pairing is the PIN on the TV, as with a paid account.
+The Apple TV's page shows the checklist for that TV where a paid account's
+has the developer-portal steps.
+
+![The Add Apple TV sheet on a free Apple ID: Free Apple ID through Xcode, Needs setup, and its checklist. Xcode installed and A free Apple ID in Xcode, with "Uses the free team ABCDE12345.", are done. Xcode opened once, with Open Xcode, and The Apple TV paired in Graft, with "Pair it below.", are to do. The Apple TV paired in Xcode and Xcode supports this tvOS wait, dimmed, each saying what to do. Below, the pairing steps and "Looking for an Apple TV waiting to pair…", with Close.](img/apple-tv-free-add.png "Add Apple TV… on a free Apple ID, with the checklist above pairing.")
+
+Until it's ready, the Default Apple TV, an Apple TV IPA in Add App, and Build
+& Install and Reinstall… of an Apple TV app are off, and say "Finish setting
+up Free Apple ID through Xcode in Settings › Apple TV." The Default Apple TV
+stays on when step 4 asks you to choose one. Add App, the app's page and
+Builds, under its title, have **Open Apple TV settings** beside it. While
+Graft checks, they say "Checking Xcode…" instead. A free Apple ID's
+Settings › Apple TV has no tvOS profile: Xcode makes the profile.
+
+In Terminal: `graft --xcode-tv-status` lists the steps, and
+`graft --xcode-tv-team <team ID>` chooses among several free Apple IDs. With
+every step done and one free Apple ID in Xcode, the status names its team and
+the `--xcode-tv-team` command that saves it: builds need it saved.
+
+### Building
+
+Build & Install works as for a paid account. The first build has Xcode
+register the Apple TV with your free team. A free Apple ID comes with limits:
+
+- **10 App IDs in any 7 days.** Each Apple TV app takes one, under its
+  bundle ID with your team ID added, and each of its extensions one more.
+  When its extensions need more than the week has left, Graft asks "Install
+  without its extensions?", with the build's own message, and **Install
+  without extensions** builds it again for the same TV without them. When
+  the app's own doesn't fit, the message says the date one frees up. In
+  Update apps, such a build says "Build & Install on the app's page can
+  install it without its extensions."
+- **Profiles last 7 days.** Graft signs the app again when one ends: see
+  [Day 7](#day-7).
+- **What a free Apple ID can't have**, such as push notifications or
+  iCloud, is left out of the app, and the build says which.
+- **An Apple TV takes only so many apps from a free Apple ID.** When it has
+  as many as it allows, the install says so: remove one from the TV, then
+  build again.
+
+### Day 7
+
+A free Apple ID's profile lasts 7 days, and Xcode makes a new one only after
+the old one ends. The Apple TV's page shows when each app's ends, "Expires in
+3 days", "Expires in 1 day" or "Expires today", with **Re-sign** beside it.
+Once it ends, the app stops opening on the TV, and its line reads "Stopped
+opening. Re-sign to fix." in amber, in place of its delivery status. Under
+the apps: "Free profiles last 7 days. When one ends, Graft re-signs that app
+the next time Graft is open and can reach the TV."
+
+![Example TV's page on a free Apple ID: tvOS 27.0 · Wi-Fi, its model, Developer Mode On and its UDID, then Apps from Graft · 1 with Video, "Up to date" and "Expires in 3 days", Re-sign beside it, and "Free profiles last 7 days. When one ends, Graft re-signs that app the next time Graft is open and can reach the TV." Below, Free Apple ID through Xcode, Ready, with all six steps checked, then Copy UDID and Forget this Apple TV….](img/apple-tv-free-page.png "An Apple TV's page on a free Apple ID, with an app's expiry and Re-sign.")
+
+- **Right after a profile ends, Graft re-signs the app on its own** while
+  it's open, in the background too: it signs the app again through Xcode
+  and installs it, for another 7 days. It looks every hour, and 2 minutes
+  after a profile ends, and waits while a build or an update runs. When the
+  TV doesn't answer, it tries again within the hour; when Graft is closed,
+  the next time it's open. A failure shows on the app's row, never as an
+  alert. An app you deleted from the TV is left alone: before it signs,
+  Graft asks Xcode whether the TV still has the app, and if the TV doesn't,
+  the app's row reads "Removed from this Apple TV. Re-sign to put it back."
+  If Xcode can't say, Graft re-signs the app anyway.
+- **Re-sign** does the same when you press it (it puts back an app removed
+  from the TV, too), and says on the row why when it can't. It's off while
+  Graft builds or updates. Before the profile ends, it keeps the same date,
+  because Xcode hands back the same profile; it's still the fix for an app
+  that stops opening early, after another tool made a new certificate for
+  the same Apple ID.
+- **"Xcode didn't make a new profile yet. Graft tries again within the
+  hour."** Xcode can take a few minutes after the end to make one. Nothing
+  is installed until it does.
+- **Reinstall…** in Builds signs an app whose profile has ended again the
+  same way, rather than install the old signing.
+
+In Terminal: `graft --resign-tv <app>`.
+
+### The same Apple ID as LiveContainer
+
+If the free Apple ID in Xcode is the one that signs your LiveContainer (with
+SideStore or AltStore), the row says "This Apple ID also signs
+LiveContainer. A separate free Apple ID in Xcode keeps them from replacing
+each other's certificates." Both keep working, but when either one makes a
+new certificate, the other's apps can stop opening until they're signed
+again. It's a warning, not a block.

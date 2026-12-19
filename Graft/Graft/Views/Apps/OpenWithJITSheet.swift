@@ -182,7 +182,7 @@ struct OpenWithJITSheet: View {
             Button(Self.primaryButton(livecontainer: livecontainer)) {
                 store.start(app: app.name, appName: appName, device: device, livecontainer: livecontainer)
             }
-            .keyboardShortcut(.defaultAction)
+            .defaultButton()
         }
     }
 
@@ -198,7 +198,7 @@ struct OpenWithJITSheet: View {
                         store.start(app: app.name, appName: appName, device: device, livecontainer: livecontainer)
                     }
                 }
-                Button("Done") { store.dismiss() }.keyboardShortcut(.defaultAction)
+                Button("Done") { store.dismiss() }.defaultButton()
             }
         } else {
             HStack(spacing: Metrics.controlGap) {

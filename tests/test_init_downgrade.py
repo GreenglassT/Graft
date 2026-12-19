@@ -156,3 +156,63 @@ def test_a_preview_of_the_switch_names_the_sideload_apps_and_writes_nothing(tmp_
 
     assert remove_signing_section(path, write=False) == ["side"]
     assert path.read_text() == before
+
+
+# ---------- Apple TV apps on Sideload (spec §5.2's 2026-12-18 amendment) ----------
+
+TV_LINE = ("Apple TV apps build through Xcode once the Apple TV setup is done: tv. "
+           "`graft --xcode-tv-status` lists what's left.")
+
+
+def _with_a_tv_app(path: Path) -> None:
+    raw = yaml.safe_load(path.read_text())
+    raw["apps"]["tv"] = {"bundle_id": "com.example.tv", "delivery": "sideload", "platform": "tvos"}
+    path.write_text(yaml.safe_dump(raw, sort_keys=False))
+
+
+def _one_line(text: str) -> str:
+    return " ".join(text.split())
+
+
+def test_the_switch_says_apple_tv_apps_build_through_xcode(paid_config: Path, monkeypatch) -> None:
+    """An Apple TV app left on Sideload builds through Xcode once its setup is
+    done: the switch says so on a line of its own, with where a terminal sees
+    what's left. The iPhone and iPad apps keep their line and its switch,
+    which never names the Apple TV app."""
+    _with_a_tv_app(paid_config)
+    _, text = _init(monkeypatch, paid_config, switch=True)
+    said = _one_line(text)
+    assert TV_LINE in said, said
+    assert ("still delivery: sideload, which a free Apple ID cannot build: side. Switch each with "
+            "`graft --set-app-options --app <name> --delivery livecontainer`.") in said, said
+    for line in text.splitlines():
+        if "cannot build" in line or "--delivery livecontainer" in line:
+            assert "tv" not in line.replace("--delivery livecontainer", ""), line
+
+
+def test_with_only_apple_tv_apps_on_sideload_nothing_says_a_free_apple_id_cannot_build(
+    paid_config: Path, monkeypatch
+) -> None:
+    raw = yaml.safe_load(paid_config.read_text())
+    del raw["apps"]["side"]
+    paid_config.write_text(yaml.safe_dump(raw, sort_keys=False))
+    _with_a_tv_app(paid_config)
+    _, text = _init(monkeypatch, paid_config, switch=True)
+    assert TV_LINE in _one_line(text)
+    assert "cannot build" not in text and "--delivery livecontainer" not in text, text
+
+
+def test_the_notes_split_the_apps_by_platform(paid_config: Path) -> None:
+    from graft_ipa.config import free_sideload_notes
+
+    _with_a_tv_app(paid_config)
+    assert free_sideload_notes(paid_config, ["side", "tv"]) == [
+        "still delivery: sideload, which a free Apple ID cannot build: side. Switch each with "
+        "`graft --set-app-options --app <name> --delivery livecontainer`.",
+        TV_LINE,
+    ]
+    assert free_sideload_notes(paid_config, ["tv"]) == [TV_LINE]
+    assert free_sideload_notes(paid_config, ["gone"])[0].endswith(
+        "cannot build: gone. Switch each with `graft --set-app-options --app <name> --delivery livecontainer`."
+    ), "an app the config doesn't list counts as an iPhone one, as before"
+    assert free_sideload_notes(paid_config, []) == []

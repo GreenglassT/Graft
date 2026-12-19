@@ -1496,6 +1496,11 @@ struct DeviceRecord: Decodable, Identifiable, Hashable {
     /// none), and from a CLI before 2.3, which doesn't say. Only a known
     /// missing LiveContainer disables Build (`BuildTarget.liveContainerMissing`).
     let livecontainerKnown: Bool
+    /// LiveContainer is known to be missing from this device: the listing
+    /// could read its apps and found none. The rule the build bar uses
+    /// (`BuildTarget.liveContainerMissing`), for a page with no delivery
+    /// mode to hand.
+    var liveContainerKnownMissing: Bool { livecontainerKnown && livecontainerBundleId == nil }
     /// The last Developer Mode reading Graft has for this device
     /// (`devices-seen.json`), read without opening a session: false is off.
     /// Nil when Graft has none, before iOS 16, and from a CLI before 2.4.
@@ -2274,7 +2279,9 @@ enum BuildEvent {
     /// when absent, which is every CLI from before that contract.
     /// `waiting`: under `graft --update`, its device went away during the
     /// build or its install, and `error` is the update's waiting sentence
-    /// (T2-B7). Not a failure, as the update's own events say.
+    /// (T2-B7). Not a failure, as the update's own events say. Under
+    /// `--resign-tv`, its Apple TV didn't answer before anything was signed
+    /// (`XcodeTVStore.waitingSentence`).
     /// `nextStep`: the build stopped at a step only the person can take
     /// (`CLIContract.NextStep`), which `error` describes. Nil for every other
     /// ending, and from a CLI before 2.3.2.
@@ -2342,6 +2349,9 @@ enum BuildEvent {
     case appleTVPaired(AppleTVPairedRecord)
     case appleTVPairFailed(AppleTVPairFailedRecord)
     case deviceForgotten(DeviceForgottenRecord)
+    /// `--xcode-tv-status`: a free Apple ID's Apple TV setup through Xcode
+    /// (`XcodeTVRecords.swift`).
+    case xcodeTVStatus(XcodeTVStatus)
     case devicesEnd(count: Int)
     case preflightCheck(PreflightCheck)
     /// `account` is nil from a CLI that predates free mode.
@@ -2670,6 +2680,8 @@ enum BuildEvent {
             return .appleTVPairFailed(try decoder.decode(AppleTVPairFailedRecord.self, from: data))
         case "device-forgotten":
             return .deviceForgotten(try decoder.decode(DeviceForgottenRecord.self, from: data))
+        case "xcode-tv-status":
+            return .xcodeTVStatus(try decoder.decode(XcodeTVStatus.self, from: data))
         case "devices-end":
             let p = try decoder.decode(DevicesEndPayload.self, from: data)
             return .devicesEnd(count: p.count ?? 0)

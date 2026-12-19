@@ -43,6 +43,10 @@ struct SetupView: View {
     /// pasteboard and the browser; the defaults copy and open nothing.
     var pasteboard: NSPasteboard? = nil
     var openPortal: @MainActor (URL) -> Void = { _ in }
+    /// The free result's Open Apple TV settings (`AccountSetupView`): load
+    /// the app, as `onAccountSetupFinished` does, then open Settings ›
+    /// Apple TV. Nil hides the button.
+    var onOpenAppleTVSettings: (() -> Void)? = nil
 
     var body: some View {
         ScrollView {
@@ -127,7 +131,7 @@ struct SetupView: View {
         if let accountSetup {
             AccountSetupView(
                 store: accountSetup, onFinished: onAccountSetupFinished, finishing: isChecking,
-                pasteboard: pasteboard, openPortal: openPortal
+                pasteboard: pasteboard, openPortal: openPortal, onOpenAppleTVSettings: onOpenAppleTVSettings
             )
         }
     }
@@ -317,7 +321,7 @@ struct SetupView: View {
                     Text("Check again")
                 }
             }
-            .keyboardShortcut(Self.checkAgainIsDefault(for: need) ? .defaultAction : nil)
+            .defaultButton(Self.checkAgainIsDefault(for: need))
             .disabled(isChecking)
             .accessibilityLabel("Check again")
             Text(Self.checksWhenActiveLine)

@@ -24,7 +24,7 @@ Add App (**+** at the top of the sidebar) has four ways in.
 **Search** is the default. Type an app's name, and the App Store's iPhone apps
 that match appear as you type, each with its icon, developer and price.
 
-![The Add App sheet on the Search tab, listing five example apps with their developers and prices, with Example Clips marked In Graft.](img/add-app-search.png "The Add App sheet on Search, with results for \"example\".")
+![The Add App sheet on the Search tab: Example Photos picked from the results and Example Clips marked In Graft, then Photos' version and bundle ID, Delivery set to LiveContainer, and Download from the App Store after adding, checked.](img/add-app-search.png "The Add App sheet on Search, with results for \"example\".")
 
 - Results come from the store in the sheet's Store picker. It starts at this
   Mac's region (System Settings › General › Language & Region). A territory

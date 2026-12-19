@@ -34,6 +34,7 @@ from graft_ipa.child_env import child_env
 from graft_ipa.dump import frida_client, frida_venv
 from graft_ipa.dump.backends import frida_ios_dump
 
+from . import device_guard
 from .program_guard import ForbiddenProgram, offender
 
 UDID = "PLACEHOLDER-UDID-1"
@@ -556,3 +557,67 @@ def test_the_network_entry_points_carry_the_guard_s_mark() -> None:
                  tunnel_service.RemotePairingTunnelService.connect,
                  tunnel_service.RemotePairingManualPairingService.open_stream):
         assert getattr(call, device_guard.MARK, False), call
+
+
+def test_the_real_xcode_finder_test_may_only_read(monkeypatch) -> None:
+    """The opt-in real-Xcode finder test's Runner may start Spotlight and
+    `codesign --verify`, and nothing else: never xcodebuild, devicectl or a
+    codesign that signs. It needs conftest's switch (its marker) and the
+    owner's GRAFT_REAL_XCODE_TESTS=1, both."""
+    reads = [["/usr/bin/mdfind", 'kMDItemCFBundleIdentifier == "com.apple.dt.Xcode"'],
+             ["/usr/bin/codesign", "--verify", "-R", "=anchor apple", "/Applications/Xcode.app"]]
+    never = [["/Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild", "-checkFirstLaunchStatus"],
+             ["/Applications/Xcode.app/Contents/Developer/usr/bin/devicectl", "list", "devices"],
+             ["/usr/bin/codesign", "--verify", "-s", "-", "/Applications/Xcode.app"],
+             ["/usr/bin/codesign", "-s", "-", "/Applications/Xcode.app"],
+             ["/usr/bin/codesign", "--verify", "--force", "/Applications/Xcode.app"],
+             [Path("/usr/bin/codesign").name, "--verify", "/Applications/Xcode.app"],  # by bare name
+             ["/usr/bin/true"], []]
+    monkeypatch.setenv(device_guard.REAL_XCODE_ENV, "1")
+    assert not any(device_guard.real_xcode_read(argv) for argv in reads + never), "the switch is off"
+    device_guard.allow_real_xcode(True)
+    try:
+        assert all(device_guard.real_xcode_read(argv) for argv in reads)
+        assert not any(device_guard.real_xcode_read(argv) for argv in never)
+        monkeypatch.delenv(device_guard.REAL_XCODE_ENV)
+        assert not any(device_guard.real_xcode_read(argv) for argv in reads), "the owner didn't opt in"
+    finally:
+        device_guard.allow_real_xcode(False)
+
+
+def test_the_suite_never_asks_a_real_devicectl_which_apps_a_tv_has(tmp_path, monkeypatch, no_real_devices) -> None:
+    """`--resign-tv --if-installed` asks `devicectl device info apps`, which
+    reaches the Apple TV. The real Runner refuses it before it starts, opted
+    in to the real-Xcode finder test or not, and `tv_has_app` takes that as
+    "can't tell". The Xcode is a path under tmp_path with no devicectl in it,
+    so even a broken guard would meet a missing file, never a TV."""
+    from graft_ipa.xcode_tv import xcode_devices
+    from graft_ipa.xcode_tv.run import Runner
+    from graft_ipa.xcode_tv.xcode import XcodeCopy
+
+    copy = XcodeCopy(app=tmp_path / "Xcode.app", version=(26, 2), build="17C52", tvos_sdk=(26, 2))
+    argv = [str(copy.devicectl), "device", "info", "apps", "--device", "0000XXXX-XXXXXXXXXXXXXX0A",
+            "--bundle-id", "com.example.app.ABCDE12345", "--json-output", str(tmp_path / "apps.json")]
+    monkeypatch.setattr(xcode_devices, "coredevice_matches", lambda c, **kw: True)
+    monkeypatch.setenv(device_guard.REAL_XCODE_ENV, "1")
+    for opted_in in (False, True):
+        device_guard.allow_real_xcode(opted_in)
+        try:
+            assert not device_guard.real_xcode_read(argv)
+            assert xcode_devices.tv_has_app(copy, Runner(), tmp_path / "work", udid="0000XXXX-XXXXXXXXXXXXXX0A",
+                                            bundle_id="com.example.app.ABCDE12345") is None
+        finally:
+            device_guard.allow_real_xcode(False)
+        assert any("xcode_tv.run.Runner.run" in a for a in no_real_devices.attempts), "refused, and recorded"
+        no_real_devices.clear()
+    assert not (tmp_path / "work").exists() or list((tmp_path / "work").iterdir()) == []
+
+
+def test_without_its_marker_the_real_runner_is_refused_even_opted_in(monkeypatch, no_real_devices) -> None:
+    from graft_ipa.xcode_tv.run import Runner
+
+    monkeypatch.setenv(device_guard.REAL_XCODE_ENV, "1")
+    with pytest.raises(PermissionError, match="never reaches a device"):
+        Runner().run(["/usr/bin/mdfind", "kMDItemCFBundleIdentifier == x"])
+    assert no_real_devices.attempts
+    no_real_devices.clear()

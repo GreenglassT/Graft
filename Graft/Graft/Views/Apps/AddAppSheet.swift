@@ -26,6 +26,14 @@ struct AddAppSheet: View {
     /// A file to read as if just dropped: nil, except for tests, which drive
     /// the sheet's own read through it (`take`) and its stop on close.
     var initialFile: URL? = nil
+    /// A free Apple ID's Apple TV through Xcode (spec §5.1): an Apple TV
+    /// app's IPA adds once its setup is ready. Nil, in a test of something
+    /// else, says nothing about it, as before.
+    @ObservedOptionalObject var xcodeTV: XcodeTVStore? = nil
+    /// Open Apple TV settings, beside the line saying Xcode's setup isn't
+    /// finished: the sheet closes, and the window shows Settings › Apple TV.
+    /// Nil offers no button.
+    var onOpenAppleTVSettings: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     /// Whether a get could run here at all (`MacSupport`).
     @Environment(\.macSupport) private var mac
@@ -320,7 +328,7 @@ struct AddAppSheet: View {
     /// What each delivery option's tooltip says.
     static let livecontainerHelp = "Runs inside the LiveContainer app."
     static let sideloadHelp = "Installs as a standalone app. Needs a paid Apple Developer account."
-    /// Under a free Apple ID's greyed Delivery row.
+    /// Under a free Apple ID's grayed Delivery row.
     static let freeDeliveryReason = "Sideload needs a paid Apple Developer account."
 
     /// Add App's one Name field and the command name derived from it.
@@ -455,7 +463,9 @@ struct AddAppSheet: View {
         prefill: Prefill? = nil,
         initialMode: Mode? = nil,
         initialOutcome: FromIPA.Outcome? = nil,
-        initialFile: URL? = nil
+        initialFile: URL? = nil,
+        xcodeTV: XcodeTVStore? = nil,
+        onOpenAppleTVSettings: (() -> Void)? = nil
     ) {
         self.store = store
         self.appStore = appStore
@@ -464,6 +474,8 @@ struct AddAppSheet: View {
         self.initialMode = initialMode
         self.initialOutcome = initialOutcome
         self.initialFile = initialFile
+        self._xcodeTV = ObservedOptionalObject(wrappedValue: xcodeTV)
+        self.onOpenAppleTVSettings = onOpenAppleTVSettings
         let opening = Self.opening(
             prefill: prefill, initialMode: initialMode, initialOutcome: initialOutcome,
             initialFile: initialFile, unavailable: macSupport.unavailableLine
@@ -641,6 +653,7 @@ struct AddAppSheet: View {
                 Picker("", selection: $mode) {
                     ForEach(Mode.allCases) { Text($0.rawValue).tag($0) }
                 }
+                .controlFill()
                 .pickerStyle(.segmented)
                 .labelsHidden()
             }
@@ -785,12 +798,37 @@ struct AddAppSheet: View {
             if record.namedByBundleID { note(FromIPAText.nameFromBundleID) }
             // An Apple TV app is Sideload only (2.6): no LiveContainer choice.
             if !record.isAppleTV { deliveryPicker(selection: $ipaDelivery) }
+            // On a free Apple ID, through the person's own Xcode, once its
+            // setup is ready; until then, why not, and the way there. The
+            // app's own sentence, in the app's type, as the app page's bar
+            // says it (`BuildTargetBar`), not in the sheet's monospace notes.
+            if let line = FromIPA.xcodeTVLine(record, account: store.account, xcodeTV: xcodeTV?.readiness) {
+                HStack(alignment: .firstTextBaseline, spacing: Metrics.controlGap) {
+                    Text(line)
+                        .font(AppFont.body)
+                        .foregroundStyle(Palette.warn)
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .help(line)
+                    // Only once an answer says it isn't ready: while the
+                    // first check runs there's nothing to finish yet.
+                    if let onOpenAppleTVSettings, xcodeTV?.readiness == .needsSetup {
+                        Button(SettingsRow.appleTV.openLabel) {
+                            dismiss()
+                            onOpenAppleTVSettings()
+                        }
+                        .controlSize(.small)
+                        .fixedSize()
+                    }
+                }
+            }
         }
         ForEach(FromIPA.encryptedLines(record, mac: mac), id: \.self) { note($0, warn: true) }
         if action == .addWithoutIPA { note(FromIPAText.withoutIPA) }
         if FromIPA.offersHold(record, mac: mac), let version = record.version, let instead = record.buildsFromInstead {
             VStack(alignment: .leading, spacing: 4) {
                 Toggle(FromIPAText.buildFrom(version, instead: instead), isOn: $holdTicked)
+                    .controlFill()
                     .toggleStyle(.checkbox).font(AppFont.body)
                     .fixedSize(horizontal: false, vertical: true)
                 note(FromIPAText.whileHeld)
@@ -842,6 +880,11 @@ struct AddAppSheet: View {
                     name: record.displayName ?? "",
                     seed: .init(name: record.displayName ?? "", commandName: record.suggestedName ?? ""))
                 holdTicked = true
+                // An Apple TV app on a free Apple ID: whether Xcode's setup
+                // is ready now, not when it was last checked.
+                if record.isAppleTV, store.account.isFree, let xcodeTV {
+                    Task { await xcodeTV.refresh(tv: nil) }
+                }
             }
         case let .manual(url):
             fromIPA = .empty
@@ -886,6 +929,7 @@ struct AddAppSheet: View {
             // Disabled, not hidden, with the reason under it.
             VStack(alignment: .leading, spacing: 4) {
                 Toggle(Self.getToggleLabel, isOn: .constant(false))
+                    .controlFill()
                     .toggleStyle(.checkbox)
                     .font(AppFont.body)
                     .disabled(true)
@@ -895,6 +939,7 @@ struct AddAppSheet: View {
             }
         case .ready:
             Toggle(Self.getToggleLabel, isOn: $getAfterAdd)
+                .controlFill()
                 .toggleStyle(.checkbox)
                 .font(AppFont.body)
         case .notReady:
@@ -1021,7 +1066,7 @@ struct AddAppSheet: View {
     }
 
     /// The Delivery row: the picker, with what each option does in its
-    /// tooltip. On a free Apple ID it stays, greyed at LiveContainer, with
+    /// tooltip. On a free Apple ID it stays, grayed at LiveContainer, with
     /// the reason under it (`freeDeliveryReason`).
     @ViewBuilder
     private func deliveryPicker(selection: Binding<DeliveryMode?>) -> some View {
@@ -1043,6 +1088,7 @@ struct AddAppSheet: View {
                     Text(DeliveryMode.livecontainer.displayName).tag(DeliveryMode.livecontainer)
                         .help(Self.livecontainerHelp)
                 }
+                .controlFill()
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .disabled(account.isFree)
@@ -1106,7 +1152,7 @@ struct AddAppSheet: View {
                     Text(addTitle)
                 }
             }
-            .keyboardShortcut(.defaultAction)
+            .defaultButton()
             .disabled(isWorking || !canSubmit)
         }
         .padding(20)
@@ -1125,6 +1171,9 @@ struct AddAppSheet: View {
             return picked.map { $0.result.configuredAs == nil } ?? false
         case .fromIPA:
             guard case let .read(record, _) = fromIPA else { return false }
+            if FromIPA.xcodeTVLine(record, account: store.account, xcodeTV: xcodeTV?.readiness) != nil {
+                return false
+            }
             switch FromIPA.action(record, mac: mac, holdTicked: holdTicked) {
             case .unavailable, .refusedTVOS: return false
             case .useFor: return true

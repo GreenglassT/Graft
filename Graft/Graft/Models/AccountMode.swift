@@ -103,7 +103,7 @@ enum PaidOnly {
         + "account."
 
     /// Settings, on a free Apple ID (D§6.3): the one line under the account
-    /// row for every paid-only row, which stay shown, greyed — the
+    /// row for every paid-only row, which stay shown, grayed — the
     /// certificate, profile, Team ID, App Store Connect key and Apple TV —
     /// and the tooltip of each control there.
     static let settings = "Needs a paid Apple Developer account."
@@ -111,6 +111,38 @@ enum PaidOnly {
     /// The Edit sheet's "Create the provisioning profile automatically".
     static let autoProfile = "Making a provisioning profile needs a paid Apple Developer "
         + "account. With a free Apple ID, LiveContainer signs the app."
+
+    /// An Apple TV control on a free Apple ID before Xcode's setup is ready
+    /// (spec §5.1): the Default Apple TV, Add App's tvOS IPA, and Build and
+    /// Re-install of an Apple TV app. Beside it where there's room, the
+    /// button to Settings › Apple TV (`SettingsRow.appleTV`).
+    static let xcodeTVSetup = "Finish setting up Free Apple ID through Xcode in Settings › Apple TV."
+
+    /// The same control while the first check of Xcode's setup runs: it
+    /// waits, in a neutral word, with nothing to do yet.
+    static let xcodeTVChecking = "Checking Xcode…"
+
+    /// Why an Apple TV control is locked, or nil. A paid account's (or one
+    /// not known yet) is open. A free account's opens once Xcode's setup is
+    /// ready, says `xcodeTVChecking` while the first check runs, and
+    /// `xcodeTVSetup` once one says it isn't. `xcodeTV` nil: a view with no
+    /// Xcode route (a test hosting it for something else), which gives
+    /// `reason`, the paid-only one, as before the route.
+    static func appleTV(_ account: AccountMode?, xcodeTV: XcodeTVReadiness?, otherwise reason: String) -> String? {
+        guard let xcodeTV else { return account.isFree ? reason : nil }
+        return appleTV(account, xcodeTV: xcodeTV)
+    }
+
+    /// `appleTV(_:xcodeTV:otherwise:)` where the Xcode route is known to be
+    /// there, which needs no paid-only reason to fall back on.
+    static func appleTV(_ account: AccountMode?, xcodeTV: XcodeTVReadiness) -> String? {
+        guard account.isFree else { return nil }
+        switch xcodeTV {
+        case .ready: return nil
+        case .checking: return xcodeTVChecking
+        case .needsSetup: return xcodeTVSetup
+        }
+    }
 }
 
 extension Optional where Wrapped == AccountMode {

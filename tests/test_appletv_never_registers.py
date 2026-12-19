@@ -26,10 +26,9 @@ TV = "0000XXXX-XXXXXXXXXXXXXX0A"
 PHONE = "0000XXXX-XXXXXXXXXXXXXX01"
 
 
-def test_the_app_store_connect_client_has_no_way_to_create_a_device() -> None:
-    assert not hasattr(ASCClient, "register_device")
-    # Every POST any module sends App Store Connect, read from the code (not
-    # its comments): a bundle id and a profile, never a device.
+def _posted() -> set[str]:
+    """Every path any module POSTs to App Store Connect, read from the code
+    (not its comments)."""
     posted: set[str] = set()
     for path in GRAFT_IPA.rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
@@ -38,7 +37,13 @@ def test_the_app_store_connect_client_has_no_way_to_create_a_device() -> None:
                     and isinstance(node.args[0], ast.Constant) and node.args[0].value == "POST"):
                 target = node.args[1]
                 posted.add(target.value if isinstance(target, ast.Constant) else ast.unparse(target))
-    assert posted == {"/bundleIds", "/profiles"}
+    return posted
+
+
+def test_the_app_store_connect_client_has_no_way_to_create_a_device() -> None:
+    assert not hasattr(ASCClient, "register_device")
+    # A bundle id and a profile, never a device.
+    assert _posted() == {"/bundleIds", "/profiles"}
 
 
 def test_there_is_no_register_verb_and_no_registered_event(temp_config_env: Path) -> None:
@@ -132,3 +137,69 @@ def test_setup_portal_s_listing_saves_the_registered_apple_tvs(temp_config_env, 
     raw = yaml.safe_load(temp_config_env.read_text())["app_store_connect"]
     assert raw["tv_udids"] == [TV] and raw["device_udids"] == [PHONE]
     assert recording.requests == [("GET", "/devices")]
+
+
+# --- a free Apple ID's Apple TV, through the person's own Xcode (2.8) -------------
+
+#: The one xcodebuild flag that lets Xcode register a device to a team.
+REGISTRATION_FLAG = "-allowProvisioningDeviceRegistration"
+
+
+def _modules_with_text(text: str) -> set[str]:
+    """Each module (under graft_ipa) whose code holds `text` in a string:
+    docstrings and comments, which only talk about it, don't count."""
+    found: set[str] = set()
+    for path in GRAFT_IPA.rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        docstrings = {id(node.body[0].value) for node in ast.walk(tree)
+                      if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+                      and node.body and isinstance(node.body[0], ast.Expr)
+                      and isinstance(node.body[0].value, ast.Constant)}
+        if any(isinstance(node, ast.Constant) and isinstance(node.value, str) and text in node.value
+               and id(node) not in docstrings for node in ast.walk(tree)):
+            found.add(path.relative_to(GRAFT_IPA).as_posix())
+    return found
+
+
+def test_never_registers_still_holds(tmp_path: Path) -> None:
+    import subprocess
+
+    from graft_ipa.xcode_tv.stub import StubError, stub_profile
+    from graft_ipa.xcode_tv.xcode import XcodeCopy
+
+    # Still no App Store Connect device POST, the stub included.
+    assert _posted() == {"/bundleIds", "/profiles"}
+    # Xcode's registration flag lives in one module, the stub's.
+    assert _modules_with_text(REGISTRATION_FLAG) == {"xcode_tv/stub.py"}
+
+    # And the stub refuses a paid team before any xcodebuild: Xcode lists
+    # FGHIJ67890 as paid (a paid config's team), so whether or not it would
+    # register, nothing is built for it.
+    prefs = (Path(__file__).parent / "fixtures" / "xcode_tv" / "xcode_prefs.plist").read_text()
+    calls: list[list[str]] = []
+
+    class Runner:
+        def run(self, cmd, *, env=None, cwd=None, timeout=600):
+            calls.append([str(c) for c in cmd])
+            return subprocess.CompletedProcess(cmd, 0, prefs if cmd[0] == "/usr/bin/defaults" else "", "")
+
+    copy = XcodeCopy(app=tmp_path / "Xcode.app", version=(26, 2), build="17C52", tvos_sdk=(26, 2))
+    for register in (True, False):
+        with pytest.raises(StubError) as caught:
+            stub_profile(copy, team_id="FGHIJ67890", bundle_id="com.example.app", tv_udid=TV, register=register,
+                         runner=Runner(), workdir=tmp_path / "work")
+        assert caught.value.kind == "no-account"
+    assert calls and all(c[0] == "/usr/bin/defaults" for c in calls)
+    assert not any(REGISTRATION_FLAG in c for c in calls)
+
+
+def test_the_flag_scan_reads_code_not_prose(tmp_path: Path, monkeypatch) -> None:
+    """The scan above would miss nothing a module passes and count nothing it only mentions."""
+    import sys
+
+    here = sys.modules[__name__]
+    (tmp_path / "said.py").write_text(f'"""Mentions {REGISTRATION_FLAG}."""\n# and {REGISTRATION_FLAG}\n'
+                                      f'def f():\n    """Also {REGISTRATION_FLAG}."""\n')
+    (tmp_path / "passes.py").write_text(f'ARGS = ["build", "{REGISTRATION_FLAG}"]\n')
+    monkeypatch.setattr(here, "GRAFT_IPA", tmp_path)
+    assert _modules_with_text(REGISTRATION_FLAG) == {"passes.py"}

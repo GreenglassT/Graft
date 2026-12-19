@@ -698,7 +698,7 @@ final class CLIRunnerTests: XCTestCase {
     func test_summary_reflows_the_clis_error_and_hint() {
         XCTAssertEqual(
             CLIFailure.summary(exitCode: 8, stderr: Self.unpluggedIPhoneStderr),
-            "no iOS devices connected — hint: \(Self.unpluggedIPhoneHint)",
+            "No iOS devices connected. Plug the iPhone in via USB and tap 'Trust this Computer', or enable Wi-Fi sync in Finder.",
             "the hint is the actionable half and Rich wrapped it — taking only "
             + "the line the marker is on cuts it mid-sentence"
         )
@@ -710,6 +710,128 @@ final class CLIRunnerTests: XCTestCase {
         XCTAssertEqual(parsed.hint, Self.unpluggedIPhoneHint)
     }
 
+    /// The CLI writes lowercase with no period; the app shows sentences.
+    func test_sentence_table() {
+        let names: Set<String> = ["example"]
+        let cases: [(input: String, expected: String)] = [
+            // A plain lowercase first word is capitalized; a letter ends in a period.
+            ("no iOS devices connected", "No iOS devices connected."),
+            ("it's read-only", "It's read-only."),
+            ("build 41 failed", "Build 41 failed."),
+            // The app's own key or name stays lowercase.
+            ("example will make its own provisioning profile", "example will make its own provisioning profile."),
+            // A tool, a command, a flag.
+            ("graft could not start", "graft could not start."),
+            ("--device needs a value", "--device needs a value."),
+            // A path, a bundle id, a UDID, a file name.
+            ("/tmp/x is missing", "/tmp/x is missing."),
+            ("~/x is missing", "~/x is missing."),
+            ("com.example.app is not installed", "com.example.app is not installed."),
+            ("00008130-XYZ is not connected", "00008130-XYZ is not connected."),
+            ("config.yaml is locked", "config.yaml is locked."),
+            ("iPhone is locked", "iPhone is locked."),
+            // Text ending in a path, a file name, a URL or punctuation is left alone.
+            ("nothing at /tmp/x", "Nothing at /tmp/x"),
+            ("could not read config.yaml", "Could not read config.yaml"),
+            ("see https://example.com/help", "See https://example.com/help"),
+            ("lock held (pid 4)", "Lock held (pid 4)"),
+            ("is it plugged in?", "Is it plugged in?"),
+            // An existing period, or a capital, is kept.
+            ("already a sentence.", "Already a sentence."),
+            ("Already capitalized", "Already capitalized."),
+            ("", ""),
+        ]
+        for (input, expected) in cases {
+            XCTAssertEqual(CLIFailure.sentence(input, names: names), expected, input)
+        }
+    }
+
+    /// The error and its hint each read as a sentence.
+    func test_message_summary_is_two_sentences() {
+        XCTAssertEqual(
+            CLIFailure.Message(error: "another graft process is editing the config", hint: "let it finish and try again").summary,
+            "Another graft process is editing the config. Let it finish and try again."
+        )
+    }
+
+    /// Names the app knows come from its app list.
+    func test_known_names_protect_a_leading_app_key() {
+        CLIFailure.knownNames = ["forum"]
+        defer { CLIFailure.knownNames = [] }
+        XCTAssertEqual(CLIFailure.sentence("forum needs an update"), "forum needs an update.")
+    }
+
+    private func exited(_ stderr: String) -> Error {
+        CLIError.exited(doing: "Do it", code: 1, stderr: stderr)
+    }
+
+    /// Text after an app's label is what the CLI wrote, not the sentence form.
+    func test_after_label_is_the_clis_own_wording() {
+        let cases = [
+            "Xcode isn't installed",
+            "Apple TV isn't paired",
+            "Open with JIT is for an iPhone or iPad.",
+            "example will make its own provisioning profile",
+            "no iOS devices connected",
+        ]
+        for said in cases {
+            XCTAssertEqual(CLIFailure.afterLabel(exited("error: \(said)\n")), said, said)
+        }
+    }
+
+    func test_after_label_follows_a_hint_with_a_sentence() {
+        XCTAssertEqual(
+            CLIFailure.afterLabel(exited("error: no iOS devices connected\n  hint: plug the iPhone in\n")),
+            "no iOS devices connected. Plug the iPhone in."
+        )
+        XCTAssertEqual(
+            CLIFailure.afterLabel(exitCode: 1, stderr: "error: Xcode isn't installed\n  hint: install it\n"),
+            "Xcode isn't installed. Install it."
+        )
+    }
+
+    /// The error closes with a period unless it already ends the sentence;
+    /// `sentence` adds none after a path, a ")" or a file name.
+    func test_error_and_hint_read_as_two_sentences() {
+        let rows: [(error: String, hint: String, summary: String, afterLabel: String)] = [
+            ("Not an IPA file: Example.zip", "drop a .ipa file",
+             "Not an IPA file: Example.zip. Drop a .ipa file.", "Not an IPA file: Example.zip. Drop a .ipa file."),
+            ("/tmp/x.ipa does not look like a valid IPA (bad zip magic)", "the file may be an error page",
+             "/tmp/x.ipa does not look like a valid IPA (bad zip magic). The file may be an error page.",
+             "/tmp/x.ipa does not look like a valid IPA (bad zip magic). The file may be an error page."),
+            ("config not found at /tmp/config.yaml", "run graft --init first",
+             "Config not found at /tmp/config.yaml. Run graft --init first.",
+             "config not found at /tmp/config.yaml. Run graft --init first."),
+            ("it won't unpack it.", "try another file",
+             "It won't unpack it. Try another file.", "it won't unpack it. Try another file."),
+            ("is this right?", "check it",
+             "Is this right? Check it.", "is this right? Check it."),
+        ]
+        for row in rows {
+            XCTAssertEqual(CLIFailure.Message(error: row.error, hint: row.hint).summary, row.summary, row.error)
+            let stderr = "error: \(row.error)\n  hint: \(row.hint)\n"
+            XCTAssertEqual(CLIFailure.afterLabel(exitCode: 1, stderr: stderr), row.afterLabel, row.error)
+            XCTAssertEqual(CLIFailure.afterLabel(exited(stderr)), row.afterLabel, row.error)
+        }
+    }
+
+    func test_after_label_leaves_any_other_error_alone() {
+        let foundation = NSError(domain: NSCocoaErrorDomain, code: 260, userInfo: [
+            NSLocalizedDescriptionKey: "The file couldn't be opened.",
+        ])
+        XCTAssertEqual(CLIFailure.afterLabel(foundation), "The file couldn't be opened.")
+        XCTAssertEqual(CLIFailure.afterLabel(CLIError.reported("Not a plan.")), "Not a plan.")
+        XCTAssertEqual(CLIFailure.afterLabel(exited("")), "Do it failed")
+    }
+
+    /// The Edit App helpers join a label and the text they are given.
+    func test_edit_app_failure_helpers_keep_the_text_they_are_given() throws {
+        let line = #"{"type":"app","name":"example","bundle_id":"com.example.app","preferred_version":"latest","tweaks":[],"display_name":null,"delivery":"livecontainer","auto_profile":false,"keep_bundle_id":true,"strip_extensions":false,"strip_supported_devices":true,"compression_level":6}"#
+        guard case let .app(app)? = line.buildEvents().first else { return XCTFail("fixture did not decode") }
+        let said = CLIFailure.afterLabel(exited("error: Xcode isn't installed\n"))
+        XCTAssertEqual(EditAppSheet.saveFailed(app, said), "Couldn't save changes to example: Xcode isn't installed")
+    }
+
     /// A long *message* wraps for exactly the same reason a long hint does.
     func test_summary_reflows_a_wrapped_message_with_no_hint() {
         let stderr = [
@@ -718,7 +840,7 @@ final class CLIRunnerTests: XCTestCase {
         ].joined(separator: "\n")
         XCTAssertEqual(
             CLIFailure.summary(exitCode: 1, stderr: stderr),
-            "build 41 did not produce a signed IPA, so there is nothing here to re-install"
+            "Build 41 did not produce a signed IPA, so there is nothing here to re-install."
         )
     }
 
@@ -727,7 +849,7 @@ final class CLIRunnerTests: XCTestCase {
     func test_summary_of_an_error_without_a_hint_is_just_the_error() {
         XCTAssertEqual(
             CLIFailure.summary(exitCode: 1, stderr: "error: no build with id 999999\n"),
-            "no build with id 999999"
+            "No build with id 999999."
         )
     }
 
@@ -930,7 +1052,7 @@ final class CLIRunnerTests: XCTestCase {
         )
         XCTAssertEqual(
             CLIFailure.summary(exitCode: 1, stderr: Self.unfoldedPathStderr),
-            "nothing to re-install for build 41: \(Self.foldedPath) is missing"
+            "Nothing to re-install for build 41: \(Self.foldedPath) is missing."
         )
     }
 
@@ -1142,7 +1264,7 @@ final class CLIRunnerTests: XCTestCase {
         let shown = message(exitCode: 8, stderr: Self.unpluggedIPhoneStderr)
         XCTAssertEqual(
             shown,
-            "no iOS devices connected — hint: \(Self.unpluggedIPhoneHint)"
+            "No iOS devices connected. Plug the iPhone in via USB and tap 'Trust this Computer', or enable Wi-Fi sync in Finder."
         )
         XCTAssertFalse(shown.contains("\n"), "a status line is one line: \(shown)")
         XCTAssertFalse(shown.hasPrefix("error:"), "the marker is terminal furniture")
@@ -1240,7 +1362,7 @@ final class CLIRunnerTests: XCTestCase {
         )
         XCTAssertEqual(
             result.failureSummary,
-            "no iOS devices connected — hint: \(Self.unpluggedIPhoneHint)"
+            "No iOS devices connected. Plug the iPhone in via USB and tap 'Trust this Computer', or enable Wi-Fi sync in Finder."
         )
     }
     /// A cancellation landing *during* launch still kills the child.

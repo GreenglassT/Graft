@@ -48,6 +48,68 @@ extension View {
     }
 }
 
+extension View {
+    /// The button Return presses, filled in `Palette.accentSelect`.
+    ///
+    /// Every default button goes through this, never through a bare
+    /// `keyboardShortcut` with the default action. The app's tint is
+    /// `Palette.accent`, a text color, so an ordinary button's title reads on
+    /// the page. A default button is filled with the tint and carries white
+    /// text: 2.98:1 on `accent`, 6.29:1 on `accentSelect`.
+    ///
+    /// `isDefault` false gives an ordinary button in the app's tint, for a
+    /// button that is the default only on some steps. That sets
+    /// `Palette.accent` itself rather than leaving the tint around it: inside
+    /// a subtree tinted on purpose, such as `.tint(Palette.danger)`, the
+    /// button takes `accent`, not that tint.
+    func defaultButton(_ isDefault: Bool = true) -> some View {
+        keyboardShortcut(isDefault ? .defaultAction : nil)
+            .tint(isDefault ? Palette.accentSelect : Palette.accent)
+    }
+
+    /// A control that can draw a fill under a white glyph: a checkbox's
+    /// tick, a switch's knob, a radio button's dot, a segmented picker's
+    /// selection, a stepper. Filled in `Palette.accentSelect`, white is
+    /// 6.29:1; under the app's tint, `Palette.accent`, 2.98:1. Every
+    /// `Toggle`, `Stepper` and `Picker` takes it, as the default and filled
+    /// buttons take theirs, except a picker that draws its chosen value as
+    /// text, which takes `controlText()`.
+    func controlFill() -> some View {
+        tint(Palette.accentSelect)
+    }
+
+    /// A picker that draws its chosen value as text in its tint: the menu
+    /// style (`.menu`, and macOS's automatic style, which is the menu). Its
+    /// value is text, so it takes the text color, `Palette.accent`, 5.38:1
+    /// on its bezel on a card. In `controlFill()`'s darker purple, which is
+    /// for a fill under a white glyph, it was 2.57:1. Every such picker takes
+    /// this instead of `controlFill()`.
+    func controlText() -> some View {
+        tint(Palette.accent)
+    }
+
+    /// A link, a `Link` or a button in the link style, with its title in the
+    /// app's tint, `Palette.accent`: 5.98:1 on the page. On macOS, SwiftUI
+    /// draws either in the system link blue whatever the tint, but takes a
+    /// foreground style, so this sets one. Every link takes it. A link
+    /// inside a `Text` takes the tint as it is.
+    func linkText() -> some View {
+        foregroundStyle(Palette.accent)
+    }
+}
+
+/// Graft's filled button: `.borderedProminent`, filled in
+/// `Palette.accentSelect` whatever the tint around it, so its white title
+/// stays at 6.29:1. The app's tint, `Palette.accent`, is a text color, and
+/// white on it is 2.98:1. Every filled button uses this style.
+struct FilledButtonStyle: PrimitiveButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Button(configuration)
+            .buttonStyle(.borderedProminent)
+            .tint(Palette.accentSelect)
+    }
+}
+
 extension Binding {
     /// Drive an `isPresented:` from an optional payload: true while it's set,
     /// and clearing it on dismiss. `.alert(_:isPresented:presenting:)` wants
@@ -670,7 +732,8 @@ struct TagChip: View {
 /// here — but it's why nothing in this view (or anything upstream of it)
 /// should infer format from a filename.
 struct AppIcon: View {
-    let name: String
+    /// The name the initials come from: the one the app is shown by.
+    let displayName: String
     let size: CGFloat
     /// nil is not an error state — see the type doc.
     var image: NSImage? = nil
@@ -702,7 +765,7 @@ struct AppIcon: View {
     /// The tile's text: the name's first two characters, uppercased. "?" for
     /// a name that's empty or all whitespace, rather than an empty tile.
     var initials: String {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "?" }
         return String(trimmed.prefix(2)).uppercased()
     }
@@ -729,12 +792,16 @@ struct BuildButton: View {
     let title: String
     let state: BuildState
     let action: () -> Void
+    /// Off while the page waits (`.disabled` from outside: Xcode's setup,
+    /// another build, no device): the dot and the title then aren't green.
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
+        let dot = Self.dotColor(state, enabled: isEnabled)
         Button(action: action) {
             HStack(spacing: 7) {
-                Circle().fill(dotColor).frame(width: 7, height: 7)
-                    .shadow(color: dotColor.opacity(0.7), radius: 3)
+                Circle().fill(dot).frame(width: 7, height: 7)
+                    .shadow(color: dot.opacity(Self.glows(state, enabled: isEnabled) ? 0.7 : 0), radius: 3)
                 // The primary action in the app, and the only button here that
                 // was free to reflow: with nothing pinning it, the header
                 // HStack compressed this before anything else and "Build &
@@ -765,20 +832,33 @@ struct BuildButton: View {
         .disabled(isDisabled)
     }
 
-    private var dotColor: Color {
+    /// The dot: how the last build went, or green for ready. While the
+    /// button waits, green would say it's ready to go, so the dot is dim
+    /// instead, as the app's other waiting things are (an overtaken
+    /// status's dot, `AppStatusRow`). A running build's amber and a
+    /// failure's red stay: they say how the build went.
+    static func dotColor(_ state: BuildState, enabled: Bool) -> Color {
         switch state {
-        case .idle: return Palette.success
+        case .idle, .ok: return enabled ? Palette.success : Palette.textDim
         case .running: return Palette.warn
-        case .ok: return Palette.success
         case .failed: return Palette.danger
         case .cancelled: return Palette.warn
         }
     }
 
-    private var labelColor: Color {
+    /// Whether the dot glows: not while it's dim.
+    static func glows(_ state: BuildState, enabled: Bool) -> Bool {
+        dotColor(state, enabled: enabled) != Palette.textDim
+    }
+
+    private var labelColor: Color { Self.labelColor(state, enabled: isEnabled) }
+
+    /// The title: red after a failure, as the dot is; otherwise green, or dim
+    /// while the button waits, as its dot is (a green title says "go").
+    static func labelColor(_ state: BuildState, enabled: Bool) -> Color {
         switch state {
         case .failed: return Palette.danger
-        default: return Palette.success
+        default: return enabled ? Palette.success : Palette.textDim
         }
     }
 

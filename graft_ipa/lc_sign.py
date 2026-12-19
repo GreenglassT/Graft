@@ -370,14 +370,18 @@ def _is_macho(path: Path) -> bool:
     return magic in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca")
 
 
-def _codesign(runner: Runner, path: Path, identity: str, keychain: Path,
+def _codesign(runner: Runner, path: Path, identity: str, keychain: Path | None,
               entitlements: Path | None = None) -> None:
     # `--generate-entitlement-der`: iOS 15+ reads the DER form, and a signature
     # without it launches with no entitlements at all. `--timestamp=none`: a
     # development signature needs no timestamp, and asking Apple's server for
-    # one per binary is a network dependency for nothing.
-    cmd = ["codesign", "-f", "-s", identity, "--keychain", str(keychain),
-           "--timestamp=none", "--generate-entitlement-der"]
+    # one per binary is a network dependency for nothing. No `keychain`: the
+    # identity is found on the user's own search list, where Xcode keeps its
+    # key (the Apple TV route, `xcode_tv.sign`).
+    cmd = ["codesign", "-f", "-s", identity]
+    if keychain is not None:
+        cmd += ["--keychain", str(keychain)]
+    cmd += ["--timestamp=none", "--generate-entitlement-der"]
     if entitlements is not None:
         cmd += ["--entitlements", str(entitlements)]
     cmd.append(str(path))
@@ -410,7 +414,7 @@ def _refuse_untrusted_layout(app: Path, bundles: list[Path]) -> None:
         _executable(bundle)
 
 
-def _sign_loose(runner: Runner, bundle: Path, identity: str, keychain: Path) -> None:
+def _sign_loose(runner: Runner, bundle: Path, identity: str, keychain: Path | None) -> None:
     """Every Mach-O in `bundle` that is not its main executable, e.g. a dylib."""
     exe = _executable(bundle)
     for f in sorted(bundle.rglob("*")):

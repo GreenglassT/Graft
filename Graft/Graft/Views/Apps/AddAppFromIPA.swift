@@ -168,6 +168,16 @@ enum FromIPA {
         return stages ? .add(hold: hold) : .addWithoutIPA
     }
 
+    /// Why an Apple TV app's IPA can't be added yet, or nil: on a free Apple
+    /// ID, until Xcode's setup is ready (spec §5.1). Then it adds as
+    /// Sideload, as on a paid account (`request`). While the first check
+    /// runs it says so. `xcodeTV` nil: no Xcode route here, which says
+    /// nothing, as before it.
+    static func xcodeTVLine(_ record: IPAInfoRecord, account: AccountMode?, xcodeTV: XcodeTVReadiness?) -> String? {
+        guard record.isAppleTV, let xcodeTV else { return nil }
+        return PaidOnly.appleTV(account, xcodeTV: xcodeTV)
+    }
+
     /// Under a disabled "Use this IPA for …" whose file differs from the app's
     /// bundle id in case; nil otherwise.
     static func caseLine(_ record: IPAInfoRecord, label: String) -> String? {

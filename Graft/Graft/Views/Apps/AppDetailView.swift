@@ -109,6 +109,10 @@ struct AppDetailView: View {
     /// the pane redraws as its checks and its session change. Nil, in a test
     /// of something else, offers no Open with JIT.
     @ObservedOptionalObject var jit: JITStore?
+    /// A free Apple ID's Apple TV through Xcode (spec §5.1): an Apple TV
+    /// app's Build & Install opens once its setup is ready. Nil, in a test
+    /// of something else, keeps the paid-only refusal.
+    @ObservedOptionalObject var xcodeTV: XcodeTVStore?
     /// The menu bar's App menu (`MainWindowCommands`): what its items may do
     /// while this page shows, said in a task. Nil, in a test of something
     /// else, says nothing.
@@ -137,6 +141,10 @@ struct AppDetailView: View {
     @State private var launchedOptions: BuildOptions?
     @State private var showingOptions = false
     @State private var showingEditSheet = false
+    /// An Apple TV app's build that stopped because its extensions need
+    /// more of the week's App IDs than are left: the question, until it's
+    /// answered (`extensionsOffer(in:)`).
+    @State private var extensionsOffer: ExtensionsOffer?
     /// Get an older version…'s sheet (`AppStoreVersionsSheet`).
     @State private var showingOlderVersions = false
     /// Get again's question, from ⋯ (`AppStoreMoreMenu`).
@@ -215,6 +223,7 @@ struct AppDetailView: View {
         setUpLiveContainer: ((String) -> Void)? = nil,
         files: StagedIPAFiles = .inert,
         jit: JITStore? = nil,
+        xcodeTV: XcodeTVStore? = nil,
         commands: MainWindowCommands? = nil
     ) {
         self.app = app
@@ -235,6 +244,7 @@ struct AppDetailView: View {
         self.setUpLiveContainer = setUpLiveContainer
         self.files = files
         self._jit = ObservedOptionalObject(wrappedValue: jit)
+        self._xcodeTV = ObservedOptionalObject(wrappedValue: xcodeTV)
         self._commands = PassedThrough(wrappedValue: commands)
     }
 
@@ -439,7 +449,7 @@ struct AppDetailView: View {
                 // show, so the user sees filenames here and full names one
                 // click away in the Tweaks section with nothing to explain it.
                 tweakError = "Couldn't read your tweak library, so these rows show "
-                    + "filenames: \(error.localizedDescription)"
+                    + "filenames: \(CLIFailure.afterLabel(error))"
             }
         }
         // Deliberately no `.onDisappear { buildTask?.cancel() }`. It read as
@@ -493,13 +503,54 @@ struct AppDetailView: View {
             consequence: { store.cancelConsequence },
             waitingForPlayCover: store.waitingForPlayCover != nil
         ) { store.cancelBuild(appName: $0.name) }
+        // An Apple TV app's extensions need more of the week's App IDs than
+        // are left: the same build again, for the same TV, without them, or
+        // nothing. The message is the build's own. The value is passed to
+        // the button rather than re-read: dismissing clears the binding.
+        .confirmationDialog(
+            XcodeTVText.extensionsOfferTitle,
+            isPresented: Binding(
+                get: { extensionsOffer?.app == app.name },
+                set: { if !$0 { extensionsOffer = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: extensionsOffer
+        ) { offer in
+            Button(XcodeTVText.installWithoutExtensions) { installWithoutExtensions(offer) }
+                .defaultButton()
+            Button(XcodeTVText.cancel, role: .cancel) {}
+        } message: { offer in
+            Text(offer.message)
+        }
+        // An Apple TV app on a free Apple ID: Build & Install waits for
+        // Xcode's setup, so ask it now, not only when Settings or a TV's
+        // page shows (at most once every 5 s).
+        .task(id: asksXcodeTV) {
+            if asksXcodeTV { await xcodeTV?.refresh(tv: nil) }
+        }
+    }
+
+    /// The extensions offer's answer: the build that stopped, with the same
+    /// options (its TV, if one was picked), plus `--no-extensions`. Stop's
+    /// question and the status line name that build's TV (`offer.deviceName`),
+    /// not whatever the bar names by the time the offer is answered.
+    private func installWithoutExtensions(_ offer: ExtensionsOffer) {
+        guard jitWait == nil, offer.app == app.name else { return }
+        let options = offer.options
+        launchedDevice = offer.deviceName
+        store.launchBuild(
+            appName: app.name,
+            delivery: options.effectiveDelivery(for: app.delivery),
+            clearingDevicePick: options.usesDevicePick,
+            deviceName: launchedDevice
+        ) { await runBuild(options: options) }
     }
 
     /// The header: the app's icon, name and bundle ID, and Edit App… at its
     /// right end. Building is the build card's, under it (`buildCard`).
     private var head: some View {
         HStack(spacing: 12) {
-            AppIcon(name: app.name, size: 44, image: artwork.image(for: app))
+            AppIcon(displayName: app.shownName, size: 44, image: artwork.image(for: app))
 
             VStack(alignment: .leading, spacing: 2) {
                 // One line, like the bundle id below it. Edit App… beside
@@ -675,7 +726,8 @@ struct AppDetailView: View {
     /// mid-get would read whichever file happened to sit at the canonical
     /// name.
     /// Nor while an update runs, for any app: the slot is one (spec 4.5),
-    /// and its tooltip says so (`Busy.updating`).
+    /// and its tooltip says so (`Busy.updating`). Nor while a re-sign or a
+    /// Reinstall… holds it (`ConfigStore.buildSlotTaken`).
     /// And while the bar waits for a pick, or the target has no
     /// LiveContainer (spec §5b): the build could only fail. And while the
     /// cache has said there's no IPA (B3).
@@ -685,7 +737,7 @@ struct AppDetailView: View {
     /// The two can't split: every build that runs holds the build slot, so
     /// `store.buildingApp != nil` covers it here, and the App menu with it.
     private var buildWaits: Bool {
-        store.buildingApp != nil || store.updatingApps != nil || appStore.isBusy(app.name)
+        store.buildSlotTaken || appStore.isBusy(app.name)
             || buildRefusal != nil || barTarget.blocksBuild || ipaWait != nil
             || jitWait != nil
     }
@@ -759,7 +811,7 @@ struct AppDetailView: View {
             // item 9). It waits for what Build & Install waits for, a device
             // aside.
             withoutInstalling: BuildLinks.Entry(
-                isDisabled: store.buildingApp != nil || store.updatingApps != nil || appStore.isBusy(app.name)
+                isDisabled: store.buildSlotTaken || appStore.isBusy(app.name)
                     || buildRefusal != nil || ipaWait != nil || jitWait != nil,
                 help: jitWait ?? buildRefusal ?? store.busy?.explanation ?? ipaWait ?? NoDeviceLine.buildHelp,
                 action: { startBuild(installing: false) }
@@ -768,9 +820,8 @@ struct AppDetailView: View {
             // tooltip (`MacBuildSection` there).
             macBuild: Self.offersMacBuild(app.platform)
                 ? BuildLinks.Entry(
-                    isDisabled: store.buildingApp != nil || appStore.isBusy(app.name)
-                        || popoverWait(.macBuild) != nil,
-                    help: popoverWait(.macBuild) ?? Self.macBuildHelp,
+                    isDisabled: macBuildDisabled,
+                    help: macBuildTip,
                     action: { startMacBuild() }
                 )
                 : nil,
@@ -1119,7 +1170,21 @@ struct AppDetailView: View {
     /// The button every wait for a missing IPA names, from the App Store
     /// row's own choice (`getButton`): the status line, Build & Install's
     /// tooltip and the popover's waits all say this one.
-    private var ipaWaitNames: String? { getButton?.namedByIPAWait }
+    private var ipaWaitNames: String? {
+        Self.ipaWaitNames(getButton, getBlocked: appStore.getBlockedReason, claimBlocked: appStore.claimBlockedReason)
+    }
+
+    /// The name of a get button, only while it can run: a Get latest that
+    /// waits (for sign-in, an account that's busy, or the App Store being set
+    /// up), or a Get (free) whose claim waits, isn't one to use, and
+    /// the App Store row under the line says why it waits.
+    static func ipaWaitNames(_ button: AppStoreSourceRow.GetButton?, getBlocked: String?,
+                             claimBlocked: String?) -> String? {
+        switch button {
+        case .getLatest where getBlocked != nil, .getFree where claimBlocked != nil: return nil
+        default: return button?.namedByIPAWait
+        }
+    }
 
     /// The button the App Store row shows for getting this app, as the row
     /// chooses it (`AppStoreSourceRow.getButton`, with the same facts the row
@@ -1199,7 +1264,8 @@ struct AppDetailView: View {
             notDelivering: runOptions.deliverySuppressor,
             account: store.account,
             remembered: appRemembered,
-            overrideName: store.devicePickName(for: app.name)
+            overrideName: store.devicePickName(for: app.name),
+            xcodeTV: tvReady
         )
     }
 
@@ -1261,6 +1327,27 @@ struct AppDetailView: View {
         JITStore.buildWait(appName: app.shownName, running: jit?.isRunning(app: app.name) == true)
     }
 
+    /// Build for this Mac's gate, the entry's and Build options' alike: the
+    /// whole busy slot (`ConfigStore.buildSlotTaken`), since a re-sign, a
+    /// Reinstall… or an update would have `launchBuild` refuse a press.
+    private var macBuildDisabled: Bool {
+        Self.macBuildDisabled(slotTaken: store.buildSlotTaken, ipaBusy: appStore.isBusy(app.name),
+                              wait: popoverWait(.macBuild))
+    }
+
+    private var macBuildTip: String {
+        Self.macBuildTip(wait: popoverWait(.macBuild), busy: store.busy?.explanation)
+    }
+
+    static func macBuildDisabled(slotTaken: Bool, ipaBusy: Bool, wait: String?) -> Bool {
+        slotTaken || ipaBusy || wait != nil
+    }
+
+    /// Why Build for this Mac waits, else what it does.
+    static func macBuildTip(wait: String?, busy: String?) -> String {
+        wait ?? busy ?? macBuildHelp
+    }
+
     /// Build & Install's tooltip: why it waits, in the status line's order
     /// (`AppStatusLine.wait`), an IPA being added in the line's own words,
     /// or what it does.
@@ -1310,12 +1397,66 @@ struct AppDetailView: View {
     /// target bar beneath says the same, rather than offering a press that
     /// can only fail. The way out is the bar's Switch to LiveContainer, or
     /// Edit App…, whose picker stays live for it; an Apple TV app has none.
+    ///
+    /// An Apple TV app on a free Apple ID builds through the person's own
+    /// Xcode once its setup is ready (spec §5.1), and says how until then
+    /// (`PaidOnly.xcodeTVSetup`).
     private var buildRefusal: String? {
-        Self.buildRefusal(delivery: app.delivery, account: store.account, platform: app.platform)
+        Self.buildRefusal(delivery: app.delivery, account: store.account, platform: app.platform,
+                          xcodeTV: tvReady)
     }
 
-    static func buildRefusal(delivery: DeliveryMode, account: AccountMode?, platform: AppPlatform) -> String? {
-        account.isFree && delivery == .sideload ? PaidOnly.sideloadRefusal(platform) : nil
+    /// Where Xcode's setup stands, for an Apple TV app's gates; nil for an
+    /// iPhone or iPad app, and with no Xcode route here.
+    private var tvReady: XcodeTVReadiness? {
+        xcodeTV.flatMap { Self.tvReadiness(platform: app.platform, $0.readiness) }
+    }
+
+    /// `readiness` for an Apple TV app; nil for an iPhone or iPad app, whose
+    /// gates never ask.
+    static func tvReadiness(platform: AppPlatform, _ readiness: XcodeTVReadiness) -> XcodeTVReadiness? {
+        platform == .tvos ? readiness : nil
+    }
+
+    /// Whether this page asks Xcode's setup as it appears: an Apple TV app
+    /// on a free Apple ID, whose Build & Install waits for the answer.
+    private var asksXcodeTV: Bool {
+        app.platform == .tvos && store.account.isFree && xcodeTV != nil
+    }
+
+    /// `xcodeTV`: Xcode's setup, for an Apple TV app (nil for no Xcode
+    /// route, as before it: the paid-only refusal).
+    static func buildRefusal(
+        delivery: DeliveryMode, account: AccountMode?, platform: AppPlatform, xcodeTV: XcodeTVReadiness? = nil
+    ) -> String? {
+        guard account.isFree, delivery == .sideload else { return nil }
+        guard platform == .tvos else { return PaidOnly.sideloadRefusal(platform) }
+        return PaidOnly.appleTV(account, xcodeTV: xcodeTV, otherwise: PaidOnly.sideloadTVApp)
+    }
+
+    /// The offer when an Apple TV app's build stopped because its extensions
+    /// need more of the week's App IDs than are left: the build's own
+    /// message, and the options to build again with, without them.
+    struct ExtensionsOffer: Equatable {
+        let app: String
+        let message: String
+        let options: BuildOptions
+        /// The TV the stopped build went to, by name, as the bar named it
+        /// when that build started (`launchedDevice`): the one `options`
+        /// sends the answer's build to.
+        let deviceName: String?
+    }
+
+    /// `build-end`'s `error`, when it stopped at `extensions-over-limit`;
+    /// nil for any other end.
+    static func extensionsOffer(in events: [BuildEvent]) -> String? {
+        for event in events.reversed() {
+            if case let .buildEnd(_, ok, error, _, _, _, nextStep) = event {
+                guard !ok, nextStep == CLIContract.NextStep.extensionsOverLimit else { return nil }
+                return error ?? ""
+            }
+        }
+        return nil
     }
 
     /// Pills and the options chevron freeze while a build runs, so the build
@@ -1352,14 +1493,17 @@ struct AppDetailView: View {
                 .labelCaps()
 
             Toggle("Dry run", isOn: $buildOptions.dryRun)
+                .controlFill()
                 .help("Show the build's commands and the IPA's destination without running them")
             // Not "build and sign": a LiveContainer build signs nothing —
             // LiveContainer signs the app when it is imported. On for every
             // build of the app until it's cleared; the bar's Build without
             // installing is one build with it on.
             Toggle("Skip install", isOn: $buildOptions.skipInstall)
+                .controlFill()
                 .help("Build the IPA without installing it on a device, for every build until it's turned off")
             Toggle("Skip decryption check", isOn: $buildOptions.skipDecryptCheck)
+                .controlFill()
                 .help(Self.skipDecryptCheckHelp)
 
             // The device is the bar's Change, not a second picker here, and
@@ -1388,12 +1532,11 @@ struct AppDetailView: View {
                     // is this pane's own state and says nothing about a build
                     // running for another app. Also not while this app's
                     // source IPA is being replaced, as Build & Install.
-                    isBuildDisabled: store.buildingApp != nil || appStore.isBusy(app.name)
-                        || popoverWait(.macBuild) != nil,
+                    isBuildDisabled: macBuildDisabled,
                     // A Mac build of a sideload app is refused too: the
                     // refusal is the build's first step, whatever its target.
                     // And it waits for an IPA, as Build & Install does (B3).
-                    buildHelp: popoverWait(.macBuild) ?? Self.macBuildHelp,
+                    buildHelp: macBuildTip,
                     onBuild: { startMacBuild() }
                 )
             }
@@ -1770,6 +1913,9 @@ struct AppDetailView: View {
         case .device: store.pickDevice(nil, for: app.name)
         // Never drawn either: `startExport` sets it on a copy.
         case .exportIPA: buildOptions.exportPath = nil
+        // A pill only on the running build the extensions offer started,
+        // which waits while it runs: the offer sets it on a copy.
+        case .noExtensions: buildOptions.noExtensions = false
         }
     }
 
@@ -1827,6 +1973,8 @@ struct AppDetailView: View {
             app: app.name, appName: app.shownName,
             building: store.buildingApp.map { (app: $0, name: store.shownName(of: $0)) },
             updating: store.updatingApps,
+            resigning: store.resigningApp.map(store.shownName(of:)),
+            reinstalling: store.reinstallingApp.map(store.shownName(of:)),
             openWithJIT: jitWait != nil,
             addingIPA: appStore.isBusy(app.name),
             missingIPA: ipaWait != nil,
@@ -2824,6 +2972,14 @@ struct AppDetailView: View {
                 return nil
             } else if result.exitCode != 0 {
                 report(unexplained: result, owner: owner)
+                // Not only a failure: an Apple TV app's extensions need more
+                // of the week's App IDs than are left, and it can install
+                // without them. Asked once the failure is said.
+                if let message = Self.extensionsOffer(in: result.events), options.exportPath == nil {
+                    extensionsOffer = ExtensionsOffer(app: owner, message: message,
+                                                      options: options.withoutExtensions(),
+                                                      deviceName: launchedDevice)
+                }
                 return nil
             }
             // Still holding the build slot, so the move is part of the run.

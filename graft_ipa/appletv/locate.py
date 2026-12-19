@@ -17,7 +17,9 @@ a refusal alone could come from an impostor at the TV's address, so the
 record goes only when a later pairing replaces it, or with Forget.
 
 `reachable` is `--devices`' question: which paired TVs answered a short
-browse. It connects to nothing.
+browse. It connects to nothing. `answers_at_last_address` is the other way
+`connect` finds a TV, asked alone: one short attempt at the TV's last
+address, for the check before `--resign-tv` signs anything.
 """
 
 from __future__ import annotations
@@ -45,7 +47,7 @@ REACHABLE_SECONDS = 2.0
 
 __all__ = [
     "BROWSE_SECONDS", "LAST_ADDRESS_SECONDS", "REACHABLE_SECONDS", "Found", "NotPaired",
-    "PairingProblem", "probe",
+    "PairingProblem", "answers_at_last_address", "probe",
     "TVNoLongerTrusts", "TVUnreachable", "connect", "provider_factory", "reachable", "session",
 ]
 
@@ -245,6 +247,36 @@ async def reachable(*, browse: Callable[..., Any] | None = None,
         with contextlib.suppress(Exception):
             await answers.aclose()
     return heard
+
+
+async def answers_at_last_address(
+    udid: str, *, state_dir: Path,
+    service_factory: Callable[..., Any] = records.tunnel_service,
+) -> bool:
+    """Whether the paired TV `udid` answers at the address it was last
+    reached at (`devices_seen`), as `connect` dials it first: one connection
+    attempt, pair-verify included, given up after `LAST_ADDRESS_SECONDS`
+    whatever it is doing, and closed at once. False for a TV that isn't
+    paired or has no address on record, and for one that refuses
+    pair-verify: something else may have that address now. Never browses."""
+    tv = records.by_udid(udid)
+    if tv is None:
+        return False
+    last = devices_seen.seen(state_dir, tv.udid)
+    host, port = last.get("address"), last.get("port")
+    if not isinstance(host, str) or not isinstance(port, int):
+        return False
+    service = None
+    try:
+        service = await asyncio.wait_for(
+            _try(service_factory, tv.pairing_id, host, port, LAST_ADDRESS_SECONDS), LAST_ADDRESS_SECONDS)
+    except Exception:
+        return False
+    if service is None:
+        return False
+    with contextlib.suppress(Exception):
+        await service.close()
+    return True
 
 
 async def probe(udid: str, *, state_dir: Path, **kwargs: Any) -> Any:

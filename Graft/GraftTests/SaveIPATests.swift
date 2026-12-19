@@ -315,7 +315,7 @@ final class SaveIPATests: XCTestCase {
             )
             XCTFail("a failed save was reported as saved")
         } catch {
-            XCTAssertEqual(error.localizedDescription, "no space on the disk the save's temporary folder is on")
+            XCTAssertEqual(error.localizedDescription, "No space on the disk the save's temporary folder is on.")
         }
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: out.path), [])
     }
@@ -615,7 +615,7 @@ final class SaveIPATests: XCTestCase {
         let page = try await page(logs: [(CLIContract.warningLogSource, Self.notChecked)], failAfterLogs: true)
 
         try clickButton(named: SaveIPA.label, in: page.hosted.window)
-        try await waitToShow("the save failed", on: page)
+        try await waitToShow("The save failed.", on: page)
 
         let saved = try savedText(page)
         XCTAssertFalse(saved.contains(Self.notChecked))

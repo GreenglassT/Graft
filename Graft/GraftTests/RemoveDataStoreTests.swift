@@ -135,7 +135,7 @@ final class RemoveDataStoreTests: XCTestCase {
         await sut.load()
 
         guard case let .failed(message) = sut.phase else { return XCTFail("\(sut.phase)") }
-        XCTAssertTrue(message.contains("something broke"), message)
+        XCTAssertTrue(message.contains("Something broke"), message)
         XCTAssertFalse(sut.canRemove)
     }
 

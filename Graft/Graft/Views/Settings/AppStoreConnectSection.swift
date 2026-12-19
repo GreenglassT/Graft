@@ -13,7 +13,7 @@ import UniformTypeIdentifiers
 /// turns away is written nowhere, and the row says why under the form.
 ///
 /// Setting a key is paid only: on a free Apple ID the row stays shown,
-/// greyed, under the shared line (`PaidOnly.settings`), with no form, as the
+/// grayed, under the shared line (`PaidOnly.settings`), with no form, as the
 /// signing rows are — there is no provisioning profile to make without a
 /// paid account. Removing a stored key is not paid only (`offersRemove`).
 struct AppStoreConnectSection: View {
@@ -252,6 +252,7 @@ struct AppStoreConnectSection: View {
     private func controls(_ status: Status) -> some View {
         buttons(status)
         Link(Self.linkLabel, destination: Self.keysURL)
+            .linkText()
             .controlSize(.small)
             .fixedSize()
             .help(Self.keysURL.absoluteString)

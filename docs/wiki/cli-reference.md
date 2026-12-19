@@ -314,10 +314,43 @@ graft --forget-device <UDID>        # forget a paired Apple TV
   remembers of it. To remove this Mac on the TV too, open Settings › Remotes
   and Devices › Remote App and Devices there. An iPhone's or iPad's pairing is
   macOS's, not Graft's.
-- Graft never registers a device. With an App Store Connect key,
-  `--pair-apple-tv` reads your registered devices and says when your account
-  doesn't have the TV, with its UDID and where to add it at
+- Graft never registers a device, with one exception: on a free Apple ID,
+  the first Apple TV build has Xcode register the TV to that Apple ID's
+  team; nothing else in Graft registers a device. With an App Store Connect
+  key, `--pair-apple-tv` reads your registered devices and says when your
+  account doesn't have the TV, with its UDID and where to add it at
   developer.apple.com.
+
+## Apple TV through your own Xcode (free Apple ID)
+
+```bash
+graft --xcode-tv-status [--device <UDID>]   # what's left before Xcode can sign for the Apple TV; only reads
+graft --xcode-tv-team ABCDE12345            # which of Xcode's free Apple IDs Apple TV builds use
+graft example --no-extensions               # install an Apple TV app without its extensions
+graft --resign-tv example [--device <UDID>] # sign it again through Xcode and install it, for another 7 days
+```
+
+- `--xcode-tv-status` lists the six steps of
+  [the checklist](apple-tv.md#the-checklist), each done or with what to do.
+  With every step done and the free team not saved yet, it names the team
+  and says "Save it with `graft --xcode-tv-team <team ID>`.": builds need it
+  saved. It reads Xcode and the TV's pairing, and never opens Xcode,
+  installs or signs.
+- `--xcode-tv-team` takes one of the free teams the status lists. It refuses
+  a paid team, a team Xcode doesn't list, and a paid account.
+- `--no-extensions` is for when the app's extensions would need more of the
+  week's 10 App IDs than are left. `--update` takes it too, for the builds it
+  runs.
+- `--resign-tv` signs the build installed on that TV again through Xcode
+  and installs it. Before the profile ends, the date stays the same, because
+  Xcode hands back the same profile. It first checks that the TV answers:
+  if it doesn't, nothing is signed or installed, and it exits 0. If Xcode
+  hasn't made a new profile yet, nothing is installed, and it exits 7. See
+  [Day 7](apple-tv.md#day-7). `--reinstall-build` and `--update` sign an
+  app whose profile has ended again the same way.
+- `--if-installed`, with `--resign-tv`: re-sign only if the Apple TV still
+  has the app (asks Xcode). The automatic re-sign uses it. If the TV doesn't
+  have the app, nothing is signed or installed, and it exits 0.
 
 ## Open with JIT
 

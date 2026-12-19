@@ -6,6 +6,12 @@ import SwiftUI
 /// Copy UDID (Graft never registers a device); the apps Graft installed on
 /// it; and Forget this Apple TV…. No LiveContainer, dump or silhouette: those are
 /// iPhone and iPad things.
+///
+/// **On a free Apple ID** (spec §5.5), the TV's setup checklist for the
+/// person's own Xcode is where the developer-portal steps are: Xcode
+/// registers the TV on its first build, so the portal is never the way. The
+/// page has no Developer account row there: that's a paid account's, and
+/// the checklist says what a free Apple ID's TV needs.
 struct AppleTVDetailView: View {
     let device: DeviceRecord
     @ObservedObject var appleTV: AppleTVStore
@@ -13,6 +19,9 @@ struct AppleTVDetailView: View {
     @ObservedObject var settings: SettingsStore
     @ObservedObject var delivery: DeviceDeliveryStore
     @ObservedObject var artwork: ArtworkStore
+    /// The window's Xcode route (`XcodeTVStore`). Nil, in a test of
+    /// something else, shows the page as before it.
+    @ObservedOptionalObject var xcodeTV: XcodeTVStore? = nil
 
     @State private var confirmingForget = false
     @State private var note: String?
@@ -41,21 +50,48 @@ struct AppleTVDetailView: View {
 
     /// Its rows, in order: what the page says about the TV, as text, for the
     /// page and its tests. The tvOS version is in the subtitle; Status and
-    /// Last reached show only while the TV isn't reachable.
-    static func facts(of device: DeviceRecord) -> [Fact] {
+    /// Last reached show only while the TV isn't reachable. Developer
+    /// account shows when the CLI says whether the account has the TV, but
+    /// never on a free Apple ID (`account`), whose `registered` is whether
+    /// Xcode's newest free profile lists it: the developer account is a paid
+    /// account's.
+    static func facts(of device: DeviceRecord, account: AccountMode?) -> [Fact] {
         [
             Fact(label: "Model", value: device.modelName ?? "Apple TV"),
             Fact(label: "Developer Mode",
                  value: device.developerMode.map { $0 ? "On" : "Off" } ?? "Unknown"),
         ] + (device.isReachable ? [] : [Fact(label: "Status", value: DeviceSidebarRow.notReachable)])
           + (device.isReachable ? [] : device.lastSeen.map { [Fact(label: "Last reached", value: DateHelpers.readable($0))] } ?? [])
-          + (device.registered.map { [Fact(label: "Developer account", value: $0 ? "Registered" : "Not registered")] } ?? [])
+          + (account.isFree ? [] : device.registered.map {
+              [Fact(label: "Developer account", value: $0 ? "Registered" : "Not registered")]
+          } ?? [])
           + [Fact(label: "UDID", value: device.udid)]
     }
 
     /// The developer-portal steps show unless the account has the TV: with
     /// no key Graft can't tell, so it says how.
     static func showsPortalSteps(registered: Bool?) -> Bool { registered != true }
+
+    /// The Xcode route's store on a free Apple ID, whose checklist stands
+    /// where the portal steps are; nil otherwise.
+    private var freeChecklist: XcodeTVStore? {
+        config.account.isFree ? xcodeTV : nil
+    }
+
+    /// The free-signed apps' rows' expiry lines, by config key: each app of
+    /// this TV the log recorded a profile expiry for (`XcodeTVStore.expiries`).
+    private var expiries: [String: XcodeTVRowExpiry] {
+        guard let store = freeChecklist else { return [:] }
+        return Self.tvApps(config.apps).reduce(into: [:]) { rows, app in
+            rows[app.name] = store.rowExpiry(app: app.name, tv: device.udid, now: store.now())
+        }
+    }
+
+    /// Whether the page shows the portal steps: not on a free Apple ID with
+    /// the Xcode route, whose TV Xcode registers.
+    private var showsPortal: Bool {
+        freeChecklist == nil && Self.showsPortalSteps(registered: device.registered)
+    }
 
     /// The Apple TV apps in `apps`: the ones the page lists.
     static func tvApps(_ apps: [AppRecord]) -> [AppRecord] {
@@ -86,7 +122,7 @@ struct AppleTVDetailView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: Metrics.sectionGap) {
-                    ForEach(Self.facts(of: device), id: \.label) { row in
+                    ForEach(Self.facts(of: device, account: config.account), id: \.label) { row in
                         HStack(alignment: .firstTextBaseline) {
                             Text(row.label)
                                 .font(AppFont.body)
@@ -108,13 +144,25 @@ struct AppleTVDetailView: View {
                             .font(AppFont.monoSmall)
                             .foregroundStyle(Palette.warn)
                     }
-                    DeviceAppsSection(
-                        apps: Self.tvApps(config.apps),
-                        readout: delivery.readout(for: device.udid),
-                        kind: device.kindName,
-                        artwork: artwork
-                    )
-                    if Self.showsPortalSteps(registered: device.registered) {
+                    // Each free-signed app's expiry reads the clock again each
+                    // minute, so a day passing changes the row with no CLI call.
+                    TimelineView(.periodic(from: .now, by: 60)) { _ in
+                        DeviceAppsSection(
+                            apps: Self.tvApps(config.apps),
+                            readout: delivery.readout(for: device.udid),
+                            kind: device.kindName,
+                            artwork: artwork,
+                            expiries: expiries,
+                            onResign: freeChecklist.map { store in
+                                { app in Task { await store.resign(app: app, tv: device.udid) } }
+                            },
+                            // Off while a build, an update or a re-sign holds the slot.
+                            resignBusy: config.busy?.explanation
+                        )
+                    }
+                    if let freeChecklist {
+                        XcodeTVChecklistView(store: freeChecklist, tv: device.udid)
+                    } else if showsPortal {
                         PortalStepsView(hasKey: settings.settings?.appStoreConnect != nil, udid: device.udid)
                     }
                     Divider().background(Palette.line)
@@ -132,7 +180,10 @@ struct AppleTVDetailView: View {
             }
         }
         .background(Palette.bg)
-        .task(id: device.udid) { await delivery.load(udid: device.udid) }
+        .task(id: device.udid) {
+            await delivery.load(udid: device.udid)
+            await freeChecklist?.loadExpiries(tvs: [device.udid])
+        }
         .confirmationDialog("Forget this Apple TV?", isPresented: $confirmingForget,
                             titleVisibility: .visible) {
             Button("Forget", role: .destructive) { Task { await forget() } }
@@ -145,7 +196,7 @@ struct AppleTVDetailView: View {
     private var actions: some View {
         HStack(spacing: Metrics.controlGap) {
             // With the steps showing, Copy UDID is in step 1.
-            if !Self.showsPortalSteps(registered: device.registered) {
+            if !showsPortal {
                 Button(AddAppleTVSheet.copyUDIDLabel) { Pasteboard.copy(device.udid) }
             }
             Spacer()

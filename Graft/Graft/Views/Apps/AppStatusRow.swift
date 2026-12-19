@@ -11,9 +11,10 @@ import SwiftUI
 /// said.
 ///
 /// While Build & Install waits, the line says why in place of the status
-/// (`wait`), and the status is the line's tooltip. The dot, the profile and
-/// Check device stay as the status has them, but for a missing IPA, whose
-/// dot is the attention color (`dotColor`).
+/// (`wait`), and the status is the line's tooltip. The profile and Check
+/// device stay as the status has them. The dot is dim, as the waiting Build &
+/// Install's is, but for a missing IPA, whose dot is the attention color
+/// (`dotColor`).
 ///
 /// Its inputs are facts the page already holds: the moment, the reasons, the
 /// profile, the button. Where the page puts it is the page's business: the
@@ -191,11 +192,13 @@ struct AppStatusRow: View {
     /// The dot beside the line: green only for a delivery that's up to
     /// date, or one this session just made. An overtaken one is dim, as
     /// one with no state is: the update line or the device line beside it
-    /// says what's due. While the line says the app needs an IPA
-    /// (`wait`), the attention color, as Out of date's and the device
-    /// line's blocks are: nothing builds until one is added.
+    /// says what's due. While the line says a wait (`wait`), the dot is dim:
+    /// a green dot beside "wait for it to finish" would read as "go". The
+    /// exception is a missing IPA, the attention color, as Out of date's and
+    /// the device line's blocks are: nothing builds until one is added.
     static func dotColor(_ moment: AppStatusLine.Moment, wait: AppStatusLine.Wait? = nil) -> Color {
         if case .noIPA = wait { return Palette.warn }
+        if wait != nil { return Palette.textDim }
         switch moment {
         case .building: return Palette.accent
         case .builtLiveContainer, .builtSideload: return Palette.success

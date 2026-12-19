@@ -141,6 +141,11 @@ struct DeviceDetailView: View {
     /// (`DeviceAppsSection.updates`). Nil, in a test of something else,
     /// names no update.
     @ObservedOptionalObject var appUpdates: AppUpdatesStore?
+    /// A free Apple ID's Apple TV through Xcode, handed on to Add App, whose
+    /// tvOS IPA it gates (`FromIPA.xcodeTVLine`), with the way to Settings ›
+    /// Apple TV. Nil, in a test of something else, as before the route.
+    @PassedThrough var xcodeTV: XcodeTVStore?
+    let onOpenAppleTVSettings: (() -> Void)?
 
     /// Bundle id → every config key that claims it, in `ConfigStore.apps`'
     /// own order — read by both `DeviceDecryptSection` and
@@ -312,7 +317,9 @@ struct DeviceDetailView: View {
         pasteboard: NSPasteboard?,
         jit: JITStore? = nil,
         appUpdates: AppUpdatesStore? = nil,
-        vitalsPollInterval: UInt64 = DeviceDetailView.defaultVitalsPollInterval
+        vitalsPollInterval: UInt64 = DeviceDetailView.defaultVitalsPollInterval,
+        xcodeTV: XcodeTVStore? = nil,
+        onOpenAppleTVSettings: (() -> Void)? = nil
     ) {
         self.device = device
         self.store = store
@@ -330,6 +337,8 @@ struct DeviceDetailView: View {
         self._jit = ObservedOptionalObject(wrappedValue: jit)
         self._appUpdates = ObservedOptionalObject(wrappedValue: appUpdates)
         self.vitalsPollInterval = vitalsPollInterval
+        self._xcodeTV = PassedThrough(wrappedValue: xcodeTV)
+        self.onOpenAppleTVSettings = onOpenAppleTVSettings
     }
 
     /// The apps with an update due on the device `udid`, each with what
@@ -400,7 +409,8 @@ struct DeviceDetailView: View {
                         // Each row opens its app's page, as the "In Graft"
                         // chip below does.
                         onSelectApp: onSelectApp,
-                        updates: Self.updates(appUpdates?.plans ?? [:], on: device.udid)
+                        updates: Self.updates(appUpdates?.plans ?? [:], on: device.udid),
+                        liveContainerMissingOn: device.liveContainerKnownMissing ? device.name : nil
                     )
                     // Open with JIT's readiness here (spec §7.4): on iOS 17.4
                     // or later, with an app listed, and only when there's
@@ -659,7 +669,7 @@ struct DeviceDetailView: View {
                 // the locally-derived name instead would select nothing,
                 // since no row exists under it.
                 onSelectApp(added)
-            }, prefill: prefill)
+            }, prefill: prefill, xcodeTV: xcodeTV, onOpenAppleTVSettings: onOpenAppleTVSettings)
         }
         // A dump just changed the cache — this is the moment a row becomes
         // addable — and there are three call sites that can make one happen:

@@ -168,7 +168,7 @@ final class AddAppFreeAccountTests: XCTestCase {
         }
     }
 
-    /// A free account keeps the Delivery row, greyed at LiveContainer, with
+    /// A free account keeps the Delivery row, grayed at LiveContainer, with
     /// the reason under it. A paid one gets the picker. Neither shows the
     /// explanation under the row: it is in the options' tooltips.
     func test_free_account_delivery_row_is_shown_greyed_with_reason() async throws {
@@ -195,7 +195,7 @@ final class AddAppFreeAccountTests: XCTestCase {
             XCTAssertEqual(segments.count, 2, "both segments are on screen")
             switch account {
             case .free:
-                XCTAssertEqual(selected, DeliveryMode.livecontainer.displayName, "greyed at LiveContainer")
+                XCTAssertEqual(selected, DeliveryMode.livecontainer.displayName, "grayed at LiveContainer")
                 XCTAssertTrue(segments.allSatisfy { $0.enabled == false }, "\(segments.map(\.enabled))")
                 XCTAssertTrue(texts.contains("Sideload needs a paid Apple Developer account."), "\(texts)")
                 XCTAssertFalse(texts.contains(PaidOnly.sideload), "the 18-word explanation is not shown")

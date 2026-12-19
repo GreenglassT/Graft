@@ -77,6 +77,9 @@ final class TerminationHold: @unchecked Sendable {
     static let liveContainer = "Graft is changing LiveContainer on a device"
     static let reinstalling = "Graft is reinstalling a build on a device"
     static let decrypting = "Graft is decrypting an app from a device"
+    /// `--resign-tv` (`XcodeTVStore.resign`): signs an Apple TV app again
+    /// through Xcode and installs it.
+    static let resigning = "Graft is signing an app again for an Apple TV"
     /// Open with JIT (`JITStore`): its Stop lets go of the app on the device.
     static let openingWithJIT = "Graft is opening an app with JIT"
     /// Remove on a device's JIT section (`JITStore.removeDDI`): no Stop.
@@ -107,6 +110,7 @@ final class TerminationHold: @unchecked Sendable {
         liveContainer: "changing LiveContainer on a device",
         reinstalling: "reinstalling a build on a device",
         decrypting: "decrypting an app from a device",
+        resigning: "signing an app again for an Apple TV",
         openingWithJIT: "opening an app with JIT",
         removingDiskImage: "removing the developer disk image from a device",
         removingData: "removing its data",
