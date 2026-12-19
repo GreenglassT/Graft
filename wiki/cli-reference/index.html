@@ -382,10 +382,41 @@ asks for <code>--name</code>.</li>
 remembers of it. To remove this Mac on the TV too, open Settings › Remotes
 and Devices › Remote App and Devices there. An iPhone's or iPad's pairing is
 macOS's, not Graft's.</li>
-<li>Graft never registers a device. With an App Store Connect key,
-<code>--pair-apple-tv</code> reads your registered devices and says when your account
-doesn't have the TV, with its UDID and where to add it at
+<li>Graft never registers a device, with one exception: on a free Apple ID,
+the first Apple TV build has Xcode register the TV to that Apple ID's
+team; nothing else in Graft registers a device. With an App Store Connect
+key, <code>--pair-apple-tv</code> reads your registered devices and says when your
+account doesn't have the TV, with its UDID and where to add it at
 developer.apple.com.</li>
+</ul>
+<h2 id="apple-tv-through-your-own-xcode-free-apple-id">Apple TV through your own Xcode (free Apple ID)</h2>
+<pre><code class="language-bash">graft --xcode-tv-status [--device &lt;UDID&gt;]   # what's left before Xcode can sign for the Apple TV; only reads
+graft --xcode-tv-team ABCDE12345            # which of Xcode's free Apple IDs Apple TV builds use
+graft example --no-extensions               # install an Apple TV app without its extensions
+graft --resign-tv example [--device &lt;UDID&gt;] # sign it again through Xcode and install it, for another 7 days
+</code></pre>
+<ul>
+<li><code>--xcode-tv-status</code> lists the six steps of
+<a href="/wiki/apple-tv/#the-checklist">the checklist</a>, each done or with what to do.
+With every step done and the free team not saved yet, it names the team
+and says &quot;Save it with <code>graft --xcode-tv-team &lt;team ID&gt;</code>.&quot;: builds need it
+saved. It reads Xcode and the TV's pairing, and never opens Xcode,
+installs or signs.</li>
+<li><code>--xcode-tv-team</code> takes one of the free teams the status lists. It refuses
+a paid team, a team Xcode doesn't list, and a paid account.</li>
+<li><code>--no-extensions</code> is for when the app's extensions would need more of the
+week's 10 App IDs than are left. <code>--update</code> takes it too, for the builds it
+runs.</li>
+<li><code>--resign-tv</code> signs the build installed on that TV again through Xcode
+and installs it. Before the profile ends, the date stays the same, because
+Xcode hands back the same profile. It first checks that the TV answers:
+if it doesn't, nothing is signed or installed, and it exits 0. If Xcode
+hasn't made a new profile yet, nothing is installed, and it exits 7. See
+<a href="/wiki/apple-tv/#day-7">Day 7</a>. <code>--reinstall-build</code> and <code>--update</code> sign an
+app whose profile has ended again the same way.</li>
+<li><code>--if-installed</code>, with <code>--resign-tv</code>: re-sign only if the Apple TV still
+has the app (asks Xcode). The automatic re-sign uses it. If the TV doesn't
+have the app, nothing is signed or installed, and it exits 0.</li>
 </ul>
 <h2 id="open-with-jit">Open with JIT</h2>
 <pre><code class="language-bash">graft --jit-check [--app example]   # is the device, and the app on it, ready? Changes nothing on the device
