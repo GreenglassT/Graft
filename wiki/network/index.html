@@ -80,12 +80,13 @@
 <ul>
 <li>Graft has no telemetry, analytics or crash reporting.</li>
 <li>It checks for updates: once a day while the app is open, the CLI asks GitHub for Graft's latest release, sending nothing that identifies you or your Mac (<code>api.github.com</code>, below). When there's a newer one, the CLI downloads its zip of your build (<code>Graft.zip</code>, or <code>Graft-Intel.zip</code> for the Intel build) from GitHub (<code>github.com</code>, below), checks it, and installs it when you quit Graft. Settings › Updates turns either off.</li>
-<li>It checks your apps for updates: at launch and once a day while the app is open, after a get, a build, a tweak update or an update, and when Graft finds a device that an update waits for (at most every 10 minutes), the CLI looks up your apps' <strong>bundle ids</strong> in Apple's public App Store lookup (one request per App Store country) and your attached tweaks' <strong>package ids</strong> at canister.me, only for tweaks that didn't come from one of your repos, with no Apple ID and nothing that identifies your Mac (below). The check opens no connection to your iPhone or iPad and reads nothing from the keychain. Settings › Updates › Check apps for updates automatically turns all of these off; Check for updates now still checks, whether it's on or off.</li>
+<li>It checks your apps for updates: at launch and once a day while the app is open, after a get, a build, a tweak update or an update, and when Graft finds a device that an update waits for (at most every 10 minutes), the CLI looks up your apps' <strong>bundle ids</strong> in Apple's public App Store lookup (one request per App Store country) and your attached tweaks' <strong>package ids</strong> at canister.me, only for tweaks that didn't come from one of your repos, with no Apple ID and nothing that identifies your Mac (below). The check opens no connection to your iPhone, iPad or Apple TV and reads nothing from the keychain. Settings › Updates › Check apps for updates automatically turns all of these off; Check for updates now still checks, whether it's on or off.</li>
 <li>The app makes no connections of its own. Everything goes through the CLI and the tools it runs.</li>
 <li>Your Apple ID, your password and the 2FA code, if Apple asks for one, go only to Apple, through the bundled ipatool. You type them into Graft's sign-in sheet (Settings › App Store › Sign in…), or <code>graft --appstore-login</code> asks for them in Terminal. Graft passes them over stdin to ipatool's own prompts and never stores them. ipatool keeps the sign-in, including the password, in your login keychain.</li>
 <li>The first App Store action on a Mac (usually the first sign-in) downloads ipatool's Unicorn emulator from PyPI and about 320 MB of App Store components from Apple, once.</li>
 <li>On an Intel Mac, and in the Intel build (<code>Graft-Intel.zip</code>) anywhere, Graft makes no App Store sign-in or download at all, so none of the ipatool hosts below is contacted. Searching the App Store and adding an app by name use Apple's public lookup and need no sign-in.</li>
-<li>Device names never leave your Mac, and neither does what identifies a device, with one exception: Open with JIT. To set up Apple's developer disk image, usually once after each restart of the device, Graft asks Apple's signing server to approve it for the device. Before iOS 27, Apple receives the device's chip ID and ECID (together they make up its UDID on recent devices), two one-time numbers, its board and security-domain IDs and security settings, and the disk image's checksums. On iOS 27, Apple receives the device's chip ID and UDID (which includes its ECID), a one-time number, and the disk image's checksums and version.</li>
+<li>With a free Apple ID, an Apple TV app is signed through your own Xcode. Graft builds a small project of its own with Xcode's <code>xcodebuild</code>, and Xcode contacts Apple's developer services with the Apple ID in its settings: it makes the signing certificate and a 7-day profile, and registers the Apple TV with your free team. Graft sends nothing to Apple itself, and never sees your password (below).</li>
+<li>Device names never leave your Mac, and neither does what identifies a device, with two exceptions: an Apple TV on a free Apple ID, which Xcode registers with your free team (below), and Open with JIT. To set up Apple's developer disk image, usually once after each restart of the device, Graft asks Apple's signing server to approve it for the device. Before iOS 27, Apple receives the device's chip ID and ECID (together they make up its UDID on recent devices), two one-time numbers, its board and security-domain IDs and security settings, and the disk image's checksums. On iOS 27, Apple receives the device's chip ID and UDID (which includes its ECID), a one-time number, and the disk image's checksums and version.</li>
 </ul>
 <h2 id="grafts-own-requests">Graft's own requests</h2>
 <p>The CLI sends <code>User-Agent: graft/&lt;version&gt; (+https://github.com/GreenglassT/Graft)</code> with every request it makes through <code>requests</code>. There are three exceptions. Downloading icon images (<code>--artwork</code>, and the icons of <code>--appstore-search</code> results) sends the library's default User-Agent. The update check and the update download send <code>User-Agent: Graft</code>, without the version. Asking Apple to approve the developer disk image (<code>gs.apple.com</code>) sends <code>User-Agent: InetURL/1.0</code>, as Apple's own tools do.</p>
@@ -132,8 +133,8 @@
 </tr>
 <tr>
 <td><code>api.appstoreconnect.apple.com</code></td>
-<td>CLI, paid accounts only: Settings › Account and signing › App Store Connect key (<code>--set-portal</code>), <code>--setup-portal</code>, a sideload build with automatic provisioning, paid <code>--lc-install</code></td>
-<td>During setup, and when a build has to create or refresh a provisioning profile, or a build signed with a profile Graft makes, or a LiveContainer install, targets a device missing from the saved list (Graft lists your registered devices; it never registers one)</td>
+<td>CLI, paid accounts only: Settings › Account and signing › App Store Connect key (<code>--set-portal</code>), <code>--setup-portal</code>, a sideload build with automatic provisioning, paid <code>--lc-install</code>, <code>--pair-apple-tv</code></td>
+<td>During setup, when you pair an Apple TV the saved list doesn't have, and when a build has to create or refresh a provisioning profile, or a build signed with a profile Graft makes, or a LiveContainer install, targets a device missing from the saved list (Graft lists your registered devices; it never registers one)</td>
 <td>An ES256 <strong>JWT signed with your App Store Connect API key</strong> (.p8), naming its issuer and key id; <strong>bundle ids</strong> (or wildcard patterns) and profile names. Graft reads the team's device list and matches UDIDs on the Mac; it never uploads one.</td>
 </tr>
 <tr>
@@ -187,7 +188,7 @@
 </tbody>
 </table>
 </div>
-<p>The check opens no connection to your iPhone or iPad and reads nothing from the keychain.</p>
+<p>The check opens no connection to your iPhone, iPad or Apple TV and reads nothing from the keychain.</p>
 <h2 id="through-the-bundled-ipatool">Through the bundled ipatool</h2>
 <p>Graft runs ipatool 2.8.0 for everything that needs your Apple ID. ipatool 2.8 runs every App Store request through an emulator that runs Apple's own Store framework on Unicorn. Its source pins every host it signs in to and talks to with your session: an authenticated request goes only to <code>apple.com</code>, <code>*.apple.com</code>, <code>*.mzstatic.com</code> or <code>*.cdn-apple.com</code> (<code>internal/store/emulator/client.go</code>). A download goes to whatever URL Apple's answer names.</p>
 <div class="table-wrap"><table>
@@ -297,6 +298,85 @@
 </tbody>
 </table>
 </div>
+<h2 id="your-apple-tv">Your Apple TV</h2>
+<p>Over the local network, never the internet, and never through usbmuxd. Graft finds an Apple TV by Bonjour and reaches it with pymobiledevice3's RemotePairing, in the CLI's own process, with no root. It dials only the addresses a TV gives in its Bonjour answer, or the one it last answered at. With a free Apple ID, Xcode reaches the TV too, over its own pairing (below).</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>What</th>
+<th>Contacted by</th>
+<th>When</th>
+<th>What's sent</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>The local network: a Bonjour browse for an Apple TV showing its pairing screen (<code>_remotepairing-manual-pairing._tcp</code>)</td>
+<td>CLI: <code>--pair-apple-tv</code></td>
+<td>When you choose Add Apple TV… in Settings › Apple TV, again when several TVs answer and you choose one, or when you run <code>graft --pair-apple-tv</code>: in 5-second rounds, for up to 30 seconds, until one answers</td>
+<td>One multicast DNS question for that service, nothing else. Each TV that answers gives its name, a pairing identifier, its port and its addresses.</td>
+</tr>
+<tr>
+<td>The Apple TV you pair, at the address it answered from</td>
+<td>CLI: <code>--pair-apple-tv</code></td>
+<td>Right after the browse: the pairing, which waits up to 2 minutes for you to type the PIN the TV shows, then a first tunnel that reads the TV's UDID, name, model, tvOS version and Developer Mode</td>
+<td>A proof made from the PIN, not the PIN itself (Graft reads the PIN on stdin, never as an argument, and never logs it); <strong>this Mac's host name</strong> and an ID made from it; and the public half of a key made for this pairing. Where a computer's hardware addresses, model and serial number would go, pymobiledevice3 sends fixed placeholders.</td>
+</tr>
+<tr>
+<td>Your paired Apple TVs, by Bonjour (<code>_remotepairing._tcp</code>)</td>
+<td>CLI: <code>--devices</code>, <code>--resign-tv</code></td>
+<td>Only with a TV paired. When Graft lists devices in full (about every half minute while an Apple TV shows Not reachable and Graft's window is in front), and before a re-sign: for 2 seconds. It connects to nothing: a TV is known by a tag in its own answer that only this Mac's pairing matches. <code>--devices --brief</code>, the window's 5-second poll, asks the network nothing.</td>
+<td>One multicast DNS question for that service</td>
+</tr>
+<tr>
+<td>A paired Apple TV, through pymobiledevice3's userspace tunnel (in the CLI's own process, with no root)</td>
+<td>CLI: a build of an Apple TV app (Build &amp; Install, <code>--update</code>), <code>--reinstall-build</code>, <code>--resign-tv</code></td>
+<td>Before a build that installs, a short tunnel reads the TV's name, model, tvOS version and Developer Mode; then the install. Each connection tries the address the TV last answered at, then browses for it for up to 5 seconds. Before it signs anything, <code>--resign-tv</code> checks that the TV answers: the browse above, else one short connection to that address.</td>
+<td>This Mac's pairing ID and a signature made with its pairing key (pair-verify), then commands and files for the TV: the IPA, uploaded and installed</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Graft keeps each pairing in <code>~/.local/share/graft/appletv/</code>, which only your account can open, apart from the folder other pymobiledevice3 tools share, and the address a TV last answered at in <code>~/.local/state/graft/devices-seen.json</code>. Forget this Apple TV… on the TV's page removes the pairing.</p>
+<h2 id="through-your-own-xcode">Through your own Xcode</h2>
+<p>With a free Apple ID, Graft installs on an Apple TV through your own Xcode, which signs in to Apple with the Apple ID in its Settings › Apple Accounts. Graft runs Xcode's <code>xcodebuild</code> and <code>devicectl</code>, and sends nothing to Apple itself. It never asks for your Apple ID's password and never sees it: Xcode keeps the sign-in, and Graft runs Xcode's tools with nothing on their input. A paid account never takes this path.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>What</th>
+<th>When</th>
+<th>Hosts</th>
+<th>What's sent</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A profile for each bundle ID. Graft builds a small tvOS project of its own (<code>xcodebuild build</code>, with <code>-allowProvisioningUpdates</code>), and Xcode makes the App ID if your team made none for that bundle ID this week, a signing certificate if this Mac has none, and a 7-day profile. Graft reads the profile out of the build; it never installs or runs that project's app.</td>
+<td>Whenever Graft signs an Apple TV app: a build (not a dry run), a Re-sign (<code>--resign-tv</code>, on its own once a profile has ended, or when you press it), and a Reinstall… or an update that installs an archive whose profile has ended. One build per bundle ID, the app's and each extension's, and once more each when this Mac has no key for the profiles' certificate.</td>
+<td>Apple's developer services, through Xcode</td>
+<td>Xcode's requests, signed in with your Apple ID. Graft gives Xcode <strong>your free team's ID</strong>, the <strong>bundle ID</strong> with your team ID added (<code>&lt;bundle ID&gt;.ABCDE12345</code>, an extension's under its app's), and an empty entitlements file.</td>
+</tr>
+<tr>
+<td>Registering the Apple TV with your free team (<code>-allowProvisioningDeviceRegistration</code> as well)</td>
+<td>Only on the first of those builds each time Graft signs, and only while the newest profile Graft has seen Xcode make for your team doesn't list the TV: usually the first build for that TV. That build names the TV (<code>-destination id=&lt;UDID&gt;</code>), so Xcode reaches it over its own pairing; every other build is for any Apple TV (<code>generic/platform=tvOS</code>). Never for a team Xcode doesn't list as free.</td>
+<td>Apple's developer services, through Xcode, and the Apple TV</td>
+<td>As above, and the TV's <strong>UDID</strong>, which the profile then lists</td>
+</tr>
+<tr>
+<td>Whether the Apple TV still has the app (<code>devicectl device info apps</code>)</td>
+<td>When Graft re-signs an app on its own (<code>--resign-tv --if-installed</code>), once the TV has answered and before anything is signed. Not when you press Re-sign.</td>
+<td>The Apple TV, over Xcode's own pairing</td>
+<td>The app's <strong>bundle ID</strong>, as signed. It only reads.</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>The setup checklist (<code>--xcode-tv-status</code>), which Graft runs when it shows the setup's state (at most every 5 seconds for one Apple TV) and before a build, installs and signs nothing. It asks Xcode's device tool (<code>devicectl list devices</code>) which Apple TVs Xcode has paired.</p>
+<p>What stays on the Mac:</p>
+<ul>
+<li>From Xcode's preferences (<code>defaults export com.apple.dt.Xcode</code>), Graft keeps each team's ID and whether it's free, and nothing else: no name or email address.</li>
+<li>Graft signs the app with <code>codesign</code> and your Xcode signing key, with no timestamp (<code>--timestamp=none</code>), so the app itself never goes to Apple.</li>
+</ul>
 <h2 id="the-bundled-tools">The bundled tools</h2>
 <ul>
 <li>
@@ -312,7 +392,7 @@
 <p><strong>cyan</strong> and its helpers (ldid, insert_dylib, lipo, install_name_tool, otool): no network code.</p>
 </li>
 <li>
-<p><strong>pymobiledevice3:</strong> everything Graft calls is local, through usbmuxd:</p>
+<p><strong>pymobiledevice3:</strong> everything Graft calls is local, through usbmuxd, or for an Apple TV over the local network:</p>
 <ul>
 <li>
 <p>device listing and lockdown values;</p>
@@ -322,6 +402,9 @@
 </li>
 <li>
 <p>for Open with JIT, its userspace tunnel to the device over USB, the device's debugger, and mounting Apple's developer disk image.</p>
+</li>
+<li>
+<p>for an Apple TV, its Bonjour browsing, RemotePairing's PIN pairing and pair-verify, and its userspace tunnel to the TV, with lockdown values, InstallationProxy and AFC over it.</p>
 </li>
 </ul>
 <p>Graft downloads the developer disk image itself, and posts its approval request (TSS to <code>gs.apple.com</code>) itself, both as above; the library builds that request but doesn't send it. The library's own disk image downloads, restore and activation aren't on any path Graft calls.</p>
@@ -349,6 +432,8 @@
 <li>the guides the free-account setup's device steps link, each from its Open button (on the first-run screen, and in Set up LiveContainer… on a free Apple ID): <code>sidestore.io</code>, iloader on <code>github.com</code>, and LiveContainer's installation guide on <code>livecontainer.github.io</code>;</li>
 <li>PlayCover's releases page on GitHub (<code>github.com/PlayCover/PlayCover/releases</code>), from Get PlayCover on an app's page or in its Build options, which shows only when PlayCover isn't installed;</li>
 <li>an app's <code>apps.apple.com</code> page, from Open in App Store on an app's page, or the Mac App Store when Graft has no page for the app;</li>
+<li>developer.apple.com's device list (<code>developer.apple.com/account/resources/devices/list</code>), from Open developer.apple.com in Add Apple TV… and on an Apple TV's page, beside the steps that add the TV to a paid developer account;</li>
+<li>Xcode's page in the Mac App Store, from Open App Store on the Free Apple ID through Xcode checklist (in Settings › Apple TV, Add Apple TV… and an Apple TV's page);</li>
 <li>the Mac App Store, from Open the Mac App Store in Set up decryption….</li>
 </ul>
 <p>Help › Licenses opens a folder inside the app. Other URLs in Graft, such as install hints, only appear as text you can copy. Graft never fetches any of these pages.</p>
@@ -409,7 +494,7 @@
       <p><a href="/wiki/changelog/">Changelog</a> · <a href="https://discord.gg/dnJTnu3X7X">Graft Discord</a> · <a class="star-link" href="https://github.com/GreenglassT/Graft"><svg class="star-icon" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" focusable="false"><path d="M12 2.6l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.4l-5.8 3.1 1.1-6.5-4.7-4.6 6.5-.9z" fill="currentColor"/></svg>Star Graft on GitHub</a></p>
       <p>Made by <a href="https://github.com/GreenglassT">GreenglassT</a>. Also free: <a href="https://m4bapp.com">M4B Converter</a> and <a href="https://github.com/GreenglassT/SpoolBridge">SpoolBridge</a>.</p>
       <p>This website counts visits with Cloudflare Web Analytics, which uses no cookies and doesn't follow you across sites. The app sends nothing of the kind.</p>
-      <p>Graft is not affiliated with Apple Inc. Apple, iPhone, iPad, App Store and macOS are trademarks of Apple Inc.</p>
+      <p>Graft is not affiliated with Apple Inc. Apple, iPhone, iPad, Apple TV, tvOS, App Store and macOS are trademarks of Apple Inc.</p>
     </footer>
 </div>
 <!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "251ed09e53ff475288e293feb0333e34"}'></script><!-- End Cloudflare Web Analytics -->
