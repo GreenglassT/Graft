@@ -1,6 +1,6 @@
 # Graft
 
-> Graft is a Mac app, with a `graft` command-line tool inside it, that downloads and decrypts iOS apps you own, injects tweaks into them, and installs them on your own iPhone or iPad: into LiveContainer with a free Apple ID, or as a normal app with a paid Apple Developer account.
+> Graft is a Mac app, with a `graft` command-line tool inside it, that downloads and decrypts iOS apps you own, injects tweaks into them, and installs them on your own iPhone or iPad: into LiveContainer with a free Apple ID, or as a normal app with a paid Apple Developer account. It also pairs an Apple TV over Wi-Fi and installs tvOS apps on it from a decrypted IPA you already have, with a free Apple ID through your own Xcode or with a paid account.
 
 Graft needs an Apple silicon Mac with macOS 14 or later, where it does everything, or an Intel Mac with macOS 13 or later, where the Intel download (Graft-Intel.zip), a test build, works only from a decrypted IPA you already have: it can't sign in to the App Store, get or decrypt App Store apps, or build for this Mac. It searches the App Store and downloads apps your Apple ID owns or can get for free, then decrypts them on the Mac, including an older version the App Store still has when a new one breaks a tweak. It also takes an IPA you already have, or a dump from your own jailbroken device. It finds tweaks on canister.me and in APT repositories, and delivers builds over USB or Wi-Fi. It can instead export the tweaked IPA unsigned, for an on-device signer or TrollStore on your own devices.
 
