@@ -1861,6 +1861,49 @@ final class AppUpdatesStoreTests: XCTestCase {
         XCTAssertEqual(cli.argv(), Self.twice)
     }
 
+    /// A re-read that fails reads no plan, so it says nothing about the
+    /// device it was for: the next listing of that device, once the 10
+    /// minutes allow, reads the plan again.
+    func test_a_failed_re_read_is_tried_again_at_the_next_listing() async throws {
+        let marker = temporaryURL("update-reread-fails")
+        let cli = try fakeCLI(quick: waitingPlan, failIf: marker)
+        let (store, _) = try makeStore(cli)
+        await store.checkIfDue()
+        FileManager.default.createFile(atPath: marker.path, contents: nil)
+        await store.deviceSetChanged(listed: [F.phone, F.pad])
+        XCTAssertEqual(cli.argv(), Self.twice, "premise: the listing read the plan again, and that failed")
+
+        try FileManager.default.removeItem(at: marker)
+        clock.now += AppUpdatesStore.deviceRecheckInterval + 1
+        await store.deviceSetChanged(listed: [F.phone, F.pad])
+
+        XCTAssertEqual(cli.argv(), Self.twice + Self.once, "the same listing reads it again")
+    }
+
+    /// The same failed re-read, and no listing after it: the window passes
+    /// one only when the devices change, so an iPad that stays plugged in
+    /// lists nothing more. The plan is read again once the 10 minutes are
+    /// up, and only once: that read still waits for the iPad.
+    func test_a_failed_re_read_is_tried_again_once_the_ten_minutes_are_up() async throws {
+        let marker = temporaryURL("update-reread-fails")
+        let cli = try fakeCLI(quick: waitingPlan, failIf: marker)
+        let (store, _) = try makeStore(cli)
+        store.deviceRecheckTick = .milliseconds(20)
+        await store.checkIfDue()
+        FileManager.default.createFile(atPath: marker.path, contents: nil)
+        await store.deviceSetChanged(listed: [F.phone, F.pad])
+        XCTAssertEqual(cli.argv(), Self.twice, "premise: the listing read the plan again, and that failed")
+
+        try FileManager.default.removeItem(at: marker)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(cli.argv().count, 2, "not within the 10 minutes")
+
+        clock.now += AppUpdatesStore.deviceRecheckInterval + 1
+        await eventually({ cli.argv().count == 3 }, "the failed re-read, tried again")
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(cli.argv(), Self.twice + Self.once, "read again once")
+    }
+
     /// A plan from a run that then failed isn't kept, and doesn't count as
     /// the day's check.
     func test_a_check_that_exits_with_an_error_keeps_nothing_it_printed() async throws {

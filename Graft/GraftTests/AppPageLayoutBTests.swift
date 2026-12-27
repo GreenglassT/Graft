@@ -1601,6 +1601,37 @@ final class AppPageLayoutBTests: XCTestCase {
         page.config.endUpdate()
     }
 
+    /// While a device check holds the busy slot, Build & Install, Build
+    /// without installing and Build for this Mac wait, each with the check
+    /// as its tooltip: `launchBuild` refuses a press then, so none looks
+    /// ready. All three open again once the check ends.
+    func test_while_a_device_check_runs_the_build_buttons_wait_and_say_why() async throws {
+        try AccessibilityTree.requireServed()
+        let page = try await page(Fixture(cached: AppDetailLayoutTests.cachedLine(), devices: Self.phone(),
+                                          playCover: Self.playCoverInstalled))
+        let labels = ["Build & Install", NoDeviceLine.buildLabel, MacBuildSection.buildLabel]
+        func buttons() throws -> [AccessibilityTree.Node?] { try labels.map { try button(page, $0) } }
+        for (label, found) in zip(labels, try buttons()) {
+            XCTAssertNotNil(found, "premise: the page draws \(label): \(shownButtons(page))")
+            XCTAssertNotEqual(found?.enabled, false, "premise: \(label) doesn't wait")
+        }
+
+        XCTAssertTrue(page.config.beginDeviceCheck(appName: "example"), "premise: the check started")
+        XCTAssertFalse(page.config.launchBuild(appName: "example", delivery: .unknown) {},
+                       "premise: a press would do nothing")
+        settle(page.hosted, seconds: 0.5)
+        for (label, found) in zip(labels, try buttons()) {
+            XCTAssertEqual(found?.enabled, false, "\(label) waits for the check")
+            XCTAssertEqual(found?.help, "Checking the device — wait for it to finish", "\(label) says why")
+        }
+
+        page.config.endDeviceCheck(appName: "example")
+        settle(page.hosted, seconds: 0.5)
+        for (label, found) in zip(labels, try buttons()) {
+            XCTAssertNotEqual(found?.enabled, false, "\(label) opens again once the check ends")
+        }
+    }
+
     /// While the app is open with JIT, the status line says so, with the
     /// status as its tooltip; Build & Install waits with its own tooltip.
     /// Once the session ends, the line says the status again.

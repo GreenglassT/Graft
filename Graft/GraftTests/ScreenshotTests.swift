@@ -3261,6 +3261,8 @@ extension ScreenshotTests {
     func test_free_tv_page_ready() async throws {
         let out = try Self.outputDirectory()
         let (xcodeTV, cli) = try await XcodeTVFixture.loaded(rows: XcodeTVFixture.allOK, test: self)
+        // The page draws its own TV's answer.
+        await xcodeTV.refresh(tv: XcodeTVFixture.tv)
         let config = try await accountTestStore([
             accountEventLine("free"),
             AppPageLayoutBTests.appLine(delivery: "sideload", platform: "tvos", name: "video", displayName: "Video",
@@ -3309,7 +3311,7 @@ extension ScreenshotTests {
         exit 0
         """#, test: self)
         let xcodeTV = XcodeTVFixture.store(cli)
-        await xcodeTV.refresh(tv: nil)
+        await xcodeTV.refresh(tv: tv)
         await xcodeTV.loadExpiries(tvs: [tv])
         if failure != nil { await xcodeTV.resign(app: "video", tv: tv) }
         if removed {

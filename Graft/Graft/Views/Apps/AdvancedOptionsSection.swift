@@ -226,11 +226,18 @@ struct GeneralOptionRows: View {
         TextField(text: $draft.edited.appVersion,
                   prompt: Text(AdvancedOptions.versionPlaceholder(staged: stagedVersion))) {
             Text(AdvancedOptions.versionLabel)
-            if badVersion { warningText(AdvancedOptions.versionProblem) }
-            if badVersion, blockedAt == .version { FixBeforeLine() }
         }
         .accessibilityLabel(AdvancedOptions.versionLabel)
         .help(AdvancedOptions.versionHelp)
+        // The version's rule on a row of its own under the field, across
+        // the form's width: the label column beside a field is too narrow
+        // for it.
+        if badVersion {
+            VStack(alignment: .leading, spacing: 4) {
+                warningText(AdvancedOptions.versionProblem)
+                if blockedAt == .version { FixBeforeLine() }
+            }
+        }
         minimumRow
     }
 
@@ -239,7 +246,7 @@ struct GeneralOptionRows: View {
     private var minimumRow: some View {
         let label = AdvancedOptions.minimumOSLabel(app.platform)
         let bad = !draft.edited.minimumIOS.isEmpty && !AdvancedOptions.isMinimumIOS(draft.edited.minimumIOS)
-        return TextField(text: $draft.edited.minimumIOS) {
+        return TextField(text: $draft.edited.minimumIOS, prompt: Text(AdvancedOptions.minimumOSPlaceholder)) {
             OptionLabel(title: label, tag: AdvancedOptionsSection.tag(forLock: minimumIOSLock))
             if minimumIOSLock == nil {
                 warningText(bad ? AdvancedOptions.minimumIOSProblem : AdvancedOptions.minimumOSWarning(app.platform))

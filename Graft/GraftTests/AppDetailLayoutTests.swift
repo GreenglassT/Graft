@@ -1125,6 +1125,45 @@ final class AppDetailLayoutTests: XCTestCase {
         )
     }
 
+    /// A read that failed before the pane opened is not a fill.
+    ///
+    /// Canister and Repos read this store without saying anything when they
+    /// open. When that read fails, the library is still empty and nothing has
+    /// said why; the pane's own first fill is the one place that reports it.
+    /// The first `--tweaks` here fails and the second succeeds, so a pane that
+    /// takes the failed read as a fill never runs the second and the rows stay
+    /// bare filenames.
+    func test_a_read_that_failed_elsewhere_does_not_stop_the_panes_first_fill() async throws {
+        let counter = spawnCounter()
+        let library = TweaksStore(
+            runner: CLIRunner(executable: URL(fileURLWithPath: "/bin/sh")),
+            cliArgs: ["-c", "printf 'run\\n' >> '\(counter.path)'; "
+                      + "if [ \"$(wc -l < '\(counter.path)')\" -lt 2 ]; then exit 1; fi; "
+                      + "printf '\(Self.tweakLine(filename: "some-tweak.deb", name: "Some Tweak"))'"]
+        )
+        _ = try? await library.loadTweaks()
+        XCTAssertEqual(spawns(counter), 1, "premise: the silent read ran and failed")
+        XCTAssertTrue(library.tweaks.isEmpty, "premise: it left the library empty")
+
+        let s = await store(
+            events: Self.appLine("example", tweaks: ["some-tweak.deb"]) + Self.ordinaryDelivery
+        )
+        guard let app = s.apps.first else { return XCTFail("fixture produced no app") }
+        let (_, window) = hosted(
+            Harness(app: app, store: s, artwork: ArtworkStore(runner: s.runner),
+                    devices: await devicesStore(), tweaks: library,
+                    staged: StagedIPAStore(runner: s.runner),
+                    appStore: AppStoreStore(runner: s.runner, shell: NoAdminShell())),
+            width: 1200, height: 700
+        )
+        _ = window
+        _ = try await waitUntil(!library.tweaks.isEmpty)
+        XCTAssertEqual(
+            library.tweaks.map(\.displayName), ["Some Tweak"],
+            "a failed read elsewhere must not count as the pane's first fill"
+        )
+    }
+
     /// The same for a library that is genuinely empty.
     ///
     /// A `config.yaml` listing tweaks whose `tweaks_dir` has moved, or whose

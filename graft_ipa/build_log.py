@@ -485,6 +485,18 @@ class BuildLog:
             ).fetchone()
         return str(row[0]) if row and row[0] else None
 
+    def archive_team(self, app: str, ipa_sha256: str) -> str | None:
+        """The team the archive with these bytes was signed under: the one the
+        successful build that made it recorded, or None. Its bundle IDs carry
+        that team's suffix, which a re-sign under another team must strip."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT signing_team FROM builds WHERE app = ? AND ipa_sha256 = ?"
+                " AND success = 1 AND signing_team IS NOT NULL ORDER BY id DESC LIMIT 1",
+                (app, ipa_sha256),
+            ).fetchone()
+        return str(row[0]) if row else None
+
     def free_signed_build(self, app: str, udid: str) -> sqlite3.Row | None:
         """The newest successful build of `app` for `udid` (or for no device
         named) signed through Xcode whose archive is still on disk: what
@@ -496,6 +508,62 @@ class BuildLog:
                 " AND ipa_path IS NOT NULL AND (udid IS NULL OR lower(udid) = lower(?))"
                 " ORDER BY id DESC", (app, udid)).fetchall()
         return next((r for r in rows if Path(r["ipa_path"]).is_file()), None)
+
+    def tv_resign_archives(self) -> set[Path]:
+        """Every archive on disk that an Apple TV's weekly re-sign signs.
+
+        What `--resign-tv` reaches for, for each TV: the archive its newest
+        delivery of an app names when that delivery was signed through Xcode,
+        and otherwise the newest Xcode-signed build for it (or for no device
+        named). One read of the history, for a retention sweep to spare these.
+
+        It spares at least what a re-sign could read, matching each lookup:
+        the newest delivery under each spelling of a TV's UDID, as
+        `latest_delivery` matches it; the archive of those bytes from any
+        build, as `archive_of` finds it; and the newest Xcode-signed build for
+        a TV in any case, as `free_signed_build` matches it, unless every
+        spelling's newest delivery there was signed through Xcode."""
+        with self._connect() as conn:
+            conn.row_factory = sqlite3.Row
+            latest = conn.execute(
+                "SELECT app, udid, ipa_sha256, profile_expires FROM deliveries WHERE id IN"
+                " (SELECT MAX(id) FROM deliveries WHERE udid IS NOT NULL GROUP BY app, udid)"
+            ).fetchall()
+            builds = conn.execute(
+                "SELECT app, udid, ipa_sha256, ipa_path, profile_expires, success FROM builds"
+                " WHERE ipa_path IS NOT NULL ORDER BY id DESC"
+            ).fetchall()
+        by_bytes: dict[tuple[str, str], Path] = {}
+        for b in builds:
+            if b["ipa_sha256"]:
+                by_bytes.setdefault((b["app"], b["ipa_sha256"]), Path(b["ipa_path"]))
+        spared: set[Path] = set()
+        free_delivered: set[tuple[str, str]] = set()
+        not_free: set[tuple[str, str]] = set()
+        for d in latest:
+            tv = (d["app"], str(d["udid"]).lower())
+            if not d["profile_expires"]:
+                not_free.add(tv)
+                continue
+            free_delivered.add(tv)
+            path = by_bytes.get((d["app"], d["ipa_sha256"] or ""))
+            if path is not None:
+                spared.add(path)
+        # A TV whose newest delivery under some spelling wasn't signed through
+        # Xcode: a re-sign under that spelling reads the newest build.
+        free_delivered -= not_free
+        newest: set[tuple[str, str | None]] = set()
+        for b in builds:
+            if not b["success"] or not b["profile_expires"]:
+                continue
+            who = str(b["udid"]).lower() if b["udid"] else None
+            if (b["app"], who) in free_delivered or (b["app"], who) in newest:
+                continue
+            path = Path(b["ipa_path"])
+            if path.is_file():
+                newest.add((b["app"], who))
+                spared.add(path)
+        return {p for p in spared if p.is_file()}
 
     def last_sideload_team(self, app: str, udid: str) -> str | None:
         """The team that signed the newest build of `app` installed on `udid`:

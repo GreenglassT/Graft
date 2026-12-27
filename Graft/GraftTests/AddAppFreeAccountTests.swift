@@ -207,6 +207,53 @@ final class AddAppFreeAccountTests: XCTestCase {
         }
     }
 
+    /// S7: an Apple TV IPA on a free Apple ID set up for Xcode adds whatever
+    /// the default Apple TV's own rows say: with several TVs and none the
+    /// default, or the default not paired in Xcode yet. The CLI's add needs
+    /// only Xcode's route saved (config.yaml's `xcode_tv`), never a TV. What
+    /// holds it is a row about Xcode or its Apple ID still to do, or the team
+    /// builds use not saved (`XcodeTVStore.addReadiness`). In the sheet, Add
+    /// opens, with no setup line.
+    func test_an_apple_tv_ipa_waits_for_xcodes_route_not_the_default_tvs_rows() async throws {
+        typealias F = XcodeTVFixture
+        var noDefault = F.allOK
+        noDefault[3] = F.Row(key: "tv-in-graft", ok: false, fix: "Choose a Default Apple TV in Settings › Apple TV.")
+        for (rows, place) in [(F.tvRowsFailing, "the default not paired in Xcode"), (noDefault, "no default")] {
+            let (xcodeTV, _) = try await F.loaded(rows: rows, test: self)
+            XCTAssertEqual(xcodeTV.readiness, .needsSetup, "\(place): premise: the default's own answer")
+            XCTAssertEqual(xcodeTV.addReadiness, .ready, place)
+        }
+        let (notOpened, _) = try await F.loaded(rows: F.twoFailing, test: self)
+        XCTAssertEqual(notOpened.addReadiness, .needsSetup, "Xcode not opened once")
+        let unsaved = F.store(try F.cli(status: F.statusLine(rows: F.tvRowsFailing, teamSaved: false), test: self))
+        XCTAssertEqual(unsaved.addReadiness, .checking, "no answer yet")
+        await unsaved.refresh(tv: nil)
+        XCTAssertEqual(unsaved.addReadiness, .needsSetup, "the team isn't saved: the CLI refuses the add")
+
+        try AccessibilityTree.requireServed()
+        let line = #"{"type":"ipa-info","ok":true,"path":"/x/Example.ipa","filename":"Example.ipa","bundle_id":"com.example.tv","display_name":"Example","suggested_name":"example","version":"1.0","encrypted":false,"decrypt_ready":true}"#
+        guard case let .ipaInfo(read)? = line.buildEvents().first else { return XCTFail("ipa-info fixture") }
+        var tvIPA = read
+        tvIPA.minimumIOS = "17.0"
+        tvIPA.platform = .tvos
+        let (xcodeTV, _) = try await F.loaded(rows: noDefault, test: self)
+        let store = try await accountTestStore([accountEventLine("free")])
+        let box = hosted(
+            AddAppSheet(store: store, appStore: AppStoreStore(runner: store.runner, shell: NoAdminShell()),
+                        initialOutcome: .show(.read(tvIPA, URL(fileURLWithPath: "/x/Example.ipa"))),
+                        xcodeTV: xcodeTV)
+                .defaultAppStorage(throwawayDefaults("AddAppFreeAccountTests.tv")),
+            width: 480
+        )
+        settle(box, seconds: 0.3)
+        let nodes = try AccessibilityTree.nodes(in: box.window)
+        let texts = nodes.compactMap { $0.value as? String }
+        XCTAssertTrue(texts.contains("Command name: example"), "premise: the IPA was read: \(texts)")
+        XCTAssertFalse(texts.contains { PaidOnly.isXcodeTVSetup($0) || $0 == PaidOnly.xcodeTVChecking }, "\(texts)")
+        let add = try XCTUnwrap(nodes.first { $0.role == kAXButtonRole && $0.name == "Add" }, "no Add")
+        XCTAssertEqual(add.enabled, true, "Add waits: \(add.help ?? "")")
+    }
+
     func test_the_delivery_options_explain_themselves_in_their_tooltips() {
         XCTAssertEqual(AddAppSheet.livecontainerHelp, "Runs inside the LiveContainer app.")
         XCTAssertEqual(AddAppSheet.sideloadHelp,

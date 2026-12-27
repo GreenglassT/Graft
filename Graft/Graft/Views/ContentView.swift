@@ -444,28 +444,23 @@ struct ContentView: View {
         // device list is read only while the window is in front. Keyed on the
         // account and the TVs paired in Graft alone (`resignScope`), so a TV
         // answering or not, or an iPhone plugged in, doesn't start it again;
-        // and a re-sign it started finishes even when it does. Until Xcode's
-        // setup is ready it re-signs nothing, and checks the setup again at
-        // each wake while an app is due. A failure is on the app's row.
+        // and a re-sign it started finishes even when it does. It re-signs on
+        // a TV only once Xcode's setup is ready for that TV, by its own
+        // answer, and checks a TV with an app due again at each wake until it
+        // is; a TV that isn't ready holds back its own apps alone. A failure
+        // is on the app's row.
         .task(id: Self.resignScope(account: store.account, devices: devicesStore.devices)) {
-            guard let scope = Self.resignScope(account: store.account, devices: devicesStore.devices)
-            else { return }
-            while !Task.isCancelled {
-                let wake = await xcodeTVStore.resignLoopStep(tvs: scope.tvs, busy: store.busy != nil)
-                try? await Task.sleep(for: .seconds(wake))
-            }
+            await Self.runResignLoop(scope: Self.resignScope(account: store.account, devices: devicesStore.devices),
+                                     store: xcodeTVStore, busy: { store.busy != nil })
         }
         // A re-sign that came due while a build, a device check or an update
         // held the busy slot runs when it frees (not when a re-sign frees it:
-        // that would try again at once what just failed).
+        // that would try again at once what just failed): `resignWhenFreed`.
         .onChangeWithPrevious(of: store.busy) { previous, busy in
             guard Self.resignsWhenFreed(from: previous, to: busy),
                   let scope = Self.resignScope(account: store.account, devices: devicesStore.devices)
             else { return }
-            Task {
-                guard xcodeTVStore.isReady else { return }
-                await xcodeTVStore.refreshAndResignDue(tvs: scope.tvs, busy: false)
-            }
+            Task { await Self.resignWhenFreed(scope: scope, store: xcodeTVStore) }
         }
         // Coming back to the window is the moment a user who just ran the
         // command in Terminal expects the app to have noticed. On the setup
@@ -491,7 +486,8 @@ struct ContentView: View {
             // A free Apple ID with an Apple TV: the person may have just
             // done a checklist step in Xcode. At most once every 5 s.
             if Self.checksXcodeTV(account: store.account, devices: devicesStore.devices, apps: store.apps) {
-                let tv = Self.xcodeTVTarget(selection: selection, devices: devicesStore.devices)
+                let tv = Self.xcodeTVTarget(selection: selection, devices: devicesStore.devices, apps: store.apps,
+                                            pick: { store.devicePick(for: $0) })
                 Task { await xcodeTVStore.refresh(tv: tv) }
             }
             if store.setupNeed != nil {
@@ -1260,6 +1256,22 @@ struct ContentView: View {
         return ResignScope(tvs: tvs.sorted())
     }
 
+    /// The window's Day 7 loop over `scope` (`resignScope`), until canceled:
+    /// a wake (`XcodeTVStore.resignLoopStep`), then a sleep as long as it
+    /// says. With no scope (the last Apple TV forgotten, or not a free Apple
+    /// ID), the store's scope is empty (`endResignScope`), so a pass running
+    /// stops before its next app and the TVs' dates and messages go.
+    static func runResignLoop(scope: ResignScope?, store: XcodeTVStore, busy: () -> Bool) async {
+        guard let scope else {
+            store.endResignScope()
+            return
+        }
+        while !Task.isCancelled {
+            let wake = await store.resignLoopStep(tvs: scope.tvs, busy: busy())
+            try? await Task.sleep(for: .seconds(wake))
+        }
+    }
+
     /// Whether the busy slot coming free runs a Day 7 pass: when a build, a
     /// device check or an update let it go, not a re-sign, whose pass that is.
     static func resignsWhenFreed(from previous: ConfigStore.Busy?, to current: ConfigStore.Busy?) -> Bool {
@@ -1268,13 +1280,42 @@ struct ContentView: View {
         return true
     }
 
-    /// The Apple TV that check asks about: the one whose page is open, else
-    /// nil, the default.
-    static func xcodeTVTarget(selection: SidebarItem?, devices: [DeviceRecord]) -> String? {
-        guard case let .device(udid)? = selection,
-              devices.contains(where: { $0.udid == udid && $0.isAppleTV })
-        else { return nil }
-        return udid
+    /// The Day 7 pass over `scope` when the busy slot frees
+    /// (`resignsWhenFreed`): each TV with an app due re-signed once ready by
+    /// its own answer, asked first when it isn't
+    /// (`XcodeTVStore.refreshAndResignDue`).
+    ///
+    /// It runs once a TV in scope or the default is ready by its last answer,
+    /// or the rows about Xcode and its Apple ID pass (`accountReadiness`):
+    /// Settings, Builds, Add App and an app page with no TV picked ask about
+    /// the default alone, and with several TVs and none the default, its
+    /// answer asks for one. The first two read a TV's own last answer, the
+    /// third the newest answer of any TV, so none stands in for another: a
+    /// TV's ready answer can predate a newer one whose account rows fail.
+    /// With none of them, the dates aren't read; the hourly loop asks each
+    /// TV.
+    static func resignWhenFreed(scope: ResignScope, store: XcodeTVStore) async {
+        guard scope.tvs.contains(where: { store.isReady(for: $0) }) || store.isReady
+                || store.accountReadiness == .ready
+        else { return }
+        await store.refreshAndResignDue(tvs: scope.tvs, busy: false)
+    }
+
+    /// The Apple TV that check asks about: the one whose page is open; on an
+    /// Apple TV app's page, the one its Build & Install goes to, its pick
+    /// (`pick`, by app name) when it's paired, whose answer the page's gate
+    /// reads (`AppDetailView.checkedTV`); else nil, the default.
+    static func xcodeTVTarget(selection: SidebarItem?, devices: [DeviceRecord], apps: [AppRecord],
+                              pick: (String) -> String?) -> String? {
+        switch selection {
+        case let .device(udid)?:
+            return devices.contains(where: { $0.udid == udid && $0.isAppleTV }) ? udid : nil
+        case let .app(id)?:
+            guard let app = apps.first(where: { $0.id == id }), app.platform == .tvos else { return nil }
+            return AppDetailView.checkedTV(pick: pick(app.name), devices: devices)
+        default:
+            return nil
+        }
     }
 
     @ViewBuilder
@@ -1318,6 +1359,9 @@ struct ContentView: View {
                     // Open in Builds, under a page with no build log this
                     // session.
                     showBuilds: { selection = .section(.builds) },
+                    // The bar's way to the picked Apple TV's page, whose
+                    // checklist explains its wait for Xcode's setup.
+                    showDevice: { selection = .device($0) },
                     // Edit App's Remove app…: cleared as the sidebar's
                     // Remove clears it.
                     appRemoved: { if selection == .app(id) { selection = nil } },
@@ -1474,7 +1518,8 @@ struct ContentView: View {
         case .section(.builds):
             BuildsView(store: buildsStore, config: store, artwork: artworkStore, staged: stagedIPAStore,
                        devices: devicesStore, settings: settingsStore, appUpdates: appUpdates, jit: jit,
-                       xcodeTV: xcodeTVStore, onOpenAppleTVSettings: { openSettings(at: .appleTV) })
+                       xcodeTV: xcodeTVStore, onOpenAppleTVSettings: { openSettings(at: .appleTV) },
+                       onOpenTV: { selection = .device($0) })
         case .section(.settings):
             SettingsView(
                 store: settingsStore, devicesStore: devicesStore, appStore: appStoreStore,

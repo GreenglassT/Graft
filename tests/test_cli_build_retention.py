@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 import pytest
 
-from graft_ipa.build_log import BuildLog
+from graft_ipa.build_log import BuildLog, sha256_of
 from graft_ipa.config import (
     AppConfig,
     Config,
@@ -417,3 +417,176 @@ def test_a_builds_own_sweep_skips_when_another_build_is_delivering(
     # Next time, nobody delivering: the older archives go.
     _run_build(cfg, tmp_path, trash=trash)
     assert not any(p.exists() for p in older)
+
+
+# MARK: the archive an Apple TV runs
+
+TV = "0000XXXX-XXXXXXXXXXXXXX0A"
+TV_OTHER = "0000XXXX-XXXXXXXXXXXXXX0B"
+EXPIRES = "2026-12-26T12:00:00Z"
+
+
+def _tv_archive(cfg: Config, stamp: str, *, app: str = "forum", version: str = "1.0",
+                udid: str | None = None, expires: str | None = None, delivered_to: str | None = None,
+                success: bool = True) -> Path:
+    """A build's archive with its own bytes, successful unless `success` is
+    False. `expires`: signed through Xcode. `delivered_to`: an install
+    recorded on that TV."""
+    path = _archive(cfg, f"{app}_{version}_{stamp}.ipa")
+    path.write_bytes(stamp.encode())
+    log = BuildLog(cfg.state_dir / "log.sqlite")
+    log.record(app=app, bundle_id=f"com.example.{app}", version=version, tweaks=[], ipa_path=path,
+               signing_team=None, udid=udid, success=success, profile_expires=expires)
+    if delivered_to:
+        log.record_delivery(
+            app=app, bundle_id=f"com.example.{app}", inputs_digest="d", digest_version=1, cyan=None,
+            tweaks=[], source_version=version, ipa_sha256=sha256_of(path), delivery="sideload",
+            lc_bundle_id=None, remote_name=None, udid=delivered_to, profile_expires=expires)
+    return path
+
+
+def _names(cfg: Config) -> list[str]:
+    return sorted(p.name for p in cfg.built_dir.iterdir())
+
+
+def test_a_tv_archive_survives_another_apps_sweep_at_keep_zero(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path, archive_keep=0)
+    tv = _tv_archive(cfg, "20260101T000000", expires=EXPIRES, delivered_to=TV, udid=TV)
+    plain = _tv_archive(cfg, "20260101T000001", app="photos")
+    _run_build(cfg, tmp_path, trash=tmp_path / "Trash")
+    assert tv.is_file(), "the archive the TV runs is what its weekly re-sign signs"
+    assert not plain.exists(), "an archive no TV runs goes at keep 0"
+
+
+def test_a_tv_archive_survives_skip_install_rebuilds_at_keep_two(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path, archive_keep=2)
+    tv = _tv_archive(cfg, "20260101T000000", expires=EXPIRES, delivered_to=TV, udid=TV)
+    _tv_archive(cfg, "20260102T000000")
+    _tv_archive(cfg, "20260103T000000")
+    _run_build(cfg, tmp_path, trash=tmp_path / "Trash")
+    assert tv.is_file()
+    assert "forum_1.0_20260102T000000.ipa" in _names(cfg) and "forum_1.0_20260103T000000.ipa" in _names(cfg)
+
+
+def test_a_superseded_tv_archive_is_pruned(tmp_path: Path) -> None:
+    """The TV runs what its newest delivery names: the re-sign doesn't need an
+    older archive of the same app."""
+    cfg = _cfg(tmp_path, archive_keep=0)
+    old = _tv_archive(cfg, "20260101T000000", expires=EXPIRES, delivered_to=TV, udid=TV)
+    new = _tv_archive(cfg, "20260102T000000", expires=EXPIRES, delivered_to=TV, udid=TV)
+    _prune_with_nothing_fresh(cfg, tmp_path)
+    assert new.is_file() and not old.exists()
+
+
+def _prune_with_nothing_fresh(cfg: Config, tmp_path: Path, *, dry_run: bool = False):
+    from graft_ipa import cli as cli_mod
+
+    return cli_mod._prune_archives(
+        cfg, keep=cfg.archive_keep, dry_run=dry_run, trash_dir=tmp_path / "Trash")
+
+
+def test_each_tvs_archive_is_kept(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path, archive_keep=0)
+    one = _tv_archive(cfg, "20260101T000000", expires=EXPIRES, delivered_to=TV, udid=TV)
+    two = _tv_archive(cfg, "20260102T000000", expires=EXPIRES, delivered_to=TV_OTHER, udid=TV_OTHER)
+    _prune_with_nothing_fresh(cfg, tmp_path)
+    assert one.is_file() and two.is_file()
+
+
+def test_the_build_a_tv_never_got_is_kept_for_its_resign(tmp_path: Path) -> None:
+    """A free-signed build with Skip install has no delivery; `--resign-tv`
+    signs that build for the TV."""
+    cfg = _cfg(tmp_path, archive_keep=0)
+    built = _tv_archive(cfg, "20260101T000000", expires=EXPIRES, udid=TV)
+    _prune_with_nothing_fresh(cfg, tmp_path)
+    assert built.is_file()
+
+
+def _resign_reads(cfg: Config, udid: str) -> Path | None:
+    """The archive `--resign-tv --device <udid>` signs for `forum`, as it
+    looks it up (`_do_resign_tv`): its newest delivery there, by the UDID as
+    written, when signed through Xcode, else the newest Xcode-signed build for
+    the TV."""
+    log = BuildLog(cfg.state_dir / "log.sqlite")
+    row = log.latest_delivery("forum", udid=udid)
+    if row is not None and row["profile_expires"]:
+        return log.archive_of("forum", row["ipa_sha256"])
+    built = log.free_signed_build("forum", udid)
+    return Path(built["ipa_path"]) if built is not None else None
+
+
+def test_each_spelling_of_a_tvs_udid_keeps_the_archive_its_delivery_names(tmp_path: Path) -> None:
+    """`--resign-tv` finds a TV's newest delivery by its UDID as written, so a
+    TV recorded in two letter cases keeps the archive the newest delivery
+    under each one names."""
+    cfg = _cfg(tmp_path, archive_keep=0)
+    upper = _tv_archive(cfg, "20260101T000000", expires=EXPIRES, delivered_to=TV, udid=TV)
+    lower = _tv_archive(cfg, "20260102T000000", expires=EXPIRES, delivered_to=TV.lower(), udid=TV.lower())
+    _prune_with_nothing_fresh(cfg, tmp_path)
+    assert _resign_reads(cfg, TV) == upper, "what a re-sign under the first spelling signs"
+    assert _resign_reads(cfg, TV.lower()) == lower
+    assert upper.is_file() and lower.is_file()
+
+
+def test_a_spelling_with_no_delivery_through_xcode_keeps_the_build_its_resign_signs(tmp_path: Path) -> None:
+    """One spelling's newest delivery signed through Xcode doesn't stand in
+    for another's that wasn't: a re-sign under that one signs the newest
+    Xcode-signed build for the TV."""
+    cfg = _cfg(tmp_path, archive_keep=0)
+    delivered = _tv_archive(cfg, "20260101T000000", expires=EXPIRES, delivered_to=TV, udid=TV)
+    built = _tv_archive(cfg, "20260102T000000", expires=EXPIRES, udid=TV.lower())
+    _tv_archive(cfg, "20260103T000000", delivered_to=TV.lower(), udid=TV.lower())
+    _prune_with_nothing_fresh(cfg, tmp_path)
+    assert _resign_reads(cfg, TV) == delivered
+    assert _resign_reads(cfg, TV.lower()) == built, "the build a re-sign under the other spelling signs"
+    assert delivered.is_file() and built.is_file()
+
+
+def test_a_delivered_archive_is_kept_whatever_its_build_row_says(tmp_path: Path) -> None:
+    """A re-sign finds the delivered archive by its bytes (`archive_of`), which
+    doesn't ask whether the build that made it succeeded: neither does the
+    clean-up."""
+    cfg = _cfg(tmp_path, archive_keep=0)
+    shipped = _tv_archive(cfg, "20260101T000000", expires=EXPIRES, delivered_to=TV, udid=TV, success=False)
+    _prune_with_nothing_fresh(cfg, tmp_path)
+    assert _resign_reads(cfg, TV) == shipped
+    assert shipped.is_file()
+
+
+@pytest.mark.parametrize("recorded_through_the_link", [True, False])
+def test_a_tv_archive_recorded_under_another_spelling_of_built_dir_is_kept(
+        tmp_path: Path, recorded_through_the_link: bool) -> None:
+    """The history keeps the path the build wrote. A `built_dir` reached
+    through a symlink then and named by its real folder since, or the other
+    way round, still spares the archive the TV's re-sign signs."""
+    real = tmp_path / "real-built"
+    real.mkdir()
+    link = tmp_path / "link-built"
+    link.symlink_to(real)
+    written, scanned = (link, real) if recorded_through_the_link else (real, link)
+    cfg = _cfg(tmp_path, archive_keep=0)
+    cfg.built_dir = written
+    tv = _tv_archive(cfg, "20260101T000000", expires=EXPIRES, delivered_to=TV, udid=TV)
+    plain = _tv_archive(cfg, "20260101T000001", app="photos")
+    cfg.built_dir = scanned
+    _prune_with_nothing_fresh(cfg, tmp_path)
+    assert (real / tv.name).is_file(), "the archive the TV runs is what its weekly re-sign signs"
+    assert not (real / plain.name).exists(), "an archive no TV runs goes at keep 0"
+
+
+def test_a_paid_apps_archives_are_unaffected(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path, archive_keep=0)
+    a = _tv_archive(cfg, "20260101T000000", udid=TV, delivered_to=TV)
+    _prune_with_nothing_fresh(cfg, tmp_path)
+    assert not a.exists()
+
+
+def test_a_dry_run_lists_what_the_real_clean_up_moves(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path, archive_keep=0)
+    tv = _tv_archive(cfg, "20260101T000000", expires=EXPIRES, delivered_to=TV, udid=TV)
+    _tv_archive(cfg, "20260102T000000", app="photos")
+    dry, _ = _prune_with_nothing_fresh(cfg, tmp_path, dry_run=True)
+    assert tv.is_file() and len(_names(cfg)) == 2, "a dry run moves nothing"
+    real, _ = _prune_with_nothing_fresh(cfg, tmp_path)
+    assert [a.path for a in dry] == [a.path for a in real] == [cfg.built_dir / "photos_1.0_20260102T000000.ipa"]
+    assert tv.is_file()

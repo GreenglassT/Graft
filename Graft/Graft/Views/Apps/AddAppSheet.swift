@@ -500,13 +500,6 @@ struct AddAppSheet: View {
         account.isFree ? .livecontainer : chosen
     }
 
-    /// The most the whole sheet may take, so it fits Graft's window at its
-    /// smallest, `Metrics.windowMinHeight` (560 pt), and so at the 612 a new
-    /// user's opens at: a sheet starts under the window's toolbar, 52 to 66
-    /// points down (measured), and 14 points are left under it, as under
-    /// Remove Graft's Data. 480 pt.
-    static let sheetRoom: CGFloat = Metrics.windowMinHeight - 66 - 14
-
     /// What the sheet takes around its scrolling middle: the title and the
     /// tabs with their padding, the divider under them and the footer, 152 pt
     /// (measured).
@@ -516,10 +509,11 @@ struct AddAppSheet: View {
     /// lines at most (`ErrorBanner`).
     static let bannerRoom: CGFloat = 100
 
-    /// The scrolling middle's tallest: the sheet's room less what's around
-    /// the middle, 328 pt, and less the banner's room while one shows, 228.
+    /// The scrolling middle's tallest: the sheet's room (`Metrics.sheetRoom`)
+    /// less what's around the middle, 328 pt, and less the banner's room
+    /// while one shows, 228.
     static func middleMaxHeight(withBanner: Bool) -> CGFloat {
-        sheetRoom - aroundMiddle - (withBanner ? bannerRoom : 0)
+        Metrics.sheetRoom - aroundMiddle - (withBanner ? bannerRoom : 0)
     }
 
     var body: some View {
@@ -799,10 +793,12 @@ struct AddAppSheet: View {
             // An Apple TV app is Sideload only (2.6): no LiveContainer choice.
             if !record.isAppleTV { deliveryPicker(selection: $ipaDelivery) }
             // On a free Apple ID, through the person's own Xcode, once its
-            // setup is ready; until then, why not, and the way there. The
-            // app's own sentence, in the app's type, as the app page's bar
-            // says it (`BuildTargetBar`), not in the sheet's monospace notes.
-            if let line = FromIPA.xcodeTVLine(record, account: store.account, xcodeTV: xcodeTV?.readiness) {
+            // route is set up: the rows about Xcode and its Apple ID, and
+            // the team saved (`XcodeTVStore.addReadiness`), what the CLI's
+            // add needs; until then, why not, and the way there. The app's
+            // own sentence, in the app's type, as the app page's bar says it
+            // (`BuildTargetBar`), not in the sheet's monospace notes.
+            if let line = FromIPA.xcodeTVLine(record, account: store.account, xcodeTV: xcodeTV?.addReadiness) {
                 HStack(alignment: .firstTextBaseline, spacing: Metrics.controlGap) {
                     Text(line)
                         .font(AppFont.body)
@@ -812,7 +808,7 @@ struct AddAppSheet: View {
                         .help(line)
                     // Only once an answer says it isn't ready: while the
                     // first check runs there's nothing to finish yet.
-                    if let onOpenAppleTVSettings, xcodeTV?.readiness == .needsSetup {
+                    if let onOpenAppleTVSettings, xcodeTV?.addReadiness == .needsSetup {
                         Button(SettingsRow.appleTV.openLabel) {
                             dismiss()
                             onOpenAppleTVSettings()
@@ -1171,7 +1167,7 @@ struct AddAppSheet: View {
             return picked.map { $0.result.configuredAs == nil } ?? false
         case .fromIPA:
             guard case let .read(record, _) = fromIPA else { return false }
-            if FromIPA.xcodeTVLine(record, account: store.account, xcodeTV: xcodeTV?.readiness) != nil {
+            if FromIPA.xcodeTVLine(record, account: store.account, xcodeTV: xcodeTV?.addReadiness) != nil {
                 return false
             }
             switch FromIPA.action(record, mac: mac, holdTicked: holdTicked) {

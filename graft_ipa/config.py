@@ -1066,7 +1066,8 @@ class Config:
     default_tv_udid: str | None = None
     app_store_connect: AppStoreConnectConfig | None = None
     #: A free account's Apple TV team, signed with through Xcode. Always None
-    #: on a paid config, which signs a TV itself.
+    #: on a paid config, which signs a TV itself: a section left in the file
+    #: is kept for a switch back, and ignored without a notice.
     xcode_tv: XcodeTVConfig | None = None
     archive_keep: int = DEFAULT_ARCHIVE_KEEP
     appstore: AppStoreToolsConfig = field(default_factory=AppStoreToolsConfig)
@@ -1218,11 +1219,6 @@ def load_config(path: Path | None = None) -> Config:
     xcode_tv: XcodeTVConfig | None = None
     if signing is None:
         xcode_tv = XcodeTVConfig.from_dict(raw.get("xcode_tv"), notices=notices)
-    elif raw.get("xcode_tv") is not None:
-        notices.append(
-            "xcode_tv is for a free Apple ID; this config has a signing: section, "
-            "which signs an Apple TV itself, so xcode_tv is ignored"
-        )
 
     cache_dir = _expand(raw.get("cache_dir") or default_cache_dir())
     built_dir = _expand(raw.get("built_dir") or default_built_dir())

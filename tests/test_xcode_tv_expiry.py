@@ -168,6 +168,21 @@ def test_resign_tv_records_the_new_expiry(tmp_path: Path, monkeypatch) -> None:
     assert row["inputs_digest"] == "d" and row["origin"] == "reinstall-recorded"
 
 
+def test_resign_finds_the_archive_after_a_clean_up_at_keep_zero(tmp_path: Path, monkeypatch) -> None:
+    """Retention keeps the archive the TV runs, so the weekly re-sign has
+    something to sign even at `archive_keep: 0`."""
+    cfg, archive, _ = _installed(tmp_path, expires=datetime.now(UTC) - timedelta(minutes=30),
+                                 name="example_1.0_20260101T000000.ipa")
+    removed, failures = cli_mod._prune_archives(
+        cfg, keep=0, dry_run=False, trash_dir=tmp_path / "Trash")
+    assert removed == [] and failures == [] and archive.is_file()
+    signs: list[Path] = []
+    installs: list[Path] = []
+    _stub(monkeypatch, cfg, datetime.now(UTC) + timedelta(days=7), signs, installs)
+    cli_mod._do_resign_tv(cfg, APP, device=TV, emitter=None)
+    assert signs == [archive] and len(installs) == 1
+
+
 def test_resign_that_gets_back_an_expired_profile_installs_nothing(tmp_path: Path, monkeypatch) -> None:
     cfg, _, log = _installed(tmp_path, expires=datetime.now(UTC) - timedelta(minutes=30))
     before = log.latest_delivery(APP, udid=TV)["id"]
@@ -426,6 +441,53 @@ def test_resign_tv_signs_even_when_the_log_cant_say_the_expiry(tmp_path: Path, m
     assert signs == [archive], "a forced re-sign is never a plain reinstall"
 
 
+def test_resign_tells_signing_which_team_the_archive_was_signed_with(tmp_path: Path, monkeypatch) -> None:
+    """The archive's IDs carry the team of the build that made it, which isn't
+    the configured team after a switch: signing is told, so it strips the one
+    and adds the other, never both."""
+    cfg, archive, _ = _installed(tmp_path, expires=datetime.now(UTC) + timedelta(days=1))
+    cfg.xcode_tv = XcodeTVConfig(team_id="BBBBB22222")
+    seen: list[dict] = []
+
+    def sign_for_tv(cfg_, app, ipa_in, ipa_out, **kw):
+        seen.append(kw)
+        return _signed(datetime.now(UTC) + timedelta(days=7), ipa_out)
+
+    _stub(monkeypatch, cfg, datetime.now(UTC) + timedelta(days=7), [], [])
+    monkeypatch.setattr(build, "sign_for_tv", sign_for_tv)
+    cli_mod._do_resign_tv(cfg, APP, device=TV, emitter=None)
+    assert seen and seen[0].get("previous_team") == TEAM
+
+
+def test_a_resign_reads_the_archive_s_bytes_once_before_it_signs(tmp_path: Path, monkeypatch) -> None:
+    """An archive can be hundreds of MB: one digest of it finds both its
+    profile's expiry and the team that signed it."""
+    cfg, archive, _ = _installed(tmp_path, expires=datetime.now(UTC) - timedelta(minutes=1))
+    read: list[Path] = []
+    at_sign: list[int] = []
+    real = cli_mod.sha256_of
+
+    def counting(path):
+        read.append(Path(path))
+        return real(path)
+
+    def sign_for_tv(cfg_, app, ipa_in, ipa_out, **kw):
+        at_sign.append(read.count(archive))
+        return _signed(datetime.now(UTC) + timedelta(days=7), ipa_out)
+
+    _stub(monkeypatch, cfg, datetime.now(UTC) + timedelta(days=7), [], [])
+    monkeypatch.setattr(build, "sign_for_tv", sign_for_tv)
+    monkeypatch.setattr(cli_mod, "sha256_of", counting)
+    cli_mod._do_resign_tv(cfg, APP, device=TV, emitter=None)
+    assert at_sign == [1], f"the archive's bytes read {at_sign} times before signing"
+
+
+def test_the_build_log_names_the_team_an_archive_was_signed_with(tmp_path: Path) -> None:
+    _, archive, log = _installed(tmp_path, expires=None)
+    assert log.archive_team(APP, sha256_of(archive)) == TEAM
+    assert log.archive_team(APP, "0" * 64) is None
+
+
 def test_resign_over_the_weeks_app_id_limit_says_when_one_frees_up(tmp_path: Path, monkeypatch) -> None:
     from graft_ipa.xcode_tv.build import ExtensionsOverLimit
     from graft_ipa.xcode_tv.stub import StubError
@@ -582,6 +644,58 @@ def test_if_installed_asks_for_the_id_the_tv_has_by_xcodes_spelling_of_the_tv(
         "a TV that answers yes is no warning"
     # Xcode's scratch folder under the cache is gone.
     assert not any((cfg.cache_dir / "xcode-tv").glob("*"))
+
+
+#: Another free team, switched to after the archive was signed under TEAM.
+NEW_TEAM = "BBBBB22222"
+#: The archive's ID as a re-sign under NEW_TEAM signs it: TEAM's suffix
+#: swapped for NEW_TEAM's (`sign.renamed_ids`).
+NEW_TEAM_ID = f"com.example.app.{NEW_TEAM}"
+
+
+def _bundle_ids_asked(devicectl: _Devicectl) -> list[str]:
+    return [argv[argv.index("--bundle-id") + 1] for argv in devicectl.asked()]
+
+
+def test_if_installed_after_a_team_switch_finds_the_copy_the_new_team_signed(
+        tmp_path: Path, monkeypatch) -> None:
+    """After a switch to another free team, a re-sign installs the app under
+    the new team's ID, a second app on the TV, and records it against the
+    same archive. Once the person deletes the old copy, the TV has only the
+    new one: the question names it too, and the re-sign goes ahead."""
+    cfg, archive, _ = _installed(tmp_path, expires=datetime.now(UTC) - timedelta(minutes=30), app_id=SIGNED_ID)
+    cfg.xcode_tv = XcodeTVConfig(team_id=NEW_TEAM)
+    signs: list[Path] = []
+    installs: list[Path] = []
+    _stub(monkeypatch, cfg, datetime.now(UTC) + timedelta(days=7), signs, installs)
+    devicectl = _Devicectl([NEW_TEAM_ID])
+    _xcode(monkeypatch, tmp_path, devicectl)
+
+    events = _run_quiet(cfg, monkeypatch, if_installed=True)
+
+    assert _bundle_ids_asked(devicectl) == [SIGNED_ID, NEW_TEAM_ID]
+    assert len([c for c in devicectl.calls if c[1:3] == ["list", "devices"]]) == 1, \
+        "one read of Xcode's device list for both IDs"
+    assert signs == [archive] and len(installs) == 1, "the TV has the new team's copy: re-signed"
+    end = events[-1]
+    assert end["type"] == "build-end" and end["ok"] is True and "not_on_tv" not in end
+    assert [e for e in events if e["type"] == "log" and e.get("source") == "warning"] == []
+
+
+def test_if_installed_after_a_team_switch_leaves_a_tv_with_neither_copy_alone(
+        tmp_path: Path, monkeypatch) -> None:
+    """Both IDs asked, neither on the TV: the person deleted the app."""
+    cfg, _, _ = _installed(tmp_path, expires=datetime.now(UTC) - timedelta(minutes=30), app_id=SIGNED_ID)
+    cfg.xcode_tv = XcodeTVConfig(team_id=NEW_TEAM)
+    signs: list[Path] = []
+    _stub(monkeypatch, cfg, datetime.now(UTC) + timedelta(days=7), signs, [])
+    devicectl = _Devicectl(["com.example.other.BBBBB22222"])
+    _xcode(monkeypatch, tmp_path, devicectl)
+
+    events = _run_quiet(cfg, monkeypatch, if_installed=True)
+
+    assert _bundle_ids_asked(devicectl) == [SIGNED_ID, NEW_TEAM_ID]
+    assert events[-1]["not_on_tv"] is True and signs == []
 
 
 @pytest.mark.parametrize("why", ["devicectl-fails", "no-xcode", "tv-not-in-xcode", "tv-not-paired-in-xcode",
@@ -762,14 +876,14 @@ def _signed(ends: datetime, ipa_out: Path) -> TVSigned:
 
 
 def _installed(tmp_path: Path, *, expires: datetime | None, build_expires: datetime | None = None,
-               app_id: str | None = None) -> tuple[Config, Path, BuildLog]:
+               app_id: str | None = None, name: str = "example_1.0.ipa") -> tuple[Config, Path, BuildLog]:
     """A free config whose tvOS app was built and installed on TV, its archive
     on disk, its delivery recorded with `expires` (None: not through Xcode).
     `app_id`: the bundle ID the archive's Info.plist holds, as signing left it;
     with none, the Info.plist doesn't read."""
     cfg = _config(tmp_path)
     cfg.built_dir.mkdir(parents=True, exist_ok=True)
-    archive = cfg.built_dir / "example_1.0.ipa"
+    archive = cfg.built_dir / name
     info = plistlib.dumps({"CFBundleIdentifier": app_id, "CFBundleShortVersionString": "1.0",
                            "CFBundleExecutable": "Example"}) if app_id else b"x"
     with zipfile.ZipFile(archive, "w") as zf:

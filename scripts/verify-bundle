@@ -993,7 +993,9 @@ def check_no_denylisted_names(app: Path, report: Report) -> None:
     names, and neither those nor their contents are scanned
     (denylist.APP_THIRD_PARTY, app_names_scanned). A list that can't be read fails;
     GRAFT_SKIP_DENYLIST=1 leaves the check out, saying so, and it is then
-    neither passed nor failed."""
+    neither passed nor failed. A term a file holds only as an x86_64
+    relative address in machine code (denylist.relative_address) passes,
+    and its note is printed under the check, pass or fail."""
     dl_mod = _denylist_module()
     if dl_mod.skipped():
         print(f"SKIP  {DENYLIST_CHECK} — {dl_mod.skip_warning()}", flush=True)
@@ -1004,9 +1006,14 @@ def check_no_denylisted_names(app: Path, report: Report) -> None:
         report.check(DENYLIST_CHECK, False, f"{e}; set {dl_mod.PATH_ENV} to the private scrub list, "
                      f"or {dl_mod.SKIP_ENV}=1 to leave this check out")
         return
-    hits = dl_mod.scan_path(app, dl, contents=dl_mod.app_contents_scanned, names=dl_mod.app_names_scanned)
-    report.check(DENYLIST_CHECK, not hits, f"{len(hits)} do" if hits else f"{len(dl.entries)} terms",
+    notes: list = []
+    hits = dl_mod.scan_path(app, dl, contents=dl_mod.app_contents_scanned, names=dl_mod.app_names_scanned,
+                            notes=notes)
+    cleared = f", {len(notes)} cleared (below)" if notes else ""
+    report.check(DENYLIST_CHECK, not hits, (f"{len(hits)} do" if hits else f"{len(dl.entries)} terms") + cleared,
                  output="\n".join(map(str, hits[:40])))
+    for note in notes:
+        print(f"      note: {note}", flush=True)
 
 
 #: Section names a coverage or profiling build leaves in a Mach-O; their

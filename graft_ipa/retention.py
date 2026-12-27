@@ -154,9 +154,12 @@ def plan_prune(
     they'd predict.
 
     `exclude` names paths that must survive regardless — the archive the
-    current build just produced. It does not buy an extra keep slot; it only
-    vetoes removal, so `keep: 0` still means "keep nothing but what I just
-    built".
+    current build just produced, and the archives an Apple TV's re-sign
+    signs. It does not buy an extra keep slot; it only vetoes removal, so
+    `keep: 0` still means "keep nothing but what I just built". Each is
+    matched by every spelling (`_spellings`), as `reinstallable` is: a
+    history row's path, written under a `built_dir` spelled another way
+    since, still names the scanned file.
 
     `reinstallable` names the archives a successful history row points at:
     the ones with a Re-install button. When it is given, those take keep slots
@@ -183,7 +186,7 @@ def plan_prune(
         raise ValueError(f"keep must be >= 0, got {keep}")
 
     archives, unparsed = scan_archives(built_dir)
-    spared = {_identity(p) for p in exclude}
+    spared = set().union(*map(_spellings, exclude))
     known = None if reinstallable is None else set().union(*map(_spellings, reinstallable))
 
     # One bucket per (app, version). Both halves are load-bearing: version
@@ -211,7 +214,7 @@ def plan_prune(
         for archive in ordered:
             if id(archive) in holds_a_slot:
                 continue
-            if _identity(archive.path) in spared:
+            if _spellings(archive.path) & spared:
                 kept.append(archive)
             else:
                 remove.append(archive)
@@ -234,8 +237,8 @@ def _spellings(path: Path) -> set[str]:
 def _identity(path: Path) -> str:
     """Normalized path string, matching `Config.tweak_key`'s fallback form.
 
-    Used only to compare a caller-supplied exclusion against a scanned entry;
-    both are built from the same `built_dir`, so this just absorbs the trivial
-    spelling differences (a trailing slash, a redundant "./").
+    Each spelling `_spellings` gives is in this form, so a caller's path and a
+    scanned entry compare without the trivial differences (a trailing slash,
+    a redundant "./").
     """
     return os.path.normcase(os.path.normpath(str(path)))

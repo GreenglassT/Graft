@@ -64,11 +64,14 @@ def _count(n: int, noun: str) -> str:
 
 def dropped_warning(app_label: str, dropped: tuple[str, ...] | list[str]) -> str | None:
     """The one sentence for what signing dropped (`TVSigned.dropped`): each
-    known key in words (`sign.ENTITLEMENT_WORDS`), once, the rest counted.
+    known key in words (`sign.ENTITLEMENT_WORDS`), once, the rest counted;
+    App Store bookkeeping (`sign.NOT_FEATURES`) isn't a feature.
     None when nothing was dropped."""
     words: list[str] = []
     others = 0
     for key in dropped:
+        if key in sign.NOT_FEATURES:
+            continue
         word = sign.ENTITLEMENT_WORDS.get(key)
         if word is None:
             others += 1
@@ -85,13 +88,15 @@ def dropped_warning(app_label: str, dropped: tuple[str, ...] | list[str]) -> str
 
 def sign_for_tv(cfg: Config, app: AppConfig, ipa_in: Path, ipa_out: Path, *, tv_udid: str,
                 emitter: JsonEmitter | None, keep_extensions: bool = True,
-                runner: Runner | None = None) -> TVSigned:
+                runner: Runner | None = None, previous_team: str | None = None) -> TVSigned:
     """Sign `ipa_in` (cyan's output) for the Apple TV `tv_udid` through the
     person's own Xcode, into `ipa_out`.
 
     `keep_extensions` False takes the app's extensions out of the payload
-    first: they cost no App ID and aren't installed. The work happens in a
-    folder of this run's own under the cache (`checklist.workdir`), removed
+    first: they cost no App ID and aren't installed. `previous_team` is the
+    team an archive being signed again was signed under, when the person has
+    since switched to another: its suffix comes off the bundle IDs.
+    The work happens in a folder of this run's own under the cache (`checklist.workdir`), removed
     afterward; `ipa_out` is outside it.
 
     Each profile Xcode makes is recorded (`registry.record_profile`) as soon
@@ -119,7 +124,7 @@ def sign_for_tv(cfg: Config, app: AppConfig, ipa_in: Path, ipa_out: Path, *, tv_
 
         if not keep_extensions:
             ipa_in = _without_extensions(ipa_in, work / "without-extensions.ipa")
-        ids, extensions = _read(ipa_in, work / "read", team, runner)
+        ids, extensions = _read(ipa_in, work / "read", team, runner, previous_team)
         _check_room(log, team, list(ids.values()), app_id=next(iter(ids.values())), extensions=extensions,
                     terminal=emitter is None)
 
@@ -140,12 +145,14 @@ def sign_for_tv(cfg: Config, app: AppConfig, ipa_in: Path, ipa_out: Path, *, tv_
 
         made = profiles(register_new_tv=True)
         try:
-            return sign.sign_ipa_for_tv(ipa_in, ipa_out, team=team, profiles=made, runner=runner)
+            return sign.sign_ipa_for_tv(ipa_in, ipa_out, team=team, profiles=made, runner=runner,
+                                         previous_team=previous_team)
         except sign.NoSigningKey:
             # Xcode makes a certificate for this Mac when the stub is built
             # again (spec §5.7). Once: a second miss is said as it is.
             made = profiles(register_new_tv=False)
-            return sign.sign_ipa_for_tv(ipa_in, ipa_out, team=team, profiles=made, runner=runner)
+            return sign.sign_ipa_for_tv(ipa_in, ipa_out, team=team, profiles=made, runner=runner,
+                                         previous_team=previous_team)
 
 
 def _not_ready(result: checklist.Checklist) -> PreflightError:
@@ -184,13 +191,14 @@ def _without_extensions(ipa: Path, out: Path) -> Path:
     return out
 
 
-def _read(ipa: Path, folder: Path, team: str, runner: Runner) -> tuple[dict[str, str], int]:
+def _read(ipa: Path, folder: Path, team: str, runner: Runner,
+          previous: str | None = None) -> tuple[dict[str, str], int]:
     """The IPA's bundle IDs → their renamed ones (the app first), and how
     many extensions it has."""
     app = lc_instance.extract_app(ipa, folder)
     appexes = sorted(app.glob("PlugIns/*.appex"))
     asked = [sign.bundle_request(bundle, runner) for bundle in [app, *appexes]]
-    ids = sign.renamed_ids(asked[0][0], [bundle_id for bundle_id, _ in asked[1:]], team)
+    ids = sign.renamed_ids(asked[0][0], [bundle_id for bundle_id, _ in asked[1:]], team, previous)
     return ids, len(appexes)
 
 

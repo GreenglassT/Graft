@@ -178,6 +178,76 @@ def test_already_suffixed_ids_are_not_suffixed_again() -> None:
     assert renamed_ids(NEW_APP, [NEW_EXT], TEAM) == {NEW_APP: NEW_APP, NEW_EXT: NEW_EXT}
 
 
+def test_a_resign_under_another_team_strips_the_earlier_teams_suffix() -> None:
+    assert renamed_ids("com.example.app.AAAAA11111", ["com.example.app.AAAAA11111.TopShelf"],
+                       "BBBBB22222", previous="AAAAA11111") == {
+        "com.example.app.AAAAA11111": "com.example.app.BBBBB22222",
+        "com.example.app.AAAAA11111.TopShelf": "com.example.app.BBBBB22222.TopShelf"}
+
+
+def test_a_resign_under_the_same_team_keeps_the_ids() -> None:
+    assert renamed_ids(NEW_APP, [NEW_EXT], TEAM, previous=TEAM) == {NEW_APP: NEW_APP, NEW_EXT: NEW_EXT}
+
+
+def test_a_fresh_ipa_gains_one_suffix_even_when_a_previous_team_is_named() -> None:
+    assert renamed_ids("com.example.app", ["com.example.app.TopShelf"], "BBBBB22222",
+                       previous="AAAAA11111") == {
+        "com.example.app": "com.example.app.BBBBB22222",
+        "com.example.app.TopShelf": "com.example.app.BBBBB22222.TopShelf"}
+
+
+@pytest.mark.parametrize("no_key_first", [False, True], ids=["first-try", "after-the-retry"])
+def test_sign_for_tv_signs_one_suffix_for_an_archive_another_team_signed(
+        tmp_path: Path, monkeypatch, no_key_first: bool) -> None:
+    """The whole chain a re-sign takes (`sign_for_tv` → `_read` and
+    `sign_ipa_for_tv` → `renamed_ids`), with only Xcode, the stub and codesign
+    made up: an archive signed as AAAAA11111, signed again under
+    BBBBB22222, gets one suffix, in the profiles asked for and in the IDs
+    signed into the IPA."""
+    from graft_ipa.config import AppConfig, Config, CyanOptions, XcodeTVConfig
+    from graft_ipa.xcode_tv import build, checklist, stub
+    from graft_ipa.xcode_tv.checklist import Checklist, Row
+    from graft_ipa.xcode_tv.xcode import XcodeCopy
+
+    old, new = "AAAAA11111", "BBBBB22222"
+    cfg = Config(
+        path=tmp_path / "config.yaml", signing=None, cache_dir=tmp_path / "cache",
+        built_dir=tmp_path / "built", tweaks_dir=tmp_path / "tweaks", state_dir=tmp_path / "state",
+        apps={"example": AppConfig(
+            name="example", bundle_id=APP_ID, preferred_version="latest", tweaks=[],
+            cyan=CyanOptions(display_name="Example"), delivery="sideload", platform="tvos")},
+        default_tv_udid=TV, xcode_tv=XcodeTVConfig(team_id=new))
+    copy = XcodeCopy(tmp_path / "Xcode.app", (26, 2), "17C52", (26, 2))
+    ready = Checklist([Row(k, True, label, None, None) for k, label in checklist.LABELS.items()],
+                      True, copy, new, [new])
+    asked: list[str] = []
+    # With no key on the Mac the first signing finds none; the stub's second
+    # round (as Xcode makes a certificate) brings it back, and signing is tried again.
+    runner = runner_ = FakeRunner(identities=() if no_key_first else (SHA_A,))
+
+    def stub_profile(copy_, *, team_id, bundle_id, tv_udid, register, runner, workdir, log=None):
+        if bundle_id in asked:
+            runner_.identities = (SHA_A,)
+        asked.append(bundle_id)
+        return _profile(tmp_path, bundle_id)
+
+    monkeypatch.setattr(checklist, "run_checklist", lambda cfg_, tv, *, runner, workdir: ready)
+    monkeypatch.setattr(stub, "stub_profile", stub_profile)
+    ipa = _ipa(tmp_path, app_id=f"{APP_ID}.{old}", ext_id=f"{APP_ID}.{old}.topshelf")
+    out = tmp_path / "re-signed.ipa"
+    signed = build.sign_for_tv(cfg, cfg.apps["example"], ipa, out, tv_udid=TV, emitter=None,
+                               runner=runner, previous_team=old)
+
+    want = {f"{APP_ID}.{new}", f"{APP_ID}.{new}.topshelf"}
+    assert set(asked) == want
+    assert (len(asked) == 4) == no_key_first, "the retry round happened exactly when the key was missing"
+    assert set(signed.ids.values()) == want
+    with zipfile.ZipFile(out) as z:
+        plists = {n: plistlib.loads(z.read(n)) for n in z.namelist() if n.endswith("Info.plist")}
+    assert {plists["Payload/Example.app/Info.plist"]["CFBundleIdentifier"],
+            plists["Payload/Example.app/PlugIns/TopShelf.appex/Info.plist"]["CFBundleIdentifier"]} == want
+
+
 def test_info_plist_values_equal_to_an_old_id_are_renamed(tmp_path: Path) -> None:
     ipa = _ipa(tmp_path, app_extra={
         "ExampleExtensionID": EXT_ID,
@@ -438,3 +508,10 @@ def test_lc_sign_argv_unchanged(tmp_path: Path) -> None:
         ["codesign", "-f", "-s", "ABCDEF", "--timestamp=none", "--generate-entitlement-der",
          "--entitlements", str(ents), str(tmp_path / "X.app")],
     ]
+
+
+def test_app_store_bookkeeping_is_not_a_lost_feature() -> None:
+    from graft_ipa.xcode_tv.build import dropped_warning
+    assert dropped_warning("Example", ("beta-reports-active",)) is None
+    assert dropped_warning("Example", ("beta-reports-active", "aps-environment")) == (
+        "Example won't have push notifications: a free Apple ID can't use them.")

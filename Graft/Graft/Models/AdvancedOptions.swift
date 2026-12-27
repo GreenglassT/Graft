@@ -338,10 +338,20 @@ enum AdvancedOptions {
     // stays on the sheet is a short tag, a warning, or a problem Save waits on.
 
     static let versionLabel = "Version number"
-    static func versionPlaceholder(staged: String?) -> String { staged.map { "App's own (\($0))" } ?? "" }
+    /// An empty Version number or Minimum iOS keeps the app's own, and each
+    /// field's placeholder says so: with no staged IPA too, so the field
+    /// shows as a field and not as a blank beside its label.
+    static let appsOwnPlaceholder = "App's own"
+    /// Version number's placeholder: with the staged IPA's version, when
+    /// one is staged.
+    static func versionPlaceholder(staged: String?) -> String {
+        staged.map { "\(appsOwnPlaceholder) (\($0))" } ?? appsOwnPlaceholder
+    }
     static let versionHelp = "Replaces the app's own version number in every build, App Store updates "
         + "included. Leave empty to keep it."
     static let minimumIOSLabel = "Minimum iOS"
+    /// Minimum iOS's (or tvOS's) placeholder.
+    static let minimumOSPlaceholder = appsOwnPlaceholder
     /// Minimum iOS's tooltip on LiveContainer, which doesn't use it.
     static let minimumIOSLock = "LiveContainer doesn't check an app's minimum iOS, so this has no effect there."
     /// The field's label by platform: an Apple TV app's minimum is tvOS's (2.6).

@@ -51,6 +51,9 @@ enum XcodeTVFixture {
         + "Destination › Manage Devices…, select the Apple TV and click Pair. On the TV, open Settings › Remotes "
         + "and Devices › Remote App and Devices."
     static let tvosWaits = "Checked once the rows above are done."
+    /// The `tv-in-xcode` row's step when Xcode's device list couldn't be
+    /// read (FIX_LIST_FAILED): no action.
+    static let listFailed = "Graft couldn't read Xcode's device list. Try again."
 
     /// Every row ok.
     static var allOK: [Row] { keys.map { Row(key: $0, ok: true) } }
@@ -62,6 +65,37 @@ enum XcodeTVFixture {
         [
             Row(key: "xcode", ok: true),
             Row(key: "first-launch", ok: false, fix: openXcodeOnce, action: "open-xcode"),
+            Row(key: "apple-id", ok: true),
+            Row(key: "tv-in-graft", ok: false, fix: addInGraft, action: "add-apple-tv"),
+            Row(key: "tv-in-xcode", ok: false, fix: pairInXcode, waiting: true),
+            Row(key: "tvos-supported", ok: false, fix: tvosWaits, waiting: true),
+        ]
+    }
+
+    /// No Xcode yet and no Apple TV paired: the first row to do, with its
+    /// link, the two under it waiting on it, the Apple TV in Graft to do,
+    /// and the two rows about Xcode's pairing waiting, each saying what to
+    /// do. Taller than `twoFailing`.
+    static var noXcode: [Row] {
+        [
+            Row(key: "xcode", ok: false, fix: "Install Xcode from the App Store.", action: "get-xcode"),
+            Row(key: "first-launch", ok: false, fix: openXcodeOnce, waiting: true),
+            Row(key: "apple-id", ok: false, fix: "In Xcode, open Settings › Apple Accounts and add your Apple ID.",
+                waiting: true),
+            Row(key: "tv-in-graft", ok: false, fix: addInGraft, action: "add-apple-tv"),
+            Row(key: "tv-in-xcode", ok: false, fix: pairInXcode, waiting: true),
+            Row(key: "tvos-supported", ok: false, fix: tvosWaits, waiting: true),
+        ]
+    }
+
+    /// The CLI's answer about an Apple TV that isn't paired in Graft (one
+    /// forgotten since a build or a pick named it): `resolve_tv` refuses it,
+    /// so the tv-in-graft row asks to add it, and the two rows after it wait
+    /// on it. The rows about Xcode and its Apple ID are done.
+    static var unpairedTVRows: [Row] {
+        [
+            Row(key: "xcode", ok: true),
+            Row(key: "first-launch", ok: true),
             Row(key: "apple-id", ok: true),
             Row(key: "tv-in-graft", ok: false, fix: addInGraft, action: "add-apple-tv"),
             Row(key: "tv-in-xcode", ok: false, fix: pairInXcode, waiting: true),
@@ -148,6 +182,51 @@ enum XcodeTVFixture {
         esac
         exit 0
         """#, test: test)
+    }
+
+    /// The second Apple TV, and its name.
+    static let otherTV = "0000XXXX-XXXXXXXXXXXXXX0B"
+    static let otherTVName = "Example TV 2"
+
+    /// Each TV's own answer, as `--xcode-tv-status --device <udid>` gives
+    /// it, and the CLI's choice of TV with no `--device`.
+    struct Answers {
+        var byTV: [String: String] = [:]
+        var defaultTV: String? = nil
+        /// TVs whose check fails, as a devicectl that timed out would.
+        var failing: Set<String> = []
+    }
+
+    /// A stand-in `graft` whose `--xcode-tv-status` answers for the TV
+    /// asked (`answers`), and whose `--xcode-tv-team` saves nothing. A TV
+    /// with no answer there gets none: a failed check.
+    static func cli(answers: Answers, test: XCTestCase) throws -> ScriptCLI {
+        func quoted(_ line: String) -> String { "'" + line.replacingOccurrences(of: "'", with: #"'\''"#) + "'" }
+        let failing = answers.failing.map {
+            #"*" --xcode-tv-status --device \#($0)"*) printf 'error: Check timed out.\n' >&2; exit 1 ;;"#
+        }
+        let arms = answers.byTV.map { tv, line in
+            #"*" --xcode-tv-status --device \#(tv)"*) printf '%s\n' \#(quoted(line)) ;;"#
+        }
+        // Only a run with no `--device`: its arguments end at the flag.
+        let fallback = answers.defaultTV.map { #"*" --xcode-tv-status") printf '%s\n' \#(quoted($0)) ;;"# } ?? ""
+        return try ScriptCLI(#"""
+        case "$*" in
+        \#((failing + arms).joined(separator: "\n"))
+        \#(fallback)
+        esac
+        exit 0
+        """#, test: test)
+    }
+
+    /// Every row ok but the TV's own: the Apple TV paired in Graft, not yet
+    /// in Xcode.
+    static var tvRowsFailing: [Row] {
+        keys.map { key in
+            key == "tv-in-xcode" ? Row(key: key, ok: false, fix: pairInXcode, action: "open-xcode")
+                : key == "tvos-supported" ? Row(key: key, ok: false, fix: tvosWaits, waiting: true)
+                : Row(key: key, ok: true)
+        }
     }
 
     /// Every URL a store opened, in order.
@@ -417,7 +496,7 @@ final class XcodeTVTests: XCTestCase {
 
     /// On a free account, Settings › Apple TV has no tvOS profile at all:
     /// Xcode makes a free Apple ID's profiles. A paid account's keeps it,
-    /// with its Save and Revert, as before.
+    /// with its Save and Revert.
     func testAFreeAccountsSettingsHasNoTVOSProfile() async throws {
         XCTAssertFalse(AppleTVSettingsSection.showsProfile(account: .free))
         XCTAssertTrue(AppleTVSettingsSection.showsProfile(account: .paid))
@@ -474,7 +553,7 @@ final class XcodeTVTests: XCTestCase {
         XCTAssertEqual(line([build], .checking), PaidOnly.xcodeTVChecking)
         XCTAssertNil(line([build], .ready))
         XCTAssertNil(line([build], account: .paid, .needsSetup), "a paid account's Reinstall… doesn't wait")
-        XCTAssertNil(line([build], nil), "no Xcode route here: the row's own refusal, as before it")
+        XCTAssertNil(line([build], nil), "no Xcode route here: the row's own refusal")
         XCTAssertNil(line([try buildRecord(app: "phone")], .needsSetup), "an iPhone app's wait isn't Xcode's")
         XCTAssertNil(line([], .needsSetup), "no build, nothing waits")
         let failedLine = #"{"type":"build-record","id":8,"timestamp":"2026-11-17T10:00:00","app":"tv","bundle_id":"com.example.app","version":"1.0","tweaks":[],"ipa_path":null,"ipa_sha256":null,"log_path":null,"signing_team":null,"udid":null,"success":false,"error":"x","target":"device"}"#
@@ -702,6 +781,19 @@ final class XcodeTVTests: XCTestCase {
                 takeDown(box)
             }
             let (store, cli) = try await F.loaded(rows: rows, test: self)
+            if row == "to do" {
+                // These rows name a TV, so before pairing the sheet says
+                // "Pair it below." on them; the row to do shows once the
+                // sheet has paired its TV: the checklist for it, in the
+                // sheet's column.
+                await store.refresh(tv: F.tv)
+                let paired = hosted(XcodeTVChecklistView(store: store, tv: F.tv, pairsHere: true)
+                    .padding(Metrics.paneGutter), width: AddAppleTVSheet.width)
+                settle(paired)
+                try assertWhole(paired, "Add Apple TV once paired, a row \(row)")
+                takeDown(paired)
+                continue
+            }
             let appleTV = AppleTVStore(runner: cli.runner)
             let sheet = hosted(AddAppleTVSheet(store: appleTV, settings: SettingsStore(runner: cli.runner),
                                                account: .free, xcodeTV: store), width: AddAppleTVSheet.width)
@@ -775,7 +867,7 @@ final class XcodeTVTests: XCTestCase {
         XCTAssertNil(AppleTVSettingsSection.addLock(account: .free, xcodeTVRoute: true))
         XCTAssertNil(AppleTVSettingsSection.addLock(account: .paid, xcodeTVRoute: true))
         XCTAssertEqual(AppleTVSettingsSection.addLock(account: .free, xcodeTVRoute: false), PaidOnly.settings,
-                       "a view with no Xcode route, as before")
+                       "a view with no Xcode route: the paid-only reason")
 
         try AccessibilityTree.requireServed()
         let (store, cli) = try await F.loaded(rows: F.twoFailing, test: self)
@@ -818,24 +910,28 @@ final class XcodeTVTests: XCTestCase {
         @Published var sheet = true
     }
 
-    /// A window that opens Add Apple TV as the app does: a sheet.
+    /// A window that opens Add Apple TV as the app does: a sheet. With an
+    /// account, and the Xcode route's store for a free one.
     struct PresentsAddAppleTV: View {
         @ObservedObject var shown: SheetShown
         @PassedThrough var store: AppleTVStore
         @PassedThrough var settings: SettingsStore
+        var account: AccountMode? = nil
+        @PassedThrough var xcodeTV: XcodeTVStore? = nil
 
         var body: some View {
             Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
-                .sheet(isPresented: $shown.sheet) { AddAppleTVSheet(store: store, settings: settings) }
+                .sheet(isPresented: $shown.sheet) {
+                    AddAppleTVSheet(store: store, settings: settings, account: account, xcodeTV: xcodeTV)
+                }
         }
     }
 
-    /// Add Apple TV opens at its ideal size, 560 pt wide, not its minimum:
-    /// the width its checklist and pairing steps were laid out for, and the
-    /// height a free Apple ID's checklist fits in before pairing
-    /// (`testAFreeAddAppleTVShowsItsSearchingLineAboveTheFooter`). At that
-    /// size it fits inside the window at its minimum size.
-    func testAddAppleTVOpensAtItsIdealSize() async throws {
+    /// Add Apple TV opens 560 pt wide, the width its checklist and pairing
+    /// steps were laid out for, and inside the window at its minimum size.
+    /// Its height follows its content
+    /// (`testAddAppleTVFollowsItsContentInEachState`).
+    func testAddAppleTVOpens560WideInsideTheSmallestWindow() async throws {
         let cli = try F.cli(status: F.statusLine(rows: F.allOK), test: self)
         let appleTV = AppleTVStore(runner: cli.runner)
         let shown = SheetShown()
@@ -846,7 +942,7 @@ final class XcodeTVTests: XCTestCase {
         let content = sheet.contentRect(forFrameRect: sheet.frame)
         XCTAssertEqual(AddAppleTVSheet.width, 560)
         XCTAssertEqual(content.width, AddAppleTVSheet.width, "opened at \(content.size)")
-        XCTAssertEqual(content.height, AddAppleTVSheet.idealHeight, "opened at \(content.size)")
+        XCTAssertLessThanOrEqual(content.height, AddAppleTVSheet.maxHeight, "opened at \(content.size)")
         let window = box.window.contentRect(forFrameRect: box.window.frame)
         XCTAssertEqual(window.size, NSSize(width: Metrics.windowMinWidth, height: Metrics.windowMinHeight),
                        "premise: the window at its minimum size")
@@ -858,11 +954,12 @@ final class XcodeTVTests: XCTestCase {
         await eventually({ box.window.attachedSheet == nil }, "the sheet never closed")
     }
 
-    /// On a free Apple ID before pairing, Add Apple TV at its ideal size
-    /// fits its content: the checklist with Xcode's pairing how-to whole,
-    /// the instructions, and "Looking for an Apple TV waiting to pair…",
-    /// whose line sits above the footer's divider with the content's bottom
-    /// margin under it, not on the divider at the default scroll.
+    /// On a free Apple ID before pairing, Add Apple TV shows the checklist
+    /// with Xcode's pairing how-to whole, the instructions, and "Looking for
+    /// an Apple TV waiting to pair…", whose line shows whole above the
+    /// footer's divider at the default scroll, not on it or under it. At
+    /// the room a sheet has (`Metrics.sheetRoom`) this content scrolls a
+    /// little: its bottom margin is below the fold.
     func testAFreeAddAppleTVShowsItsSearchingLineAboveTheFooter() async throws {
         try AccessibilityTree.requireServed()
         let (store, cli) = try await F.loaded(rows: F.twoFailing, test: self)
@@ -877,7 +974,7 @@ final class XcodeTVTests: XCTestCase {
         let appleTV = AppleTVStore(runner: looking.runner)
         let box = hosted(AddAppleTVSheet(store: appleTV, settings: SettingsStore(runner: cli.runner), account: .free,
                                          xcodeTV: store),
-                         size: NSSize(width: AddAppleTVSheet.width, height: AddAppleTVSheet.idealHeight))
+                         size: NSSize(width: AddAppleTVSheet.width, height: AddAppleTVSheet.maxHeight))
         addTeardownBlock { appleTV.cancelPairing() }
         settle(box, seconds: 0.6)
         let nodes = try AccessibilityTree.nodes(in: box.window)
@@ -888,19 +985,498 @@ final class XcodeTVTests: XCTestCase {
         let cancel = try XCTUnwrap(nodes.first { $0.role == kAXButtonRole && $0.name == "Cancel" }, "no Cancel")
         let said = try XCTUnwrap(AccessibilityTree.frame(of: line), "the line has no frame")
         let footer = try XCTUnwrap(AccessibilityTree.frame(of: cancel), "Cancel has no frame")
-        // The footer's divider is a gutter above Cancel, and the content's
-        // bottom margin a gutter above the divider.
-        XCTAssertLessThanOrEqual(said.maxY, footer.minY - 2 * Metrics.paneGutter,
+        // The footer's divider, 1 pt, is a gutter above Cancel.
+        XCTAssertLessThanOrEqual(said.maxY, footer.minY - Metrics.paneGutter - 1,
                                  "the searching line runs into the footer: \(said) over Cancel at \(footer)")
         XCTAssertTrue(cli.argv().allSatisfy { !$0.contains("--pair-apple-tv") }, "premise: pairing has its own CLI")
         await eventually({ looking.argv().contains("--json --pair-apple-tv") }, "premise: it's looking: \(looking.argv())")
     }
 
+    // MARK: Add Apple TV's height
+
+    /// Where a stand-in pairing run stops: each of Add Apple TV's states.
+    enum PairingStep: String, CaseIterable {
+        case searching, choosing, pin, pairing, paired, failed
+
+        /// Whether the sheet's store is at this step.
+        func shows(_ pairing: AppleTVStore.Pairing) -> Bool {
+            switch (self, pairing) {
+            case (.searching, .searching), (.choosing, .choosing), (.pin, .needsPIN), (.pairing, .pairing),
+                 (.paired, .paired), (.failed, .failed):
+                return true
+            default:
+                return false
+            }
+        }
+
+        /// The steps after the PIN is sent.
+        var afterPIN: Bool { self == .pairing || self == .paired }
+    }
+
+    private static func printed(_ json: String) -> String { "printf '%s\\n' '\(json)'" }
+    /// A run that keeps going, as one does until a TV answers, until it's
+    /// canceled (60 s at most).
+    private static let keepsGoing = #"i=0; while [ "$i" -lt 600 ]; do /bin/sleep 0.1; i=$((i+1)); done"#
+    private static func foundTV(_ identifier: String) -> String {
+        printed(#"{"type":"appletv-found","name":"\#(F.tvName)","identifier":"\#(identifier)"}"#)
+    }
+    private static let asksPIN = printed(#"{"type":"appletv-pin","name":"\#(F.tvName)"}"#)
+    /// No apostrophe: the stand-in prints it inside a shell's single quotes.
+    private static let noAnswer = "The Apple TV did not answer. Check that it is on and on the same network as this Mac."
+    private static let pairingPIN = "482913"
+
+    /// A stand-in `graft` whose `--pair-apple-tv` stops at `step`, a failed
+    /// run with `failure` as its message.
+    private func pairingCLI(_ step: PairingStep, failure: String) throws -> ScriptCLI {
+        let lines: [String]
+        switch step {
+        case .searching:
+            lines = [Self.keepsGoing]
+        case .choosing:
+            lines = [Self.foundTV("P-1"), Self.foundTV("P-2"),
+                     Self.printed(#"{"type":"appletv-pair-failed","kind":"appletv-several","message":"Several"}"#),
+                     "exit 8"]
+        case .pin:
+            lines = [Self.foundTV("P-1"), Self.asksPIN, Self.keepsGoing]
+        case .pairing:
+            lines = [Self.foundTV("P-1"), Self.asksPIN, "IFS= read -r pin", Self.keepsGoing]
+        case .paired:
+            lines = [Self.foundTV("P-1"), Self.asksPIN, "IFS= read -r pin",
+                     Self.printed(#"{"type":"appletv-paired","udid":"\#(F.tv)","replaced":false}"#),
+                     Self.printed(F.tvLine), "exit 0"]
+        case .failed:
+            lines = [Self.printed(#"{"type":"appletv-pair-failed","kind":"appletv-unreachable","message":"\#(failure)"}"#),
+                     "exit 8"]
+        }
+        return try ScriptCLI(lines.joined(separator: "\n"), test: self)
+    }
+
+    /// Add Apple TV as it's drawn over its window: the sheet's size; the
+    /// scroll view's visible part and the bottom of the lowest thing in it,
+    /// from the accessibility tree; and whether the content runs past the
+    /// visible part.
+    struct SheetFit {
+        let size: CGSize
+        let visible: CGRect
+        let lowest: CGFloat
+        /// How far the content runs past the visible part: what it scrolls.
+        let overflow: CGFloat
+
+        var scrolls: Bool { overflow > 1 }
+        /// The content's own height: down to its lowest control, and the
+        /// bottom margin under that.
+        var content: CGFloat { lowest - visible.minY + Metrics.paneGutter }
+        /// The footer's: its divider and buttons.
+        var footer: CGFloat { size.height - visible.height }
+
+        var said: String {
+            "\(size.width) by \(size.height); content \(content), footer \(footer), visible \(visible.height), "
+                + "scrolls \(overflow)"
+        }
+    }
+
+    private func fit(of box: Hosted, _ place: String) throws -> SheetFit {
+        let sheet = try XCTUnwrap(box.window.attachedSheet, "\(place): no sheet")
+        let size = sheet.contentRect(forFrameRect: sheet.frame).size
+        let scroll = try XCTUnwrap(Self.views(in: sheet.contentView).compactMap { $0 as? NSScrollView }
+            .max { $0.frame.height < $1.frame.height }, "\(place): no scroll view")
+        let document = try XCTUnwrap(scroll.documentView, "\(place): no document")
+        let overflow = max(0, document.frame.height - scroll.contentView.bounds.height)
+        // The sheet's own window isn't in the tree: its controls are in the
+        // window it's over.
+        let nodes = try AccessibilityTree.nodes(in: box.window)
+        let visible = try XCTUnwrap(nodes.filter { $0.role == kAXScrollAreaRole }
+            .compactMap(AccessibilityTree.frame(of:)).max { $0.height < $1.height }, "\(place): no scroll area")
+        let footer: Set<String> = ["Cancel", "Close", AddAppleTVSheet.tryAgainLabel]
+        let roles: Set<String> = [kAXStaticTextRole, kAXButtonRole, kAXTextFieldRole, kAXTextAreaRole, kAXImageRole,
+                                  kAXProgressIndicatorRole, kAXPopUpButtonRole, kAXCheckBoxRole, "AXLink"]
+        let bottoms = nodes.filter { roles.contains($0.role) }.compactMap { node -> CGFloat? in
+            guard let frame = AccessibilityTree.frame(of: node), frame.width > 0, frame.height > 0,
+                  frame.minY >= visible.minY - 1 else { return nil }
+            // The footer's buttons, under the scroll view.
+            if node.role == kAXButtonRole, footer.contains(node.name), frame.minY >= visible.maxY - 1 { return nil }
+            return frame.maxY
+        }
+        let lowest = try XCTUnwrap(bottoms.max(), "\(place): nothing in the scroll view")
+        return SheetFit(size: size, visible: visible, lowest: lowest, overflow: overflow)
+    }
+
+    /// The frame of the first node in the open sheet that `match` picks,
+    /// as the accessibility tree has it.
+    private func frame(in box: Hosted, of what: String, _ place: String,
+                       where match: (AccessibilityTree.Node) -> Bool) throws -> CGRect {
+        let nodes = try AccessibilityTree.nodes(in: box.window)
+        let node = try XCTUnwrap(nodes.first(where: match),
+                                 "\(place): no \(what): \(nodes.compactMap { $0.value as? String })")
+        return try XCTUnwrap(AccessibilityTree.frame(of: node), "\(place): \(what) has no frame")
+    }
+
+    /// Opens Add Apple TV as the app does, a sheet over a window at its
+    /// minimum size; `close` takes it down.
+    private func present(_ appleTV: AppleTVStore, settings: SettingsStore, account: AccountMode,
+                         xcodeTV: XcodeTVStore?, _ place: String) async -> (Hosted, SheetShown) {
+        let shown = SheetShown()
+        let box = hosted(PresentsAddAppleTV(shown: shown, store: appleTV, settings: settings, account: account,
+                                            xcodeTV: xcodeTV))
+        await eventually({ box.window.attachedSheet != nil }, "\(place): the sheet never opened")
+        return (box, shown)
+    }
+
+    private func close(_ box: Hosted, _ shown: SheetShown, _ appleTV: AppleTVStore, _ place: String) async {
+        appleTV.cancelPairing()
+        shown.sheet = false
+        await eventually({ box.window.attachedSheet == nil }, "\(place): the sheet never closed")
+        takeDown(box)
+    }
+
+    /// Add Apple TV over a window at its minimum size, for `account`, its
+    /// pairing run stopped at `step`, measured (`fit`), read (`read`), then
+    /// closed. A free Apple ID's has the checklist `rows` above pairing, with
+    /// none the two rows to do of `F.twoFailing`. `startsFirst`: the run gets
+    /// to `step` before the sheet opens, so the sheet opens at it.
+    private func addAppleTV(at step: PairingStep, account: AccountMode, failure: String = noAnswer,
+                            startsFirst: Bool = false, rows: [F.Row]? = nil, _ place: String,
+                            reading read: (Hosted, SheetFit) throws -> Void = { _, _ in }) async throws -> SheetFit {
+        let (checklist, cli) = try await F.loaded(rows: rows ?? F.twoFailing, test: self)
+        let appleTV = AppleTVStore(runner: try pairingCLI(step, failure: failure).runner)
+        addTeardownBlock { appleTV.cancelPairing() }
+        if startsFirst {
+            appleTV.startPairing()
+            await eventually({ step.shows(appleTV.pairing) }, "\(place): premise: never got there: \(appleTV.pairing)")
+        }
+        let (box, shown) = await present(appleTV, settings: SettingsStore(runner: cli.runner), account: account,
+                                         xcodeTV: account == .free ? checklist : nil, place)
+        if step.afterPIN {
+            await eventually({ PairingStep.pin.shows(appleTV.pairing) }, "\(place): no PIN asked: \(appleTV.pairing)")
+            XCTAssertTrue(appleTV.submitPIN(Self.pairingPIN), "\(place): the PIN wasn't sent")
+        }
+        await eventually({ step.shows(appleTV.pairing) }, "\(place): never got there: \(appleTV.pairing)")
+        if account == .free, step == .paired {
+            await eventually({ checklist.status(for: F.tv) != nil }, "\(place): no checklist for the paired TV")
+        }
+        settle(box, seconds: 0.8)
+        let measured = try fit(of: box, place)
+        let read = Result { try read(box, measured) }
+        await close(box, shown, appleTV, place)
+        try read.get()
+        return measured
+    }
+
+    /// K2: Add Apple TV's height follows its content in each pairing state,
+    /// on a paid account and on a free one with the checklist above: the
+    /// content's own height and the footer's (`AddAppleTVSheet.height`),
+    /// with no empty space under the content, 560 wide, and up to the room
+    /// a sheet has in the window at its smallest (`Metrics.sheetRoom`, 480),
+    /// past which the content scrolls. A paid account's states all fit; a
+    /// free account's, with two rows to do above pairing, are taller and
+    /// stop there.
+    func testAddAppleTVFollowsItsContentInEachState() async throws {
+        XCTAssertEqual(AddAppleTVSheet.maxHeight, Metrics.sheetRoom)
+        XCTAssertEqual(Metrics.sheetRoom, 480)
+        XCTAssertEqual(AddAppleTVSheet.height(content: 200, footer: 61), 261)
+        XCTAssertEqual(AddAppleTVSheet.height(content: 200.2, footer: 61), 262, "rounded up, so nothing scrolls")
+        XCTAssertEqual(AddAppleTVSheet.height(content: 900, footer: 61), AddAppleTVSheet.maxHeight)
+        XCTAssertEqual(AddAppleTVSheet.height(content: nil, footer: 61), AddAppleTVSheet.maxHeight, "before measuring")
+
+        try AccessibilityTree.requireServed()
+        for account in [AccountMode.paid, .free] {
+            for step in PairingStep.allCases {
+                let place = "\(account.rawValue), \(step.rawValue)"
+                let fit = try await addAppleTV(at: step, account: account, place)
+                XCTAssertEqual(fit.size.width, AddAppleTVSheet.width, "\(place): \(fit.said)")
+                XCTAssertLessThanOrEqual(fit.size.height, AddAppleTVSheet.maxHeight, "\(place): \(fit.said)")
+                if fit.scrolls {
+                    XCTAssertEqual(fit.size.height, AddAppleTVSheet.maxHeight, accuracy: 0.5,
+                                   "\(place) scrolls short of the room a sheet has: \(fit.said)")
+                } else {
+                    XCTAssertEqual(fit.size.height, AddAppleTVSheet.height(content: fit.content, footer: fit.footer),
+                                   accuracy: 3, "\(place) doesn't follow its content: \(fit.said)")
+                }
+                if account == .paid { XCTAssertFalse(fit.scrolls, "\(place) scrolls: \(fit.said)") }
+                if account == .free {
+                    XCTAssertTrue(fit.scrolls, "\(place): premise: taller than the room a sheet has: \(fit.said)")
+                }
+            }
+        }
+    }
+
+    /// K2: content taller than the room a sheet has in the window at its
+    /// smallest stops the sheet there, 480 high, and scrolls: a long
+    /// failure, on a paid account and under a free account's checklist.
+    func testALongAddAppleTVStopsAtTheRoomASheetHasAndScrolls() async throws {
+        try AccessibilityTree.requireServed()
+        // Thirty lines, as JSON writes a line break.
+        let long = (1...30).map { "Line \($0) of what went wrong." }.joined(separator: #"\n"#)
+        for account in [AccountMode.paid, .free] {
+            let place = "\(account.rawValue), a long failure"
+            let fit = try await addAppleTV(at: .failed, account: account, failure: long, place)
+            XCTAssertTrue(fit.scrolls, "\(place): premise: taller than the room a sheet has: \(fit.said)")
+            XCTAssertEqual(fit.size.height, AddAppleTVSheet.maxHeight, accuracy: 0.5, "\(place): \(fit.said)")
+            XCTAssertEqual(fit.size.width, AddAppleTVSheet.width, "\(place): \(fit.said)")
+        }
+    }
+
+    /// A free Apple ID's Add Apple TV stops at the room a sheet has, with its
+    /// pairing under the checklist, so it scrolls. What the person acts on
+    /// is scrolled into view, inside the scroll view's visible part and so
+    /// above the footer's divider: the PIN field and Pair, when the sheet
+    /// asks for the PIN and when it opens asking for it, each Apple TV's
+    /// button when several are waiting, and why pairing failed, whole, which
+    /// Try again and Close in the footer act on: when it fails and when it
+    /// opens failed, under two rows to do and under a taller checklist,
+    /// every row to do (no Xcode yet).
+    func testAFreeAddAppleTVScrollsWhatToActOnIntoView() async throws {
+        try AccessibilityTree.requireServed()
+        func assertInView(_ frame: CGRect, _ what: String, _ fit: SheetFit, _ place: String) {
+            XCTAssertGreaterThanOrEqual(frame.minY, fit.visible.minY - 0.5,
+                                        "\(place): \(what) is over the scroll view's top: \(frame) in \(fit.visible)")
+            XCTAssertLessThanOrEqual(frame.maxY, fit.visible.maxY + 0.5,
+                                     "\(place): \(what) is under the footer's divider: \(frame) in \(fit.visible)")
+        }
+        for startsFirst in [false, true] {
+            let place = startsFirst ? "free, opened at the PIN" : "free, PIN"
+            _ = try await addAppleTV(at: .pin, account: .free, startsFirst: startsFirst, place) { box, fit in
+                XCTAssertTrue(fit.scrolls, "\(place): premise: taller than the room a sheet has: \(fit.said)")
+                let field = try frame(in: box, of: "PIN field", place) {
+                    $0.role == kAXTextFieldRole && $0.name == "PIN"
+                }
+                let pair = try frame(in: box, of: "Pair", place) { $0.role == kAXButtonRole && $0.name == "Pair" }
+                assertInView(field, "the PIN field", fit, place)
+                assertInView(pair, "Pair", fit, place)
+            }
+        }
+        for (rows, checklist) in [(F.twoFailing, "two rows to do"), (F.noXcode, "every row to do")] {
+            for startsFirst in [false, true] {
+                let place = "free, \(checklist), " + (startsFirst ? "opened failed" : "failed")
+                _ = try await addAppleTV(at: .failed, account: .free, startsFirst: startsFirst, rows: rows,
+                                         place) { box, fit in
+                    XCTAssertTrue(fit.scrolls, "\(place): premise: taller than the room a sheet has: \(fit.said)")
+                    let failure = try frame(in: box, of: "the failure", place) { ($0.value as? String) == Self.noAnswer }
+                    assertInView(failure, "the failure", fit, place)
+                    // Its top is asked for, but the scroll stops at the
+                    // content's end: under it, only the state's bottom margin.
+                    XCTAssertEqual(fit.visible.maxY - failure.maxY, Metrics.paneGutter, accuracy: 2,
+                                   "\(place): empty space under the failure: \(failure) in \(fit.visible)")
+                }
+            }
+        }
+        let place = "free, several TVs"
+        let tvs = ["P-1", "P-2"].map { AppleTVStore.FoundTV(name: F.tvName, identifier: $0) }
+        _ = try await addAppleTV(at: .choosing, account: .free, place) { box, fit in
+            XCTAssertTrue(fit.scrolls, "\(place): premise: taller than the room a sheet has: \(fit.said)")
+            for tv in tvs {
+                let label = AppleTVStore.choiceLabel(tv, among: tvs)
+                let button = try frame(in: box, of: label, place) { $0.role == kAXButtonRole && $0.name == label }
+                assertInView(button, label, fit, place)
+            }
+        }
+    }
+
+    /// A free Apple ID's Add Apple TV at the room a sheet has, while it looks
+    /// for a TV and while it pairs, shows as the wiki's picture does
+    /// (docs/wiki/img/apple-tv-free-add.png): its top in view, 17 pt of
+    /// scroll, and the line 3 pt above the footer's divider. Scrolling the
+    /// PIN field and the choices into view leaves the steps after them so:
+    /// the pairing after the PIN, and the search after a choice.
+    func testAFreeAddAppleTVShowsItsTopWhileItSearchesAndPairs() async throws {
+        try AccessibilityTree.requireServed()
+        func assertAsTheWikiShows(_ box: Hosted, _ fit: SheetFit, line: String, _ place: String) throws {
+            let title = try frame(in: box, of: "the title", place) {
+                $0.role == "AXHeading" && (($0.value as? String) == AddAppleTVSheet.title || $0.name == AddAppleTVSheet.title)
+            }
+            let said = try frame(in: box, of: line, place) { ($0.value as? String) == line }
+            XCTAssertEqual(title.minY - fit.visible.minY, Metrics.paneGutter, accuracy: 1,
+                           "\(place): the top isn't in view: the title at \(title) in \(fit.visible)")
+            XCTAssertEqual(fit.overflow, 17, accuracy: 0.5, "\(place): \(fit.said)")
+            XCTAssertEqual(fit.visible.maxY - said.maxY, 3, accuracy: 0.5,
+                           "\(place): the line over the divider: \(said) in \(fit.visible)")
+        }
+        _ = try await addAppleTV(at: .searching, account: .free, "free, searching") { box, fit in
+            try assertAsTheWikiShows(box, fit, line: AddAppleTVSheet.searchingLine, "free, searching")
+        }
+        _ = try await addAppleTV(at: .pairing, account: .free, "free, pairing") { box, fit in
+            try assertAsTheWikiShows(box, fit, line: "Pairing with \(F.tvName)…", "free, pairing")
+        }
+
+        // Several TVs, then the search for the one chosen.
+        let place = "free, searching after a choice"
+        let (checklist, cli) = try await F.loaded(rows: F.twoFailing, test: self)
+        let several = [Self.foundTV("P-1"), Self.foundTV("P-2"),
+                       Self.printed(#"{"type":"appletv-pair-failed","kind":"appletv-several","message":"Several"}"#),
+                       "exit 8"].joined(separator: "\n")
+        let pairing = try ScriptCLI("""
+            case " $* " in
+              *" --name "*) \(Self.keepsGoing); exit 0 ;;
+            esac
+            \(several)
+            """, test: self)
+        let appleTV = AppleTVStore(runner: pairing.runner)
+        addTeardownBlock { appleTV.cancelPairing() }
+        let (box, shown) = await present(appleTV, settings: SettingsStore(runner: cli.runner), account: .free,
+                                         xcodeTV: checklist, place)
+        await eventually({ PairingStep.choosing.shows(appleTV.pairing) }, "\(place): no choice: \(appleTV.pairing)")
+        settle(box, seconds: 0.8)
+        guard case let .choosing(tvs) = appleTV.pairing, let first = tvs.first else {
+            return XCTFail("\(place): premise: several TVs: \(appleTV.pairing)")
+        }
+        appleTV.startPairing(tv: first)
+        await eventually({ PairingStep.searching.shows(appleTV.pairing) }, "\(place): no search: \(appleTV.pairing)")
+        await eventually({ pairing.argv().contains { $0.contains("--name P-1") } }, "\(place): \(pairing.argv())")
+        settle(box, seconds: 0.8)
+        let measured = try fit(of: box, place)
+        let read = Result { try assertAsTheWikiShows(box, measured, line: AddAppleTVSheet.searchingLine, place) }
+        await close(box, shown, appleTV, place)
+        try read.get()
+    }
+
+    /// Where the paired TV's check stands in the hold test: it answers, it
+    /// fails, or a failure from an earlier check of that TV is in the store
+    /// as pairing ends and the new check answers.
+    enum PairedCheck: String, CaseIterable {
+        case answers, fails, staleFailureThenAnswers
+    }
+
+    /// Every height a sheet's content takes, in order, as AppKit resizes
+    /// the sheet: a height that lasts one update is in it too.
+    final class SheetHeights {
+        var values: [CGFloat] = []
+        var observer: NSObjectProtocol?
+    }
+
+    private func recordHeights(of sheet: NSWindow) -> SheetHeights {
+        let heights = SheetHeights()
+        heights.observer = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResizeNotification, object: sheet, queue: nil
+        ) { _ in
+            MainActor.assumeIsolated {
+                heights.values.append(sheet.contentRect(forFrameRect: sheet.frame).height)
+            }
+        }
+        addTeardownBlock {
+            await MainActor.run {
+                if let observer = heights.observer { NotificationCenter.default.removeObserver(observer) }
+            }
+        }
+        return heights
+    }
+
+    /// Once a free Apple ID's Add Apple TV has paired, its checklist asks
+    /// about the TV it paired, and has no rows until that answer, or a
+    /// failure for it, lands. The sheet doesn't drop to that meanwhile, not
+    /// even for one update: it keeps the height it had when pairing ended. A
+    /// failure from an earlier check of that TV, still in the store, isn't
+    /// the answer. Once the answer lands, or the check fails, it follows its
+    /// content, straight to its new height, never the rowless one.
+    func testAFreeAddAppleTVHoldsItsHeightUntilThePairedTVsAnswerLands() async throws {
+        try AccessibilityTree.requireServed()
+        for check in PairedCheck.allCases {
+            let place = "free, paired, \(check.rawValue)"
+            let dir = FileManager.default.temporaryDirectory.appending(path: "add_tv_\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+            try F.statusLine(rows: F.twoFailing).write(to: dir.appending(path: "status"), atomically: true,
+                                                        encoding: .utf8)
+            try F.statusLine(rows: F.allOK).write(to: dir.appending(path: "tv-status"), atomically: true,
+                                                   encoding: .utf8)
+            // While a gate is there, the run it holds waits (60 s at most).
+            let answerGate = dir.appending(path: "hold-answer")
+            let pairingGate = dir.appending(path: "hold-pairing")
+            let fail = dir.appending(path: "fail")
+            func touch(_ file: URL) {
+                XCTAssertTrue(FileManager.default.createFile(atPath: file.path, contents: nil), "premise: \(file)")
+            }
+            func waitsWhile(_ gate: URL) -> String {
+                #"i=0; while [ -e '\#(gate.path)' ] && [ "$i" -lt 600 ]; do /bin/sleep 0.1; i=$((i+1)); done"#
+            }
+            // The paired TV's check waits for its gate, then answers, or
+            // fails as a devicectl that timed out would.
+            let xcode = try ScriptCLI(#"""
+                d='\#(dir.path)'
+                case " $* " in
+                  *" --xcode-tv-status --device "*)
+                    \#(waitsWhile(answerGate))
+                    if [ -e "$d/fail" ]; then printf 'error: Check timed out.\n' >&2; exit 1; fi
+                    cat "$d/tv-status"; printf '\n' ;;
+                  *" --xcode-tv-status "*)
+                    cat "$d/status"; printf '\n' ;;
+                esac
+                exit 0
+                """#, test: self)
+            final class Clock {
+                var now = Date()
+            }
+            let clock = Clock()
+            let checklist = F.store(xcode, clock: { clock.now })
+            await checklist.refresh(tv: nil)
+            XCTAssertNotNil(checklist.status, "\(place): premise: the checklist loaded")
+            if check == .staleFailureThenAnswers {
+                // An earlier check of the TV, before it was forgotten and
+                // added again, timed out. Its 5 s have passed.
+                touch(fail)
+                await checklist.refresh(tv: F.tv)
+                XCTAssertNotNil(checklist.checkFailure(for: F.tv), "\(place): premise: an earlier check failed")
+                try FileManager.default.removeItem(at: fail)
+                clock.now += 10
+            }
+            if check == .fails { touch(fail) }
+            for gate in [answerGate, pairingGate] { touch(gate) }
+            let pairing = try ScriptCLI([
+                Self.foundTV("P-1"), Self.asksPIN, "IFS= read -r pin", waitsWhile(pairingGate),
+                Self.printed(#"{"type":"appletv-paired","udid":"\#(F.tv)","replaced":false}"#),
+                Self.printed(F.tvLine), "exit 0",
+            ].joined(separator: "\n"), test: self)
+            let appleTV = AppleTVStore(runner: pairing.runner)
+            addTeardownBlock { appleTV.cancelPairing() }
+            let (box, shown) = await present(appleTV, settings: SettingsStore(runner: xcode.runner), account: .free,
+                                             xcodeTV: checklist, place)
+            await eventually({ PairingStep.pin.shows(appleTV.pairing) }, "\(place): no PIN asked: \(appleTV.pairing)")
+            XCTAssertTrue(appleTV.submitPIN(Self.pairingPIN), "\(place): the PIN wasn't sent")
+            await eventually({ PairingStep.pairing.shows(appleTV.pairing) }, "\(place): not pairing: \(appleTV.pairing)")
+            settle(box, seconds: 0.8)
+            let ending = try fit(of: box, "\(place), pairing")
+            let heights = recordHeights(of: try XCTUnwrap(box.window.attachedSheet, "\(place): no sheet"))
+
+            try FileManager.default.removeItem(at: pairingGate)
+            await eventually({ PairingStep.paired.shows(appleTV.pairing) }, "\(place): never paired: \(appleTV.pairing)")
+            await eventually({ checklist.isChecking(F.tv) }, "\(place): premise: the paired TV is being checked")
+            settle(box, seconds: 0.8)
+            let held = try fit(of: box, "\(place), its answer on its way")
+            XCTAssertNil(checklist.status(for: F.tv), "\(place): premise: the paired TV's answer is held back")
+            XCTAssertEqual(checklist.checkFailure(for: F.tv) != nil, check == .staleFailureThenAnswers,
+                           "\(place): premise: the store's failure for the TV")
+            XCTAssertEqual(held.size.height, ending.size.height, accuracy: 0.5,
+                           "\(place): the sheet dropped as pairing ended: \(ending.said), then \(held.said)")
+            let waiting = heights.values
+            XCTAssertTrue(waiting.allSatisfy { abs($0 - ending.size.height) < 0.5 },
+                          "\(place): the sheet's heights while the answer was on its way: \(waiting)")
+
+            try FileManager.default.removeItem(at: answerGate)
+            await eventually({ !checklist.isChecking(F.tv) }, "\(place): the paired TV's check never ended")
+            XCTAssertEqual(checklist.status(for: F.tv) == nil, check == .fails, "\(place): premise: its answer")
+            settle(box, seconds: 0.8)
+            let landed = try fit(of: box, "\(place), answered")
+            if landed.scrolls {
+                XCTAssertEqual(landed.size.height, AddAppleTVSheet.maxHeight, accuracy: 0.5, "\(place): \(landed.said)")
+            } else {
+                XCTAssertEqual(landed.size.height, AddAppleTVSheet.height(content: landed.content, footer: landed.footer),
+                               accuracy: 3, "\(place): doesn't follow its content once answered: \(landed.said)")
+            }
+            if check == .fails {
+                XCTAssertLessThan(landed.size.height, held.size.height - 50,
+                                  "\(place): still held once the check failed: \(held.said), then \(landed.said)")
+            }
+            let after = heights.values.dropFirst(waiting.count)
+            XCTAssertTrue(after.allSatisfy { $0 >= landed.size.height - 0.5 },
+                          "\(place): the sheet's heights once the answer landed: \(Array(after)), to \(landed.said)")
+            await close(box, shown, appleTV, place)
+        }
+    }
+
     /// Inside Add Apple TV, the step of the row for the Apple TV paired in
     /// Graft (`tv-in-graft`) is the sheet's own pairing, just below it: not
     /// the CLI's "choose Add Apple TV… in Settings › Apple TV", which is
-    /// where the person already is. That holds when the row asks for a
-    /// Default Apple TV too, since the sheet asks about the TV it pairs.
+    /// where the person already is. A row asking for a Default Apple TV
+    /// keeps the CLI's words: pairing another TV doesn't choose one.
     /// Settings keeps the CLI's words.
     func testAddAppleTVsGraftPairingRowPointsAtItsOwnPairing() async throws {
         let pairBelow = XcodeTVText.pairBelow
@@ -918,7 +1494,8 @@ final class XcodeTVTests: XCTestCase {
         try AccessibilityTree.requireServed()
         var askingDefault = F.twoFailing
         askingDefault[3] = F.Row(key: "tv-in-graft", ok: false, fix: chooseDefault)
-        for (rows, cliWords) in [(F.twoFailing, F.addInGraft), (askingDefault, chooseDefault)] {
+        for (rows, cliWords, step) in [(F.twoFailing, F.addInGraft, pairBelow),
+                                       (askingDefault, chooseDefault, chooseDefault)] {
             let (store, cli) = try await F.loaded(rows: rows, test: self)
             let appleTV = AppleTVStore(runner: cli.runner)
             let sheet = hosted(AddAppleTVSheet(store: appleTV, settings: SettingsStore(runner: cli.runner),
@@ -926,10 +1503,14 @@ final class XcodeTVTests: XCTestCase {
             settle(sheet, seconds: 0.6)
             let nodes = try AccessibilityTree.nodes(in: sheet.window)
             let shown = nodes.compactMap { $0.value as? String }
-            let fix = try XCTUnwrap(nodes.first { ($0.value as? String) == pairBelow },
-                                    "the sheet's tv-in-graft row doesn't point at its pairing: \(shown)")
-            XCTAssertEqual(fix.help, pairBelow, "the whole step in its tooltip")
-            XCTAssertFalse(shown.contains(cliWords), "the CLI's step, from inside the sheet: \(shown)")
+            let fix = try XCTUnwrap(nodes.first { ($0.value as? String) == step },
+                                    "the sheet's tv-in-graft row doesn't say \(step): \(shown)")
+            XCTAssertEqual(fix.help, step, "the whole step in its tooltip")
+            if step == pairBelow {
+                XCTAssertFalse(shown.contains(cliWords), "the CLI's step, from inside the sheet: \(shown)")
+            } else {
+                XCTAssertFalse(shown.contains(pairBelow), "a missing default, pointed at pairing: \(shown)")
+            }
             let pairing = try XCTUnwrap(nodes.first { ($0.value as? String) == AddAppleTVSheet.instructions },
                                         "no pairing")
             let top = { (node: AccessibilityTree.Node) in AccessibilityTree.frame(of: node)?.minY ?? 0 }
@@ -1049,11 +1630,11 @@ final class XcodeTVTests: XCTestCase {
             XCTAssertNil(FromIPA.xcodeTVLine(iPhoneInfo(), account: .free, xcodeTV: ready))
             XCTAssertEqual(PaidOnly.appleTV(.paid, xcodeTV: ready, otherwise: PaidOnly.settings), nil)
         }
-        // With no Xcode route in the view (nil), the paid-only reasons, as before.
+        // With no Xcode route in the view (nil), the paid-only reasons.
         XCTAssertEqual(AppDetailView.buildRefusal(delivery: .sideload, account: .free, platform: .tvos),
                        PaidOnly.sideloadTVApp)
         XCTAssertEqual(AppleTVSettingsSection.defaultTVLock(account: .free, xcodeTV: nil), PaidOnly.settings)
-        XCTAssertTrue(AppleTVSettingsSection.showsProfile(account: nil), "an account not known yet: as before")
+        XCTAssertTrue(AppleTVSettingsSection.showsProfile(account: nil), "an account not known yet shows it")
         XCTAssertNil(FromIPA.xcodeTVLine(tvInfo(), account: .free, xcodeTV: nil))
         XCTAssertEqual(BuildTargetBar.target(devices: [], delivery: .sideload, account: .free), .needsPaidAccount)
         // An iPhone app on a free account: LiveContainer, whatever Xcode says.
@@ -1117,14 +1698,181 @@ final class XcodeTVTests: XCTestCase {
     }
 
     /// A waiting Build & Install's title is dim too, not only its dot (ruling
-    /// 287): a green title says "go". A failure's red stays, as its dot's does.
+    /// 287): a green title says "go". It's dim whenever the button can't be
+    /// pressed: while the page waits, a failure's title too, and while a
+    /// build runs, which disables the button itself. Red only on a failure
+    /// the person can press; the dot keeps a failure's red either way.
     func testAWaitingBuildAndInstallDimsItsTitleToo() {
         XCTAssertEqual(BuildButton.labelColor(.idle, enabled: true), Palette.success)
+        XCTAssertEqual(BuildButton.labelColor(.ok, enabled: true), Palette.success)
+        XCTAssertEqual(BuildButton.labelColor(.cancelled, enabled: true), Palette.success)
         XCTAssertEqual(BuildButton.labelColor(.idle, enabled: false), Palette.textDim)
         XCTAssertEqual(BuildButton.labelColor(.ok, enabled: false), Palette.textDim)
         XCTAssertEqual(BuildButton.labelColor(.cancelled, enabled: false), Palette.textDim)
-        XCTAssertEqual(BuildButton.labelColor(.failed(message: "x"), enabled: false), Palette.danger)
+        XCTAssertEqual(BuildButton.labelColor(.failed(message: "x"), enabled: false), Palette.textDim)
         XCTAssertEqual(BuildButton.labelColor(.failed(message: "x"), enabled: true), Palette.danger)
+        XCTAssertEqual(BuildButton.labelColor(.running(stage: "sign"), enabled: true), Palette.textDim)
+        XCTAssertEqual(BuildButton.labelColor(.running(stage: "sign"), enabled: false), Palette.textDim)
+        XCTAssertEqual(BuildButton.dotColor(.failed(message: "x"), enabled: false), Palette.danger)
+    }
+
+    /// D1: a Build & Install that can't be pressed draws its title at
+    /// `Palette.textDim` itself (`BuildButtonStyle`): waiting, waiting after
+    /// a failure, and while a build runs. The plain style dimmed an off
+    /// button's label again, to about half of textDim: #4B576C on #131C30,
+    /// 2.33:1. The title's brightest pixels are textDim's, give or take
+    /// rounding, and 3:1 or more against the fill at its top and at its
+    /// bottom. One that can be pressed draws green, or red after a failure.
+    /// An off one still takes no click and reads as off to VoiceOver; an
+    /// open one's click goes through.
+    func testAWaitingBuildAndInstallsTitleIsTextDimItself() async throws {
+        try AccessibilityTree.requireServed()
+        let dim = try AppPageLayoutBTests.drawn(Palette.textDim)
+        let green = try AppPageLayoutBTests.drawn(Palette.success)
+        let red = try AppPageLayoutBTests.drawn(Palette.danger)
+        final class Presses {
+            var count = 0
+        }
+        /// What `window` draws in `rect`, a frame from the accessibility
+        /// tree (top-left based on the primary screen).
+        func picture(of rect: CGRect, in window: NSWindow) throws -> NSBitmapImageRep {
+            let content = try XCTUnwrap(window.contentView)
+            let screenHeight = NSScreen.screens.first?.frame.height ?? 0
+            let bottomLeft = NSRect(x: rect.minX, y: screenHeight - rect.maxY, width: rect.width, height: rect.height)
+            let inContent = content.convert(window.convertFromScreen(bottomLeft), from: nil)
+            let picture = try XCTUnwrap(content.bitmapImageRepForCachingDisplay(in: inContent))
+            content.cacheDisplay(in: inContent, to: picture)
+            return picture
+        }
+        func colors(_ picture: NSBitmapImageRep) -> [NSColor] {
+            (0..<picture.pixelsWide).flatMap { x in
+                (0..<picture.pixelsHigh).compactMap { y in picture.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) }
+            }
+        }
+        func luminance(_ color: NSColor) -> Double {
+            func linear(_ value: CGFloat) -> Double {
+                let value = Double(value)
+                return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linear(color.redComponent) + 0.7152 * linear(color.greenComponent)
+                + 0.0722 * linear(color.blueComponent)
+        }
+        func contrast(_ one: NSColor, _ two: NSColor) -> Double {
+            let (a, b) = (luminance(one), luminance(two))
+            return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+        }
+        func hex(_ color: NSColor) -> String {
+            String(format: "#%02X%02X%02X", Int(color.redComponent * 255 + 0.5), Int(color.greenComponent * 255 + 0.5),
+                   Int(color.blueComponent * 255 + 0.5))
+        }
+
+        let failed = BuildState.failed(message: "The iPhone was unplugged.")
+        let cases: [(place: String, state: BuildState, enabled: Bool, title: NSColor)] = [
+            ("waiting", .idle, false, dim),
+            ("waiting after a failure", failed, false, dim),
+            ("building", .running(stage: "sign"), true, dim),
+            ("open", .idle, true, green),
+            ("open after a failure", failed, true, red),
+        ]
+        for (place, state, enabled, expected) in cases {
+            let running: Bool
+            if case .running = state { running = true } else { running = false }
+            let pressable = enabled && !running
+            let presses = Presses()
+            let box = hosted(BuildButton(title: AppDetailView.buildLabel, state: state) { presses.count += 1 }
+                .disabled(!enabled).padding(8), width: 240)
+            defer { takeDown(box) }
+            settle(box, seconds: 0.2)
+            let button = try XCTUnwrap(try AccessibilityTree.nodes(in: box.window).first {
+                $0.role == kAXButtonRole && $0.name == AppDetailView.buildLabel
+            }, "\(place): no Build & Install")
+            XCTAssertEqual(button.enabled, pressable, "\(place): what it reads as to VoiceOver")
+            let frame = try XCTUnwrap(AccessibilityTree.frame(of: button), "\(place): no frame")
+            // The title: right of the dot (14 pt in, 7 wide, 7 after it),
+            // inside the button's padding (14 across, 7 down).
+            let title = colors(try picture(of: CGRect(x: frame.minX + 28, y: frame.minY + 7,
+                                                      width: frame.width - 42, height: frame.height - 14),
+                                           in: box.window))
+            let brightest = try XCTUnwrap(title.max { luminance($0) < luminance($1) }, "\(place): no title pixels")
+            XCTAssertTrue(AppPageLayoutBTests.same(brightest, expected),
+                          "\(place): the title draws at \(hex(brightest)), not \(hex(expected))")
+            if !pressable {
+                // The fill in the padding above and under the title.
+                for (end, y) in [("top", frame.minY + 2), ("bottom", frame.maxY - 3)] {
+                    let fill = try XCTUnwrap(colors(try picture(of: CGRect(x: frame.midX, y: y, width: 1, height: 1),
+                                                                in: box.window)).first, "\(place): no fill at the \(end)")
+                    XCTAssertGreaterThanOrEqual(contrast(brightest, fill), 3,
+                                                "\(place): \(hex(brightest)) on \(hex(fill)) at the fill's \(end)")
+                }
+            }
+            try clickButton(named: AppDetailView.buildLabel, in: box.window)
+            settle(box, seconds: 0.2)
+            XCTAssertEqual(presses.count, pressable ? 1 : 0, "\(place): a click")
+        }
+    }
+
+    /// D1's requirement, without the pixels: a waiting Build & Install's
+    /// title, `Palette.textDim`, is at least 4.5:1 against `surface` and
+    /// `bg`, as the palette's colors give it (WCAG's relative luminance).
+    /// The pixel test above checks 3:1 on what's drawn: its samples are
+    /// blended at the glyphs' edges.
+    func testTextDimIsAtLeast4Point5To1OnSurfaceAndBg() throws {
+        func luminance(_ color: Color) throws -> Double {
+            let srgb = try XCTUnwrap(NSColor(color).usingColorSpace(.sRGB), "no sRGB form")
+            func linear(_ value: CGFloat) -> Double {
+                let value = Double(value)
+                return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linear(srgb.redComponent) + 0.7152 * linear(srgb.greenComponent)
+                + 0.0722 * linear(srgb.blueComponent)
+        }
+        func contrast(_ one: Color, _ two: Color) throws -> Double {
+            let (a, b) = (try luminance(one), try luminance(two))
+            return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+        }
+        let onSurface = try contrast(Palette.textDim, Palette.surface)
+        let onBg = try contrast(Palette.textDim, Palette.bg)
+        XCTAssertGreaterThanOrEqual(onSurface, 4.5, "textDim on surface")
+        XCTAssertGreaterThanOrEqual(onBg, 4.5, "textDim on bg")
+        XCTAssertEqual(onSurface, 4.504, accuracy: 0.001, "premise: the palette's colors as computed")
+        XCTAssertEqual(onBg, 5.497, accuracy: 0.001, "premise: the palette's colors as computed")
+    }
+
+    /// `BuildButtonStyle` keeps what the plain style gives a button through
+    /// accessibility: the same actions, AXPress running the action, and the
+    /// same answer to whether AXFocused can be set. (With Full Keyboard
+    /// Access off, as on the Mac these run on, neither style's button takes
+    /// focus; a test host can't turn it on.)
+    func testBuildButtonStyleKeepsThePlainStylesAccessibility() async throws {
+        try AccessibilityTree.requireServed()
+        final class Presses {
+            var count = 0
+        }
+        struct Seen: Equatable {
+            let actions: [String]
+            let focusSettable: Bool
+            let pressed: Int
+        }
+        func seen(ours: Bool) throws -> Seen {
+            let presses = Presses()
+            let button = Button { presses.count += 1 } label: { Text(AppDetailView.buildLabel).padding(8) }
+            let styled = ours ? AnyView(button.buttonStyle(BuildButtonStyle())) : AnyView(button.buttonStyle(.plain))
+            let box = hosted(styled.padding(8), width: 240)
+            defer { takeDown(box) }
+            settle(box, seconds: 0.2)
+            let node = try XCTUnwrap(try AccessibilityTree.nodes(in: box.window).first {
+                $0.role == kAXButtonRole && $0.name == AppDetailView.buildLabel
+            }, "no button")
+            var settable = DarwinBoolean(false)
+            AXUIElementIsAttributeSettable(node.element, kAXFocusedAttribute as CFString, &settable)
+            let actions = AccessibilityTree.actionNames(of: node)
+            AccessibilityTree.press(node)
+            settle(box, seconds: 0.2)
+            return Seen(actions: actions, focusSettable: settable.boolValue, pressed: presses.count)
+        }
+        let plain = try seen(ours: false)
+        XCTAssertEqual(plain.pressed, 1, "premise: AXPress presses a plain button")
+        XCTAssertEqual(try seen(ours: true), plain)
     }
 
     /// A free Apple ID's TV page: the checklist where the developer-portal
@@ -1227,7 +1975,7 @@ final class XcodeTVTests: XCTestCase {
             "--json --xcode-tv-status --device \(F.tv)", "--json --xcode-tv-team \(F.team)",
             "--json --xcode-tv-status --device \(F.tv)",
         ])
-        XCTAssertTrue(store.isReady)
+        XCTAssertTrue(store.isReady(for: F.tv), "the TV asked about, by its own answer")
         XCTAssertNil(store.saveFailure)
 
         // Ready but not saved is not ready.
@@ -1282,6 +2030,9 @@ final class XcodeTVTests: XCTestCase {
 
     /// The window's return checks again only on a free account with an
     /// Apple TV in play: one paired, or an Apple TV app. Never on a paid one.
+    /// It checks the TV whose page is open; on an Apple TV app's page, the
+    /// TV its Build & Install goes to, its pick, whose answer the page's gate
+    /// reads; else the default.
     func testTheWindowChecksAgainOnlyOnFreeWithAnAppleTV() throws {
         let tv = try F.device(F.tvLine)
         let phone = try F.device(F.phoneLine)
@@ -1293,9 +2044,24 @@ final class XcodeTVTests: XCTestCase {
         XCTAssertFalse(ContentView.checksXcodeTV(account: .paid, devices: [tv], apps: [tvApp]))
         XCTAssertFalse(ContentView.checksXcodeTV(account: nil, devices: [tv], apps: [tvApp]))
         // The TV it checks: the one whose page is open, else the default.
-        XCTAssertEqual(ContentView.xcodeTVTarget(selection: .device(F.tv), devices: [phone, tv]), F.tv)
-        XCTAssertNil(ContentView.xcodeTVTarget(selection: .device(phone.udid), devices: [phone, tv]))
-        XCTAssertNil(ContentView.xcodeTVTarget(selection: nil, devices: [tv]))
+        let tvB = try F.device(F.tvLine.replacingOccurrences(of: F.tv, with: F.otherTV))
+        let picks = [tvApp.name: F.otherTV, phoneApp.name: phone.udid]
+        func target(_ selection: SidebarItem?, picks: [String: String] = picks) -> String? {
+            ContentView.xcodeTVTarget(selection: selection, devices: [phone, tv, tvB], apps: [tvApp, phoneApp],
+                                      pick: { picks[$0] })
+        }
+        XCTAssertEqual(target(.device(F.tv)), F.tv)
+        XCTAssertNil(target(.device(phone.udid)))
+        XCTAssertNil(target(nil))
+        // An Apple TV app's page: its pick, the TV its gate reads; with none
+        // (or an empty one), the default. An iPhone app's page: the default.
+        XCTAssertEqual(target(.app(tvApp.id)), F.otherTV)
+        XCTAssertNil(target(.app(tvApp.id), picks: [:]))
+        XCTAssertNil(target(.app(tvApp.id), picks: [tvApp.name: ""]))
+        XCTAssertNil(target(.app(phoneApp.id)))
+        // A pick that isn't paired: the default, whose answer has the rows
+        // about Xcode and its Apple ID that the pick's gate reads (S1).
+        XCTAssertNil(target(.app(tvApp.id), picks: [tvApp.name: "0000XXXX-XXXXXXXXXXXXXX0C"]))
     }
 
     // MARK: Checking where the gates are (fix round 1)
@@ -1325,6 +2091,318 @@ final class XcodeTVTests: XCTestCase {
         await failed.refresh(tv: nil)
         XCTAssertEqual(failed.checkFailure, "Check Xcode's setup failed", "premise: the failure path's own words")
         XCTAssertEqual(silent.checkFailure, failed.checkFailure, "the same words as a failed check")
+    }
+
+    // MARK: A check canceled, failed, or saving its team (2.8.1)
+
+    /// A stand-in `graft` whose nth `--xcode-tv-status` prints `answers[n-1]`,
+    /// or the last one past the end; nil fails, as a devicectl that timed out
+    /// would ("error: Check timed out."). The runs numbered in `held` wait
+    /// for the file `go` beside the script first (up to 10 s, `released`),
+    /// and so does `--xcode-tv-team` with `holdSave`; it saves nothing.
+    /// With `slowStop`, a run sent SIGTERM takes half a second to exit, as a
+    /// CLI cleaning up does. `--settings` and `--devices` answer as `F.cli`'s
+    /// do, for Settings' row.
+    private func sequenceCLI(_ answers: [String?], held: Set<Int> = [], holdSave: Bool = false,
+                             slowStop: Bool = false) throws -> ScriptCLI {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "xcode_tv_seq_\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        for (index, answer) in answers.enumerated() {
+            try answer?.write(to: dir.appending(path: "answer\(index + 1)"), atomically: true, encoding: .utf8)
+        }
+        let heldRuns = held.sorted().map(String.init).joined(separator: " ")
+        return try ScriptCLI(#"""
+        d='\#(dir.path)'
+        g=$(dirname "$0")
+        go() { i=0; while [ ! -e "$g/go" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done; }
+        case " $* " in
+          *" --xcode-tv-status "*)
+            \#(slowStop ? "trap 'sleep 0.5; exit 143' TERM" : ":")
+            n=$(( $(cat "$d/runs" 2>/dev/null || echo 0) + 1 )); printf '%s' "$n" > "$d/runs"
+            k=$n; [ "$k" -gt \#(answers.count) ] && k=\#(answers.count)
+            case " \#(heldRuns) " in *" $n "*) go ;; esac
+            if [ -e "$d/answer$k" ]; then cat "$d/answer$k"; printf '\n'
+            else printf 'error: Check timed out.\n' >&2; exit 1; fi ;;
+          *" --xcode-tv-team "*) \#(holdSave ? "go" : ":") ;;
+          *" --settings "*)
+            printf '{"type":"settings","default_device_udid":null,"archive_keep":2,"signing_cert":null,"signing_profile":null,"signing_team_id":null,"default_tv_udid":null,"signing_tvos_profile":null}\n' ;;
+          *" --devices "*)
+            printf '%s\n' '\#(F.tvLine)'
+            printf '{"type":"devices-end","count":1,"failed":0}\n' ;;
+        esac
+        exit 0
+        """#, test: self)
+    }
+
+    /// How many `--xcode-tv-status` runs `cli` has started.
+    private static func statusRuns(_ cli: ScriptCLI) -> Int {
+        cli.argv().filter { $0.contains(CLIContract.Flag.xcodeTVStatus) }.count
+    }
+
+    /// What the checklist's header shows beside its title for `tv`.
+    private func header(_ store: XcodeTVStore, _ tv: String?) -> XcodeTVChecklistView.HeaderState {
+        XcodeTVChecklistView.headerState(store, tv: tv,
+                                         shown: XcodeTVChecklistView.shown(store, tv: tv, pairsHere: false))
+    }
+
+    /// S1: a check canceled before it answers (its page left, its sheet
+    /// closed) records nothing: no failure and no answer, so the gates still
+    /// say it's checking. The CLI the cancel stopped says nothing of Xcode's
+    /// setup. Its 5 s are cleared, so the next visit checks at once.
+    func testACanceledCheckRecordsNothingAndTheNextVisitChecksAtOnce() async throws {
+        let cli = try sequenceCLI([F.statusLine(rows: F.allOK)], held: [1])
+        let store = F.store(cli, clock: { Date(timeIntervalSinceReferenceDate: 1_000) })
+        let visit = Task { await store.refresh(tv: F.tv) }
+        await eventually({ Self.statusRuns(cli) == 1 }, "the check didn't start")
+        XCTAssertTrue(store.isChecking(F.tv))
+        visit.cancel()
+        await visit.value
+        await eventually({ !store.isChecking(F.tv) }, "the canceled check still runs")
+        XCTAssertNil(store.checkFailure(for: F.tv), "a canceled check isn't a failed one")
+        XCTAssertNil(store.status(for: F.tv))
+        XCTAssertEqual(store.readiness(for: F.tv), .checking, "not Needs setup")
+        XCTAssertEqual(header(store, F.tv), .checking)
+
+        await store.refresh(tv: F.tv)
+        XCTAssertEqual(Self.statusRuns(cli), 2, "the next visit, in the same second, didn't check")
+        XCTAssertTrue(store.isReady(for: F.tv))
+    }
+
+    /// S1: a visit that comes while a canceled check's CLI is still stopping
+    /// (one page's check canceled and another's for the same TV starting in
+    /// the same update) checks at once. It doesn't wait on the check that's
+    /// stopping, which records nothing.
+    func testAVisitWhileACanceledCheckStopsChecksAgain() async throws {
+        let cli = try sequenceCLI([F.statusLine(rows: F.allOK)], held: [1], slowStop: true)
+        let store = F.store(cli, clock: { Date(timeIntervalSinceReferenceDate: 1_000) })
+        let visit = Task { await store.refresh(tv: F.tv) }
+        await eventually({ Self.statusRuns(cli) == 1 }, "the check didn't start")
+        try await Task.sleep(nanoseconds: 100_000_000)  // its SIGTERM trap set
+        visit.cancel()
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertTrue(store.isChecking(F.tv), "premise: the canceled check's CLI is still stopping")
+
+        await store.refresh(tv: F.tv)
+        XCTAssertEqual(Self.statusRuns(cli), 2, "the visit joined the check that was stopping: \(cli.argv())")
+        XCTAssertTrue(store.isReady(for: F.tv), "the visit's own answer")
+        XCTAssertNil(store.checkFailure(for: F.tv))
+        await visit.value
+        XCTAssertTrue(store.isReady(for: F.tv), "the stopped check recorded nothing over it")
+    }
+
+    /// S1: a refresh of a TV whose check runs waits for that check, with no
+    /// second run, even once its 5 s have passed; and the page that started
+    /// it leaving doesn't stop it while another still waits for it.
+    func testARefreshWhileACheckRunsJoinsIt() async throws {
+        let cli = try sequenceCLI([F.statusLine(rows: F.allOK)], held: [1])
+        var now = Date(timeIntervalSinceReferenceDate: 1_000)
+        let store = F.store(cli, clock: { now })
+        let first = Task { await store.refresh(tv: F.tv) }
+        await eventually({ Self.statusRuns(cli) == 1 }, "the check didn't start")
+        now += XcodeTVStore.throttle + 1
+        let second = Task { await store.refresh(tv: F.tv) }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        first.cancel()
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertTrue(store.isChecking(F.tv), "the first page leaving stopped the check the second waits for")
+        XCTAssertNil(store.checkFailure(for: F.tv))
+
+        released(cli)
+        await second.value
+        await first.value
+        XCTAssertEqual(Self.statusRuns(cli), 1, "a second check while the first ran: \(cli.argv())")
+        XCTAssertTrue(store.isReady(for: F.tv), "the joined check's answer")
+        XCTAssertNil(store.checkFailure(for: F.tv))
+        XCTAssertFalse(store.isChecking(F.tv))
+    }
+
+    /// S2: a check that failed with no answer shows a failed state: no
+    /// spinner, the failure line, and Try again, which checks again past the
+    /// 5 s; the gates say to finish the setup. While that runs, the spinner
+    /// and the gates' Checking Xcode… are back.
+    func testAFailedCheckShowsTryAgainInPlaceOfTheSpinner() async throws {
+        let cli = try sequenceCLI([nil, F.statusLine(rows: F.allOK), nil], held: [2])
+        let store = F.store(cli, clock: { Date(timeIntervalSinceReferenceDate: 1_000) })
+        func offers() -> Bool { XcodeTVChecklistView.offersTryAgain(store, tv: nil) }
+        XCTAssertEqual(header(store, nil), .checking, "before the first answer")
+        XCTAssertFalse(offers())
+        await store.refresh(tv: nil)
+        XCTAssertEqual(store.checkFailure, "Check timed out.")
+        XCTAssertEqual(header(store, nil), .failed, "no spinner: no check runs")
+        XCTAssertTrue(offers())
+        XCTAssertEqual(store.readiness, .needsSetup)
+
+        await store.refresh(tv: nil)
+        XCTAssertEqual(Self.statusRuns(cli), 1, "premise: within its 5 s")
+        let retry = Task { await store.refresh(tv: nil, force: true) }
+        await eventually({ Self.statusRuns(cli) == 2 }, "Try again's check didn't run")
+        XCTAssertEqual(header(store, nil), .checking, "the spinner while it's tried again")
+        XCTAssertFalse(offers(), "no Try again while it's tried")
+        XCTAssertEqual(store.readiness, .checking)
+        released(cli)
+        await retry.value
+        XCTAssertEqual(header(store, nil), .ready)
+        XCTAssertNil(store.checkFailure)
+        XCTAssertFalse(offers())
+
+        // A later check that fails keeps the answer before it, with the
+        // failure line and Try again over it.
+        await store.refresh(tv: nil, force: true)
+        XCTAssertEqual(store.checkFailure, "Check timed out.", "premise: the third check failed")
+        XCTAssertEqual(header(store, nil), .ready, "the answer before it")
+        XCTAssertTrue(offers())
+    }
+
+    /// S2: the `tv-in-xcode` row that says Xcode's device list couldn't be
+    /// read (FIX_LIST_FAILED: to do, with no action) has Try again too. No
+    /// other row does.
+    func testOnlyTheDeviceListRowAsksToTryAgain() throws {
+        func row(_ key: String, ok: Bool = false, waits: Bool = false, fix: String? = F.listFailed,
+                 action: XcodeTVAction? = nil) -> XcodeTVRow {
+            XcodeTVRow(key: key, ok: ok, waits: waits, label: F.labels[key] ?? key, fix: fix, action: action)
+        }
+        XCTAssertTrue(row("tv-in-xcode").asksToTryAgain)
+        XCTAssertFalse(row("tv-in-xcode", fix: F.pairInXcode, action: .openXcode).asksToTryAgain, "Open Xcode's")
+        XCTAssertFalse(row("tv-in-xcode", waits: true, fix: F.pairInXcode).asksToTryAgain, "waiting on a row above")
+        XCTAssertFalse(row("tv-in-xcode", ok: true, fix: nil).asksToTryAgain)
+        XCTAssertFalse(row("tv-in-graft", fix: "Choose a Default Apple TV in Settings › Apple TV.").asksToTryAgain,
+                       "the Default Apple TV picker's")
+        XCTAssertEqual(XcodeTVText.tryAgain, "Try again")
+    }
+
+    /// S2, on screen: Try again under a failed check, and on the row whose
+    /// device list couldn't be read, each checks again at once.
+    func testTryAgainOnScreenChecksAgainAtOnce() async throws {
+        try AccessibilityTree.requireServed()
+        let listFailed = F.keys.map { key in
+            key == "tv-in-xcode" ? F.Row(key: key, ok: false, fix: F.listFailed) : F.Row(key: key, ok: true)
+        }
+        let cli = try sequenceCLI([nil, F.statusLine(rows: listFailed), F.statusLine(rows: F.allOK)])
+        let store = F.store(cli)
+        let box = try await settingsRow(cli, store: store)
+        await eventually({ store.checkFailure != nil }, "premise: the first check failed")
+        settle(box)
+        var shown = try AccessibilityTree.nodes(in: box.window).compactMap { $0.value as? String }
+        XCTAssertTrue(shown.contains("Check timed out."), "the failure line: \(shown)")
+        XCTAssertFalse(shown.contains(XcodeTVText.needsSetup), "\(shown)")
+
+        try clickButton(named: XcodeTVText.tryAgain, in: box.window)
+        await eventually({ store.status != nil }, "the failed check's Try again didn't check: \(cli.argv())")
+        XCTAssertEqual(store.status?.rows.filter(\.asksToTryAgain).map(\.key), ["tv-in-xcode"], "premise")
+        settle(box)
+        shown = try AccessibilityTree.nodes(in: box.window).compactMap { $0.value as? String }
+        XCTAssertTrue(shown.contains(F.listFailed), "\(shown)")
+
+        try clickButton(named: XcodeTVText.tryAgain, in: box.window)
+        await eventually({ store.isReady }, "the row's Try again didn't check: \(cli.argv())")
+        XCTAssertEqual(Self.statusRuns(cli), 3)
+    }
+
+    /// S7: an answer that's ready with its team unsaved, while the store
+    /// saves that team and checks again, reads as checking, in the header
+    /// and at the gates, never Needs setup. Ready once the check after the
+    /// save lands.
+    func testAReadyAnswerWhoseTeamIsBeingSavedReadsAsChecking() async throws {
+        let cli = try sequenceCLI([F.statusLine(rows: F.allOK, teamSaved: false), F.statusLine(rows: F.allOK)],
+                                  holdSave: true)
+        let store = F.store(cli)
+        let visit = Task { await store.refresh(tv: F.tv) }
+        await eventually({ store.status(for: F.tv) != nil }, "the first answer didn't land")
+        XCTAssertFalse(store.isReady(for: F.tv), "premise: its team isn't saved")
+        XCTAssertEqual(store.readiness(for: F.tv), .checking, "the gates, while the team saves")
+        XCTAssertEqual(header(store, F.tv), .checking, "the header, over six check marks")
+        released(cli)
+        await visit.value
+        XCTAssertEqual(cli.argv().filter { $0.contains(CLIContract.Flag.xcodeTVTeam) }.count, 1, "premise: one save")
+        XCTAssertEqual(store.readiness(for: F.tv), .ready)
+        XCTAssertEqual(header(store, F.tv), .ready)
+    }
+
+    /// S5: a Default Apple TV write that lands checks the default's setup
+    /// again at once, past its 5 s: the last answer was the old default's
+    /// ("Choose a Default Apple TV" under the picker, or another TV's Ready).
+    /// So does "Ask each time". A write that changes no Default Apple TV
+    /// doesn't, nor does the first read of the settings, nor a paid account.
+    func testADefaultAppleTVWriteChecksTheDefaultAgain() async throws {
+        let settingsCLI = try SettingsStandIn(test: self)
+        let settings = SettingsStore(runner: settingsCLI.runner)
+        settings.announce = { _ in }
+        _ = try await settings.loadSettings()
+        settings.reseedDraftIfIdle()
+        let devices = DevicesStore(runner: settingsCLI.runner)
+        devices.announce = { _ in }
+        _ = try await devices.load()
+        let cli = try F.cli(status: F.statusLine(rows: F.allOK), test: self)
+        let xcodeTV = F.store(cli, clock: { Date(timeIntervalSinceReferenceDate: 1_000) })
+        await xcodeTV.refresh(tv: nil)
+        let box = hosted(AppleTVSettingsSection(store: settings, devicesStore: devices, account: .free,
+                                                onAddAppleTV: {}, xcodeTV: xcodeTV),
+                         size: NSSize(width: 760, height: 900))
+        settle(box)
+        XCTAssertEqual(Self.statusRuns(cli), 1, "premise: the row's own check is within its 5 s")
+
+        pickAtOnce(settings, devices, .defaultTV(SettingsStandIn.tv))
+        await eventually({ Self.statusRuns(cli) == 2 }, "the new default's setup wasn't checked: \(cli.argv())")
+        XCTAssertEqual(settings.settings?.defaultTVUDID, SettingsStandIn.tv, "premise: the write landed")
+        XCTAssertEqual(cli.argv().last, Self.statusRun, "the default's: no --device")
+
+        pickAtOnce(settings, devices, .defaultTV(""))
+        await eventually({ Self.statusRuns(cli) == 3 }, "Ask each time wasn't checked: \(cli.argv())")
+        XCTAssertNil(settings.settings?.defaultTVUDID, "premise: Ask each time landed")
+
+        pickAtOnce(settings, devices, .archiveKeep(5))
+        await eventually({ settings.settings?.archiveKeep == 5 }, "premise: the write landed")
+        settle(box)
+        XCTAssertEqual(Self.statusRuns(cli), 3, "a write that changed no Default Apple TV checked")
+
+        func rechecks(_ previous: String??, _ current: String??, _ account: AccountMode? = .free) -> Bool {
+            AppleTVSettingsSection.rechecksXcodeTV(from: previous, to: current, account: account)
+        }
+        XCTAssertTrue(rechecks(.some(nil), .some(SettingsStandIn.tv)))
+        XCTAssertTrue(rechecks(.some(SettingsStandIn.tv), .some(nil)), "Ask each time")
+        XCTAssertFalse(rechecks(.some(SettingsStandIn.tv), .some(SettingsStandIn.tv)))
+        XCTAssertFalse(rechecks(nil, .some(SettingsStandIn.tv)), "the settings' first read")
+        XCTAssertFalse(rechecks(.some(nil), .some(SettingsStandIn.tv), .paid), "a paid account never asks Xcode")
+        XCTAssertFalse(rechecks(.some(nil), .some(SettingsStandIn.tv), nil))
+    }
+
+    /// S4: the app page's "Make … the default" for an Apple TV checks the
+    /// default's setup again too, at once, past its 5 s, with no Settings
+    /// on screen: the last answer for the default was the old default's. It
+    /// writes first. A paid account asks nothing.
+    func testMakingATVTheDefaultFromTheAppPageChecksTheDefaultAgain() async throws {
+        let settingsCLI = try SettingsStandIn(test: self)
+        let settings = SettingsStore(runner: settingsCLI.runner)
+        settings.announce = { _ in }
+        _ = try await settings.loadSettings()
+        let dir = FileManager.default.temporaryDirectory.appending(path: "xcode_tv_default_\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        let status = dir.appending(path: "status")
+        try F.statusLine(rows: F.tvRowsFailing).write(to: status, atomically: true, encoding: .utf8)
+        let cli = try ScriptCLI(#"""
+        case " $* " in
+          *" --xcode-tv-status "*) cat '\#(status.path)'; printf '\n' ;;
+        esac
+        exit 0
+        """#, test: self)
+        let xcodeTV = F.store(cli, clock: { Date(timeIntervalSinceReferenceDate: 1_000) })
+        await xcodeTV.refresh(tv: nil)
+        XCTAssertEqual(xcodeTV.readiness, .needsSetup, "premise: the old default isn't paired in Xcode")
+        // The TV made the default is set up.
+        try F.statusLine(rows: F.allOK).write(to: status, atomically: true, encoding: .utf8)
+
+        try await AppDetailView.makeDefaultTV(SettingsStandIn.tv, settings: settings, xcodeTV: xcodeTV,
+                                              account: .free)
+        XCTAssertEqual(settings.settings?.defaultTVUDID, SettingsStandIn.tv, "premise: the write landed")
+        await eventually({ xcodeTV.isReady }, "the new default's setup wasn't checked: \(cli.argv())")
+        XCTAssertEqual(cli.argv(), [Self.statusRun, Self.statusRun], "the default's, once, within its 5 s")
+
+        try await AppDetailView.makeDefaultTV(SettingsStandIn.tv, settings: settings, xcodeTV: xcodeTV,
+                                              account: .paid)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(Self.statusRuns(cli), 2, "a paid account asked Xcode")
     }
 
     /// A stand-in for a whole window or page: `--list` prints `account` and
@@ -1375,7 +2453,8 @@ final class XcodeTVTests: XCTestCase {
     }
 
     /// `appPage`, with the store it builds through.
-    private func openAppPage(_ cli: ScriptCLI, xcodeTV: XcodeTVStore) async throws -> (box: Hosted, config: ConfigStore) {
+    private func openAppPage(_ cli: ScriptCLI, xcodeTV: XcodeTVStore,
+                             showDevice: ((String) -> Void)? = nil) async throws -> (box: Hosted, config: ConfigStore) {
         let runner = cli.runner
         let config = ConfigStore(runner: runner, notify: { _ in })
         config.postNote = { _ in }
@@ -1389,7 +2468,7 @@ final class XcodeTVTests: XCTestCase {
             tweaksStore: TweaksStore(runner: runner), staged: StagedIPAStore(runner: runner),
             appStore: AppStoreStore(runner: runner, shell: NoAdminShell()),
             liveContainer: LiveContainerStore(runner: runner), settings: SettingsStore(runner: runner),
-            showSettings: { _ in }, playCover: .inert, xcodeTV: xcodeTV
+            showSettings: { _ in }, showDevice: showDevice, playCover: .inert, xcodeTV: xcodeTV
         )
         return (hosted(page, size: NSSize(width: 1100, height: 1000)), config)
     }
@@ -1487,6 +2566,597 @@ final class XcodeTVTests: XCTestCase {
         return config
     }
 
+    // MARK: Each Apple TV's own answer (2.8.1)
+
+    /// S5: an Apple TV forgotten in Graft (out of the TVs the window hands
+    /// the store) loses its answer, its failure and its 5 s, as its dates
+    /// do. Paired again, its checklist has no answer from before (Ready, six
+    /// check marks) until its own lands, and its check runs at once. A check
+    /// of it still running as it's forgotten records nothing, even once it's
+    /// paired again. The default's answer stays, and before the window first
+    /// hands the store its TVs, nothing goes.
+    func testAForgottenTVsAnswerLeavesTheStore() async throws {
+        let tvA = F.tv, tvB = F.otherTV, tvC = "0000XXXX-XXXXXXXXXXXXXX0C"
+        let dir = FileManager.default.temporaryDirectory.appending(path: "xcode_tv_forgot_\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        // B answers Ready, once the file `go` is there while `hold` is; C's
+        // check fails; the default answers Ready.
+        let cli = try ScriptCLI(#"""
+        d='\#(dir.path)'
+        case "$*" in
+          *" --xcode-tv-status --device \#(tvB)"*)
+            if [ -e "$d/hold" ]; then
+              i=0; while [ ! -e "$d/go" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done
+            fi
+            printf '%s\n' '\#(F.statusLine(rows: F.allOK))' ;;
+          *" --xcode-tv-status --device \#(tvC)"*) printf 'error: Check timed out.\n' >&2; exit 1 ;;
+          *" --xcode-tv-status") printf '%s\n' '\#(F.statusLine(rows: F.allOK))' ;;
+        esac
+        exit 0
+        """#, test: self)
+        func runs(_ tv: String) -> Int { cli.argv().filter { $0.hasSuffix("--device \(tv)") }.count }
+        let store = F.store(cli, clock: { Date(timeIntervalSinceReferenceDate: 1_000) })
+        await store.refresh(tv: tvB)
+        _ = await store.resignLoopStep(tvs: [tvA], busy: true)
+        XCTAssertTrue(store.isReady(for: tvB), "before the window's first TVs, nothing goes")
+
+        _ = await store.resignLoopStep(tvs: [tvA, tvB, tvC], busy: true)
+        await store.refresh(tv: nil)
+        await store.refresh(tv: tvC)
+        XCTAssertTrue(store.isReady(for: tvB), "premise")
+        XCTAssertNotNil(store.checkFailure(for: tvC), "premise")
+        XCTAssertEqual(runs(tvB), 1)
+
+        _ = await store.resignLoopStep(tvs: [tvA], busy: true)
+        XCTAssertNil(store.status(for: tvB), "a forgotten TV's answer stayed")
+        XCTAssertNil(store.checkFailure(for: tvC), "a forgotten TV's failure stayed")
+        XCTAssertEqual(store.readiness(for: tvB), .checking, "no answer from before")
+        XCTAssertTrue(store.isReady, "the default's answer stays")
+
+        // Paired again: its own check, at once, though its last was within 5 s.
+        _ = await store.resignLoopStep(tvs: [tvA, tvB], busy: true)
+        XCTAssertNil(store.status(for: tvB))
+        await store.refresh(tv: tvB)
+        XCTAssertEqual(runs(tvB), 2, "its 5 s stayed")
+        XCTAssertTrue(store.isReady(for: tvB))
+
+        // A check of it running as it's forgotten, and paired again before
+        // the check ends.
+        FileManager.default.createFile(atPath: dir.appending(path: "hold").path, contents: nil)
+        let late = Task { await store.refresh(tv: tvB, force: true) }
+        await eventually({ runs(tvB) == 3 && store.isChecking(tvB) }, "the check never started: \(cli.argv())")
+        _ = await store.resignLoopStep(tvs: [tvA], busy: true)
+        _ = await store.resignLoopStep(tvs: [tvA, tvB], busy: true)
+        FileManager.default.createFile(atPath: dir.appending(path: "go").path, contents: nil)
+        await late.value
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertNil(store.status(for: tvB), "the check from before it was forgotten kept its answer")
+
+        // The last TV forgotten (`endResignScope`).
+        await store.refresh(tv: tvB)
+        XCTAssertTrue(store.isReady(for: tvB), "premise: its own check after pairing again")
+        store.endResignScope()
+        XCTAssertNil(store.status(for: tvB))
+        XCTAssertTrue(store.isReady, "the default's answer stays")
+    }
+
+    /// `--xcode-tv-status` answers for the one TV it was asked about, so each
+    /// answer is kept as that TV's (S4): a TV's page draws its own, with the
+    /// checking spinner (no rows, no Ready) until it lands, never another
+    /// TV's, and a check of the default (the window's, Add App's) leaves it
+    /// be. A failed check, and the 5 s between checks, are each TV's own; a
+    /// forced check skips the 5 s.
+    func testEachTVsChecklistReadsItsOwnAnswer() async throws {
+        let tvA = F.tv, tvB = F.otherTV, tvC = "0000XXXX-XXXXXXXXXXXXXX0C"
+        let cli = try F.cli(answers: F.Answers(
+            byTV: [tvA: F.statusLine(rows: F.allOK), tvB: F.statusLine(rows: F.tvRowsFailing)],
+            defaultTV: F.statusLine(rows: F.twoFailing), failing: [tvC]
+        ), test: self)
+        var now = Date(timeIntervalSinceReferenceDate: 1_000)
+        let store = F.store(cli, clock: { now })
+        func shown(_ tv: String?) -> XcodeTVChecklistView.Shown? {
+            XcodeTVChecklistView.shown(store, tv: tv, pairsHere: false)
+        }
+        func toDo(_ tv: String?) -> [String]? { shown(tv)?.rows.filter { !$0.ok }.map(\.key) }
+
+        await store.refresh(tv: tvA)
+        XCTAssertEqual(shown(tvA)?.ready, true, "premise: A's answer is Ready")
+        XCTAssertNil(shown(tvB), "B's page before its answer: checking, not A's rows or Ready")
+        XCTAssertNil(store.status(for: tvB))
+        XCTAssertEqual(store.readiness(for: tvB), .checking)
+
+        await store.refresh(tv: tvB)
+        XCTAssertEqual(shown(tvB)?.ready, false)
+        XCTAssertEqual(toDo(tvB), ["tv-in-xcode", "tvos-supported"], "B's own rows")
+        XCTAssertEqual(shown(tvA)?.ready, true, "A's answer stays A's")
+        XCTAssertEqual(store.readiness(for: tvA), .ready)
+        XCTAssertEqual(store.readiness(for: tvB), .needsSetup)
+
+        await store.refresh(tv: nil)
+        XCTAssertEqual(toDo(nil), ["first-launch", "tv-in-graft", "tv-in-xcode", "tvos-supported"])
+        XCTAssertEqual(store.readiness, .needsSetup, "the default's, its own")
+        XCTAssertEqual(toDo(tvB), ["tv-in-xcode", "tvos-supported"], "a check of the default doesn't replace B's")
+        XCTAssertEqual(store.readiness(for: tvA), .ready)
+
+        await store.refresh(tv: tvC)
+        XCTAssertNotNil(store.checkFailure(for: tvC))
+        XCTAssertEqual(store.readiness(for: tvC), .needsSetup)
+        XCTAssertNil(store.checkFailure(for: tvA), "a failed check is its TV's alone")
+        XCTAssertNil(store.checkFailure)
+        XCTAssertEqual(store.readiness(for: tvA), .ready)
+
+        let runs = cli.argv().count
+        now += 1
+        for tv in [tvA, tvB, nil] { await store.refresh(tv: tv) }
+        XCTAssertEqual(cli.argv().count, runs, "each TV was checked under 5 s ago")
+        await store.refresh(tv: tvB, force: true)
+        XCTAssertEqual(cli.argv().count, runs + 1, "a forced check")
+        XCTAssertEqual(cli.argv().last, "--json --xcode-tv-status --device \(tvB)")
+    }
+
+    /// Settings' Default Apple TV picker locks only while the rows about
+    /// this Mac's Xcode and Apple ID fail (`accountReadiness`, S3's ruling):
+    /// a row about a TV never locks it, since choosing a TV that is set up
+    /// is the way past one that isn't. Those rows are read from any TV's
+    /// answer. Before any answer it says it's checking; after a check that
+    /// failed with none, to finish the setup. A checklist that asks for a
+    /// Default Apple TV still opens it.
+    func testTheDefaultTVPickerLocksOnlyOnTheAccountRows() async throws {
+        func lock(_ store: XcodeTVStore) -> String? {
+            AppleTVSettingsSection.defaultTVLock(account: .free, store: store)
+        }
+        let (tvOnly, _) = try await F.loaded(rows: F.tvRowsFailing, test: self)
+        XCTAssertEqual(tvOnly.readiness, .needsSetup, "premise: the default TV needs setup")
+        XCTAssertEqual(tvOnly.accountReadiness, .ready)
+        XCTAssertNil(lock(tvOnly), "only the TV's rows fail: the picker opens")
+
+        var launch = F.tvRowsFailing
+        launch[1] = F.Row(key: "first-launch", ok: false, fix: F.openXcodeOnce, action: "open-xcode")
+        let (account, _) = try await F.loaded(rows: launch, test: self)
+        XCTAssertEqual(account.accountReadiness, .needsSetup)
+        XCTAssertEqual(lock(account), PaidOnly.xcodeTVSetup)
+
+        var asking = launch
+        asking[3] = F.Row(key: "tv-in-graft", ok: false, fix: "Choose a Default Apple TV in Settings › Apple TV.")
+        let (asks, _) = try await F.loaded(rows: asking, test: self)
+        XCTAssertTrue(asks.asksForDefaultTV)
+        XCTAssertNil(lock(asks), "the checklist asks for a Default Apple TV: its picker is how")
+
+        let cli = try F.cli(answers: F.Answers(byTV: [F.otherTV: F.statusLine(rows: F.allOK)]), test: self)
+        let onlyB = F.store(cli)
+        XCTAssertEqual(lock(onlyB), PaidOnly.xcodeTVChecking, "no answer yet")
+        await onlyB.refresh(tv: F.otherTV)
+        XCTAssertEqual(onlyB.readiness, .checking, "premise: the default TV wasn't asked")
+        XCTAssertEqual(onlyB.accountReadiness, .ready, "any TV's answer has the account rows")
+        XCTAssertNil(lock(onlyB))
+
+        let failed = F.store(try ScriptCLI("exit 3", test: self))
+        await failed.refresh(tv: nil)
+        XCTAssertEqual(failed.accountReadiness, .needsSetup)
+        XCTAssertEqual(lock(failed), PaidOnly.xcodeTVSetup)
+
+        XCTAssertFalse(XcodeTVStore.accountReady(nil))
+        XCTAssertTrue(XcodeTVStore.accountReady(try F.status(F.statusLine(rows: F.tvRowsFailing))))
+        XCTAssertFalse(XcodeTVStore.accountReady(try F.status(F.statusLine(rows: F.choosing, teamID: nil))))
+        XCTAssertFalse(XcodeTVStore.accountReady(try F.status(F.statusLine(rows: Array(F.allOK[3...])))),
+                       "an answer without them")
+    }
+
+    /// A build is judged for the TV it goes to (S3): the app page's bar by
+    /// its pick, else the default; Builds' Reinstall… by the TV its build
+    /// went to, else the default. A ready TV builds while the default isn't
+    /// ready, and the default's answer still holds a build that goes there.
+    /// Builds asks the default and each TV its Apple TV builds went to.
+    func testABuildToAReadyTVIsntHeldByTheDefault() async throws {
+        let cli = try F.cli(answers: F.Answers(
+            byTV: [F.otherTV: F.statusLine(rows: F.allOK)], defaultTV: F.statusLine(rows: F.tvRowsFailing)
+        ), test: self)
+        let store = F.store(cli)
+        await store.refresh(tv: nil)
+        await store.refresh(tv: F.otherTV)
+        XCTAssertEqual(store.readiness, .needsSetup, "premise: the default TV isn't ready")
+
+        let tvA = try F.device(F.tvLine)
+        let tvB = try F.device(F.tvLine.replacingOccurrences(of: F.tv, with: F.otherTV)
+            .replacingOccurrences(of: F.tvName, with: F.otherTVName))
+        func toTV(_ pick: String?) -> XcodeTVReadiness? {
+            AppDetailView.tvReadiness(platform: .tvos, xcodeTV: store, pick: pick, devices: [tvA, tvB])
+        }
+        XCTAssertEqual(toTV(F.otherTV), .ready)
+        XCTAssertEqual(toTV(nil), .needsSetup)
+        XCTAssertEqual(toTV(""), .needsSetup, "an empty pick is none")
+        XCTAssertNil(AppDetailView.tvReadiness(platform: .ios, xcodeTV: store, pick: F.otherTV, devices: [tvA, tvB]))
+        let toB = BuildTargetBar.target(devices: [tvA, tvB], delivery: .sideload, overrideUDID: F.otherTV,
+                                        account: .free, xcodeTV: toTV(F.otherTV))
+        guard case let .thisBuild(name, _, _) = toB else { return XCTFail("a build to B waits: \(toB)") }
+        XCTAssertEqual(name, F.otherTVName)
+        XCTAssertEqual(BuildTargetBar.target(devices: [tvA, tvB], delivery: .sideload, account: .free,
+                                             xcodeTV: toTV(nil)), .needsXcodeTVSetup)
+        XCTAssertNil(AppDetailView.buildRefusal(delivery: .sideload, account: .free, platform: .tvos,
+                                                xcodeTV: toTV(F.otherTV)))
+
+        let tvApp = try F.app(platform: "tvos")
+        let phoneApp = try F.app(platform: "ios", delivery: "livecontainer", name: "phone")
+        let toBBuild = try buildRecord(app: "tv", udid: F.otherTV)
+        let unsaid = try buildRecord(app: "tv")
+        let phoneBuild = try buildRecord(app: "phone", udid: "0000XXXX-XXXXXXXXXXXXXX01")
+        XCTAssertEqual(BuildsView.reinstallTV(for: toBBuild), F.otherTV)
+        XCTAssertNil(BuildsView.reinstallTV(for: unsaid))
+        let paired = [tvA, tvB]
+        XCTAssertEqual(BuildsView.reinstallReadiness(for: toBBuild, xcodeTV: store, devices: paired), .ready)
+        XCTAssertEqual(BuildsView.reinstallReadiness(for: unsaid, xcodeTV: store, devices: paired), .needsSetup)
+        XCTAssertNil(BuildsView.reinstallReadiness(for: unsaid, xcodeTV: nil, devices: paired), "no Xcode route")
+        XCTAssertNil(BuildsView.reinstallRefusal(
+            for: toBBuild, apps: [tvApp], account: .free,
+            xcodeTV: BuildsView.reinstallReadiness(for: toBBuild, xcodeTV: store, devices: paired)))
+        func line(_ builds: [BuildRecord]) -> String? {
+            BuildsView.xcodeTVLine(builds: builds, apps: [tvApp], account: .free) {
+                BuildsView.reinstallReadiness(for: $0, xcodeTV: store, devices: paired)
+            }
+        }
+        XCTAssertNil(line([toBBuild]), "B's build reinstalls")
+        XCTAssertEqual(line([toBBuild, unsaid]), PaidOnly.xcodeTVSetup)
+        XCTAssertEqual(BuildsView.xcodeTVChecks(builds: [toBBuild, phoneBuild, unsaid, toBBuild],
+                                                apps: [tvApp, phoneApp], devices: paired), [nil, F.otherTV],
+                       "the default, and each TV an Apple TV build went to, once")
+    }
+
+    /// An Apple TV forgotten since a build was delivered to it, or since it
+    /// was picked on the app page, and its name.
+    private static let forgottenTV = "0000XXXX-XXXXXXXXXXXXXX0C"
+    private static let forgottenTVName = "Example TV 3"
+
+    /// S1: a build delivered to an Apple TV that isn't paired any more, or a
+    /// pick of one, has no checklist of its own. The CLI's answer about it
+    /// asks to add it (`F.unpairedTVRows`), which Settings › Apple TV, Ready
+    /// for the default, can't finish. So it's judged by the rows about Xcode
+    /// and its Apple ID: Reinstall… opens, to say the TV isn't connected, and
+    /// the bar says the pick isn't paired. Builds and the page ask the
+    /// default instead. With those rows to do, it waits, and the line points
+    /// at Settings › Apple TV, which shows them.
+    func testABuildOrPickWhoseTVIsntPairedIsJudgedByTheAccountRows() async throws {
+        let forgotten = Self.forgottenTV
+        let answers = F.Answers(byTV: [forgotten: F.statusLine(rows: F.unpairedTVRows)],
+                                defaultTV: F.statusLine(rows: F.allOK))
+        let store = F.store(try F.cli(answers: answers, test: self))
+        await store.refresh(tv: nil)
+        await store.refresh(tv: forgotten)
+        XCTAssertEqual(store.readiness(for: forgotten), .needsSetup, "premise: its own answer asks to add it")
+        let paired = [try F.device(F.tvLine)]
+        let tvApp = try F.app(platform: "tvos")
+        let toForgotten = try buildRecord(app: "tv", udid: forgotten)
+        func wait(_ store: XcodeTVStore) -> (line: String, page: DeviceRecord?)? {
+            BuildsView.xcodeTVWait(builds: [toForgotten], apps: [tvApp], account: .free,
+                                   readiness: { BuildsView.reinstallReadiness(for: $0, xcodeTV: store, devices: paired) },
+                                   tvPage: { BuildsView.reinstallTVPage(for: $0, devices: paired) })
+        }
+
+        // Builds.
+        let reinstall = BuildsView.reinstallReadiness(for: toForgotten, xcodeTV: store, devices: paired)
+        XCTAssertEqual(reinstall, .ready)
+        XCTAssertNil(BuildsView.reinstallRefusal(for: toForgotten, apps: [tvApp], account: .free, xcodeTV: reinstall))
+        XCTAssertNil(wait(store), "no setup line")
+        XCTAssertEqual(BuildsView.xcodeTVChecks(builds: [toForgotten], apps: [tvApp], devices: paired), [nil],
+                       "the default, not the TV that isn't paired")
+        XCTAssertEqual(BuildsView.reinstallTarget(for: toForgotten, defaultDevice: F.tv, defaultKnown: true,
+                                                  devices: paired, unreadable: []),
+                       .notConnected("the device this build was delivered to"))
+
+        // The app page.
+        let build = AppDetailView.tvReadiness(platform: .tvos, xcodeTV: store, pick: forgotten, devices: paired)
+        XCTAssertEqual(build, .ready)
+        XCTAssertNil(AppDetailView.buildRefusal(delivery: .sideload, account: .free, platform: .tvos, xcodeTV: build))
+        XCTAssertNil(AppDetailView.checkedTV(pick: forgotten, devices: paired), "the default is asked")
+        XCTAssertEqual(AppDetailView.checkedTV(pick: F.tv, devices: paired), F.tv)
+        let target = BuildTargetBar.target(devices: paired, delivery: .sideload, overrideUDID: forgotten,
+                                           account: .free, overrideName: Self.forgottenTVName, xcodeTV: build)
+        XCTAssertEqual(target, .overrideMissing(udid: forgotten, name: Self.forgottenTVName))
+        XCTAssertEqual(BuildTargetBar.line(for: target, platform: .tvos),
+                       "Example TV 3 isn't paired. Pair it again, or clear with ✕.")
+
+        // The rows about Xcode and its Apple ID to do: Settings › Apple TV
+        // shows them.
+        let notOpened = F.store(try F.cli(answers: F.Answers(
+            byTV: [forgotten: F.statusLine(rows: F.unpairedTVRows)], defaultTV: F.statusLine(rows: F.twoFailing)
+        ), test: self))
+        await notOpened.refresh(tv: nil)
+        XCTAssertEqual(BuildsView.reinstallReadiness(for: toForgotten, xcodeTV: notOpened, devices: paired),
+                       .needsSetup)
+        XCTAssertEqual(wait(notOpened)?.line, PaidOnly.xcodeTVSetup)
+        XCTAssertNil(wait(notOpened)?.page, "Settings › Apple TV's checklist, not a TV's page")
+        XCTAssertEqual(AppDetailView.tvReadiness(platform: .tvos, xcodeTV: notOpened, pick: forgotten,
+                                                 devices: paired), .needsSetup)
+    }
+
+    /// Add Apple TV before it has paired (S8): the TV it adds isn't one
+    /// Graft has, so the checklist shows no other TV's Ready or rows. Once
+    /// the answer names a TV, the three rows about a TV say "Pair it below.",
+    /// the first to do and the two after it waiting on it, with no link,
+    /// and the header isn't Ready. The rows about Xcode and the Apple ID are
+    /// the answer's. With no TV named (none paired yet, or several and no
+    /// default), the rows describe no TV and stay the answer's, a missing
+    /// default's step included: pairing another TV doesn't choose one. Once
+    /// the sheet has paired, its TV's own answer, checking until it lands.
+    func testAddAppleTVBeforePairingShowsNoOtherTVsRows() async throws {
+        let pairBelow = XcodeTVText.pairBelow
+        let before = XcodeTVChecklistView.rowsBeforePairing(try F.status(F.statusLine(rows: F.allOK)).rows)
+        XCTAssertEqual(before.map(\.key), F.keys)
+        XCTAssertEqual(before.map(\.ok), [true, true, true, false, false, false])
+        XCTAssertEqual(before.map(\.waits), [false, false, false, false, true, true])
+        XCTAssertEqual(before.map { XcodeTVChecklistView.fix($0, pairsHere: true) },
+                       [nil, nil, nil, pairBelow, pairBelow, pairBelow])
+        XCTAssertEqual(before.map { XcodeTVChecklistView.link(for: $0) }, Array(repeating: nil as String?, count: 6))
+        XCTAssertEqual(before.map { XcodeTVChecklistView.mark(for: $0) },
+                       [.done, .done, .done, .toDo, .waiting, .waiting])
+        XCTAssertEqual(XcodeTVChecklistView.rowsBeforePairing(try F.status(F.statusLine(rows: F.tvRowsFailing)).rows),
+                       before, "the default TV paired in Graft, not yet in Xcode: still another TV's rows")
+        let none = try F.status(F.statusLine(rows: F.twoFailing)).rows
+        XCTAssertEqual(XcodeTVChecklistView.rowsBeforePairing(none), none, "none paired yet")
+        let chooseDefault = "Choose a Default Apple TV in Settings › Apple TV."
+        var askingRows = F.twoFailing
+        askingRows[3] = F.Row(key: "tv-in-graft", ok: false, fix: chooseDefault)
+        let asking = try F.status(F.statusLine(rows: askingRows)).rows
+        XCTAssertEqual(XcodeTVChecklistView.rowsBeforePairing(asking), asking, "several paired, no default")
+        XCTAssertEqual(XcodeTVChecklistView.fix(asking[3], pairsHere: true), chooseDefault,
+                       "a missing default isn't fixed by pairing below")
+
+        let tvC = "0000XXXX-XXXXXXXXXXXXXX0C"
+        let cli = try F.cli(answers: F.Answers(byTV: [tvC: F.statusLine(rows: F.tvRowsFailing)],
+                                               defaultTV: F.statusLine(rows: F.allOK)), test: self)
+        let store = F.store(cli)
+        await store.refresh(tv: nil)
+        XCTAssertEqual(XcodeTVChecklistView.shown(store, tv: nil, pairsHere: false)?.ready, true,
+                       "premise: Settings says Ready for the default TV")
+        let sheet = try XCTUnwrap(XcodeTVChecklistView.shown(store, tv: nil, pairsHere: true))
+        XCTAssertFalse(sheet.ready, "the sheet doesn't")
+        XCTAssertEqual(sheet.rows, before)
+        XCTAssertNil(XcodeTVChecklistView.shown(store, tv: tvC, pairsHere: true), "paired: checking its TV")
+        await store.refresh(tv: tvC)
+        let paired = try XCTUnwrap(XcodeTVChecklistView.shown(store, tv: tvC, pairsHere: true))
+        XCTAssertEqual(paired.rows, try F.status(F.statusLine(rows: F.tvRowsFailing)).rows, "its own answer")
+        XCTAssertFalse(paired.ready)
+    }
+
+    /// A wait for Xcode's setup judged for an Apple TV other than the
+    /// default one (I1) points at that TV's page, whose checklist is the one
+    /// it read: Settings › Apple TV's is the default TV's, and can say Ready
+    /// while that TV isn't. On the app page, the bar's line, tooltip,
+    /// VoiceOver line and button and Build & Install's tooltip, for the pick;
+    /// in Builds, the line, its button, the row's tooltip and its menu note,
+    /// for the TV a build went to. With no pick, a build with no TV of its
+    /// own, or a TV that isn't paired: the line points at Settings › Apple TV.
+    func testAWaitForAnotherTVPointsAtItsOwnPage() throws {
+        let named = PaidOnly.xcodeTVSetup(for: F.otherTVName)
+        XCTAssertEqual(named, "Finish setting up Free Apple ID through Xcode for Example TV 2, on its page.")
+        XCTAssertEqual(XcodeTVText.openTVPage(F.otherTVName), "Open Example TV 2's page")
+        XCTAssertTrue(PaidOnly.isXcodeTVSetup(named))
+        XCTAssertTrue(PaidOnly.isXcodeTVSetup(PaidOnly.xcodeTVSetup))
+        XCTAssertFalse(PaidOnly.isXcodeTVSetup(PaidOnly.xcodeTVChecking))
+        XCTAssertFalse(PaidOnly.isXcodeTVSetup(nil))
+        XCTAssertEqual(PaidOnly.appleTV(.free, xcodeTV: .needsSetup, tv: F.otherTVName), named)
+        XCTAssertEqual(PaidOnly.appleTV(.free, xcodeTV: .needsSetup), PaidOnly.xcodeTVSetup)
+        XCTAssertEqual(PaidOnly.appleTV(.free, xcodeTV: .checking, tv: F.otherTVName), PaidOnly.xcodeTVChecking)
+
+        let tvA = try F.device(F.tvLine)
+        let tvB = try F.device(F.tvLine.replacingOccurrences(of: F.tv, with: F.otherTV)
+            .replacingOccurrences(of: F.tvName, with: F.otherTVName))
+        let devices = [tvA, tvB]
+        func page(_ target: BuildTarget, pick: String?) -> String? {
+            BuildTargetBar.xcodeTVPage(target, pick: pick, devices: devices)?.udid
+        }
+        XCTAssertEqual(page(.needsXcodeTVSetup, pick: F.otherTV), F.otherTV)
+        XCTAssertNil(page(.needsXcodeTVSetup, pick: nil), "the default's: Settings › Apple TV")
+        XCTAssertNil(page(.needsXcodeTVSetup, pick: ""))
+        XCTAssertNil(page(.needsXcodeTVSetup, pick: "0000XXXX-XXXXXXXXXXXXXX0C"), "not paired")
+        XCTAssertNil(page(.checkingXcodeTV, pick: F.otherTV), "nothing to finish yet")
+        XCTAssertEqual(BuildTargetBar.line(for: .needsXcodeTVSetup, platform: .tvos, tvPage: F.otherTVName), named)
+        XCTAssertEqual(BuildTargetBar.line(for: .needsXcodeTVSetup, platform: .tvos), PaidOnly.xcodeTVSetup)
+        XCTAssertEqual(BuildTargetBar.explanation(for: .needsXcodeTVSetup, platform: .tvos, tvPage: F.otherTVName),
+                       named)
+        XCTAssertEqual(BuildTargetBar.announcement(from: .checkingXcodeTV, to: .needsXcodeTVSetup, platform: .tvos,
+                                                   tvPage: F.otherTVName), named)
+        XCTAssertEqual(AppDetailView.buildRefusal(delivery: .sideload, account: .free, platform: .tvos,
+                                                  xcodeTV: .needsSetup, tv: F.otherTVName), named)
+
+        let tvApp = try F.app(platform: "tvos")
+        let toB = try buildRecord(app: "tv", udid: F.otherTV)
+        let unsaid = try buildRecord(app: "tv")
+        XCTAssertEqual(BuildsView.reinstallTVPage(for: toB, devices: devices)?.udid, F.otherTV)
+        XCTAssertNil(BuildsView.reinstallTVPage(for: unsaid, devices: devices), "the default's")
+        XCTAssertNil(BuildsView.reinstallTVPage(for: try buildRecord(app: "tv", udid: "0000XXXX-XXXXXXXXXXXXXX0C"),
+                                                devices: devices), "not paired")
+        func wait(_ build: BuildRecord, _ ready: XcodeTVReadiness) -> (line: String, page: DeviceRecord?)? {
+            BuildsView.xcodeTVWait(builds: [build], apps: [tvApp], account: .free, readiness: { _ in ready },
+                                   tvPage: { BuildsView.reinstallTVPage(for: $0, devices: devices) })
+        }
+        XCTAssertEqual(wait(toB, .needsSetup)?.line, named)
+        XCTAssertEqual(wait(toB, .needsSetup)?.page?.udid, F.otherTV)
+        XCTAssertEqual(wait(unsaid, .needsSetup)?.line, PaidOnly.xcodeTVSetup)
+        XCTAssertNil(wait(unsaid, .needsSetup)?.page)
+        XCTAssertEqual(wait(toB, .checking)?.line, PaidOnly.xcodeTVChecking)
+        XCTAssertNil(wait(toB, .checking)?.page, "nothing to finish yet")
+        XCTAssertNil(wait(toB, .ready))
+        XCTAssertEqual(BuildsView.reinstallRefusal(for: toB, apps: [tvApp], account: .free, xcodeTV: .needsSetup,
+                                                   tv: F.otherTVName), named)
+        XCTAssertEqual(BuildsView.refusalNote(named), "needs setup")
+    }
+
+    /// Two Apple TVs: Example TV the default, ready by its answer, and
+    /// Example TV 2, paired in Graft and not yet in Xcode. `example`, an
+    /// Apple TV app on a free Apple ID, and one build of it, delivered to
+    /// Example TV 2.
+    private func twoTVCLI() throws -> ScriptCLI {
+        let p = AppDetailLayoutTests.printing
+        let defaultTV = F.tvLine.replacingOccurrences(of: #""developer_mode":true"#,
+                                                      with: #""developer_mode":true,"is_default":true"#)
+        let otherTV = F.tvLine.replacingOccurrences(of: F.tv, with: F.otherTV)
+            .replacingOccurrences(of: #""name":"\#(F.tvName)""#, with: #""name":"\#(F.otherTVName)""#)
+        let devicesEnd = #"{"type":"devices-end","count":2,"failed":0}"#
+        return try ScriptCLI(#"""
+        case " $* " in
+          *" --xcode-tv-status --device \#(F.otherTV) "*) printf '%s\n' '\#(F.statusLine(rows: F.tvRowsFailing))' ;;
+          *" --xcode-tv-status "*) printf '%s\n' '\#(F.statusLine(rows: F.allOK))' ;;
+          *" --list "*) \#(p([#"{"type":"account","account":"free"}"#, Self.tvApp])) ;;
+          *" --cached-ipa "*) \#(p([AppDetailLayoutTests.cachedLine()])) ;;
+          *" --builds "*) \#(p([BuildFixtures.buildLine(udid: F.otherTV)])) ;;
+          *" --devices "*) \#(p([defaultTV, otherTV, devicesEnd])) ;;
+        esac
+        exit 0
+        """#, test: self)
+    }
+
+    /// Who the panes sent the person to.
+    private final class Sent {
+        var tvs: [String] = []
+        var settings = 0
+    }
+
+    /// The app page, with Example TV 2 picked and its setup not ready while
+    /// the default's is: the bar names it and opens its page, and Build &
+    /// Install's tooltip names it, with no Open Apple TV settings beside.
+    func testAPickedTVsWaitOpensItsOwnPage() async throws {
+        try AccessibilityTree.requireServed()
+        let cli = try twoTVCLI()
+        let xcodeTV = F.store(cli)
+        let sent = Sent()
+        let (box, config) = try await openAppPage(cli, xcodeTV: xcodeTV, showDevice: { sent.tvs.append($0) })
+        await eventually({ xcodeTV.isReady }, "premise: the default TV is ready")
+        config.pickDevice(F.otherTV, for: "example", name: F.otherTVName)
+        await eventually({ xcodeTV.readiness(for: F.otherTV) == .needsSetup }, "premise: Example TV 2 isn't")
+        settle(box)
+        let named = PaidOnly.xcodeTVSetup(for: F.otherTVName)
+        let nodes = try AccessibilityTree.nodes(in: box.window)
+        let shown = nodes.compactMap { $0.value as? String }
+        XCTAssertTrue(shown.contains(named), "the bar names the TV: \(shown)")
+        XCTAssertFalse(shown.contains(PaidOnly.xcodeTVSetup), "\(shown)")
+        XCTAssertEqual(try buildButton(box).help, named)
+        let buttons = nodes.filter { $0.role == kAXButtonRole }.map(\.name)
+        XCTAssertFalse(buttons.contains(SettingsRow.appleTV.openLabel), "\(buttons)")
+        try clickButton(named: XcodeTVText.openTVPage(F.otherTVName), in: box.window)
+        settle(box, seconds: 0.2)
+        XCTAssertEqual(sent.tvs, [F.otherTV])
+    }
+
+    /// Builds, with a build delivered to Example TV 2, whose setup isn't
+    /// ready while the default's is: the line names it and opens its page,
+    /// and the row's Reinstall… tooltip names it too.
+    func testBuildsWaitForATVsOwnSetupOpensItsPage() async throws {
+        try AccessibilityTree.requireServed()
+        let cli = try twoTVCLI()
+        let config = ConfigStore(runner: cli.runner, notify: { _ in })
+        config.postNote = { _ in }
+        _ = try await config.loadApps()
+        let builds = BuildsStore(runner: cli.runner)
+        _ = try await builds.load()
+        let devices = DevicesStore(runner: cli.runner)
+        devices.announce = { _ in }
+        _ = try await devices.load()
+        let xcodeTV = F.store(cli)
+        await xcodeTV.refresh(tv: nil)
+        await xcodeTV.refresh(tv: F.otherTV)
+        XCTAssertEqual(xcodeTV.readiness, .ready, "premise: the default TV is ready")
+        let sent = Sent()
+        let view = BuildsView(store: builds, config: config, artwork: ArtworkStore(runner: cli.runner),
+                              staged: StagedIPAStore(runner: cli.runner), devices: devices,
+                              settings: SettingsStore(runner: cli.runner), appUpdates: nil, xcodeTV: xcodeTV,
+                              onOpenAppleTVSettings: { sent.settings += 1 }, onOpenTV: { sent.tvs.append($0) })
+        let box = hosted(view, size: NSSize(width: 1100, height: 600))
+        settle(box, seconds: 0.3)
+        let named = PaidOnly.xcodeTVSetup(for: F.otherTVName)
+        let nodes = try AccessibilityTree.nodes(in: box.window)
+        let shown = nodes.compactMap { $0.value as? String }
+        XCTAssertTrue(shown.contains(named), "the line names the TV: \(shown)")
+        let reinstall = try XCTUnwrap(nodes.first { $0.role == kAXButtonRole && $0.name == "Reinstall…" })
+        XCTAssertEqual(reinstall.help, named)
+        let buttons = nodes.filter { $0.role == kAXButtonRole }.map(\.name)
+        XCTAssertFalse(buttons.contains(SettingsRow.appleTV.openLabel), "\(buttons)")
+        try clickButton(named: XcodeTVText.openTVPage(F.otherTVName), in: box.window)
+        settle(box, seconds: 0.2)
+        XCTAssertEqual(sent.tvs, [F.otherTV])
+        XCTAssertEqual(sent.settings, 0)
+    }
+
+    /// One Apple TV paired, Example TV, the default, ready by its answer,
+    /// and `example`, an Apple TV app on a free Apple ID, with one build
+    /// delivered to a TV forgotten since (`forgottenTV`). The stand-in
+    /// answers `--xcode-tv-status --device` for that TV as the CLI does for
+    /// one that isn't paired: its tv-in-graft row asks to add it.
+    private func forgottenTVCLI() throws -> ScriptCLI {
+        let p = AppDetailLayoutTests.printing
+        let defaultTV = F.tvLine.replacingOccurrences(of: #""developer_mode":true"#,
+                                                      with: #""developer_mode":true,"is_default":true"#)
+        let devicesEnd = #"{"type":"devices-end","count":1,"failed":0}"#
+        return try ScriptCLI(#"""
+        case " $* " in
+          *" --xcode-tv-status --device \#(Self.forgottenTV) "*)
+            printf '%s\n' '\#(F.statusLine(rows: F.unpairedTVRows))' ;;
+          *" --xcode-tv-status "*) printf '%s\n' '\#(F.statusLine(rows: F.allOK))' ;;
+          *" --list "*) \#(p([#"{"type":"account","account":"free"}"#, Self.tvApp])) ;;
+          *" --cached-ipa "*) \#(p([AppDetailLayoutTests.cachedLine()])) ;;
+          *" --builds "*) \#(p([BuildFixtures.buildLine(udid: Self.forgottenTV)])) ;;
+          *" --devices "*) \#(p([defaultTV, devicesEnd])) ;;
+        esac
+        exit 0
+        """#, test: self)
+    }
+
+    /// S1 in Builds: a build delivered to an Apple TV forgotten since waits
+    /// for no setup Settings › Apple TV can't finish. No setup line and no
+    /// Open Apple TV settings, its Reinstall… opens (to say the TV isn't
+    /// connected), and Builds doesn't ask about that TV.
+    func testABuildForAForgottenTVDoesntWaitForItsSetup() async throws {
+        try AccessibilityTree.requireServed()
+        let cli = try forgottenTVCLI()
+        let config = ConfigStore(runner: cli.runner, notify: { _ in })
+        config.postNote = { _ in }
+        _ = try await config.loadApps()
+        let builds = BuildsStore(runner: cli.runner)
+        _ = try await builds.load()
+        let devices = DevicesStore(runner: cli.runner)
+        devices.announce = { _ in }
+        _ = try await devices.load()
+        let xcodeTV = F.store(cli)
+        let view = BuildsView(store: builds, config: config, artwork: ArtworkStore(runner: cli.runner),
+                              staged: StagedIPAStore(runner: cli.runner), devices: devices,
+                              settings: SettingsStore(runner: cli.runner), appUpdates: nil, xcodeTV: xcodeTV,
+                              onOpenAppleTVSettings: {}, onOpenTV: { _ in })
+        let box = hosted(view, size: NSSize(width: 1100, height: 600))
+        await eventually({ xcodeTV.isReady }, "premise: the default's answer: \(cli.argv())")
+        settle(box, seconds: 0.3)
+        let nodes = try AccessibilityTree.nodes(in: box.window)
+        let shown = nodes.compactMap { $0.value as? String }
+        XCTAssertFalse(shown.contains { PaidOnly.isXcodeTVSetup($0) }, "a setup line: \(shown)")
+        let buttons = nodes.filter { $0.role == kAXButtonRole }.map(\.name)
+        XCTAssertFalse(buttons.contains(SettingsRow.appleTV.openLabel), "\(buttons)")
+        let reinstall = try XCTUnwrap(nodes.first { $0.role == kAXButtonRole && $0.name == "Reinstall…" })
+        XCTAssertNotEqual(reinstall.enabled, false, "Reinstall… waits: \(reinstall.help ?? "")")
+        XCTAssertFalse(cli.argv().contains { $0.contains(Self.forgottenTV) }, "asked about it: \(cli.argv())")
+    }
+
+    /// S1 on the app page: a pick of an Apple TV forgotten since says it
+    /// isn't paired, with ✕ to clear it, not a setup Settings › Apple TV
+    /// can't finish, and the page doesn't ask about that TV.
+    func testAPickOfAForgottenTVSaysItIsntPaired() async throws {
+        try AccessibilityTree.requireServed()
+        let cli = try forgottenTVCLI()
+        let xcodeTV = F.store(cli)
+        let (box, config) = try await openAppPage(cli, xcodeTV: xcodeTV)
+        await eventually({ xcodeTV.isReady }, "premise: the default is ready: \(cli.argv())")
+        config.pickDevice(Self.forgottenTV, for: "example", name: Self.forgottenTVName)
+        // Time for the page's check of its pick to start, were there one.
+        try await Task.sleep(nanoseconds: 500_000_000)
+        settle(box)
+        let missing = BuildTarget.overrideMissing(udid: Self.forgottenTV, name: Self.forgottenTVName)
+        let shown = try AccessibilityTree.nodes(in: box.window).compactMap { $0.value as? String }
+        XCTAssertTrue(shown.contains(BuildTargetBar.line(for: missing, platform: .tvos)), "\(shown)")
+        XCTAssertFalse(shown.contains { PaidOnly.isXcodeTVSetup($0) }, "a setup line: \(shown)")
+        let build = try buildButton(box)
+        XCTAssertEqual(build.enabled, false, "premise: a build waits for a TV that isn't paired")
+        XCTAssertEqual(build.help, BuildTargetBar.explanation(for: missing, account: .free))
+        XCTAssertFalse(cli.argv().contains { $0.contains(Self.forgottenTV) }, "asked about it: \(cli.argv())")
+    }
+
     // MARK: Install without extensions
 
     private static let otherTV = "0000XXXX-XXXXXXXXXXXXXX0B"
@@ -1558,6 +3228,8 @@ final class XcodeTVTests: XCTestCase {
         let (box, config) = try await openAppPage(cli, xcodeTV: xcodeTV)
         await eventually({ xcodeTV.isReady }, "premise: Xcode's setup is ready")
         config.pickDevice(Self.otherTV, for: "example", name: Self.otherTVName)
+        // The gate reads the picked TV's own answer, which the page asks for.
+        await eventually({ xcodeTV.isReady(for: Self.otherTV) }, "premise: the picked TV's setup is ready")
         settle(box)
         XCTAssertNotEqual(try buildButton(box).enabled, false, "premise: Build & Install opens")
 
@@ -1637,8 +3309,10 @@ final class XcodeTVTests: XCTestCase {
         return record
     }
 
-    private func buildRecord(app: String) throws -> BuildRecord {
-        let line = #"{"type":"build-record","id":7,"timestamp":"2026-11-17T10:00:00","app":"\#(app)","bundle_id":"com.example.app","version":"1.0","tweaks":[],"ipa_path":"/b/x.ipa","ipa_sha256":null,"log_path":null,"signing_team":null,"udid":null,"success":true,"error":null,"target":"device"}"#
+    /// A build of `app` that installed, on `udid` when given.
+    private func buildRecord(app: String, udid: String? = nil) throws -> BuildRecord {
+        let delivered = udid.map { "\"\($0)\"" } ?? "null"
+        let line = #"{"type":"build-record","id":7,"timestamp":"2026-11-17T10:00:00","app":"\#(app)","bundle_id":"com.example.app","version":"1.0","tweaks":[],"ipa_path":"/b/x.ipa","ipa_sha256":null,"log_path":null,"signing_team":null,"udid":\#(delivered),"success":true,"error":null,"target":"device"}"#
         guard case let .buildRecord(record)? = line.buildEvents().first else {
             throw XCTSkip("build-record fixture did not decode")
         }

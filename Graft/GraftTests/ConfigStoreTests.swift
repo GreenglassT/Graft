@@ -1711,11 +1711,24 @@ extension ConfigStoreTests {
             remaining: ["delta", "bravo"],
             error: CLIError.reported("config.yaml is not writable")
         )
-        XCTAssertTrue(message.contains("Some Tweak"))
-        XCTAssertTrue(message.contains("config.yaml is not writable"))
-        XCTAssertTrue(message.contains("already detached from example"))
-        XCTAssertTrue(message.contains("Still attached to delta, bravo"))
-        XCTAssertTrue(message.contains("was not deleted"))
+        XCTAssertEqual(message,
+                       "Couldn't finish removing Some Tweak: config.yaml is not writable. "
+                       + "It was already detached from example — that has been applied. "
+                       + "Still attached to delta, bravo. The file was not deleted.")
+    }
+
+    /// The CLI's words can end in a path, which `CLIFailure.sentence` closes
+    /// with no period: the next sentence still starts as one.
+    func test_a_partial_detach_whose_error_ends_in_a_path_reads_as_two_sentences() {
+        let tweak = TweakRecord(filename: "some-tweak.deb", sizeBytes: 10, usedBy: [], name: "Some Tweak")
+        let message = TweaksView.partialDetachMessage(
+            tweak: tweak, detached: ["example"], remaining: [],
+            error: CLIError.reported("couldn't write /private/tmp/example/config.yaml")
+        )
+        XCTAssertEqual(message,
+                       "Couldn't finish removing Some Tweak: couldn't write /private/tmp/example/config.yaml. "
+                       + "It was already detached from example — that has been applied. "
+                       + "The file was not deleted.")
     }
 
     /// Failing on the very first app has nothing to report as applied — and

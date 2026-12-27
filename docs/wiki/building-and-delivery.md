@@ -204,6 +204,8 @@ app version** go to the Trash (default 2; `0` keeps only the build just made).
   shipped.
 - Builds you can reinstall are kept first. An archive left by a build whose
   install failed only keeps a slot none of those needs.
+- Archives an Apple TV needs for its weekly re-sign are kept as well, at any
+  `archive_keep`.
 - Archives go to the Trash, not straight to deletion, so the space comes back
   when you empty it. IPAs in IPAs are never pruned.
 

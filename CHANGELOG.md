@@ -3,6 +3,73 @@
 What changed in each release of Graft, newest first. Each release's download
 is on [GitHub Releases](https://github.com/GreenglassT/Graft/releases).
 
+## 2.8.1 (2026-12-22)
+
+Fixes for Apple TV on a free Apple ID, and for buttons that looked ready
+while Graft was busy.
+
+### Changed
+
+- On a free Apple ID, Settings' account line reads "Free Apple ID", and its
+  detail says iPhone and iPad apps run in LiveContainer and Apple TV apps
+  sign through your own Xcode.
+- In Edit App, an Apple TV app's automatic profile switch on a free Apple ID
+  says "With a free Apple ID, Xcode makes an Apple TV app's profile."
+- Edit App's empty Version number and Minimum iOS fields show "App's own". A
+  version number that breaks the format rule says so on its own line under
+  the field, and the form's groups sit on the sheet's background.
+- Add Apple TV is as tall as each pairing step needs, up to 480 points, so
+  its buttons stay on screen in the smallest window. Longer content scrolls
+  above them.
+- Messages from the command line read as sentences in Edit App and Tweaks,
+  a crash's message keeps its detail, and Builds' "wait for it to finish"
+  note names the app.
+
+### Fixed
+
+- On a free Apple ID, pairing an Apple TV ignores an App Store Connect key
+  left in Graft's settings, and never sends you to Apple's developer
+  website.
+- With more than one Apple TV, each TV's page and Settings show that TV's
+  own Xcode setup, and Build & Install is judged for the TV the build goes
+  to. The Default Apple TV picker locks only while the Xcode or Apple ID
+  steps need setup.
+- When a build waits on Xcode setup for an Apple TV that isn't the default,
+  its line names that TV, and Open <TV>'s page goes to it.
+- Leaving a page while the Xcode checklist checks leaves no failure behind,
+  and coming back checks again. A failed check offers Try again, in the
+  header, and on the row "The Apple TV paired in Xcode" when Xcode's device
+  list can't be read. A new Default Apple TV is checked right away.
+- When Xcode's device tool answers with nothing, Graft says it couldn't read
+  the device list.
+- Building an Apple TV app on a free Apple ID without installing checks
+  Xcode's setup for the TV the app is signed for.
+- A build's warning about features an Apple TV app won't have leaves out the
+  beta-reports entry, which isn't a feature.
+- When an Apple TV app asks for an app group its profile doesn't grant, the
+  warning that it will probably crash leaves out the advice to run it in
+  LiveContainer, which runs only on iPhone and iPad.
+- When an Apple TV app asks for more memory than its profile allows, the
+  warning says tvOS may close it.
+- On a free Apple ID, Add App takes an Apple TV IPA once Xcode and its Apple
+  ID are set up, with several Apple TVs and no default, or with the default
+  TV's own steps still to do.
+- After you switch to another free Apple ID team, the weekly re-sign signs
+  the Apple TV app under the new team. The TV gets it as a second copy, as a
+  fresh build would, and you can delete the old one.
+- An Apple TV app whose 7 days end while another build runs is signed again
+  as soon as that build finishes, with one TV or several.
+- Cleaning up old builds keeps the archive each Apple TV app needs for its
+  re-sign, at any keep setting.
+- Forgetting the last Apple TV ends Graft's background re-sign work for it.
+- While a device check runs, Build & Install, Build without installing,
+  Build for this Mac and the App menu's Build wait, and their tooltips say
+  why.
+- An update waiting for a device reads its plan again at the next device
+  listing when the last read failed.
+- An app page's tweak rows fill in after a tweak library read failed in
+  Canister or Repos.
+
 ## 2.8 (2026-12-19)
 
 An Apple TV takes apps on a free Apple ID, through your own Xcode.

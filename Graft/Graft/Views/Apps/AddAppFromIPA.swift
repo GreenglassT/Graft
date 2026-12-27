@@ -172,7 +172,7 @@ enum FromIPA {
     /// ID, until Xcode's setup is ready (spec §5.1). Then it adds as
     /// Sideload, as on a paid account (`request`). While the first check
     /// runs it says so. `xcodeTV` nil: no Xcode route here, which says
-    /// nothing, as before it.
+    /// nothing.
     static func xcodeTVLine(_ record: IPAInfoRecord, account: AccountMode?, xcodeTV: XcodeTVReadiness?) -> String? {
         guard record.isAppleTV, let xcodeTV else { return nil }
         return PaidOnly.appleTV(account, xcodeTV: xcodeTV)

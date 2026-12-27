@@ -14,9 +14,19 @@ import SwiftUI
 /// **A free Apple ID** (spec §5.1) opens it before Xcode's setup is ready:
 /// the setup checklist is above pairing, and pairing is still the PIN on the
 /// TV. Its row for the TV paired in Graft (`tv-in-graft`) says to pair it
-/// below, not to open this sheet. Once paired, the checklist is read again;
+/// below, not to open this sheet. While it hasn't paired, it shows no other
+/// TV's rows or Ready (`XcodeTVChecklistView.rowsBeforePairing`). Once
+/// paired, the checklist asks about that TV and draws its own answer;
 /// there are no developer-portal steps and no tvOS profile, since the
 /// person's own Xcode registers the TV and signs.
+///
+/// With the checklist above, the sheet stops at the room a sheet has and
+/// its content scrolls. The PIN field and Pair, the choice of Apple TV, and
+/// why pairing failed are scrolled into view above the footer
+/// (`scrollsToState`); the other states show from the top. While the
+/// checklist waits for the paired TV's answer it has no rows, and the sheet
+/// keeps the height it had when pairing ended until that answer, or a
+/// failure for it, lands (`shownHeight`).
 struct AddAppleTVSheet: View {
     @ObservedObject var store: AppleTVStore
     @ObservedObject var settings: SettingsStore
@@ -31,16 +41,38 @@ struct AddAppleTVSheet: View {
     /// A tvOS profile Settings refused, in its words (review S4).
     @State private var profileError: String?
     @FocusState private var pinFocused: Bool
+    /// The content's own height, measured inside the scroll view, and the
+    /// footer's (its divider and buttons): what the sheet's height follows.
+    /// Nil until the first layout measures them.
+    @State private var contentHeight: CGFloat?
+    @State private var footerHeight: CGFloat?
+    /// The PIN, the choices or the failure were scrolled into view
+    /// (`scrollsToState`): the next state scrolls back to the top.
+    @State private var scrolledToState = false
+    /// The sheet's height at its last measure before pairing ended: what a
+    /// free Apple ID's sheet keeps until the paired TV's answer lands
+    /// (`shownHeight`).
+    @State private var heightBeforePaired: CGFloat?
 
     static let title = "Add Apple TV"
     /// The sheet's width. Fixed, as the app's other sheets are: a sheet
     /// with a range opened at the narrow end of it (520 of 520 to 560).
     static let width: CGFloat = 560
-    /// The height it opens at. A free Apple ID's sheet before pairing (the
-    /// checklist, with Xcode's pairing how-to whole, then the instructions
-    /// and "Looking for an Apple TV…") needs about 496; 520 leaves room, and
-    /// fits under the window's toolbar at its minimum size (560 high).
-    static let idealHeight: CGFloat = 520
+    /// The tallest the sheet grows: the room a sheet has in Graft's window
+    /// at its smallest (`Metrics.sheetRoom`), so its footer stays in the
+    /// window. Past it, the content scrolls above the footer.
+    static let maxHeight: CGFloat = Metrics.sheetRoom
+
+    /// The sheet's height: its content's and its footer's, so a short state
+    /// (searching, a PIN) leaves no empty space and a long one (the
+    /// developer-portal steps) shows whole, up to `maxHeight`; a free Apple
+    /// ID's checklist with pairing below it scrolls there. Rounded up, so
+    /// the content never scrolls by a fraction of a point. `maxHeight` until
+    /// both are measured.
+    static func height(content: CGFloat?, footer: CGFloat?) -> CGFloat {
+        guard let content, let footer else { return maxHeight }
+        return min((content + footer).rounded(.up), maxHeight)
+    }
     static let instructions = "On the Apple TV, open Settings › Remotes and Devices › Remote App and Devices "
         + "and leave it open. Keep this Mac on the same network."
     static let searchingLine = "Looking for an Apple TV waiting to pair…"
@@ -75,46 +107,155 @@ struct AddAppleTVSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: Metrics.sectionGap) {
-                    Text(Self.title)
-                        .font(AppFont.title)
-                        .foregroundStyle(Palette.text)
-                        .accessibilityAddTraits(.isHeader)
-                    if let checklist = freeChecklist {
-                        XcodeTVChecklistView(store: checklist, tv: pairedUDID, pairsHere: true)
-                        Divider().background(Palette.line)
+            ScrollViewReader { reader in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Metrics.sectionGap) {
+                        Text(Self.title)
+                            .font(AppFont.title)
+                            .foregroundStyle(Palette.text)
+                            .accessibilityAddTraits(.isHeader)
+                        if let checklist = freeChecklist {
+                            XcodeTVChecklistView(store: checklist, tv: pairedUDID, pairsHere: true)
+                            Divider().background(Palette.line)
+                        }
+                        Text(Self.instructions)
+                            .font(AppFont.body)
+                            .foregroundStyle(Palette.textMuted)
+                            .fixedSize(horizontal: false, vertical: true)
+                        // With the bottom margin under it, so a scroll to it
+                        // shows that margin above the footer, as a sheet
+                        // that fits does.
+                        stateView
+                            .padding(.bottom, Metrics.paneGutter)
+                            .id(ScrollTarget.state)
                     }
-                    Text(Self.instructions)
-                        .font(AppFont.body)
-                        .foregroundStyle(Palette.textMuted)
-                        .fixedSize(horizontal: false, vertical: true)
-                    stateView
+                    .padding([.top, .horizontal], Metrics.paneGutter)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .id(ScrollTarget.top)
+                    // Measured inside the scroll view, at its whole height:
+                    // what the sheet would need to show it all.
+                    .background(GeometryReader { proxy in
+                        Color.clear.preference(key: AddAppleTVContentHeight.self, value: proxy.size.height)
+                    })
+                }
+                .onPreferenceChange(AddAppleTVContentHeight.self) { height in
+                    contentHeight = height
+                    noteHeight(content: height, footer: footerHeight)
+                }
+                // The first measure, as the sheet opens, and any change
+                // above the state view while it waits on the person.
+                .onChange(of: contentHeight) { _ in
+                    if Self.scrollsToState(store.pairing) { scrollToState(reader, store.pairing) }
+                }
+                .onChange(of: store.pairing) { pairing in
+                    if Self.scrollsToState(pairing) {
+                        scrollToState(reader, pairing)
+                    } else if scrolledToState {
+                        // The other states show from the top, as they do
+                        // when nothing scrolled.
+                        scrolledToState = false
+                        reader.scrollTo(ScrollTarget.top, anchor: .top)
+                    }
+                }
+            }
+            VStack(spacing: 0) {
+                Divider().background(Palette.line)
+                HStack {
+                    if case .failed = store.pairing {
+                        Button(Self.tryAgainLabel) { pin = ""; store.startPairing() }
+                    }
+                    Spacer()
+                    Button(store.isPairing ? "Cancel" : "Close") {
+                        if store.isPairing { store.cancelPairing() }
+                        dismiss()
+                    }
+                    .keyboardShortcut(.cancelAction)
                 }
                 .padding(Metrics.paneGutter)
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            Divider().background(Palette.line)
-            HStack {
-                if case .failed = store.pairing {
-                    Button(Self.tryAgainLabel) { pin = ""; store.startPairing() }
-                }
-                Spacer()
-                Button(store.isPairing ? "Cancel" : "Close") {
-                    if store.isPairing { store.cancelPairing() }
-                    dismiss()
-                }
-                .keyboardShortcut(.cancelAction)
+            .background(GeometryReader { proxy in
+                Color.clear.preference(key: AddAppleTVFooterHeight.self, value: proxy.size.height)
+            })
+            .onPreferenceChange(AddAppleTVFooterHeight.self) { height in
+                footerHeight = height
+                noteHeight(content: contentHeight, footer: height)
             }
-            .padding(Metrics.paneGutter)
         }
-        .frame(width: Self.width)
-        .frame(minHeight: 380, idealHeight: Self.idealHeight)
+        .frame(width: Self.width, height: shownHeight)
         .background(Palette.bg)
         .task {
             store.reset()
             if store.pairing == .idle { store.startPairing() }
         }
+    }
+
+    /// Where the scroll view scrolls to: the content's top, and the state
+    /// view with the bottom margin under it.
+    private enum ScrollTarget: Hashable {
+        case top, state
+    }
+
+    /// The states that wait on the person below the content's fold: the PIN
+    /// field and Pair, a button for each Apple TV waiting, or why pairing
+    /// failed, which Try again and Close in the footer act on. They scroll
+    /// into view (`stateAnchor`) on any account. A sheet that fits its
+    /// content doesn't scroll, so there it changes nothing; a free Apple
+    /// ID's checklist above them, or a long failure, is what takes them past
+    /// the fold. Searching and pairing show the top.
+    static func scrollsToState(_ pairing: AppleTVStore.Pairing) -> Bool {
+        switch pairing {
+        case .needsPIN, .choosing, .failed: return true
+        default: return false
+        }
+    }
+
+    /// Where the state view sits once scrolled into view: its bottom at the
+    /// footer's divider for the PIN and the choices, which are short. A
+    /// failure's top at the visible part's top, so a long one shows how it
+    /// starts. The state view is the content's last part, so the scroll
+    /// stops at the content's end: a short failure sits right above the
+    /// footer, as the PIN does.
+    static func stateAnchor(_ pairing: AppleTVStore.Pairing) -> UnitPoint {
+        if case .failed = pairing { return .top }
+        return .bottom
+    }
+
+    /// Each scroll is the last thing its closure does, and happens during
+    /// the update that changed the state. A state written after it in that
+    /// update can lose it (a test saw one run in three); one asked for on
+    /// the next turn of the run loop was lost in most runs.
+    private func scrollToState(_ reader: ScrollViewProxy, _ pairing: AppleTVStore.Pairing) {
+        scrolledToState = true
+        reader.scrollTo(ScrollTarget.state, anchor: Self.stateAnchor(pairing))
+    }
+
+    /// The sheet's height as drawn: its content's and footer's, but while a
+    /// free Apple ID's checklist waits for the paired TV's answer, no less
+    /// than the height it had when pairing ended (`heightBeforePaired`).
+    private var shownHeight: CGFloat {
+        let height = Self.height(content: contentHeight, footer: footerHeight)
+        guard let held = heightBeforePaired, awaitsPairedAnswer else { return height }
+        return max(height, held)
+    }
+
+    /// Once a free Apple ID's sheet has paired, its checklist asks about the
+    /// new TV and draws no rows until that TV's answer, or a failure for it,
+    /// lands. True until then. A failure counts only while no check of the
+    /// TV runs: the store keeps a TV's failure until an answer comes, so the
+    /// one from an earlier check (before the TV was forgotten and added
+    /// again, say) is still there while the new check runs.
+    private var awaitsPairedAnswer: Bool {
+        guard let checklist = freeChecklist, let udid = pairedUDID,
+              checklist.status(for: udid) == nil else { return false }
+        return checklist.checkFailure(for: udid) == nil || checklist.isChecking(udid)
+    }
+
+    /// Keeps the height a measure gives the sheet while it hasn't paired.
+    /// The measure of the paired content comes with the store already
+    /// paired, so it's left out, and the height before it is kept.
+    private func noteHeight(content: CGFloat?, footer: CGFloat?) {
+        guard pairedUDID == nil else { return }
+        heightBeforePaired = Self.height(content: content, footer: footer)
     }
 
     /// The Xcode route's store on a free Apple ID; nil otherwise.
@@ -123,8 +264,9 @@ struct AddAppleTVSheet: View {
     }
 
     /// The TV this run paired, once it has: the checklist asks about it
-    /// then, which reads it again (a TV not asked about yet isn't held back
-    /// by the 5 s between checks).
+    /// then, and draws its answer, checking until it lands (each TV has its
+    /// own 5 s between checks). Nil while it hasn't paired: the default's
+    /// answer, without another TV's rows.
     private var pairedUDID: String? {
         if case let .paired(udid, _, _, _) = store.pairing { return udid }
         return nil
@@ -285,4 +427,16 @@ struct PortalStepsView: View {
             }
         }
     }
+}
+
+/// Add Apple TV's content's own height, from inside its scroll view.
+private struct AddAppleTVContentHeight: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+/// Add Apple TV's footer's height: its divider and its buttons.
+private struct AddAppleTVFooterHeight: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }

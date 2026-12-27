@@ -178,14 +178,39 @@ def signed(
 
 
 LC_SEGMENT_64 = 0x19
+S_ZEROFILL = 0x1
 
 
-def section_64(sectname: str, segname: str, offset: int, size: int) -> bytes:
-    """A `section_64` at file `offset`, `size` bytes long."""
+def section_64(sectname: str, segname: str, offset: int, size: int, *, addr: int = 0, flags: int = 0) -> bytes:
+    """A `section_64` at file `offset`, `size` bytes long, at vm address `addr`."""
     return struct.pack("<16s16sQQIIIIIIII", sectname.encode(), segname.encode(),
-                       0, size, offset, 2, 0, 0, 0, 0, 0, 0)
+                       addr, size, offset, 2, 0, 0, flags, 0, 0, 0)
 
 
 def segment_64_cmd(segname: str, sections: list[bytes]) -> bytes:
     return struct.pack("<II16sQQQQiiII", LC_SEGMENT_64, 72 + 80 * len(sections), segname.encode(),
                        0, 0, 0, 0, 5, 5, len(sections), 0) + b"".join(sections)
+
+
+#: Where x86_64_image puts __text: its file offset and vm address.
+TEXT_OFF = 0x1000
+TEXT_ADDR = 0x100001000
+#: Its zero-fill __DATA,__data by default: 16 MB from 2 MB past __text, so
+#: a 4-byte displacement of 3 ASCII bytes and a NUL from __text lands in it.
+DATA_RANGE = (0x100200000, 0x1000000)
+
+
+def x86_64_image(text: bytes, cstring: bytes = b"", *, cputype: int = CPU_X86_64,
+                 data: tuple[int, int] = DATA_RANGE) -> bytes:
+    """A thin image with its sections at vm addresses: `text` as
+    __TEXT,__text at TEXT_OFF (vm TEXT_ADDR), `cstring` as __TEXT,__cstring
+    right after it, and a zero-fill __DATA,__data of (vm address, size)
+    `data`, with no bytes in the file."""
+    head = thin([
+        segment_64_cmd("__TEXT", [
+            section_64("__text", "__TEXT", TEXT_OFF, len(text), addr=TEXT_ADDR),
+            section_64("__cstring", "__TEXT", TEXT_OFF + len(text), len(cstring), addr=TEXT_ADDR + len(text)),
+        ]),
+        segment_64_cmd("__DATA", [section_64("__data", "__DATA", 0, data[1], addr=data[0], flags=S_ZEROFILL)]),
+    ], cputype=cputype)
+    return head + b"\0" * (TEXT_OFF - len(head)) + text + cstring

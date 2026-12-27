@@ -1558,6 +1558,34 @@ def test_others_files_in_the_app_are_not_scanned_and_graft_s_own_are_whole(tmp_p
         own.unlink()
 
 
+def test_a_term_that_is_only_an_x86_64_relative_address_passes_and_is_printed(tmp_path, monkeypatch, capsys):
+    """2.8 failed on a short term that was a lea's displacement in the main
+    executable's Intel slice. Such a term passes the check, and its note is
+    printed under it, so the release still shows each one."""
+    from . import macho_builder as mb
+    path = tmp_path / "private" / "scrub-denylist.txt"
+    path.parent.mkdir()
+    path.write_text("# placeholders only\nExample Game\nQv7\n")
+    monkeypatch.setenv("GRAFT_SCRUB_DENYLIST", str(path))
+    monkeypatch.delenv("GRAFT_SKIP_DENYLIST", raising=False)
+    app = _fake_app(tmp_path)
+    (app / "Contents" / "MacOS").mkdir()
+    pad = b"\xcc" * 16
+    image = mb.x86_64_image(pad + b"\x48\x8d\x3d" + b"Qv7\0" + pad)
+    (app / "Contents" / "MacOS" / "Graft").write_bytes(image)
+    note = (f"      note: Graft.app/Contents/MacOS/Graft: the deny-list's line 3, cleared as an x86_64 relative "
+            f"address in machine code at offset {image.index(b'Qv7'):#x}")
+    report = vb.Report()
+    vb.check_no_denylisted_names(app, report)
+    assert report.results == [(vb.DENYLIST_CHECK, True)]
+    out = capsys.readouterr().out
+    assert note in out.splitlines() and "qv7" not in out.lower()
+    (app / "Contents" / "MacOS" / "Graft").write_bytes(image + b"for Example Game")
+    vb.check_no_denylisted_names(app, report)
+    assert report.results[-1] == (vb.DENYLIST_CHECK, False)
+    assert note in capsys.readouterr().out.splitlines(), "printed beside a failure too"
+
+
 # ---------------------------------------------------------------- the Intel bundle (--arch x86_64)
 
 IOS_FW = "Contents/Resources/GraftPython/lib/python3.13/site-packages/cyan/extras/Orion.framework/Orion"

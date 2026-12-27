@@ -815,6 +815,14 @@ final class CLIRunnerTests: XCTestCase {
         }
     }
 
+    /// A crash's traceback is not `_fatal`'s shape: the banner keeps all of it.
+    func test_after_label_keeps_a_crashs_traceback() {
+        let stderr = "Traceback (most recent call last):\n  File \"graft.py\", line 3, in main\nKeyError: 'name'\n"
+        let kept = "exit 1: KeyError: 'name'\nTraceback (most recent call last):\n  File \"graft.py\", line 3, in main"
+        XCTAssertEqual(CLIFailure.afterLabel(exitCode: 1, stderr: stderr), kept)
+        XCTAssertEqual(CLIFailure.afterLabel(exited(stderr)), kept)
+    }
+
     func test_after_label_leaves_any_other_error_alone() {
         let foundation = NSError(domain: NSCocoaErrorDomain, code: 260, userInfo: [
             NSLocalizedDescriptionKey: "The file couldn't be opened.",

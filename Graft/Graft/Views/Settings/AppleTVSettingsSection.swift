@@ -17,16 +17,17 @@ import SwiftUI
 /// that route (`xcodeTV`): the row says "Free Apple ID through Xcode", Ready
 /// or Needs setup, with the setup checklist until it's ready. Add Apple TV…
 /// opens at once, since its sheet holds the checklist; the Default Apple TV
-/// once the setup is ready (or the checklist asks for one). **The tvOS
+/// once Xcode and its Apple ID are set up (or the checklist asks for one). **The tvOS
 /// profile isn't shown on a free Apple ID** (spec §5.2's amendment): Xcode
 /// makes a free Apple ID's profiles, so the field could only show grayed
 /// out, which read as locked.
 ///
 /// **The Default Apple TV applies at once**, as Settings' other pickers do
-/// (`SettingsView.appliedAtOnce`), and a pick that moves it re-reads the
-/// device list. **The tvOS profile is Settings' draft**
-/// (`SettingsStore.draft`): a typed path waits for the Save under it, with
-/// Revert beside it, which act on this row's field alone.
+/// (`SettingsView.appliedAtOnce`), and a pick that changes it re-reads the
+/// device list. On a free Apple ID, a saved change also checks Xcode's setup
+/// for the default again (`rechecksXcodeTV`). **The tvOS profile is
+/// Settings' draft** (`SettingsStore.draft`): a typed path waits for the Save
+/// under it, with Revert beside it, which act on this row's field alone.
 struct AppleTVSettingsSection: View {
     @ObservedObject var store: SettingsStore
     /// The paired TVs, for the Default Apple TV row: `ContentView`'s store,
@@ -38,7 +39,7 @@ struct AppleTVSettingsSection: View {
     /// (`SettingsView.onAddAppleTV`).
     var onAddAppleTV: (() -> Void)?
     /// A free Apple ID's Apple TV through Xcode: `ContentView`'s store. Nil,
-    /// in a test of something else, keeps every control paid-only, as before.
+    /// in a test of something else, keeps every control paid-only.
     @ObservedOptionalObject var xcodeTV: XcodeTVStore? = nil
 
     /// The row's name: what anything pointing here names ("Settings › Apple
@@ -48,19 +49,40 @@ struct AppleTVSettingsSection: View {
     static let addLabel = "Add Apple TV…"
 
     /// Why Add Apple TV… is disabled, or nil: on a free Apple ID with no
-    /// Xcode route here, as before it. With one, it opens before the setup
-    /// is ready: its sheet holds the checklist (spec §5.1).
+    /// Xcode route here. With one, it opens before the setup is ready: its
+    /// sheet holds the checklist (spec §5.1).
     static func addLock(account: AccountMode?, xcodeTVRoute: Bool) -> String? {
         account.isFree && !xcodeTVRoute ? PaidOnly.settings : nil
     }
 
     /// Why the Default Apple TV is disabled, or nil: a free Apple ID's opens
-    /// once Xcode's setup is ready, and while the checklist asks for a
-    /// default (several Apple TVs paired, none the default), since this
-    /// picker is how. `xcodeTV` nil: no Xcode route, as before it.
+    /// once `xcodeTV`, the rows about Xcode and its Apple ID, is ready (a row
+    /// about a TV never locks it: choosing a TV that is set up is the way past
+    /// one that isn't), and while the checklist asks for a default (several
+    /// Apple TVs paired, none the default), since this picker is how.
+    /// `xcodeTV` nil: no Xcode route, so the paid-only reason.
     static func defaultTVLock(account: AccountMode?, xcodeTV: XcodeTVReadiness?, asksForDefaultTV: Bool = false) -> String? {
         if asksForDefaultTV, xcodeTV != nil { return nil }
         return PaidOnly.appleTV(account, xcodeTV: xcodeTV, otherwise: PaidOnly.settings)
+    }
+
+    /// `defaultTVLock` from the window's store: the rows about Xcode and its
+    /// Apple ID (`XcodeTVStore.accountReadiness`), never the default TV's own.
+    static func defaultTVLock(account: AccountMode?, store: XcodeTVStore?) -> String? {
+        defaultTVLock(account: account, xcodeTV: store?.accountReadiness,
+                      asksForDefaultTV: store?.asksForDefaultTV ?? false)
+    }
+
+    /// Whether the saved Default Apple TV changing from `previous` to
+    /// `current` (each nil before the settings were read) checks Xcode's
+    /// setup for the default again: on a free Apple ID, once the settings
+    /// were read. The checklist's answer for the default is the old
+    /// default's ("Choose a Default Apple TV" under the picker, or another
+    /// TV's Ready), so it's checked again at once, past the 5 s, "Ask each
+    /// time" included. It goes by the saved value, so a pick written by
+    /// another control's call (`SettingsStore.writeWanted`) counts too.
+    static func rechecksXcodeTV(from previous: String??, to current: String??, account: AccountMode?) -> Bool {
+        account.isFree && previous != nil && current != nil && previous != current
     }
 
     /// Whether the tvOS profile shows: on a paid account (or one not known
@@ -98,8 +120,7 @@ struct AppleTVSettingsSection: View {
                     if SettingsView.showsDefaultTV(devices: devicesStore.devices,
                                                    saved: store.settings?.defaultTVUDID) {
                         defaultTVPicker
-                            .paidOnly(Self.defaultTVLock(account: account, xcodeTV: xcodeTV?.readiness,
-                                                         asksForDefaultTV: xcodeTV?.asksForDefaultTV ?? false))
+                            .paidOnly(Self.defaultTVLock(account: account, store: xcodeTV))
                             // Usable while a write runs, as Builds' controls
                             // are; frozen while config.yaml doesn't parse.
                             .disabled(store.parseError != nil)
@@ -117,6 +138,12 @@ struct AppleTVSettingsSection: View {
                     }
                 }
             }
+        }
+        // The saved Default Apple TV changed, whichever call wrote it: Xcode's
+        // setup for the default, checked again at once (`rechecksXcodeTV`).
+        .onChangeWithPrevious(of: store.settings.map(\.defaultTVUDID)) { previous, current in
+            guard Self.rechecksXcodeTV(from: previous, to: current, account: account), let xcodeTV else { return }
+            Task { await xcodeTV.refresh(tv: nil, force: true) }
         }
     }
 

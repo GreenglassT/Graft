@@ -585,11 +585,16 @@ struct TweaksView: View {
     /// Static and pure so a test can read it: this is the only message in the
     /// pane describing a partially-applied change, and leaving it vague sends
     /// the user hunting through three apps' configs by hand.
+    ///
+    /// The first sentence ends in the CLI's words, which can end in a path or
+    /// a file name with no period (`CLIFailure.sentence`), so the rest is
+    /// joined to it as a second sentence (`CLIFailure.twoSentences`).
     static func partialDetachMessage(
         tweak: TweakRecord, detached: [String], remaining: [String], error: Error
     ) -> String {
-        var parts = ["Couldn't finish removing \(tweak.displayName): "
-                     + CLIFailure.afterLabel(error)]
+        let failed = CLIFailure.sentence("Couldn't finish removing \(tweak.displayName): "
+                                         + CLIFailure.afterLabel(error))
+        var parts: [String] = []
         if !detached.isEmpty {
             parts.append("It was already detached from \(detached.joined(separator: ", "))"
                          + " — that has been applied.")
@@ -598,7 +603,7 @@ struct TweaksView: View {
             parts.append("Still attached to \(remaining.joined(separator: ", ")).")
         }
         parts.append("The file was not deleted.")
-        return parts.joined(separator: " ")
+        return CLIFailure.twoSentences(failed, parts.joined(separator: " "))
     }
 
     /// One phrasing of "this tweak is spoken for", shared by the row tooltip

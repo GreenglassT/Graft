@@ -1972,8 +1972,10 @@ final class SettingsPageTests: XCTestCase {
                        + SettingsView.archiveKeepNote(parseError: nil, archiveKeep: 3).text,
                        "3 per app version; older builds move to the Trash")
         XCTAssertEqual(PaidOnly.settings, "Needs a paid Apple Developer account.")
-        XCTAssertEqual(AccountMode.free.summary, "Free Apple ID: apps run in LiveContainer")
-        XCTAssertEqual(AccountMode.free.detail, "LiveContainer signs each app as you import it.")
+        XCTAssertEqual(AccountMode.free.summary, "Free Apple ID")
+        XCTAssertEqual(AccountMode.free.detail,
+                       "iPhone and iPad apps run in LiveContainer, which signs each one as you import it. "
+                       + "Apple TV apps sign through your own Xcode.")
         XCTAssertNil(AccountMode.paid.detail)
         XCTAssertEqual(AppStoreConnectSection.keyLine(AppStoreConnectSummary(
             keyId: "ABC123", issuerId: "69a6de7a-0000", keyFile: nil, keyFileExists: true)), "ABC123 · issuer 69a6…")
@@ -2000,8 +2002,8 @@ final class SettingsPageTests: XCTestCase {
         let all = try nodes(box)
         let shown = texts(all)
         XCTAssertEqual(shown.filter { $0 == "Needs a paid Apple Developer account." }.count, 1, "\(shown)")
-        XCTAssertTrue(shown.contains("Free Apple ID: apps run in LiveContainer"), "\(shown)")
-        XCTAssertTrue(shown.contains("LiveContainer signs each app as you import it."), "\(shown)")
+        XCTAssertTrue(shown.contains(AccountMode.free.summary), "\(shown)")
+        XCTAssertTrue(shown.contains(try XCTUnwrap(AccountMode.free.detail)), "\(shown)")
         XCTAssertTrue(buttons(all).map(\.name).contains("Add a paid account…"))
         for label in ["CERTIFICATE (.P12)", "PROFILE", "TEAM ID", "APP STORE CONNECT KEY", "APPLE TV"] {
             XCTAssertTrue(shown.contains(label), "\(label) is hidden: \(shown)")

@@ -110,6 +110,25 @@ def test_a_wildcard_profile_warns_about_the_app_groups_the_app_asks_for(
     assert _capability_warnings(events) == [WARNING]
 
 
+@pytest.mark.parametrize("dry_run", [True, False], ids=["dry-run", "build"])
+def test_an_apple_tv_app_s_warning_names_no_livecontainer_route(
+    tmp_path: Path, capsys, dry_run: bool
+) -> None:
+    """A paid account signs an Apple TV app with zsign too; LiveContainer
+    isn't on Apple TV, so the warning says the crash and no more."""
+    cfg = _cfg(tmp_path)
+    cfg.apps["example"].platform = "tvos"
+    cfg.signing.tvos_profile = cfg.signing.profile
+    ipa = make_ipa(tmp_path / "cache" / "example.ipa", {**REWRITTEN, **APP_GROUPS},
+                   info={"DTPlatformName": "appletvos"})
+    _, events, _ = _build(cfg, ipa, dry_run=dry_run, capsys=capsys)
+
+    (line,) = _capability_warnings(events)
+    assert line == capabilities.warnings("example", "example",
+                                         [capabilities.Gap("App Groups", (GROUP,))], platform="tvos")[0]
+    assert "LiveContainer" not in line and line.endswith("it will probably crash at launch.")
+
+
 def test_the_warning_comes_before_zsign_runs(tmp_path: Path, capsys) -> None:
     ipa = make_ipa(tmp_path / "cache" / "example.ipa", {**REWRITTEN, **APP_GROUPS})
     _, _, order = _build(_cfg(tmp_path), ipa, dry_run=False, capsys=capsys)

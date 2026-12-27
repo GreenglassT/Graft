@@ -853,12 +853,11 @@ final class ConfigStore: ObservableObject, CLIStore {
     }
 
     /// Whether a build of any app has to wait for what holds the slot: a
-    /// build, an update, a re-sign or a re-install. What Build & Install,
-    /// Build without installing and the App menu's Build wait on, so none
-    /// looks ready while `launchBuild` would refuse it.
-    var buildSlotTaken: Bool {
-        buildingApp != nil || updatingApps != nil || resigningApp != nil || reinstallingApp != nil
-    }
+    /// build, a device check, an update, a re-sign or a re-install. What
+    /// Build & Install, Build without installing, Build for this Mac and
+    /// the App menu's Build wait on, so none looks ready while `launchBuild`
+    /// would refuse it. The same test as `launchBuild`'s: `busy`.
+    var buildSlotTaken: Bool { busy != nil }
 
     /// Only the re-sign that claimed the slot may release it.
     func endResign(appName: String) {

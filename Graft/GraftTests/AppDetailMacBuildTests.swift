@@ -335,9 +335,9 @@ final class AppDetailMacBuildTests: XCTestCase {
     }
 
     /// Build for this Mac waits on the whole busy slot, not only a build: a
-    /// re-sign, a Reinstall… or an update would have `launchBuild` refuse a
-    /// silent press. Its tooltip is the busy reason, and it is enabled again
-    /// once the slot is free.
+    /// device check, a re-sign, a Reinstall… or an update would have
+    /// `launchBuild` refuse a silent press. Its tooltip is the busy reason,
+    /// and it is enabled again once the slot is free.
     @MainActor
     func test_build_for_this_mac_waits_on_every_holder_of_the_busy_slot() {
         let sh = CLIRunner(executable: URL(fileURLWithPath: "/bin/sh"))
@@ -350,16 +350,23 @@ final class AppDetailMacBuildTests: XCTestCase {
         XCTAssertEqual(gate(free).disabled, false)
         XCTAssertEqual(gate(free).help, AppDetailView.macBuildHelp)
 
+        let checking = store()
+        XCTAssertTrue(checking.beginDeviceCheck(appName: "example"))
         let resigning = store()
         XCTAssertTrue(resigning.beginResign(appName: "example"))
         let reinstalling = store()
         XCTAssertTrue(reinstalling.beginReinstall(appName: "example"))
         let updating = store()
         XCTAssertTrue(updating.beginUpdate(apps: ["example"]))
-        for held in [resigning, reinstalling, updating] {
-            XCTAssertTrue(gate(held).disabled)
+        for held in [checking, resigning, reinstalling, updating] {
+            XCTAssertFalse(held.launchBuild(appName: "example", delivery: .unknown) {},
+                           "premise: a press would do nothing (\(held.busy?.explanation ?? ""))")
+            XCTAssertTrue(gate(held).disabled, "waits while \(held.busy?.explanation ?? "")")
             XCTAssertEqual(gate(held).help, held.busy?.explanation)
         }
+        XCTAssertEqual(gate(checking).help, "Checking the device — wait for it to finish")
+        checking.endDeviceCheck(appName: "example")
+        XCTAssertFalse(gate(checking).disabled, "enabled again once the check ends")
         resigning.endResign(appName: "example")
         XCTAssertFalse(gate(resigning).disabled, "enabled again when the slot is free")
         XCTAssertEqual(AppDetailView.macBuildTip(wait: "Add a decrypted IPA first", busy: "x"), "Add a decrypted IPA first")

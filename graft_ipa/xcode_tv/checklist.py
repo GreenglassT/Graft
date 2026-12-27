@@ -12,7 +12,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -167,17 +167,22 @@ def select_copy(copies: list[XcodeCopy], runner: Runner, workdir: Path, target: 
     return copy, first_ok, found
 
 
-def installed_on_tv(cfg: Config, udid: str, bundle_id: str, *, runner: Runner | None = None) -> bool | None:
-    """Whether the paired Apple TV `udid` has the app `bundle_id`, asked of
-    the Xcode that signs (`select_copy`): True when it does, False when
-    Xcode's device tool answered and it doesn't, None when it couldn't tell
-    (no usable Xcode, setup not done, the TV not listed as paired, or the
-    tool failed). It only reads.
+def installed_on_tv(cfg: Config, udid: str, bundle_ids: Sequence[str], *,
+                    runner: Runner | None = None) -> bool | None:
+    """Whether the paired Apple TV `udid` has the app under any of
+    `bundle_ids`, asked of the Xcode that signs (`select_copy`): True when it
+    has one, False when Xcode's device tool answered for each and it has
+    none, None when it couldn't tell (no usable Xcode, setup not done, the TV
+    not listed as paired, or the tool failed). It only reads.
 
-    `bundle_id` is the archive's own, as the free path signed it (the app's ID
-    with the team appended, `sign.renamed_ids`). The UDID asked is the one
-    Xcode's device list spells for the TV, which may differ in case from
-    Graft's. The scratch folder is a run's own (`workdir`)."""
+    `bundle_ids` are the IDs the app can be on the TV as, as the free path
+    signs them (`sign.renamed_ids`): the archive's own, and after a switch to
+    another free team, that ID with the new team's suffix, which a re-sign
+    installs as a second app. Xcode's device list is read once; the device
+    tool is asked for each ID in turn, and the first that's there, or that it
+    can't tell, is the answer. The UDID asked is the one Xcode's device list
+    spells for the TV, which may differ in case from Graft's. The scratch
+    folder is a run's own (`workdir`)."""
     runner = runner or make_runner()
     copies = find_xcodes(runner)
     if not copies:
@@ -189,7 +194,11 @@ def installed_on_tv(cfg: Config, udid: str, bundle_id: str, *, runner: Runner | 
         tv = next((t for t in found.tvs if t.paired and same_udid(t.udid, udid)), None)
         if tv is None:
             return None
-        return tv_has_app(copy, runner, work, udid=tv.udid, bundle_id=bundle_id)
+        for bundle_id in dict.fromkeys(bundle_ids):
+            has = tv_has_app(copy, runner, work, udid=tv.udid, bundle_id=bundle_id)
+            if has is not False:
+                return has
+        return False
 
 
 def run_checklist(cfg: Config, tv_udid: str | None, *, runner: Runner, workdir: Path) -> Checklist:

@@ -66,6 +66,33 @@ def test_status_json_shape(cfg_path, runner, monkeypatch, tmp_path):
     assert not any((cfg.cache_dir / "xcode-tv").glob("*"))
 
 
+def test_a_stop_during_the_status_removes_its_scratch_folder(cfg_path, runner, monkeypatch):
+    """The app stops a check no page waits for (its page left) with SIGTERM.
+    While the checklist runs, SIGTERM raises `Stopped`, so the scratch folder
+    under the cache goes on the way out. Python's default for SIGTERM ends the
+    process where it stands and leaves the folder."""
+    import signal
+
+    from graft_ipa.errors import Stopped
+
+    cfg = load_config(cfg_path)
+    before = signal.getsignal(signal.SIGTERM)
+    seen: list[Path] = []
+
+    def stopped(_cfg, _device, *, runner, workdir):
+        seen.append(workdir)
+        handler = signal.getsignal(signal.SIGTERM)
+        assert callable(handler) and handler is not before, "SIGTERM would end the CLI where it stands"
+        handler(signal.SIGTERM, None)
+
+    monkeypatch.setattr(checklist, "run_checklist", stopped)
+    with pytest.raises(Stopped):
+        cli_mod._verb_xcode_tv_status(cfg=cfg, device=None, json_mode=True)
+    assert seen and seen[0].parent == cfg.cache_dir / "xcode-tv"
+    assert not any((cfg.cache_dir / "xcode-tv").glob("*"))
+    assert signal.getsignal(signal.SIGTERM) is before
+
+
 def test_status_with_no_xcode_has_a_null_xcode(cfg_path, runner, monkeypatch, tmp_path):
     cfg = load_config(cfg_path)
     monkeypatch.setattr(checklist, "find_xcodes", lambda r: [])

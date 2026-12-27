@@ -149,6 +149,16 @@ final class BuildsViewTests: XCTestCase {
     /// While a re-sign (or a build, an update) holds Graft's busy slot, Reinstall…
     /// is off, on the row and in the menus, with the busy reason as its tooltip
     /// and in its title; free again once the slot is.
+    /// A refusal that starts with the app's name keeps the name as shown.
+    func test_a_reinstall_refused_while_an_app_builds_keeps_the_apps_name() throws {
+        let build = try record(target: "device")
+        let refusal = try XCTUnwrap(BuildsView.reinstallRefusal(
+            for: build, apps: [], account: nil, busy: ConfigStore.Busy.building("Example App")))
+        XCTAssertEqual(BuildsView.refusalNote(refusal), "Example App is building — wait for it to finish")
+        XCTAssertEqual(BuildsView.installItem(for: build, refusal: refusal),
+                       .init(title: "Reinstall… (Example App is building — wait for it to finish)", enabled: false))
+    }
+
     func test_a_reinstall_waits_while_the_busy_slot_is_held_and_says_why() throws {
         let build = try record(target: "device")
         let busy = ConfigStore.Busy.resigning("Example")

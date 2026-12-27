@@ -85,6 +85,9 @@ struct AppDetailView: View {
     /// Open in Builds, under a page with no build log this session: select
     /// the Builds section, where the app's saved logs are.
     let showBuilds: () -> Void
+    /// An Apple TV's page, by UDID: the bar's way to the picked TV's
+    /// checklist (`BuildTargetBar.onOpenTV`). Nil offers no button for it.
+    let showDevice: ((String) -> Void)?
     /// After Edit App's Remove app… removed this app: the window clears its
     /// selection, as the sidebar's Remove does.
     let appRemoved: () -> Void
@@ -134,6 +137,9 @@ struct AppDetailView: View {
     @State private var ipaError: String?
     @State private var showingAttachSheet: Bool = false
     @State private var tweakError: String?
+    /// The first fill has finished here, successfully or not. A failed fill is
+    /// not retried on every app switch; see the `.task` that sets it.
+    @State private var triedTweakFill = false
     @State private var buildOptions = BuildOptions()
     /// The options the running build launched with (`runBuild`): what the
     /// build card's pills show while it runs, so a pick changed meanwhile, for
@@ -217,6 +223,7 @@ struct AppDetailView: View {
         settings: SettingsStore,
         showSettings: @escaping (SettingsRow) -> Void,
         showBuilds: @escaping () -> Void = {},
+        showDevice: ((String) -> Void)? = nil,
         appRemoved: @escaping () -> Void = {},
         playCover: PlayCover,
         appUpdates: AppUpdatesStore? = nil,
@@ -238,6 +245,7 @@ struct AppDetailView: View {
         self.settings = settings
         self.showSettings = showSettings
         self.showBuilds = showBuilds
+        self.showDevice = showDevice
         self.appRemoved = appRemoved
         self.playCover = playCover
         self._appUpdates = ObservedOptionalObject(wrappedValue: appUpdates)
@@ -407,7 +415,8 @@ struct AppDetailView: View {
         // The pane does not wait for either — every row is already correct with
         // the filename it has always shown, and the metadata arrives on top.
         //
-        // **Gated on `hasLoaded`, never on the list being empty.** This view is
+        // **Gated on `hasRead` and on its own attempt, never on the list being
+        // empty.** This view is
         // built without an `.id(app.id)`, so it is reused across app switches
         // and this task re-runs on every sidebar click; the store outlives all
         // of them. `tweaks.isEmpty` cannot tell "not loaded yet" from "the load
@@ -418,7 +427,10 @@ struct AppDetailView: View {
         // subprocess per navigation, plus a re-raised banner per navigation
         // because the reset task above nils `tweakError` on each app change.
         // That is the defect `8c6ac07` fixed for `devices` in this same file;
-        // `TweaksStore.hasLoaded` is the same answer.
+        // an explicit load flag is the same answer. `hasRead` is set only by a
+        // successful read, so a silent read that failed in Canister or Repos
+        // does not count as the fill; `triedTweakFill` stops this view's own
+        // failed fill from repeating on each click.
         //
         // The gate costs almost nothing in staleness now that the store is
         // shared. Everything that changes what a .deb is *called* lives in the
@@ -433,9 +445,11 @@ struct AppDetailView: View {
             // pay for the library: the Attach sheet loads this same store when
             // it opens, which is the only place an app in that state can get a
             // tweak from.
-            guard !app.tweaks.isEmpty, !tweaksStore.hasLoaded else { return }
-            do { _ = try await tweaksStore.loadTweaks() }
-            catch {
+            guard !app.tweaks.isEmpty, !tweaksStore.hasRead, !triedTweakFill else { return }
+            do {
+                _ = try await tweaksStore.loadTweaks()
+                triedTweakFill = true
+            } catch {
                 // A canceled load is not a failed one — `ContentView`'s
                 // stance, and it holds here for the same reason: leaving the
                 // pane cancels this task, `CLIRunner` reports the SIGTERM'd
@@ -444,6 +458,7 @@ struct AppDetailView: View {
                 // another row in the merged sidebar is an ordinary gesture and
                 // must not leave a banner behind.
                 guard !Task.isCancelled else { return }
+                triedTweakFill = true
                 // Said rather than swallowed, because the failure is otherwise
                 // invisible: the rows degrade to exactly what they used to
                 // show, so the user sees filenames here and full names one
@@ -523,10 +538,11 @@ struct AppDetailView: View {
             Text(offer.message)
         }
         // An Apple TV app on a free Apple ID: Build & Install waits for
-        // Xcode's setup, so ask it now, not only when Settings or a TV's
-        // page shows (at most once every 5 s).
-        .task(id: asksXcodeTV) {
-            if asksXcodeTV { await xcodeTV?.refresh(tv: nil) }
+        // Xcode's setup for the TV it goes to, so ask it as the page appears,
+        // not only when Settings or a TV's page shows (at most once every
+        // 5 s), and again when the pick changes.
+        .task(id: xcodeTVsAsked) {
+            for tv in xcodeTVsAsked { await xcodeTV?.refresh(tv: tv) }
         }
     }
 
@@ -715,19 +731,14 @@ struct AppDetailView: View {
     /// Whether Build & Install waits: what disables the page's button, and
     /// the App menu's Build & Install with it (`menuCommands`).
     ///
-    /// Gated on the build slot only, not `isBusy`. A device check has no
-    /// Stop button, no cancellation handle and no timeout, so a phone wedged
-    /// in a bad USB state would leave `checkingApp` set forever and disable
-    /// Build & Install for *every* app with no way to clear it short of
-    /// quitting. The check is short and read-mostly; letting a build start
-    /// alongside one is the lesser risk, and `beginDeviceCheck` still
-    /// refuses the reverse order.
+    /// While anything holds the busy slot (`ConfigStore.buildSlotTaken`): a
+    /// build, a device check, a re-sign, a Reinstall… or an update of any
+    /// app (the slot is one, spec 4.5). `launchBuild` refuses a press while
+    /// the slot is held, so the button waits rather than look ready and do
+    /// nothing. Its tooltip says what holds the slot (`Busy.explanation`).
     /// Nor while this app's source IPA is being replaced: a build started
     /// mid-get would read whichever file happened to sit at the canonical
     /// name.
-    /// Nor while an update runs, for any app: the slot is one (spec 4.5),
-    /// and its tooltip says so (`Busy.updating`). Nor while a re-sign or a
-    /// Reinstall… holds it (`ConfigStore.buildSlotTaken`).
     /// And while the bar waits for a pick, or the target has no
     /// LiveContainer (spec §5b): the build could only fail. And while the
     /// cache has said there's no IPA (B3).
@@ -941,6 +952,7 @@ struct AppDetailView: View {
             },
             onSetUpLiveContainer: setUpLiveContainer,
             onChange: { showSettings(BuildTargetBar.settingsRow(platform: app.platform)) },
+            onOpenTV: showDevice,
             platform: app.platform,
             // Names the LiveContainer button as the device's page does.
             account: store.account,
@@ -1305,13 +1317,27 @@ struct AppDetailView: View {
     @MainActor
     private func makeDefaultTV(_ udid: String) async {
         do {
-            try await settings.makeDefaultTV(udid)
+            try await Self.makeDefaultTV(udid, settings: settings, xcodeTV: xcodeTV, account: store.account)
         } catch {
             store.lastError = error.localizedDescription
             return
         }
         if store.devicePick(for: app.name) == udid { store.pickDevice(nil, for: app.name) }
         _ = try? await devices.load()
+    }
+
+    /// Write `udid` as the Default Apple TV, then, on a free Apple ID, check
+    /// Xcode's setup for the default again at once, past its 5 s, as Settings'
+    /// picker does (`AppleTVSettingsSection.rechecksXcodeTV`): the last answer
+    /// for the default was the old default's. The check runs on its own, so
+    /// the pick and the device list don't wait for it. Settings › Apple TV
+    /// isn't on screen while this page is, so the default is checked once.
+    @MainActor
+    static func makeDefaultTV(_ udid: String, settings: SettingsStore, xcodeTV: XcodeTVStore?,
+                              account: AccountMode?) async throws {
+        try await settings.makeDefaultTV(udid)
+        guard account.isFree, let xcodeTV else { return }
+        Task { await xcodeTV.refresh(tv: nil, force: true) }
     }
 
     /// `popoverWait` for this pane's app, on this Mac, naming the button
@@ -1328,8 +1354,9 @@ struct AppDetailView: View {
     }
 
     /// Build for this Mac's gate, the entry's and Build options' alike: the
-    /// whole busy slot (`ConfigStore.buildSlotTaken`), since a re-sign, a
-    /// Reinstall… or an update would have `launchBuild` refuse a press.
+    /// whole busy slot (`ConfigStore.buildSlotTaken`), since a device check,
+    /// a re-sign, a Reinstall… or an update would have `launchBuild` refuse
+    /// a press.
     private var macBuildDisabled: Bool {
         Self.macBuildDisabled(slotTaken: store.buildSlotTaken, ipaBusy: appStore.isBusy(app.name),
                               wait: popoverWait(.macBuild))
@@ -1403,19 +1430,73 @@ struct AppDetailView: View {
     /// (`PaidOnly.xcodeTVSetup`).
     private var buildRefusal: String? {
         Self.buildRefusal(delivery: app.delivery, account: store.account, platform: app.platform,
-                          xcodeTV: tvReady)
+                          xcodeTV: tvReady, tv: pickedTVName)
     }
 
-    /// Where Xcode's setup stands, for an Apple TV app's gates; nil for an
-    /// iPhone or iPad app, and with no Xcode route here.
+    /// The paired Apple TV the bar's pick names, by name: a wait for its
+    /// Xcode setup points at its page (`PaidOnly.xcodeTVSetup(for:)`). Nil
+    /// with no pick.
+    private var pickedTVName: String? {
+        guard let tv = Self.buildTV(pick: store.devicePick(for: app.name)) else { return nil }
+        return appDevices.first { $0.udid == tv && $0.isAppleTV }?.name
+    }
+
+    /// Where Xcode's setup stands for the TV a build goes to, for an Apple TV
+    /// app's gates; nil for an iPhone or iPad app, and with no Xcode route
+    /// here.
     private var tvReady: XcodeTVReadiness? {
-        xcodeTV.flatMap { Self.tvReadiness(platform: app.platform, $0.readiness) }
+        xcodeTV.flatMap {
+            Self.tvReadiness(platform: app.platform, xcodeTV: $0, pick: store.devicePick(for: app.name),
+                             devices: appDevices)
+        }
     }
 
     /// `readiness` for an Apple TV app; nil for an iPhone or iPad app, whose
     /// gates never ask.
     static func tvReadiness(platform: AppPlatform, _ readiness: XcodeTVReadiness) -> XcodeTVReadiness? {
         platform == .tvos ? readiness : nil
+    }
+
+    /// `tvReadiness` for the Apple TV a build goes to (S3): the bar's
+    /// `pick`, else the default, never another TV's answer. Only a pick
+    /// paired in Graft (one of `devices`) is judged by its own checklist. One
+    /// that isn't (forgotten since it was picked) has none: its answer would
+    /// ask to add it, which Settings › Apple TV, Ready for the default, can't
+    /// fix. It's judged by the rows about Xcode and its Apple ID alone
+    /// (`XcodeTVStore.accountReadiness`), so the bar says it isn't paired
+    /// (`BuildTarget.overrideMissing`).
+    static func tvReadiness(platform: AppPlatform, xcodeTV: XcodeTVStore, pick: String?,
+                            devices: [DeviceRecord]) -> XcodeTVReadiness? {
+        guard let tv = buildTV(pick: pick) else { return tvReadiness(platform: platform, xcodeTV.readiness(for: nil)) }
+        return tvReadiness(platform: platform, isPairedTV(tv, devices: devices) ? xcodeTV.readiness(for: tv)
+                                                                                 : xcodeTV.accountReadiness)
+    }
+
+    /// Whether `tv` is an Apple TV paired in Graft, one of `devices`.
+    static func isPairedTV(_ tv: String, devices: [DeviceRecord]) -> Bool {
+        devices.contains { $0.udid == tv && $0.isAppleTV }
+    }
+
+    /// The Apple TV whose Xcode setup is asked for a build's gate: the bar's
+    /// `pick` when it's paired in Graft (one of `devices`), else nil, the
+    /// default, whose answer has the rows about Xcode and its Apple ID that a
+    /// pick that isn't paired is judged by (`tvReadiness`).
+    static func checkedTV(pick: String?, devices: [DeviceRecord]) -> String? {
+        buildTV(pick: pick).flatMap { isPairedTV($0, devices: devices) ? $0 : nil }
+    }
+
+    /// The Apple TV a build goes to, for Xcode's setup: the bar's pick, else
+    /// nil, the default. An empty pick is none, as the bar reads it.
+    static func buildTV(pick: String?) -> String? {
+        guard let pick, !pick.isEmpty else { return nil }
+        return pick
+    }
+
+    /// The Apple TVs whose Xcode setup this page asks as it appears: the one
+    /// a build goes to, when it's paired (`checkedTV`), or none
+    /// (`asksXcodeTV`).
+    private var xcodeTVsAsked: [String?] {
+        asksXcodeTV ? [Self.checkedTV(pick: store.devicePick(for: app.name), devices: appDevices)] : []
     }
 
     /// Whether this page asks Xcode's setup as it appears: an Apple TV app
@@ -1425,13 +1506,15 @@ struct AppDetailView: View {
     }
 
     /// `xcodeTV`: Xcode's setup, for an Apple TV app (nil for no Xcode
-    /// route, as before it: the paid-only refusal).
+    /// route: the paid-only refusal). `tv`: the picked TV's name, whose page
+    /// explains a wait for its setup.
     static func buildRefusal(
-        delivery: DeliveryMode, account: AccountMode?, platform: AppPlatform, xcodeTV: XcodeTVReadiness? = nil
+        delivery: DeliveryMode, account: AccountMode?, platform: AppPlatform, xcodeTV: XcodeTVReadiness? = nil,
+        tv: String? = nil
     ) -> String? {
         guard account.isFree, delivery == .sideload else { return nil }
         guard platform == .tvos else { return PaidOnly.sideloadRefusal(platform) }
-        return PaidOnly.appleTV(account, xcodeTV: xcodeTV, otherwise: PaidOnly.sideloadTVApp)
+        return PaidOnly.appleTV(account, xcodeTV: xcodeTV, otherwise: PaidOnly.sideloadTVApp, tv: tv)
     }
 
     /// The offer when an Apple TV app's build stopped because its extensions

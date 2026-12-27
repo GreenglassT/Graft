@@ -42,10 +42,16 @@ final class XcodeTVExpiryTests: XCTestCase {
 
     /// A stand-in `graft`: `--delivery-state --device <tv>` prints each of
     /// `states[tv]`; `--resign-tv` succeeds, or exits 7 with `failure`.
-    private func cli(states: [String: [String]], failure: String? = nil) throws -> ScriptCLI {
-        let arms = states.map { tv, lines in
+    /// `--xcode-tv-status --device <tv>` prints `statuses[tv]`, and with no
+    /// `--device`, `defaultStatus`; a TV with none gets no answer.
+    private func cli(states: [String: [String]], failure: String? = nil, statuses: [String: String] = [:],
+                     defaultStatus: String? = nil) throws -> ScriptCLI {
+        let statusArms = statuses.map { tv, line in
+            "*\" --xcode-tv-status --device \(tv)\"*) printf '%s\\n' '\(line)' ;;"
+        } + (defaultStatus.map { ["*\" --xcode-tv-status\") printf '%s\\n' '\($0)' ;;"] } ?? [])
+        let arms = (statusArms + states.map { tv, lines in
             "*\" --delivery-state --device \(tv)\"*) " + lines.map { "printf '%s\\n' '\($0)';" }.joined(separator: " ") + " ;;"
-        }.joined(separator: "\n")
+        }).joined(separator: "\n")
         // (A single quote in the sentence is closed, escaped and opened again.)
         let resign = failure.map {
             "printf 'error: %s\\n' '\($0.replacingOccurrences(of: "'", with: "'\\''"))' >&2; exit 7"
@@ -152,6 +158,183 @@ final class XcodeTVExpiryTests: XCTestCase {
         XCTAssertEqual(resignRuns(cli), ["--json --resign-tv ended --device \(Self.tvA) --if-installed",
                                          "--json --resign-tv ended --device \(Self.tvB) --if-installed"],
                        "only the apps whose profile ended, one at a time, in order")
+    }
+
+    /// Two Apple TVs, and the default one not ready (P3): the loop judges each
+    /// TV with an app due by its own answer (`--xcode-tv-status --device`),
+    /// asking one that isn't ready, and a TV that isn't ready skips only its
+    /// own apps. The default's answer isn't asked: it may be neither TV's, or
+    /// ask for a default. A freed slot's pass gates each TV the same way, and
+    /// asks a TV that isn't ready at most once every 5 s: here, in the same
+    /// second, A's answer stands.
+    func testTheLoopResignsAReadyTVWhileAnotherIsntReady() async throws {
+        let now = Self.noon
+        let cli = try cli(states: [
+            Self.tvA: [Self.stateLine("ended", expires: now.addingTimeInterval(-60))],
+            Self.tvB: [Self.stateLine("ended", expires: now.addingTimeInterval(-60))],
+        ], statuses: [Self.tvA: F.statusLine(rows: F.tvRowsFailing), Self.tvB: F.statusLine(rows: F.allOK)],
+           defaultStatus: F.statusLine(rows: F.tvRowsFailing))
+        let store = F.store(cli, clock: { now })
+        func statusRuns() -> [String] { cli.argv().filter { $0.contains("--xcode-tv-status") } }
+
+        let wake = await store.resignLoopStep(tvs: [Self.tvA, Self.tvB], busy: false)
+
+        XCTAssertEqual(statusRuns(), ["--json --xcode-tv-status --device \(Self.tvA)",
+                                      "--json --xcode-tv-status --device \(Self.tvB)"],
+                       "each TV with an app due, by its own answer; never the default's")
+        XCTAssertEqual(resignRuns(cli), ["--json --resign-tv ended --device \(Self.tvB) --if-installed"],
+                       "B re-signed while A isn't ready")
+        XCTAssertEqual(wake, XcodeTVStore.notReadyWake, "A's app still due: the quick retry")
+
+        await store.refreshAndResignDue(tvs: [Self.tvA, Self.tvB], busy: false)
+        XCTAssertEqual(resignRuns(cli).filter { $0.contains(Self.tvA) }, [], "a freed slot skips A too")
+        XCTAssertEqual(resignRuns(cli).count, 2, "and re-signs B, due again by the stand-in's date")
+        XCTAssertEqual(statusRuns().count, 2, "A asked less than 5 s ago: its answer stands")
+    }
+
+    /// One Apple TV, with only the default's answer seen (the window's launch
+    /// check, Settings, an app page with no TV picked): an app whose profile
+    /// ends while a build holds the slot is re-signed when the slot frees,
+    /// its TV asked by its own answer first, not left for the next hourly
+    /// wake (final review I1).
+    func testAFreedSlotResignsOnTheOnlyTVWithNoAnswerOfItsOwnYet() async throws {
+        let clock = Clock(Self.noon.addingTimeInterval(-600))
+        let ready = F.statusLine(rows: F.allOK)
+        let cli = try cli(states: [Self.tvA: [Self.stateLine("ended", expires: Self.noon.addingTimeInterval(-120))]],
+                          statuses: [Self.tvA: ready], defaultStatus: ready)
+        let store = F.store(cli, clock: { clock.now })
+        func statusRuns() -> [String] { cli.argv().filter { $0.contains("--xcode-tv-status") } }
+        await store.refresh(tv: nil)
+        XCTAssertTrue(store.isReady, "premise: the default's answer is ready")
+        XCTAssertNil(store.status(for: Self.tvA), "premise: no answer of the TV's own")
+
+        // A wake before the profile ends reads its date: the next wake is 2
+        // minutes after it ends. That one comes while a build holds the slot,
+        // so it's skipped, and the one after is the hour.
+        let first = await store.resignLoopStep(tvs: [Self.tvA], busy: false)
+        XCTAssertEqual(first, 600, "premise: woken 2 minutes after the profile ends")
+        clock.now = Self.noon
+        let skipped = await store.resignLoopStep(tvs: [Self.tvA], busy: true)
+        XCTAssertEqual(skipped, XcodeTVExpiry.hourly, "premise: the wake passed while busy")
+        XCTAssertEqual(resignRuns(cli), [], "premise")
+
+        await ContentView.resignWhenFreed(scope: .init(tvs: [Self.tvA]), store: store)
+
+        XCTAssertEqual(statusRuns(), ["--json --xcode-tv-status", "--json --xcode-tv-status --device \(Self.tvA)"],
+                       "the TV asked by its own answer")
+        XCTAssertEqual(resignRuns(cli), ["--json --resign-tv ended --device \(Self.tvA) --if-installed"],
+                       "re-signed when the slot frees, not at the next hourly wake")
+    }
+
+    /// Two Apple TVs on "Ask each time", and no TV page or pick answered: the
+    /// default's answer asks for a default, while its rows about Xcode and its
+    /// Apple ID pass (`accountReadiness`). An app whose profile ends while a
+    /// build holds the slot is re-signed when the slot frees, its TV asked by
+    /// its own answer first; the other TV, with nothing due, is left alone.
+    func testAFreedSlotResignsWithNoDefaultTVOnceXcodeAndTheAppleIDAreReady() async throws {
+        let clock = Clock(Self.noon.addingTimeInterval(-600))
+        var asking = F.allOK
+        asking[3] = F.Row(key: "tv-in-graft", ok: false, fix: "Choose a Default Apple TV in Settings › Apple TV.")
+        asking[4] = F.Row(key: "tv-in-xcode", ok: false, waiting: true)
+        asking[5] = F.Row(key: "tvos-supported", ok: false, waiting: true)
+        let ready = F.statusLine(rows: F.allOK)
+        let cli = try cli(states: [
+            Self.tvA: [Self.stateLine("ended", expires: Self.noon.addingTimeInterval(-120))],
+            Self.tvB: [Self.stateLine("live", expires: Self.noon.addingTimeInterval(3 * 3600))],
+        ], statuses: [Self.tvA: ready, Self.tvB: ready], defaultStatus: F.statusLine(rows: asking))
+        let store = F.store(cli, clock: { clock.now })
+        func statusRuns() -> [String] { cli.argv().filter { $0.contains("--xcode-tv-status") } }
+        await store.refresh(tv: nil)
+        XCTAssertTrue(store.asksForDefaultTV, "premise: the default's answer asks for a default")
+        XCTAssertFalse(store.isReady, "premise: the default isn't ready")
+        XCTAssertEqual(store.accountReadiness, .ready, "premise: Xcode and its Apple ID are set up")
+        XCTAssertNil(store.status(for: Self.tvA), "premise: no answer of A's own")
+        XCTAssertNil(store.status(for: Self.tvB), "premise: no answer of B's own")
+
+        // A wake before A's profile ends reads the dates; the next wake, 2
+        // minutes after it ends, comes while a build holds the slot.
+        let first = await store.resignLoopStep(tvs: [Self.tvA, Self.tvB], busy: false)
+        XCTAssertEqual(first, 600, "premise: woken 2 minutes after A's profile ends")
+        clock.now = Self.noon
+        let skipped = await store.resignLoopStep(tvs: [Self.tvA, Self.tvB], busy: true)
+        XCTAssertEqual(skipped, XcodeTVExpiry.hourly, "premise: the wake passed while busy")
+        XCTAssertEqual(resignRuns(cli), [], "premise")
+
+        await ContentView.resignWhenFreed(scope: .init(tvs: [Self.tvA, Self.tvB]), store: store)
+
+        XCTAssertEqual(statusRuns(), ["--json --xcode-tv-status", "--json --xcode-tv-status --device \(Self.tvA)"],
+                       "A asked by its own answer; B, with nothing due, not asked")
+        XCTAssertEqual(resignRuns(cli), ["--json --resign-tv ended --device \(Self.tvA) --if-installed"],
+                       "A re-signed when the slot frees")
+        XCTAssertFalse(resignRuns(cli).contains { $0.contains(Self.tvB) }, "B isn't re-signed")
+    }
+
+    /// The other way: with a row about Xcode or its Apple ID to do (Xcode
+    /// opened once) and no TV ready by its own answer, a freed slot's pass
+    /// asks no TV, re-signs nothing and doesn't read the dates. The hourly
+    /// loop asks each TV with an app due.
+    func testAFreedSlotAsksNoTVWhileXcodeOrTheAppleIDIsntReady() async throws {
+        let clock = Clock(Self.noon.addingTimeInterval(-600))
+        let notSetUp = F.statusLine(rows: F.twoFailing)
+        let cli = try cli(states: [Self.tvA: [Self.stateLine("ended", expires: Self.noon.addingTimeInterval(-120))]],
+                          statuses: [Self.tvA: notSetUp], defaultStatus: notSetUp)
+        let store = F.store(cli, clock: { clock.now })
+        await store.refresh(tv: nil)
+        XCTAssertEqual(store.accountReadiness, .needsSetup, "premise: Xcode opened once is to do")
+        _ = await store.resignLoopStep(tvs: [Self.tvA], busy: false)
+        clock.now = Self.noon
+        _ = await store.resignLoopStep(tvs: [Self.tvA], busy: true)
+        let before = cli.argv()
+
+        await ContentView.resignWhenFreed(scope: .init(tvs: [Self.tvA]), store: store)
+
+        XCTAssertFalse(cli.argv().contains { $0.contains("--xcode-tv-status --device") }, "no TV asked: \(cli.argv())")
+        XCTAssertEqual(resignRuns(cli), [], "nothing re-signed")
+        XCTAssertEqual(cli.argv(), before, "nothing run, the dates not read")
+    }
+
+    /// A TV forgotten in Graft leaves the loop's scope (S6): its app due isn't
+    /// re-signed and its dates don't set the wake, even before the dates are
+    /// read again (a wake while Graft is busy), and once they are, its dates
+    /// and messages are dropped (an old message doesn't come back if it's
+    /// paired again).
+    func testAForgottenTVsAppsLeaveTheLoop() async throws {
+        let now = Self.noon
+        let sentence = "Xcode didn't make a new profile yet. Graft tries again within the hour."
+        let ready = F.statusLine(rows: F.allOK)
+        // Ended an hour ago, so their own wakes have passed.
+        let cli = try cli(states: [
+            Self.tvA: [Self.stateLine("ended", expires: now.addingTimeInterval(-3600))],
+            Self.tvB: [Self.stateLine("ended", expires: now.addingTimeInterval(-3600)),
+                       Self.stateLine("soon", expires: now.addingTimeInterval(600))],
+        ], failure: sentence, statuses: [Self.tvA: ready, Self.tvB: ready], defaultStatus: ready)
+        let store = F.store(cli, clock: { now })
+        _ = await store.resignLoopStep(tvs: [Self.tvA, Self.tvB], busy: false)
+        XCTAssertEqual(resignRuns(cli).count, 2, "premise: both TVs had an app due")
+        XCTAssertEqual(store.rowExpiry(app: "ended", tv: Self.tvB, now: now)?.message, sentence, "premise")
+        XCTAssertEqual(store.nextResignWake(now: now), 720, "premise: B's next expiry sets the wake")
+
+        // B forgotten while Graft is busy: the window's scope is A alone, and
+        // no pass has read the dates again yet.
+        let busyWake = await store.resignLoopStep(tvs: [Self.tvA], busy: true)
+        XCTAssertTrue(store.expiries.keys.contains { $0.tv == Self.tvB }, "premise: B's dates not read again")
+        XCTAssertEqual(busyWake, XcodeTVExpiry.hourly, "B's dates don't wake the loop")
+        await store.resignDueApps(busy: false)
+        XCTAssertEqual(resignRuns(cli).count, 3, "A's app due, not B's")
+        XCTAssertEqual(resignRuns(cli).last, "--json --resign-tv ended --device \(Self.tvA) --if-installed")
+
+        // The next wake reads the dates: B's go, with its message.
+        let wake = await store.resignLoopStep(tvs: [Self.tvA], busy: false)
+        XCTAssertEqual(resignRuns(cli).count, 4)
+        XCTAssertEqual(resignRuns(cli).last, "--json --resign-tv ended --device \(Self.tvA) --if-installed")
+        XCTAssertFalse(store.expiries.keys.contains { $0.tv == Self.tvB }, "\(store.expiries)")
+        XCTAssertFalse(store.resignMessages.keys.contains { $0.tv == Self.tvB })
+        XCTAssertEqual(wake, XcodeTVExpiry.hourly)
+        XCTAssertEqual(store.nextResignWake(now: now), XcodeTVExpiry.hourly)
+
+        await store.refreshAndResignDue(tvs: [Self.tvA], busy: false)
+        XCTAssertEqual(resignRuns(cli).filter { $0.contains(Self.tvB) }.count, 1, "a freed slot's pass: nor there")
+        XCTAssertEqual(resignRuns(cli).count, 5)
     }
 
     func testHourlyResignWaitsWhileBusy() async throws {
@@ -307,6 +490,14 @@ final class XcodeTVExpiryTests: XCTestCase {
             + "\n"
     }
 
+    /// `stateful`'s TV A with Xcode's setup ready, by its own answer: what a
+    /// pass re-signs on.
+    private func readyTV(_ store: XcodeTVStore, in dir: URL) async throws {
+        try F.statusLine(rows: F.allOK).write(to: dir.appending(path: "status"), atomically: true, encoding: .utf8)
+        await store.refresh(tv: Self.tvA)
+        XCTAssertTrue(store.isReady(for: Self.tvA), "premise: TV A is ready")
+    }
+
     private func statusRuns(_ cli: ScriptCLI) -> Int {
         cli.argv().filter { $0.contains("--xcode-tv-status") }.count
     }
@@ -404,6 +595,67 @@ final class XcodeTVExpiryTests: XCTestCase {
         XCTAssertEqual(resignRuns(cli).count, 2, "each app once")
     }
 
+    /// A TV forgotten while a pass re-signs on another: the pass runs on,
+    /// and the forgotten TV's apps still to come in it are skipped, its
+    /// setup not asked. The wake the window's loop gets meanwhile isn't held
+    /// to the quick retry by the forgotten TV, whose setup no answer has.
+    func testATVForgottenDuringAPassIsSkippedInIt() async throws {
+        let now = Self.noon
+        // `stateful` gives each TV the same dates: one app due on A and on B,
+        // ended an hour ago, so its own wake has passed.
+        let (cli, dir) = try stateful([Self.stateLine("ended", expires: now.addingTimeInterval(-3600))])
+        try F.statusLine(rows: F.allOK).write(to: dir.appending(path: "status"), atomically: true, encoding: .utf8)
+        let store = F.store(cli, clock: { now })
+        try Data().write(to: dir.appending(path: "block"))
+
+        let pass = Task { await store.resignLoopStep(tvs: [Self.tvA, Self.tvB], busy: false) }
+        try await eventually("A's re-sign started") { !self.resignRuns(cli).isEmpty }
+        let wake = await store.resignLoopStep(tvs: [Self.tvA], busy: false)
+        XCTAssertEqual(wake, XcodeTVExpiry.hourly, "B isn't ready, and isn't the loop's")
+        try FileManager.default.removeItem(at: dir.appending(path: "block"))
+        _ = await pass.value
+
+        XCTAssertEqual(resignRuns(cli), ["--json --resign-tv ended --device \(Self.tvA) --if-installed"],
+                       "B's app, queued in the pass, skipped")
+        XCTAssertFalse(cli.argv().contains("--json --xcode-tv-status --device \(Self.tvB)"), "\(cli.argv())")
+    }
+
+    /// The last Apple TV forgotten (S6, G3): the window has no scope, so its
+    /// loop empties the store's (`ContentView.runResignLoop`). A pass that is
+    /// re-signing on that TV skips the app it has left, the one it was running
+    /// leaves nothing behind, failed or not, and every date and message goes:
+    /// none comes back if the TV is paired again, and nothing sets the wake.
+    func testTheLastTVForgottenEmptiesTheLoopsScope() async throws {
+        let now = Self.noon
+        for fails in [true, false] {
+            let run = fails ? "a re-sign that fails" : "a re-sign that works"
+            let (cli, dir) = try stateful([Self.stateLine("one", expires: now.addingTimeInterval(-3600)),
+                                           Self.stateLine("two", expires: now.addingTimeInterval(-3600))])
+            try F.statusLine(rows: F.allOK).write(to: dir.appending(path: "status"), atomically: true,
+                                                  encoding: .utf8)
+            try Data().write(to: dir.appending(path: "fail"))
+            let store = F.store(cli, clock: { now })
+            _ = await store.resignLoopStep(tvs: [Self.tvA], busy: false)
+            XCTAssertEqual(resignRuns(cli).count, 2, "premise: both apps due, both failed")
+            XCTAssertNotNil(store.rowExpiry(app: "two", tv: Self.tvA, now: now)?.message, "premise: a message")
+            if !fails { try FileManager.default.removeItem(at: dir.appending(path: "fail")) }
+
+            try Data().write(to: dir.appending(path: "block"))
+            let pass = Task { await store.resignLoopStep(tvs: [Self.tvA], busy: false) }
+            try await eventually("\(run): the pass's first re-sign started") { self.resignRuns(cli).count == 3 }
+            XCTAssertNil(ContentView.resignScope(account: .free, devices: []), "premise: no TV, no scope")
+            await ContentView.runResignLoop(scope: nil, store: store, busy: { false })
+            try FileManager.default.removeItem(at: dir.appending(path: "block"))
+            _ = await pass.value
+
+            XCTAssertEqual(resignRuns(cli).count, 3, "\(run): the app still to come in that pass isn't re-signed")
+            XCTAssertTrue(store.expiries.isEmpty, "\(run): \(store.expiries)")
+            XCTAssertTrue(store.resignMessages.isEmpty, "\(run): \(store.resignMessages)")
+            XCTAssertTrue(store.removed.isEmpty, run)
+            XCTAssertEqual(store.nextResignWake(now: now), XcodeTVExpiry.hourly, run)
+        }
+    }
+
     // MARK: The loop in the background (final review I1)
 
     /// A pass the window's loop started runs to the end when the loop starts
@@ -413,6 +665,7 @@ final class XcodeTVExpiryTests: XCTestCase {
         let now = Self.noon
         let (cli, dir) = try stateful([Self.stateLine("ended", expires: now.addingTimeInterval(-60))])
         let store = F.store(cli, clock: { now })
+        try await readyTV(store, in: dir)
         try Data().write(to: dir.appending(path: "block"))
 
         let loop = Task { await store.refreshAndResignDue(tvs: [Self.tvA], busy: false) }
@@ -437,6 +690,7 @@ final class XcodeTVExpiryTests: XCTestCase {
         let (cli, dir) = try stateful([Self.stateLine("ended", expires: now.addingTimeInterval(-60))])
         try Self.awayLines.write(to: dir.appending(path: "away"), atomically: true, encoding: .utf8)
         let store = F.store(cli, clock: { now })
+        try await readyTV(store, in: dir)
 
         await store.refreshAndResignDue(tvs: [Self.tvA], busy: false)
         XCTAssertEqual(resignRuns(cli).count, 1, "premise: the loop tried it")
@@ -450,10 +704,10 @@ final class XcodeTVExpiryTests: XCTestCase {
         XCTAssertEqual(row.text, XcodeTVExpiry.stopped)
     }
 
-    /// Until Xcode's setup is ready the loop re-signs nothing. A check that
-    /// failed at launch (devicectl timing out, say) is asked again at the
-    /// loop's next wake, once, when an app is due: the loop doesn't wait for a
-    /// page or the window to come forward.
+    /// The loop re-signs nothing on a TV whose Xcode setup isn't ready. A
+    /// check that failed at launch (devicectl timing out, say) is asked again
+    /// at the loop's next wake, for the TV with an app due, once: the loop
+    /// doesn't wait for a page or the window to come forward.
     func testANotReadyStartChecksAgainAtTheNextWake() async throws {
         let clock = Clock(Self.noon)
         let (cli, dir) = try stateful([Self.stateLine("ended", expires: Self.noon.addingTimeInterval(-60))])
@@ -472,7 +726,7 @@ final class XcodeTVExpiryTests: XCTestCase {
         clock.now = clock.now.addingTimeInterval(60)
         _ = await store.resignLoopStep(tvs: [Self.tvA], busy: false)
         XCTAssertEqual(statusRuns(cli), 3)
-        XCTAssertTrue(store.isReady)
+        XCTAssertTrue(store.isReady(for: Self.tvA), "the TV with the app due, by its own answer")
         XCTAssertEqual(resignRuns(cli).count, 1, "and the app due re-signed at the same wake")
     }
 
@@ -504,7 +758,7 @@ final class XcodeTVExpiryTests: XCTestCase {
         try F.statusLine(rows: F.allOK).write(to: dir.appending(path: "status"), atomically: true, encoding: .utf8)
         clock.now = clock.now.addingTimeInterval(XcodeTVExpiry.hourly)
         _ = await store.resignLoopStep(tvs: [Self.tvA], busy: false)
-        XCTAssertTrue(store.isReady)
+        XCTAssertTrue(store.isReady(for: Self.tvA))
         XCTAssertEqual(resignRuns(cli).count, 1, "a check that comes back ready re-signs in that same wake")
     }
 

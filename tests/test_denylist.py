@@ -563,3 +563,162 @@ def test_a_public_allow_phrase_is_blanked_inside_a_zlib_stream_too(phrased):
 def test_a_public_allow_line_is_a_comment_not_a_term_and_allows_nothing_by_itself(phrased, listed):
     assert [n for n, _ in phrased.entries] == [n for n, _ in listed.entries]
     assert len(phrased.phrases) == 2 and listed.phrases == ()
+
+
+# ------------------------------------------ x86_64 relative addresses in machine code (2.8.1)
+#
+# 2.8's release failed on a short term that was the low bytes of a `lea`'s
+# displacement in the main executable's Intel slice. These use a made-up
+# three-letter term in its own placeholder list, and images from
+# macho_builder.x86_64_image: every displacement of the term and a NUL, from
+# __text or __cstring, lands in its __DATA,__data, so only the instruction
+# shape (or where the bytes are) decides.
+
+CODED = "# A placeholder list with a three-letter term.\nExample Game\nQv7\n"
+CODED_GAME, CODED_TERM = 2, 3
+TERM = b"Qv7"
+PAD = b"\xcc" * 16                 # int3
+LEA = b"\x48\x8d\x3d"              # lea rdi, [rip+disp32]
+#: Where the term sits when it follows a three-byte prefix after PAD.
+AT = mb.TEXT_OFF + len(PAD) + 3
+NOTE = "the deny-list's line {line}, cleared as an x86_64 relative address in machine code at offset {at:#x}"
+
+
+@pytest.fixture
+def coded(tmp_path, monkeypatch):
+    path = tmp_path / "private" / "scrub-denylist.txt"
+    path.parent.mkdir()
+    path.write_text(CODED)
+    monkeypatch.setenv(dl_mod.PATH_ENV, str(path))
+    monkeypatch.delenv(dl_mod.SKIP_ENV, raising=False)
+    return dl_mod.load()
+
+
+@pytest.mark.parametrize("prefix", [LEA, b"\x4c\x8b\x05"], ids=["lea rdi", "mov r8"])
+def test_a_term_that_is_only_a_rip_relative_displacement_in_x86_64_code_is_cleared(coded, prefix):
+    """A REX.W lea or mov whose displacement holds the term, and leads into
+    the image, is machine code: cleared, with the offset of each match."""
+    image = mb.x86_64_image(PAD + prefix + TERM + b"\0" + PAD)
+    assert image.index(TERM) == AT
+    assert coded.found_in(image) == ([], {CODED_TERM: (AT,)})
+    assert coded.lines_in(image) == [CODED_TERM], "lines_in still names every term found"
+
+
+def test_in_a_universal_file_the_x86_64_slice_is_cleared_and_an_arm64_one_never_is(coded):
+    x86 = mb.x86_64_image(PAD + LEA + TERM + b"\0" + PAD)
+    arm = mb.x86_64_image(PAD + LEA + TERM + b"\0" + PAD, cputype=mb.CPU_ARM64)
+    for is64 in (False, True):
+        universal = mb.fat([(mb.CPU_ARM64, mb.x86_64_image(PAD * 2)), (mb.CPU_X86_64, x86)], is64=is64)
+        at = universal.index(TERM)
+        assert at > len(x86), "the x86_64 slice is the second"
+        assert coded.found_in(universal) == ([], {CODED_TERM: (at,)}), "its offset in the file"
+    assert coded.found_in(arm) == ([CODED_TERM], {})
+    assert coded.found_in(mb.fat([(mb.CPU_ARM64, arm), (mb.CPU_X86_64, x86)])) == ([CODED_TERM], {}), (
+        "the arm64 slice's copy isn't x86_64 code, so the term isn't cleared anywhere in the file")
+
+
+@pytest.mark.parametrize("text, cstring", [
+    (PAD, LEA + TERM + b"\0"),                                      # the same bytes, outside __text
+    (PAD + b"\x90\x90\x90" + TERM + b"\0" + PAD, b""),             # no instruction before them
+    (PAD + b"\x48\x8d\x87" + TERM + b"\0" + PAD, b""),             # lea rax, [rdi+disp32]: not rip-relative
+    (PAD + b"\x48\xc7\x05" + TERM + b"\0" + b"\0" * 4 + PAD, b""),  # mov qword [rip+disp32], imm32
+    (PAD + b"\x48\x03\x05" + TERM + b"\0" + PAD, b""),             # add rax, [rip+disp32]: not lea or mov
+    (PAD + b"\x48\xb8" + TERM + b"\0" * 5 + PAD, b""),             # movabs rax, imm64: a short string
+    (PAD + b"\x48\xb8\xc3\x89\x2d" + TERM + b"\0\0" + PAD, b""),   # movabs of the string "É-" and the term
+    (PAD + b"\x8b\x05" + TERM + b"\0" + PAD, b""),                 # mov eax, [rip+disp32]: no REX
+    (PAD + b"\x44\x8b\x05" + TERM + b"\0" + PAD, b""),             # mov r8d, [rip+disp32]: REX without W
+    (PAD + b"\xc7\x44\x89\x05" + TERM + b"\0" + PAD, b""),         # mov dword [rcx+rcx*4+5], imm32 (a string)
+    (PAD + b"\xc7\x45\xe8" + TERM + b"\0" + PAD, b""),             # mov dword [rbp-0x18], imm32 (a string)
+    (PAD + b"\xe8" + TERM + b"\0" + PAD, b""),                     # call rel32
+    (PAD + b"\xe9" + TERM + b"\0" + PAD, b""),                     # jmp rel32
+    (PAD + b"\x0f\x85" + TERM + b"\0" + PAD, b""),                 # jne rel32
+    (PAD + LEA + TERM + b"\x7f" + PAD, b""),                       # a target 2 GB past the image
+    (PAD + LEA + TERM + b"\xff" + PAD, b""),                       # a target 13 MB before it
+], ids=["outside __text", "no instruction", "not rip-relative", "mov imm32", "add", "movabs", "UTF-8 text",
+        "no REX", "REX without W", "SIB mimic", "rbp-0x18 store", "call", "jmp", "jne", "target past",
+        "target before"])
+def test_anything_else_holding_the_term_is_still_a_hit(coded, text, cstring):
+    """A string can't take the cleared shape, and other code isn't cleared:
+    each of these has a displacement that leads into the image, so only the
+    shape stops it."""
+    assert coded.found_in(mb.x86_64_image(text, cstring)) == ([CODED_TERM], {})
+
+
+def test_the_target_is_read_from_the_file_s_own_bytes_and_lands_inside_a_section(coded):
+    """The term matches in any case, but the displacement is the file's own
+    bytes: here an uppercase Q, 0x20 below a lowercase one."""
+    text = PAD + LEA + TERM + b"\0" + PAD
+    target = mb.TEXT_ADDR + len(PAD) + 7 + int.from_bytes(TERM + b"\0", "little")
+    assert coded.found_in(mb.x86_64_image(text, data=(target, 1))) == ([], {CODED_TERM: (AT,)})
+    assert coded.found_in(mb.x86_64_image(text, data=(target + 1, 0x100))) == ([CODED_TERM], {})
+    assert coded.found_in(mb.x86_64_image(text, data=(target - 0x100, 0x100))) == ([CODED_TERM], {}), (
+        "a section's end is outside it")
+
+
+def test_a_term_is_cleared_only_when_every_match_of_it_is(coded):
+    text = PAD + LEA + TERM + b"\0" + PAD
+    assert coded.found_in(mb.x86_64_image(text * 2)) == ([], {CODED_TERM: (AT, AT + len(text))})
+    assert coded.found_in(mb.x86_64_image(text, b"see qv7\0")) == ([CODED_TERM], {})
+    stream = zlib.compress(b"a note on qv7 here")
+    assert TERM.lower() not in stream.lower()
+    assert coded.found_in(mb.x86_64_image(text) + stream) == ([CODED_TERM], {}), "never inside a zlib stream"
+
+
+def test_a_file_with_a_cleared_term_and_a_real_hit_still_fails(coded, tmp_path):
+    image = mb.x86_64_image(PAD + LEA + TERM + b"\0" + PAD, b"Example Game\0")
+    assert coded.found_in(image) == ([CODED_GAME], {CODED_TERM: (AT,)})
+    (tmp_path / "tool").write_bytes(image)
+    notes: list = []
+    assert [h.lines for h in dl_mod.scan_path(tmp_path / "tool", coded, notes=notes)] == [(CODED_GAME,)]
+    assert [str(n) for n in notes] == ["tool: " + NOTE.format(line=CODED_TERM, at=AT)]
+
+
+def test_a_scan_that_collects_no_notes_counts_a_cleared_term_as_a_hit(coded, tmp_path):
+    """A cleared term is never silent: a note where the caller collects
+    them, a hit where it doesn't."""
+    app = tmp_path / "Graft.app"
+    (app / "Contents/MacOS").mkdir(parents=True)
+    (app / "Contents/MacOS/Graft").write_bytes(mb.x86_64_image(PAD + LEA + TERM + b"\0" + PAD))
+    assert [str(h) for h in dl_mod.scan_path(app, coded)] == [
+        f"Graft.app/Contents/MacOS/Graft: the deny-list's line {CODED_TERM}"]
+    notes: list = []
+    assert dl_mod.scan_path(app, coded, notes=notes) == []
+    assert [str(n) for n in notes] == ["Graft.app/Contents/MacOS/Graft: " + NOTE.format(line=CODED_TERM, at=AT)]
+
+
+def _git_repo(repo: Path, files: dict[str, bytes]) -> str:
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t",
+           "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+    for name, data in files.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_bytes(data)
+    for args in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "x"]):
+        subprocess.run(["git", "-C", str(repo), *args], check=True, env=env, capture_output=True)
+    return subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True,
+                          check=True).stdout.strip()
+
+
+@pytest.mark.parametrize("command", ["app", "scan", "sources", pytest.param("tracked", marks=needs_tools("git"))])
+@pytest.mark.parametrize("real", [False, True], ids=["cleared only", "and a real hit"])
+def test_every_scan_command_prints_a_cleared_term_as_a_note(coded, tmp_path, command, real):
+    """The app, the source archive and the tracked files, as graft-release
+    scans them: the note names where, the list's line and the offset, never
+    the term, and only a real hit fails."""
+    image = mb.x86_64_image(PAD + LEA + TERM + b"\0" + PAD, b"Example Game\0" if real else b"")
+    if command == "sources":
+        args = [str(tmp_path / "Graft-9.9-sources.tar.gz")]
+        Path(args[0]).write_bytes(_tar_gz({"Graft-9.9-sources/graft/tests/fixtures/tool": image}))
+        where = "Graft-9.9-sources.tar.gz!Graft-9.9-sources/graft/tests/fixtures/tool"
+    elif command == "tracked":
+        args = [str(tmp_path / "repo"), _git_repo(tmp_path / "repo", {"README.md": b"Graft", "tests/fixtures/tool": image})]
+        where = "tests/fixtures/tool"
+    else:
+        (tmp_path / "Graft.app/Contents/MacOS").mkdir(parents=True)
+        (tmp_path / "Graft.app/Contents/MacOS/Graft").write_bytes(image)
+        args, where = [str(tmp_path / "Graft.app")], "Graft.app/Contents/MacOS/Graft"
+    r = _cli(command, *args)
+    assert f"  note: {where}: " + NOTE.format(line=CODED_TERM, at=AT) in r.stdout.splitlines(), r.stdout + r.stderr
+    assert r.returncode == (1 if real else 0), r.stdout + r.stderr
+    if real:
+        assert f"{where}: the deny-list's line {CODED_GAME}" in r.stderr
+    assert TERM.lower().decode() not in (r.stdout + r.stderr).lower()

@@ -434,6 +434,10 @@ struct BuildTargetBar: View {
     /// one exception, and it writes that one key and leaves an edited draft
     /// alone (`SettingsStore.makeDefaultDevice`).
     let onChange: () -> Void
+    /// Open an Apple TV's page, whose checklist explains a wait for Xcode's
+    /// setup judged for that TV (`xcodeTVPage`): `ContentView` selects it.
+    /// Nil offers no button for it.
+    var onOpenTV: ((String) -> Void)? = nil
     /// An Apple TV app's bar (2.6): its words name Apple TVs and Settings ›
     /// Apple TV, never a cable (`line(for:platform:)`).
     var platform: AppPlatform = .ios
@@ -587,7 +591,10 @@ struct BuildTargetBar: View {
         // first thing a build of this app does, so no device and no option
         // changes what Build & Install would do, which is fail. An Apple TV
         // app (`xcodeTV` set) builds through the person's own Xcode once its
-        // setup is ready, and waits for it until then.
+        // setup is ready, and waits for it until then. `xcodeTV` is read for
+        // the TV the build goes to, the pick else the default
+        // (`AppDetailView.tvReadiness`), so a TV that is set up builds while
+        // another isn't.
         if delivery == .sideload, account.isFree {
             switch xcodeTV {
             case nil: return .needsPaidAccount
@@ -819,10 +826,17 @@ struct BuildTargetBar: View {
             if target == .needsPaidAccount {
                 switchButton(to: .livecontainer)
             }
-            // Beside an Apple TV app's wait for Xcode's setup, the way to
-            // Settings › Apple TV, where the checklist is: the Change menu's
-            // last item, on the line.
-            if let label = Self.settingsOffer(target) {
+            // Beside an Apple TV app's wait for Xcode's setup, the way to the
+            // checklist the wait was judged by: the picked TV's page, or
+            // Settings › Apple TV, the Change menu's last item, on the line.
+            if let page = tvPage {
+                if let onOpenTV {
+                    Button(XcodeTVText.openTVPage(page.name)) { onOpenTV(page.udid) }
+                        .controlSize(.small)
+                        .fixedSize()
+                        .help(explanation)
+                }
+            } else if let label = Self.settingsOffer(target) {
                 Button(label, action: onChange)
                     .controlSize(.small)
                     .fixedSize()
@@ -844,7 +858,10 @@ struct BuildTargetBar: View {
         // the card is the background.
         .background(inCard ? Color.clear : Palette.surface.opacity(0.5))
         .onChangeWithPrevious(of: target) { old, new in
-            if let line = Self.announcement(from: old, to: new, platform: platform) { announce(line) }
+            let page = Self.xcodeTVPage(new, pick: pick, devices: devices)
+            if let line = Self.announcement(from: old, to: new, platform: platform, tvPage: page?.name) {
+                announce(line)
+            }
         }
     }
 
@@ -939,6 +956,18 @@ struct BuildTargetBar: View {
     static func settingsOffer(_ target: BuildTarget) -> String? {
         target == .needsXcodeTVSetup ? SettingsRow.appleTV.openLabel : nil
     }
+
+    /// The Apple TV whose own page explains `.needsXcodeTVSetup`: the pick,
+    /// whose answer the gate read (`AppDetailView.tvReadiness`), when it's
+    /// paired. Nil with no pick (the default's checklist is Settings › Apple
+    /// TV's), and for any other target.
+    static func xcodeTVPage(_ target: BuildTarget, pick: String?, devices: [DeviceRecord]) -> DeviceRecord? {
+        guard target == .needsXcodeTVSetup, let tv = AppDetailView.buildTV(pick: pick) else { return nil }
+        return devices.first { $0.udid == tv && $0.isAppleTV }
+    }
+
+    /// `xcodeTVPage` for this bar.
+    private var tvPage: DeviceRecord? { Self.xcodeTVPage(target, pick: pick, devices: devices) }
 
     /// The delivery a line offers to switch the app to, or nil for none:
     /// LiveContainer beside a free Apple ID's refusal of Sideload, and
@@ -1149,17 +1178,21 @@ struct BuildTargetBar: View {
     /// `new`: its new line, which the eye sees change. Nil for no change, and
     /// for "Looking for devices…", which is only the wait before the answer
     /// that is said.
-    static func announcement(from old: BuildTarget, to new: BuildTarget, platform: AppPlatform = .ios) -> String? {
+    static func announcement(from old: BuildTarget, to new: BuildTarget, platform: AppPlatform = .ios,
+                             tvPage: String? = nil) -> String? {
         guard old != new, new != .scanning else { return nil }
-        return line(for: new, platform: platform)
+        return line(for: new, platform: platform, tvPage: tvPage)
     }
 
     /// `line(for:)` for an app of `platform`: an Apple TV app's bar names
     /// Apple TVs, which are paired in Settings › Apple TV and never plugged
-    /// in (2.6). The rest are the same words.
-    static func line(for target: BuildTarget, platform: AppPlatform) -> String {
+    /// in (2.6). The rest are the same words. `tvPage`: the name of the TV
+    /// whose page explains a wait for Xcode's setup (`xcodeTVPage`).
+    static func line(for target: BuildTarget, platform: AppPlatform, tvPage: String? = nil) -> String {
         guard platform == .tvos else { return line(for: target) }
         switch target {
+        case .needsXcodeTVSetup:
+            return tvPage.map { PaidOnly.xcodeTVSetup(for: $0) } ?? line(for: target)
         case .noDevice:
             return noTVLine
         case let .overrideMissing(_, name):
@@ -1175,8 +1208,10 @@ struct BuildTargetBar: View {
 
     static let noTVLine = NoDeviceLine.text(.tvos)
 
-    /// `explanation(for:account:)` for an app of `platform` (2.6).
-    static func explanation(for target: BuildTarget, platform: AppPlatform, account: AccountMode? = nil) -> String {
+    /// `explanation(for:account:)` for an app of `platform` (2.6), and
+    /// `tvPage` as `line(for:platform:tvPage:)` takes it.
+    static func explanation(for target: BuildTarget, platform: AppPlatform, account: AccountMode? = nil,
+                            tvPage: String? = nil) -> String {
         guard platform == .tvos else { return explanation(for: target, account: account) }
         switch target {
         case .noDevice:
@@ -1197,7 +1232,7 @@ struct BuildTargetBar: View {
         case .needsPaidAccount:
             return needsPaidAccountTVHelp
         case .needsXcodeTVSetup:
-            return PaidOnly.xcodeTVSetup
+            return tvPage.map { PaidOnly.xcodeTVSetup(for: $0) } ?? PaidOnly.xcodeTVSetup
         case .checkingXcodeTV:
             return PaidOnly.xcodeTVChecking
         default:
@@ -1378,7 +1413,7 @@ struct BuildTargetBar: View {
         // right-hand edge, and it names the phone to nobody.
         case .defaultMissing, .defaultUnreadable, .noDefault, .overrideMissing,
              .overrideUnreadable, .unreadable, .needsPaidAccount, .needsXcodeTVSetup:
-            missing(Self.line(for: target, platform: platform))
+            missing(Self.line(for: target, platform: platform, tvPage: tvPage?.name))
         }
     }
 
@@ -1498,7 +1533,9 @@ struct BuildTargetBar: View {
     /// sentences for `.noDefault`, where the CLI behaves differently depending
     /// on which of the two causes applies and only the user can tell them
     /// apart, and the dry-run caveat under `.notDelivering`.
-    private var explanation: String { Self.explanation(for: target, platform: platform, account: account) }
+    private var explanation: String {
+        Self.explanation(for: target, platform: platform, account: account, tvPage: tvPage?.name)
+    }
 
     /// `explanation`, as a value a test can read. The D§7.18 tooltips word
     /// for word where it gives one; the rest follow tone §2 #137–#141.

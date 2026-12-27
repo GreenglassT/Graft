@@ -60,6 +60,10 @@ ENTITLEMENT_WORDS: dict[str, str] = {
     "com.apple.developer.in-app-payments": "Apple Pay",
 }
 
+#: Entitlements that are App Store bookkeeping, not features a person would
+#: miss: a build's warning about what it won't have leaves them out.
+NOT_FEATURES = frozenset({"beta-reports-active"})
+
 KEYCHAIN_REFUSED = "macOS didn't let Graft use your Xcode signing key."
 NO_KEY = ("This Mac doesn't have your Xcode signing key. In Xcode, open Settings › Apple Accounts, "  # noqa: RUF001
           "choose Manage Certificates, and add an Apple Development certificate.")
@@ -93,16 +97,28 @@ class TVSigned:
     dropped: tuple[str, ...]
 
 
-def renamed_ids(app_id: str, appex_ids: list[str], team: str) -> dict[str, str]:
+def renamed_ids(app_id: str, appex_ids: list[str], team: str, previous: str | None = None) -> dict[str, str]:
     """Each bundle ID → the one it's signed as: `<app>.<team>` for the app,
     so it can't collide with the real developer's App ID, and
     `<app>.<team>.<rest>` for an extension `<app>.<rest>`, because tvOS wants
     an extension's ID under its app's. An app ID that already ends in
-    `.<team>` (a re-sign) keeps it, and so do its extensions.
+    `.<team>` (a re-sign) keeps it, and so do its extensions. `previous` is
+    the team the archive was signed under, when that isn't `team` (the person
+    switched to another free team): its `.<previous>` suffix is taken off
+    first, so the ID carries one team's suffix, never two.
 
     Raises SigningError for an extension whose ID isn't under the app's.
     """
     suffix = f".{team}"
+    if previous and previous != team and app_id.endswith(f".{previous}"):
+        base = app_id[: -len(previous) - 1]
+        ids = {app_id: base + suffix}
+        for ext in appex_ids:
+            if not ext.startswith(app_id + "."):
+                raise SigningError(f"The app extension {ext} has an ID outside its app's, {app_id}. "
+                                   "tvOS needs an extension's ID to start with its app's.")
+            ids[ext] = base + suffix + ext[len(app_id):]
+        return ids
     new_app = app_id if app_id.endswith(suffix) else app_id + suffix
     ids = {app_id: new_app}
     for ext in appex_ids:
@@ -161,7 +177,7 @@ def pick_identity(sha1s: Sequence[str], runner: Runner) -> str | None:
 
 
 def sign_ipa_for_tv(ipa_in: Path, ipa_out: Path, *, team: str, profiles: Mapping[str, ProfileInfo],
-                    runner: Runner) -> TVSigned:
+                    runner: Runner, previous_team: str | None = None) -> TVSigned:
     """Sign `ipa_in` for an Apple TV with the person's Xcode key, into `ipa_out`.
 
     `profiles` is keyed by renamed bundle ID (`renamed_ids`): one for the
@@ -191,7 +207,7 @@ def sign_ipa_for_tv(ipa_in: Path, ipa_out: Path, *, team: str, profiles: Mapping
 
         bundles = [*appexes, app]
         old = {bundle: _bundle_id(bundle) for bundle in bundles}
-        ids = renamed_ids(old[app], [old[appex] for appex in appexes], team)
+        ids = renamed_ids(old[app], [old[appex] for appex in appexes], team, previous_team)
         chosen = {bundle: _profile_for(profiles, ids[old[bundle]]) for bundle in bundles}
         identity = _identity(chosen[app], [chosen[appex] for appex in appexes], runner)
 

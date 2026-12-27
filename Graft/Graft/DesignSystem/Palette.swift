@@ -147,6 +147,13 @@ enum Metrics {
     static let windowMinWidth: CGFloat = 900
     static let windowMinHeight: CGFloat = 560
 
+    /// The most a whole sheet may take, so it fits Graft's window at its
+    /// smallest, `windowMinHeight` (560 pt), and so at the 612 a new user's
+    /// opens at: a sheet starts under the window's toolbar, 52 to 66 points
+    /// down (measured), and 14 points are left under it, as under Remove
+    /// Graft's Data. 480 pt. Add App and Add Apple TV stop there.
+    static let sheetRoom: CGFloat = windowMinHeight - 66 - 14
+
     /// Corner radius for a card, a control, or anything sitting directly on the
     /// window background.
     static let radius: CGFloat = 8

@@ -83,7 +83,8 @@ def event_fields(t: TVDevice, *, is_default: bool, registered: bool | None = Non
         # When Graft last reached it (spec §2.6's "last seen"), or null.
         "last_seen": t.last_seen,
         # Whether the developer account has it, by the saved list
-        # (`app_store_connect.tv_udids`); null with no key or no list yet.
+        # (`app_store_connect.tv_udids`); null with no key or no list yet, and on
+        # a free Apple ID not set up for Xcode.
         # The app shows the UDID and the developer-portal steps unless true.
         "registered": registered,
     }
@@ -91,10 +92,13 @@ def event_fields(t: TVDevice, *, is_default: bool, registered: bool | None = Non
 
 def registered_in(cfg, udid: str) -> bool | None:
     """`registered` for a listing, from the saved list alone: no App Store
-    Connect call. On a free Apple ID set up for Xcode, whether the newest
+    Connect call. A free Apple ID never reads App Store Connect, even with a
+    key left from a paid account: set up for Xcode, whether the newest
     profile Graft saw Xcode make for the team lists the TV
-    (`xcode_tv.registry.registered`)."""
-    if cfg.tv_through_xcode:
+    (`xcode_tv.registry.registered`); otherwise None."""
+    if cfg.free_account:
+        if not cfg.tv_through_xcode:
+            return None
         from ..xcode_tv import registry
 
         return registry.registered(cfg, udid)

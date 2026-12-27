@@ -95,8 +95,11 @@ def openssl_p12(binary: str, *flags: str) -> P12Maker:
 
 
 #: An OpenSSL 3, which has `-legacy` and `-iter`; macOS's own is LibreSSL.
+#: Homebrew links a newer major as `openssl` once one is installed, and keeps
+#: 3 under `opt/openssl@3`.
 OPENSSL3 = next(
-    (p for p in ("/opt/homebrew/bin/openssl", "/usr/local/bin/openssl")
+    (p for p in ("/opt/homebrew/bin/openssl", "/usr/local/bin/openssl",
+                 "/opt/homebrew/opt/openssl@3/bin/openssl", "/usr/local/opt/openssl@3/bin/openssl")
      if os.access(p, os.X_OK)
      and b"OpenSSL 3" in subprocess.run([p, "version"], capture_output=True).stdout),
     None,

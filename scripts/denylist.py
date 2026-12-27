@@ -47,6 +47,46 @@ inside it is allowed and the same term anywhere else is still a hit. It is
 for one exact public string, such as a project's own invite link, never a
 bare term.
 
+A Mach-O's machine code is scanned like the rest: Swift keeps a short
+string in the instruction that loads it (x86_64's `movabs`), so `__text`
+can't be left out. But a short term turns up in megabytes of code by
+chance: 2.8's arm64 release failed on a short term that was the low bytes
+of a `lea`'s displacement, in the Intel slice of the universal main
+executable. So a term is cleared, printed as a
+note (where, the list's line, "an x86_64 relative address in machine code"
+and the offset) and never a failure, when every match of it in the file,
+outside zlib streams, lies inside the 4-byte displacement F of one shape of
+instruction in `__TEXT,__text` of an x86_64 slice: a REX.W byte
+(0x48-0x4F), lea or mov (0x8D, 0x8B or 0x89), a ModRM byte that makes it
+rip-relative (`b & 0xC7 == 0x05`), then F; and F, read as a signed
+little-endian int32 and added to the address just past it, lands inside one
+of the slice's sections (relative_address). A scan that collects no notes
+counts such a term as a hit, so a cleared term is never silent.
+
+A string can't take that shape. Machine code holds a string only as an
+instruction's immediate. In an 8-byte one (`movabs`, after its opcode
+0xB8-0xBF), the bytes before F are text or that opcode, and in UTF-8 a
+REX.W byte is ASCII while 0x89, 0x8B and 0x8D are continuation bytes, which
+never follow an ASCII byte. A 4-byte immediate holds the term and its NUL,
+so the bytes before it are the instruction's own: the one that stores a
+string, `mov r/m, imm32` (0xC7), has a ModRM byte below 0x48 (its reg field
+is 0), or a 4-byte displacement there, which would have to be over 92 MB.
+Calls and jumps (0xE8, 0xE9, 0x0F 0x80-0x8F) aren't cleared: 0xE8 is also
+the displacement byte of `mov [rbp-0x18], imm32`, which stores short
+strings. The rule's known gaps are instruction bytes that happen to take the
+shape before a string's 4-byte immediate, and none has been seen in a
+release: `or` (0x81 /1) or `imul` (0x69) with the ModRM byte 0x4C, a SIB
+byte of 0x89, 0x8B or 0x8D and a displacement byte shaped like a
+rip-relative ModRM, on the term and its NUL; an `add`, `or`, `adc`, `sbb`,
+`and`, `sub`, `xor` or `cmp` of eax (0x05 to 0x3D, the same bytes as a
+rip-relative ModRM) on the term and its NUL, right after an instruction
+whose last two bytes are 0x48-0x4F and 0x89, 0x8B or 0x8D; and an immediate
+of `%`, `-`, `=` or a control byte and then the term, after those same two
+bytes, when the next instruction starts with 0x00 or 0x01. Each also needs
+a target inside the image. Swift's own compares of short strings use `cmp
+rax` (0x48 0x3D), whose byte before 0x3D is 0x48. Every cleared term is
+printed, so a person still sees each one at release.
+
 A list that can't be read is a failure, never a pass. GRAFT_SKIP_DENYLIST=1
 skips the scans, and every one says so loudly.
 
@@ -159,18 +199,43 @@ class Denylist:
         """The line numbers of the terms `data` holds, in its bytes or (with
         `inflate`) inside a zlib stream, as verify-bundle's scan for the
         release machine's paths looks. A Mach-O's CMS signature, which names
-        the Developer ID it was signed with, is left out (signature_cms_ranges)."""
+        the Developer ID it was signed with, is left out (signature_cms_ranges).
+        Every term found is named, one found_in would clear too."""
+        lines, cleared = self.found_in(data, inflate=inflate)
+        return sorted({*lines, *cleared})
+
+    def found_in(self, data: bytes, *, inflate: bool = True) -> tuple[list[int], dict[int, tuple[int, ...]]]:
+        """lines_in's terms, split in two: the line numbers of the terms
+        `data` holds, and, apart from them, each term it holds only as an
+        x86_64 relative address in machine code, with the offset in `data`
+        of every match of it. A term is cleared only when every match of it
+        in `data`'s own bytes is one (relative_address); a match inside a
+        zlib stream never is."""
         if self.any_term is None:
-            return []
+            return [], {}
         data = without_signatures(data)
         found: set[int] = set()
-        for text in itertools.chain((data,), inflated_streams(data) if inflate else ()):
+        cleared: dict[int, set[int]] = {}
+        code: list[_Code] | None = None
+        for n, text in enumerate(itertools.chain((data,), inflated_streams(data) if inflate else ())):
+            # Lowercasing and blanking keep every byte where it was, so an
+            # offset in `low` is the same offset in `data`.
             low = text.lower()
             for phrase in self.phrases:
                 low = phrase.sub(lambda m: b" " * len(m[0]), low)
-            if self.any_term.search(low):
-                found.update(line for line, p in self.entries if line not in found and p.search(low))
-        return sorted(found)
+            if not self.any_term.search(low):
+                continue
+            for line, p in self.entries:
+                if line in found or not p.search(low):
+                    continue
+                if n == 0:
+                    code = _x86_64_code(data) if code is None else code
+                    offsets = _relative_only(data, low, p, code)
+                    if offsets:
+                        cleared.setdefault(line, set()).update(offsets)
+                        continue
+                found.add(line)
+        return sorted(found), {line: tuple(sorted(at)) for line, at in sorted(cleared.items()) if line not in found}
 
 
 def load(path: Path | None = None) -> Denylist:
@@ -306,6 +371,111 @@ def without_signatures(data: bytes) -> bytes:
     return bytes(out)
 
 
+# ------------------------------------------------------------ x86_64 relative addresses
+
+CPU_TYPE_X86_64 = 0x01000007
+LC_SEGMENT_64 = 0x19
+#: What a cleared term is, in every note that reports one.
+RELATIVE_ADDRESS = "an x86_64 relative address in machine code"
+#: REX.W: the prefix of an instruction on 64-bit values, such as an address.
+_REX_W = range(0x48, 0x50)
+#: lea, mov r, r/m and mov r/m, r: what loads or stores an address, or the
+#: value at one, by its distance from the next instruction.
+_OPCODES = (0x8D, 0x8B, 0x89)
+
+
+@dataclass(frozen=True)
+class _Code:
+    """One x86_64 slice's __TEXT,__text, by its offsets in the file, and the
+    vm range of each of the slice's sections."""
+    start: int
+    end: int
+    #: __text's vm address.
+    addr: int
+    sections: tuple[tuple[int, int], ...]
+
+
+def _x86_64_code(data: bytes) -> list[_Code]:
+    """__TEXT,__text of each x86_64 slice in `data`, a thin or universal
+    Mach-O; [] for anything else."""
+    if len(data) < 8:
+        return []
+    magic, nfat = struct.unpack_from(">II", data)
+    if magic in (0xCAFEBABE, 0xCAFEBABF):
+        if not 0 < nfat <= 16:  # a Java class file starts with cafebabe too
+            return []
+        entry, fmt = (32, ">iiQQII") if magic == 0xCAFEBABF else (20, ">iiIII")
+        if 8 + nfat * entry > len(data):
+            return []
+        slices = [struct.unpack_from(fmt, data, 8 + i * entry)[2:4] for i in range(nfat)]
+    else:
+        slices = [(0, len(data))]
+    return [code for off, size in slices if (code := _slice_code(data, off, min(off + size, len(data))))]
+
+
+def _slice_code(data: bytes, off: int, stop: int) -> _Code | None:
+    """The x86_64 slice at `off`, which ends at `stop`: its __text, kept
+    inside the slice, and its sections."""
+    if off + 32 > stop:
+        return None
+    magic, cputype, _, _, ncmds, sizeofcmds = struct.unpack_from("<IiIIII", data, off)
+    if magic != 0xFEEDFACF or cputype != CPU_TYPE_X86_64:
+        return None
+    pos = off + 32
+    end = min(pos + sizeofcmds, stop)
+    text, sections = None, []
+    for _ in range(ncmds):
+        if pos + 8 > end:
+            break
+        cmd, cmdsize = struct.unpack_from("<II", data, pos)
+        if cmdsize < 8 or pos + cmdsize > end:
+            break
+        if cmd == LC_SEGMENT_64 and cmdsize >= 72:
+            nsects, = struct.unpack_from("<I", data, pos + 64)
+            for i in range(min(nsects, (cmdsize - 72) // 80)):
+                at = pos + 72 + 80 * i
+                addr, size, offset = struct.unpack_from("<QQI", data, at + 32)
+                sections.append((addr, addr + size))
+                if data[at:at + 32] == b"__text".ljust(16, b"\0") + b"__TEXT".ljust(16, b"\0"):
+                    text = (off + offset, min(off + offset + size, stop), addr)
+        pos += cmdsize
+    return _Code(*text, tuple(sections)) if text else None
+
+
+def relative_address(data: bytes, start: int, end: int, code: list[_Code]) -> bool:
+    """Whether data[start:end] lies inside the 4-byte displacement F of a
+    rip-relative lea or mov in one x86_64 slice's __TEXT,__text (code): a
+    REX.W byte, 0x8D, 0x8B or 0x89, a ModRM byte with `b & 0xC7 == 0x05`,
+    then F; and whether F, read from `data` as a signed little-endian int32
+    and added to the vm address just past it, lands inside one of the
+    slice's sections. Why no string can pass is in the module's docstring."""
+    for c in code:
+        # F's start, from where F still covers the match to where the
+        # instruction still fits in __text.
+        for f in range(max(end - 4, c.start + 3), min(start, c.end - 4) + 1):
+            if data[f - 3] in _REX_W and data[f - 2] in _OPCODES and data[f - 1] & 0xC7 == 0x05:
+                target = c.addr + (f + 4 - c.start) + struct.unpack_from("<i", data, f)[0]
+                if any(lo <= target < hi for lo, hi in c.sections):
+                    return True
+    return False
+
+
+def _relative_only(data: bytes, low: bytes, term: re.Pattern[bytes], code: list[_Code]) -> list[int] | None:
+    """The offset of every match of `term` in `low` (`data` lowercased),
+    overlapping ones too, when each is a relative address (relative_address);
+    None when any isn't."""
+    if not code:
+        return None
+    offsets = []
+    m = term.search(low)
+    while m:
+        if not relative_address(data, m.start(), m.end(), code):
+            return None
+        offsets.append(m.start())
+        m = term.search(low, m.start() + 1)
+    return offsets
+
+
 # ------------------------------------------------------------ scanning
 
 @dataclass(frozen=True)
@@ -316,6 +486,21 @@ class Hit:
 
     def __str__(self) -> str:
         return f"{self.where}: the deny-list's line {', '.join(map(str, self.lines))}"
+
+
+@dataclass(frozen=True)
+class Cleared:
+    """A term a file holds only as an x86_64 relative address in machine
+    code (relative_address): printed as a note, never a failure."""
+    where: str
+    line: int
+    #: The offset in the file of each match.
+    offsets: tuple[int, ...]
+
+    def __str__(self) -> str:
+        at = ", ".join(f"{o:#x}" for o in self.offsets)
+        return (f"{self.where}: the deny-list's line {self.line}, cleared as {RELATIVE_ADDRESS} "
+                f"at offset{'s' if len(self.offsets) != 1 else ''} {at}")
 
 
 #: How deep archives inside archives are opened (the source archive holds
@@ -361,16 +546,23 @@ def _members(archive: tarfile.TarFile | zipfile.ZipFile) -> Iterator[tuple[str, 
             yield m.name, f.read() if f else None
 
 
-def _scan(where: str, name: str, data: bytes | None, dl: Denylist, hits: list[Hit], depth: int) -> None:
-    """One file: its name, then its contents, or each member's if it is an archive."""
+def _scan(where: str, name: str, data: bytes | None, dl: Denylist, hits: list[Hit], depth: int,
+          notes: list[Cleared] | None = None) -> None:
+    """One file: its name, then its contents, or each member's if it is an
+    archive. With `notes`, a term the contents hold only as an x86_64
+    relative address goes there; without, it is a hit."""
     found = set(dl.lines_in(name.encode(errors="surrogateescape"), inflate=False))
     archive = _archive(data) if data is not None and depth < MAX_DEPTH else None
     if archive is not None:
         with archive:
             for member, contents in _members(archive):
-                _scan(f"{where}!{member}", member, contents, dl, hits, depth + 1)
-    elif data is not None:
+                _scan(f"{where}!{member}", member, contents, dl, hits, depth + 1, notes)
+    elif data is not None and notes is None:
         found.update(dl.lines_in(_decompressed(data)))
+    elif data is not None:
+        lines, cleared = dl.found_in(_decompressed(data))
+        found.update(lines)
+        notes.extend(Cleared(where, line, at) for line, at in cleared.items() if line not in found)
     if found:
         hits.append(Hit(where, tuple(sorted(found))))
 
@@ -381,13 +573,16 @@ def _everything(rel: str) -> bool:
 
 def scan_path(path: Path, dl: Denylist, label: str | None = None,
               contents: Callable[[str], bool] = _everything,
-              names: Callable[[str], bool] = _everything) -> list[Hit]:
+              names: Callable[[str], bool] = _everything, notes: list[Cleared] | None = None) -> list[Hit]:
     """Every hit in `path`: a folder's files (their paths under it, and
     contents), or one file and, if it is an archive, its members. A top-level
     tar is read member by member rather than whole. Symlinks are named, not
     followed. `contents` says, by a file's path under `path` (or a member's
     name), whether its contents are scanned too; `names`, whether the path is
-    looked at at all (its name, and its contents)."""
+    looked at at all (its name, and its contents). A term a file holds only
+    as an x86_64 relative address in machine code is put in `notes`, when
+    given, rather than in the hits; without `notes` it is a hit, so a cleared
+    term is never silent."""
     hits: list[Hit] = []
     label = path.name if label is None else label
     if path.is_dir():
@@ -396,7 +591,7 @@ def scan_path(path: Path, dl: Denylist, label: str | None = None,
             if not names(rel):
                 continue
             data = p.read_bytes() if p.is_file() and not p.is_symlink() and contents(rel) else None
-            _scan(f"{label}/{rel}" if label else rel, rel, data, dl, hits, 1)
+            _scan(f"{label}/{rel}" if label else rel, rel, data, dl, hits, 1, notes)
     elif tarfile.is_tarfile(path):
         found = set(dl.lines_in(path.name.encode(), inflate=False))
         with tarfile.open(path, "r:*") as tf:
@@ -404,11 +599,11 @@ def scan_path(path: Path, dl: Denylist, label: str | None = None,
                 if not names(m.name):
                     continue
                 f = tf.extractfile(m) if m.isfile() and contents(m.name) else None
-                _scan(f"{label}!{m.name}" if label else m.name, m.name, f.read() if f else None, dl, hits, 1)
+                _scan(f"{label}!{m.name}" if label else m.name, m.name, f.read() if f else None, dl, hits, 1, notes)
         if found:
             hits.append(Hit(label or path.name, tuple(sorted(found))))
     else:
-        _scan(label, path.name, path.read_bytes(), dl, hits, 0)
+        _scan(label, path.name, path.read_bytes(), dl, hits, 0, notes)
     return hits
 
 
@@ -463,16 +658,16 @@ def _graft_bundle():
     return module
 
 
-def scan_tracked(checkout: Path, commit: str, dl: Denylist) -> list[Hit]:
+def scan_tracked(checkout: Path, commit: str, dl: Denylist, notes: list[Cleared] | None = None) -> list[Hit]:
     """Every hit in the files a public export of `commit` carries: the tree
     the source archive's graft/ is (graft_bundle.graft_source_tar), so
     docs/superpowers and tweaks-src, kept out of every export, are left out
-    here too. Paths are scanned as well as contents."""
+    here too. Paths are scanned as well as contents. `notes` as scan_path's."""
     gb = _graft_bundle()
     with tempfile.TemporaryDirectory(prefix="graft-denylist-") as tmp:
         tar = Path(tmp) / "public.tar"
         gb.graft_source_tar(tar, "", repo=checkout, commit=commit)
-        return scan_path(tar, dl, label="")
+        return scan_path(tar, dl, label="", notes=notes)
 
 
 # ------------------------------------------------------------ device UDIDs
@@ -715,7 +910,10 @@ def _load_or_report() -> Denylist | None:
         return None
 
 
-def _report(hits: list[Hit], what: str) -> int:
+def _report(hits: list[Hit], what: str, notes: list[Cleared] = ()) -> int:
+    """The scan's result; each cleared term first, as a note, pass or fail."""
+    for note in notes:
+        print(f"  note: {note}", flush=True)
     if hits:
         print(f"error: {what} holds terms from the private deny-list, which must never be public "
               f"({len(hits)} place{'s' if len(hits) != 1 else ''}):", file=sys.stderr)
@@ -753,8 +951,10 @@ def main(argv: list[str]) -> int:
         phrases = f", {len(dl.phrases)} exact phrases allowed (#public-allow)" if dl.phrases else ""
         print(f"  deny-list: {len(dl.entries) + len(dl.allowed)} terms from {dl.path}{allowed}{phrases}")
         return 0
+    notes: list[Cleared] = []
     if argv[0] == "tracked":
-        return _report(scan_tracked(Path(argv[1]), argv[2], dl), f"the tracked files a public export of {argv[2]} carries")
+        hits = scan_tracked(Path(argv[1]), argv[2], dl, notes)
+        return _report(hits, f"the tracked files a public export of {argv[2]} carries", notes)
     scope = {"sources": sources_contents_scanned, "app": app_contents_scanned}.get(argv[0], _everything)
     named = app_names_scanned if argv[0] == "app" else _everything
     status = 0
@@ -764,7 +964,9 @@ def main(argv: list[str]) -> int:
             print(f"error: {path} does not exist", file=sys.stderr)
             status = 1
             continue
-        status |= _report(scan_path(path, dl, contents=scope, names=named), str(path))
+        notes = []
+        hits = scan_path(path, dl, contents=scope, names=named, notes=notes)
+        status |= _report(hits, str(path), notes)
     return status
 
 

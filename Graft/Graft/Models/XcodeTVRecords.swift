@@ -37,6 +37,39 @@ struct XcodeTVRow: Decodable, Hashable, Identifiable {
     /// A free Apple ID in Xcode: once it passes, it names the team Graft
     /// uses (`XcodeTVText.usesTeam`).
     static let appleID = "apple-id"
+    /// The Apple TV paired in Xcode, which makes the free profile over its
+    /// own pairing.
+    static let tvInXcode = "tv-in-xcode"
+
+    /// The rows about this Mac's Xcode and its Apple ID, the same in every
+    /// TV's answer (`XcodeTVStore.accountReadiness`).
+    static let accountKeys = ["xcode", "first-launch", appleID]
+    /// The rows about one Apple TV, which another TV's answer says nothing
+    /// about.
+    static let tvKeys = [tvInGraft, tvInXcode, "tvos-supported"]
+
+    /// The `tv-in-graft` row asking for a Default Apple TV (several are
+    /// paired, none is the default): to do, with a step and no action, since
+    /// Settings' Default Apple TV picker is how.
+    var asksForDefaultTV: Bool {
+        key == Self.tvInGraft && !ok && fix != nil && action == nil
+    }
+
+    /// The `tv-in-xcode` row saying Xcode's device list couldn't be read
+    /// (devicectl timed out or failed): to do, with a step that says to try
+    /// again and no action. The checklist puts Try again on it.
+    var asksToTryAgain: Bool {
+        key == Self.tvInXcode && !ok && !waits && fix != nil && action == nil
+    }
+
+    init(key: String, ok: Bool, waits: Bool, label: String, fix: String?, action: XcodeTVAction?) {
+        self.key = key
+        self.ok = ok
+        self.waits = waits
+        self.label = label
+        self.fix = fix
+        self.action = action
+    }
 
     enum CodingKeys: String, CodingKey {
         case key, ok, label, fix, action
@@ -125,6 +158,10 @@ enum XcodeTVText {
 
     static func state(ready: Bool) -> String { ready ? Self.ready : needsSetup }
 
+    /// Beside a check that failed with no answer, and on the row whose
+    /// device list couldn't be read: checks again at once.
+    static let tryAgain = "Try again"
+
     /// Under the row when Xcode's team is the one behind the person's
     /// LiveContainer (spec §5.7a). A warning, never a block.
     static let sameAppleID = "This Apple ID also signs LiveContainer. A separate free Apple ID in Xcode keeps "
@@ -143,6 +180,10 @@ enum XcodeTVText {
         case .chooseTeam, .addAppleTV: return nil
         }
     }
+
+    /// The button beside `PaidOnly.xcodeTVSetup(for:)`: that Apple TV's page,
+    /// where its checklist is.
+    static func openTVPage(_ name: String) -> String { "Open \(name)'s page" }
 
     /// The `tv-in-graft` row's step inside Add Apple TV, in place of the
     /// CLI's, which sends the person to the sheet they're in: the sheet's own

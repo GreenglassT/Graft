@@ -88,4 +88,4 @@ release; **Show earlier releases** adds the ones since the version you used
 before. The
 [Changelog](../../CHANGELOG.md) has every release.
 
-![The What's New window showing the newest release's notes, starting with Free Apple ID through Xcode.](img/whats-new.png "Help › What's New…")
+![The What's New window showing the newest release's notes, starting with Settings' account line on a free Apple ID.](img/whats-new.png "Help › What's New…")

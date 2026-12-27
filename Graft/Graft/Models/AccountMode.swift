@@ -24,7 +24,7 @@ enum AccountMode: String, Decodable, Hashable {
     /// Settings › Account and signing's Account row (D§6.3).
     var summary: String {
         switch self {
-        case .free: return "Free Apple ID: apps run in LiveContainer"
+        case .free: return "Free Apple ID"
         case .paid: return "Paid Apple Developer account"
         }
     }
@@ -33,7 +33,8 @@ enum AccountMode: String, Decodable, Hashable {
     /// a paid account is the row's button (`changeLabel`).
     var detail: String? {
         switch self {
-        case .free: return "LiveContainer signs each app as you import it."
+        case .free: return "iPhone and iPad apps run in LiveContainer, which signs each one as you import it. "
+            + "Apple TV apps sign through your own Xcode."
         case .paid: return nil
         }
     }
@@ -112,11 +113,39 @@ enum PaidOnly {
     static let autoProfile = "Making a provisioning profile needs a paid Apple Developer "
         + "account. With a free Apple ID, LiveContainer signs the app."
 
+    /// `autoProfile` for an Apple TV app, which LiveContainer can't run: on
+    /// a free Apple ID, the person's own Xcode makes its profile.
+    static let autoProfileTV = "With a free Apple ID, Xcode makes an Apple TV app's profile."
+
+    /// The Edit sheet's reason for an app of `platform` (`autoProfile`,
+    /// `autoProfileTV`).
+    static func autoProfile(_ platform: AppPlatform) -> String {
+        platform == .tvos ? autoProfileTV : autoProfile
+    }
+
     /// An Apple TV control on a free Apple ID before Xcode's setup is ready
     /// (spec §5.1): the Default Apple TV, Add App's tvOS IPA, and Build and
     /// Re-install of an Apple TV app. Beside it where there's room, the
     /// button to Settings › Apple TV (`SettingsRow.appleTV`).
     static let xcodeTVSetup = "Finish setting up Free Apple ID through Xcode in Settings › Apple TV."
+
+    /// `xcodeTVSetup` for a gate judged for an Apple TV other than the
+    /// default one (the app's pick, the TV a build went to): that TV's own
+    /// page has the checklist that explains it, while Settings › Apple TV's
+    /// is the default TV's.
+    static func xcodeTVSetup(for tv: String) -> String {
+        xcodeTVSetupFor + tv + ", on its page."
+    }
+
+    /// How `xcodeTVSetup(for:)` starts.
+    private static let xcodeTVSetupFor = "Finish setting up Free Apple ID through Xcode for "
+
+    /// Whether `reason` is either setup reason (`xcodeTVSetup`,
+    /// `xcodeTVSetup(for:)`).
+    static func isXcodeTVSetup(_ reason: String?) -> Bool {
+        guard let reason else { return false }
+        return reason == xcodeTVSetup || reason.hasPrefix(xcodeTVSetupFor)
+    }
 
     /// The same control while the first check of Xcode's setup runs: it
     /// waits, in a neutral word, with nothing to do yet.
@@ -127,20 +156,23 @@ enum PaidOnly {
     /// ready, says `xcodeTVChecking` while the first check runs, and
     /// `xcodeTVSetup` once one says it isn't. `xcodeTV` nil: a view with no
     /// Xcode route (a test hosting it for something else), which gives
-    /// `reason`, the paid-only one, as before the route.
-    static func appleTV(_ account: AccountMode?, xcodeTV: XcodeTVReadiness?, otherwise reason: String) -> String? {
+    /// `reason`, the paid-only one. `tv`: the name of the Apple TV the gate
+    /// was judged for when it isn't the default one, whose page has its
+    /// checklist (`xcodeTVSetup(for:)`).
+    static func appleTV(_ account: AccountMode?, xcodeTV: XcodeTVReadiness?, otherwise reason: String,
+                        tv: String? = nil) -> String? {
         guard let xcodeTV else { return account.isFree ? reason : nil }
-        return appleTV(account, xcodeTV: xcodeTV)
+        return appleTV(account, xcodeTV: xcodeTV, tv: tv)
     }
 
-    /// `appleTV(_:xcodeTV:otherwise:)` where the Xcode route is known to be
-    /// there, which needs no paid-only reason to fall back on.
-    static func appleTV(_ account: AccountMode?, xcodeTV: XcodeTVReadiness) -> String? {
+    /// `appleTV(_:xcodeTV:otherwise:tv:)` where the Xcode route is known to
+    /// be there, which needs no paid-only reason to fall back on.
+    static func appleTV(_ account: AccountMode?, xcodeTV: XcodeTVReadiness, tv: String? = nil) -> String? {
         guard account.isFree else { return nil }
         switch xcodeTV {
         case .ready: return nil
         case .checking: return xcodeTVChecking
-        case .needsSetup: return xcodeTVSetup
+        case .needsSetup: return tv.map { xcodeTVSetup(for: $0) } ?? xcodeTVSetup
         }
     }
 }

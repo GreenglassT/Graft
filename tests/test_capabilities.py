@@ -51,16 +51,17 @@ def make_ipa(
     appexes: dict[str, dict | None] | None = None,
     main_binary: bytes | None = None,
     watch_appexes: dict[str, dict | None] | None = None,
+    info: dict | None = None,
 ) -> Path:
     """`Payload/Example.app` whose executable asks for `main` (None: an
     unsigned one), with one `PlugIns/<name>.appex` per entry of `appexes`,
     and one `Watch/ExampleWatch.app/PlugIns/<name>.appex` per entry of
-    `watch_appexes`."""
+    `watch_appexes`. `info` adds keys to the app's Info.plist."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
         app = "Payload/Example.app"
         z.writestr(f"{app}/Info.plist", plistlib.dumps(
-            {"CFBundleIdentifier": "com.example.app", "CFBundleExecutable": "Example"}
+            {"CFBundleIdentifier": "com.example.app", "CFBundleExecutable": "Example", **(info or {})}
         ))
         z.writestr(f"{app}/Example", main_binary if main_binary is not None else _binary(main))
         for name, ents in (appexes or {}).items():
@@ -346,6 +347,18 @@ def test_app_groups_name_the_missing_groups_and_the_livecontainer_route() -> Non
     assert "Edit App \u203a Delivery in Graft.app" in line
 
 
+def test_an_apple_tv_app_s_app_groups_name_no_livecontainer_route() -> None:
+    """LiveContainer runs on iPhone and iPad only: an Apple TV app's crash
+    line stops at the crash, with no delivery to switch to."""
+    gap = capabilities.Gap("App Groups", (GROUP,))
+    assert capabilities.warnings("Example", "example", [gap], platform="tvos") == [
+        f"Example asks for App Groups ({GROUP}), which the profile doesn't grant; "
+        "it will probably crash at launch."
+    ]
+    (ios,) = capabilities.warnings("Example", "example", [gap], platform="ios")
+    assert "LiveContainer" in ios
+
+
 def test_both_kinds_are_two_lines_crash_first() -> None:
     crash, feature = _warnings(["App Groups", "Push Notifications", "iCloud"])
     assert crash.startswith("Example asks for App Groups and iCloud, which the profile doesn't grant; "
@@ -531,6 +544,16 @@ def test_the_memory_warning_says_ios_may_close_it_and_what_profile_fixes_it() ->
         "Example asks for more memory than this profile allows, so iOS may close it soon after "
         "it opens. Use a profile for an App ID with Extended Virtual Addressing turned on."
     ]
+
+
+def test_an_apple_tv_app_s_memory_warning_says_tvos_may_close_it() -> None:
+    gap = capabilities.Gap("Increased Memory Limit")
+    assert capabilities.warnings("Example", "example", [gap], platform="tvos") == [
+        "Example asks for more memory than this profile allows, so tvOS may close it soon after "
+        "it opens. Use a profile for an App ID with Increased Memory Limit turned on."
+    ]
+    (ios,) = capabilities.warnings("Example", "example", [gap], platform="ios")
+    assert "so iOS may close it" in ios
 
 
 def test_the_memory_warning_is_its_own_line_with_no_command_in_it() -> None:

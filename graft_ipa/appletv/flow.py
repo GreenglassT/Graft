@@ -207,8 +207,9 @@ def pair_apple_tv(
     replaced = old is not None
     registered = registered_now(cfg, tv_facts.udid, emitter=emitter)
     # The developer portal's steps are for a paid account's TV: on a free
-    # Apple ID, Xcode registers it on the first build (spec §11.1).
-    portal = registered is False and not cfg.tv_through_xcode
+    # Apple ID, Xcode registers it on the first build (spec §11.1), and a
+    # leftover App Store Connect key isn't read.
+    portal = registered is False and not cfg.free_account
     note = f"Replaced the earlier pairing for {old.name or tv_name}" if old is not None else None
     kept = (f"The earlier pairing record is kept until you Forget {tv_name}"
             if old is not None and old.pairing_id != paired.pairing_id else None)
@@ -250,14 +251,18 @@ def not_in_account(name: str, udid: str) -> str:
 
 
 def registered_now(cfg: Config, udid: str, *, emitter: JsonEmitter | None) -> bool | None:
-    """Whether the developer account has the Apple TV `udid`: from the saved
+    """Whether the developer account has the Apple TV `udid`. A free Apple ID
+    never reads App Store Connect, even with a key left from a paid account:
+    set up for Xcode, whether the newest profile Graft saw Xcode make for the
+    team lists the TV (`xcode_tv.registry.registered`), since Xcode registers
+    it on the first build; otherwise None. A paid account goes by the saved
     list (`app_store_connect.tv_udids`), read again when the TV is new to it
     (`setup_portal.refresh_registered_tvs`, a GET), as for a phone. None
     with no App Store Connect key, or when the account couldn't be read:
-    pairing goes on either way. On a free Apple ID set up for Xcode, whether
-    the newest profile Graft saw Xcode make for the team lists the TV
-    (`xcode_tv.registry.registered`): Xcode registers it on the first build."""
-    if cfg.tv_through_xcode:
+    pairing goes on either way."""
+    if cfg.free_account:
+        if not cfg.tv_through_xcode:
+            return None
         from ..xcode_tv import registry
 
         return registry.registered(cfg, udid)

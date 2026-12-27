@@ -46,12 +46,12 @@ def test_free_config_without_xcode_tv_is_not_through_xcode(tmp_path):
     assert not cfg.tv_through_xcode
 
 
-def test_paid_config_ignores_xcode_tv_with_a_notice(tmp_path):
+def test_paid_config_keeps_xcode_tv_inert_and_silent(tmp_path):
     cfg = load_config(_write(tmp_path, paid=True, xcode_tv={"team_id": TEAM}))
     assert cfg.xcode_tv is None
     assert not cfg.tv_through_xcode
-    named = [n for n in cfg.notices if "xcode_tv" in n]
-    assert len(named) == 1
+    assert not [n for n in cfg.notices if "xcode_tv" in n]
+    assert cfg.notices == []
 
 
 def test_a_bad_team_id_is_a_config_error(tmp_path):

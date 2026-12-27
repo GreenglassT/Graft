@@ -1062,6 +1062,7 @@ final class LiveContainerPinPickerTests: XCTestCase {
         try AccessibilityTree.requireServed()
         let warning = "example has its own profile: line (/Users/x/old.mobileprovision), which outranks "
             + "auto_profile. Remove that line to use the profile Graft makes"
+        let shown = EditAppSheet.warningLine(warning)
         let appLine = accountTestAppLine(delivery: .sideload)
         let cli = try ScriptCLI("""
         case " $* " in
@@ -1095,12 +1096,12 @@ final class LiveContainerPinPickerTests: XCTestCase {
             try await Task.sleep(nanoseconds: 50_000_000)
             settle(box, seconds: 0.05)
             texts = try AccessibilityTree.texts(in: box.window)
-            if texts.contains(warning) { break }
+            if texts.contains(shown) { break }
         }
         XCTAssertTrue(cli.argv().contains { $0.contains("--set-app-options --app example --auto-profile") },
                       "\(cli.argv())")
         XCTAssertTrue(texts.contains("Saved with warnings:"), "\(texts)")
-        XCTAssertTrue(texts.contains(warning), "the CLI's line, as it said it: \(texts)")
+        XCTAssertTrue(texts.contains(shown), "the CLI's line, as a sentence: \(texts)")
         XCTAssertEqual(closed, 0, "the sheet closed over the warning")
         let nodes = try AccessibilityTree.nodes(in: box.window)
         XCTAssertFalse(nodes.contains { $0.role == kAXButtonRole && $0.name == "Save" }, "Save again would resend it")

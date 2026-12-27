@@ -159,7 +159,7 @@ class Xcode:
                            expires=datetime.now(UTC) + timedelta(days=7), cert_sha1s=(SHA,),
                            entitlements={"application-identifier": f"{team_id}.{bundle_id}"})
 
-    def sign_ipa_for_tv(self, ipa_in, ipa_out, *, team, profiles, runner):
+    def sign_ipa_for_tv(self, ipa_in, ipa_out, *, team, profiles, runner, previous_team=None):
         with zipfile.ZipFile(ipa_in) as zf:
             names = zf.namelist()
         self.signs.append({"ipa_in": ipa_in, "names": names, "profiles": dict(profiles), "team": team})
@@ -463,7 +463,9 @@ def _real_checklist(tmp_path: Path, monkeypatch) -> None:
 
 
 def _build(tmp_path: Path, capsys, monkeypatch, *, ready: bool | None = True, dropped: tuple[str, ...] = (),
-           keep_extensions: bool = True, dry_run: bool = False, team: str = TEAM) -> SimpleNamespace:
+           keep_extensions: bool = True, dry_run: bool = False, team: str = TEAM,
+           skip_install: bool = False, device: str | None = None,
+           failing_tvs: tuple[str | None, ...] = ()) -> SimpleNamespace:
     """A free TV build, every outside step a stand-in. `ready` None runs the
     real checklist (`_real_checklist`)."""
     cfg = _config(tmp_path, team)
@@ -484,7 +486,8 @@ def _build(tmp_path: Path, capsys, monkeypatch, *, ready: bool | None = True, dr
         _real_checklist(tmp_path, monkeypatch)
     else:
         monkeypatch.setattr(checklist, "run_checklist",
-                            lambda cfg_, tv, *, runner, workdir: _ready(tmp_path) if ready else _not_ready(tmp_path))
+                            lambda cfg_, tv, *, runner, workdir: _ready(tmp_path) if ready and tv not in failing_tvs
+                            else _not_ready(tmp_path))
     monkeypatch.setattr(preflight, "check_tools", lambda tools=None: [])
     installed: list[tuple[bytes, str]] = []
     free: list[bool] = []
@@ -499,6 +502,8 @@ def _build(tmp_path: Path, capsys, monkeypatch, *, ready: bool | None = True, dr
     target = cli_mod.Target(TV, "Example TV", "network", platform="tvos")
     log = BuildLog(cfg.state_dir / "log.sqlite")
     error = None
+    monkeypatch.setattr(installer, "resolve_tv", lambda cfg_, udid=None: cli_mod.Target(
+        udid or TV, "Example TV", "network", platform="tvos"))
     with patch.object(cli_mod, "resolve_target", MagicMock(return_value=target)), \
          patch.object(cli_mod, "_probe_tv", MagicMock(return_value=preflight.TVProbe(facts=_facts()))), \
          patch.object(cli_mod, "acquire_ipa", acquire), \
@@ -506,8 +511,8 @@ def _build(tmp_path: Path, capsys, monkeypatch, *, ready: bool | None = True, dr
          patch.object(cli_mod, "run_zsign", MagicMock(side_effect=AssertionError("zsign ran"))):
         try:
             cli_mod._build_one(
-                cfg=cfg, log=log, app_name="example", dry_run=dry_run, skip_install=False,
-                skip_decrypt_check=True, verbose=False, device=None, emitter=JsonEmitter(),
+                cfg=cfg, log=log, app_name="example", dry_run=dry_run, skip_install=skip_install,
+                skip_decrypt_check=True, verbose=False, device=device, emitter=JsonEmitter(),
                 keep_extensions=keep_extensions,
             )
         except GraftError as e:
@@ -547,6 +552,16 @@ def test_a_dry_run_signs_nothing_and_registers_nothing(tmp_path, capsys, monkeyp
     assert run.error is None, run.error
     assert run.signed_with == [] and run.installed == []
     assert ("sign", "start") in _stages(run.events)
+
+
+def test_skip_install_checks_the_named_tv_it_signs_for(tmp_path, capsys, monkeypatch) -> None:
+    # The default TV fails a row (and so does a pre-flight with no TV named, which
+    # asks for the default); the named one, which signing goes to, is fine.
+    named = "0000XXXX-XXXXXXXXXXXXXX0B"
+    assert named != TV
+    run = _build(tmp_path, capsys, monkeypatch, skip_install=True, device=named, failing_tvs=(None, TV))
+    assert run.error is None
+    assert [s["tv"] for s in run.signed_with] == [named]
 
 
 def test_free_tv_build_with_a_failing_checklist_stops_before_acquire(tmp_path, capsys, monkeypatch) -> None:
@@ -725,6 +740,73 @@ def test_pairing_on_a_free_team_doesn_t_send_the_person_to_the_developer_portal(
     assert paired["registered"] is False, "Xcode registers it on the first build"
     logs = [e["line"] for e in events if e["type"] == "log"]
     assert not any(flow.NOT_IN_ACCOUNT_START in line for line in logs), logs
+
+
+# --- a section left from the other account type is inert -----------------------------------------
+
+
+def _leftover_asc(tmp_path, tv_udids=None):
+    from graft_ipa.config import AppStoreConnectConfig
+
+    return AppStoreConnectConfig(key_id="ABCDE12345", issuer_id="00000000-0000-0000-0000-000000000000",
+                                 key_file=tmp_path / "key.p8", device_udids=[],
+                                 profile_cache_dir=tmp_path / "profiles", tv_udids=tv_udids)
+
+
+def _free_with_leftover_asc(tmp_path, tv_udids=None) -> Config:
+    """A free config, no `xcode_tv`, that still holds a paid account's App Store Connect key."""
+    cfg = _config(tmp_path)
+    cfg.xcode_tv = None
+    cfg.app_store_connect = _leftover_asc(tmp_path, tv_udids)
+    return cfg
+
+
+def test_a_free_config_s_leftover_app_store_connect_key_is_never_read(tmp_path, monkeypatch) -> None:
+    from .test_cli_pair_apple_tv import World
+    from .test_cli_pair_apple_tv import _run as pair
+
+    monkeypatch.setattr(setup_portal, "refresh_registered_tvs",
+                        MagicMock(side_effect=AssertionError("App Store Connect was asked")))
+    for saved in (None, [TV.lower()]):
+        cfg = _free_with_leftover_asc(tmp_path, saved)
+        assert not cfg.tv_through_xcode
+        assert listing.registered_in(cfg, TV) is None
+        assert flow.registered_now(cfg, TV, emitter=None) is None
+    events, error = pair(_free_with_leftover_asc(tmp_path), World())
+    assert error is None
+    (paired,) = [e for e in events if e["type"] == "appletv-paired"]
+    assert paired["registered"] is None
+    assert all(e.get("registered") is None for e in events if e["type"] == "device")
+    assert any(e["type"] == "device" for e in events)
+    logs = [e["line"] for e in events if e["type"] == "log"]
+    assert not any(flow.NOT_IN_ACCOUNT_START in line for line in logs), logs
+
+
+def test_a_free_config_s_leftover_key_says_nothing_of_app_store_connect_without_the_emitter(
+        tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(setup_portal, "refresh_registered_tvs",
+                        MagicMock(side_effect=AssertionError("App Store Connect was asked")))
+    cfg = _free_with_leftover_asc(tmp_path)
+    assert flow.registered_now(cfg, TV, emitter=None) is None
+    assert "App Store Connect" not in capsys.readouterr().out
+
+
+def test_a_paid_config_s_pairing_still_sends_an_unregistered_tv_to_the_portal(tmp_path, monkeypatch) -> None:
+    from .test_cli_pair_apple_tv import World
+    from .test_cli_pair_apple_tv import _run as pair
+
+    asked = MagicMock(return_value=[])
+    monkeypatch.setattr(setup_portal, "refresh_registered_tvs", asked)
+    paid = Config(path=tmp_path / "config.yaml", signing=MagicMock(), cache_dir=tmp_path / "cache",
+                  built_dir=tmp_path / "built", tweaks_dir=tmp_path / "tweaks", state_dir=tmp_path / "state",
+                  apps={}, app_store_connect=_leftover_asc(tmp_path, [OTHER_TV.lower()]))
+    events, error = pair(paid, World())
+    assert error is None
+    asked.assert_called_once()
+    (paired,) = [e for e in events if e["type"] == "appletv-paired"]
+    assert paired["registered"] is False
+    logs = [e["line"] for e in events if e["type"] == "log"]
+    assert any(flow.NOT_IN_ACCOUNT_START in line for line in logs), logs
 
 
 # --- installd's free-app limit (D4) -------------------------------------------------------------

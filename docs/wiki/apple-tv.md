@@ -197,32 +197,49 @@ Xcode makes the free profile over its own.
    In Xcode 26, pair it in Xcode's devices window. Graft checks this with
    the Xcode from steps 1 and 2, for the Apple TV from step 4, so the step
    waits until those are done. If Xcode's device tool times out or fails,
-   the step says "Graft couldn't read Xcode's device list. Try again."
-   instead.
+   the step says "Graft couldn't read Xcode's device list. Try again.", with
+   **Try again** beside it, which checks again at once.
 6. **Xcode supports this tvOS.** "Update Xcode to use this Apple TV." While
    it waits on a step above, it says "Checked once the rows above are done."
 
 Graft checks again whenever its window comes forward, so after a step in
-Xcode, come back to Graft. **Add Apple TV…** opens before the checklist
-is done: its sheet shows the checklist above pairing, where step 4 says
-"Pair it below." Pairing is the PIN on the TV, as with a paid account.
-The Apple TV's page shows the checklist for that TV where a paid account's
-has the developer-portal steps.
+Xcode, come back to Graft. If a check fails, **Try again** shows beside
+**Free Apple ID through Xcode**, with the reason under it. **Add Apple TV…**
+opens before the checklist is done: its sheet shows the checklist above
+pairing, where step 4 says "Pair it below." Pairing is the PIN on the TV, as
+with a paid account. The Apple TV's page shows the checklist for that TV
+where a paid account's has the developer-portal steps.
 
-![The Add Apple TV sheet on a free Apple ID: Free Apple ID through Xcode, Needs setup, and its checklist. Xcode installed and A free Apple ID in Xcode, with "Uses the free team ABCDE12345.", are done. Xcode opened once, with Open Xcode, and The Apple TV paired in Graft, with "Pair it below.", are to do. The Apple TV paired in Xcode and Xcode supports this tvOS wait, dimmed, each saying what to do. Below, the pairing steps and "Looking for an Apple TV waiting to pair…", with Close.](img/apple-tv-free-add.png "Add Apple TV… on a free Apple ID, with the checklist above pairing.")
+![The Add Apple TV sheet on a free Apple ID: Free Apple ID through Xcode, Needs setup, and its checklist. Xcode installed and A free Apple ID in Xcode, with "Uses the free team ABCDE12345.", are done. Xcode opened once, with Open Xcode, and The Apple TV paired in Graft, with "Pair it below.", are to do. The Apple TV paired in Xcode and Xcode supports this tvOS wait, dimmed, each saying what to do. Below, the pairing steps and "Looking for an Apple TV waiting to pair…", with Cancel.](img/apple-tv-free-add.png "Add Apple TV… on a free Apple ID, with the checklist above pairing.")
 
-Until it's ready, the Default Apple TV, an Apple TV IPA in Add App, and Build
-& Install and Reinstall… of an Apple TV app are off, and say "Finish setting
-up Free Apple ID through Xcode in Settings › Apple TV." The Default Apple TV
-stays on when step 4 asks you to choose one. Add App, the app's page and
-Builds, under its title, have **Open Apple TV settings** beside it. While
-Graft checks, they say "Checking Xcode…" instead. A free Apple ID's
+Apple TV controls wait for the steps that matter to each:
+
+- **Default Apple TV** waits on steps 1 to 3, the ones about Xcode and your
+  Apple ID, so you can choose a TV that's set up while another isn't. It
+  stays on when step 4 asks you to choose one.
+- An Apple TV IPA in **Add App** waits on every step, for the default Apple
+  TV.
+- **Build & Install** of an Apple TV app waits on the steps for the TV it
+  goes to: the one chosen on the app's page, else the default.
+- **Reinstall…** in Builds waits on the steps for the TV the build went to.
+
+While one waits, it says "Finish setting up Free Apple ID through Xcode in
+Settings › Apple TV." Add App, the app's page and Builds, under its title,
+have **Open Apple TV settings** beside it. When the TV is the one chosen on
+the app's page, or the one a build went to, the line names it, such as
+"Finish setting up Free Apple ID through Xcode for Example TV, on its
+page.", and **Open Example TV's page** opens the page with that TV's
+checklist. While Graft checks, they say "Checking Xcode…". A free Apple ID's
 Settings › Apple TV has no tvOS profile: Xcode makes the profile.
 
 In Terminal: `graft --xcode-tv-status` lists the steps, and
 `graft --xcode-tv-team <team ID>` chooses among several free Apple IDs. With
 every step done and one free Apple ID in Xcode, the status names its team and
 the `--xcode-tv-team` command that saves it: builds need it saved.
+
+After you switch to another free Apple ID's team, the next build or re-sign
+of an app installs a second copy of it on the Apple TV, under the new team.
+The old copy stops opening when its 7 days end, and you can delete it.
 
 ### Building
 

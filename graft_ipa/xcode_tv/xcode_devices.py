@@ -117,9 +117,11 @@ def _devicectl_json(copy: XcodeCopy, runner: Runner, workdir: Path, args: list[s
         if done.returncode != 0:
             return None, _first_line(done.stderr or "", "Xcode's device tool failed.")
         try:
-            return json.loads(out.read_text("utf-8")), ""
+            parsed = json.loads(out.read_text("utf-8"))
         except (OSError, ValueError):
             return None, unreadable
+        # devicectl's answer is an object; a bare `null`, a list or a number is no answer.
+        return (parsed, "") if isinstance(parsed, dict) else (None, unreadable)
     finally:
         out.unlink(missing_ok=True)
 

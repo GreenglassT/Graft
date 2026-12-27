@@ -6,6 +6,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from graft_ipa.xcode_tv import xcode_devices
 from graft_ipa.xcode_tv.teams import Team, free_team_ids, xcode_teams
 from graft_ipa.xcode_tv.xcode import XcodeCopy
@@ -119,6 +121,15 @@ def test_unreadable_json_is_no_tvs_with_a_reason(tmp_path, monkeypatch):
     bad.write_text("{nope")
     result = xcode_tvs(_copy(tmp_path), FakeRunner(write=bad), tmp_path)
     assert result.tvs == [] and result.reason
+
+
+@pytest.mark.parametrize("text", ["null", "[]", "3", '"x"'])
+def test_json_that_is_not_an_object_is_unreadable_with_the_reason(tmp_path, monkeypatch, text):
+    _matching(monkeypatch)
+    bad = tmp_path / "bad.json"
+    bad.write_text(text)
+    result = xcode_tvs(_copy(tmp_path), FakeRunner(write=bad), tmp_path)
+    assert result.tvs == [] and result.reason == "Couldn't read Xcode's device list."
 
 
 def test_a_coredevice_mismatch_never_runs_devicectl(tmp_path):

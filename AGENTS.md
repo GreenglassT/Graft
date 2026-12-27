@@ -696,10 +696,12 @@ installs them on a paired Apple TV over Wi-Fi ([Apple TV](docs/wiki/apple-tv.md)
   one of the account's yearly device slots, which removing the device
   doesn't give back. `appletv-paired`'s `registered`, and a TV's `device`
   event's, say whether the developer account has it (null: no App Store
-  Connect key, or it couldn't be read). When it's not true, tell the person
-  to add the TV at developer.apple.com under Devices › +, with the platform
-  that includes tvOS and its UDID. Never offer to do it for them. (A free
-  Apple ID's TV through Xcode is the one exception, below.)
+  Connect key, or it couldn't be read, or a free Apple ID before `xcode_tv`
+  is saved, even with a key left in config.yaml). When it's not true, tell
+  the person to add the TV at developer.apple.com under Devices › +, with
+  the platform that includes tvOS and its UDID. Never offer to do it for
+  them. (A free Apple ID is the one exception: its TV goes through Xcode,
+  below.)
 - `--forget-device <UDID>` removes this Mac's pairing with an Apple TV (ask
   first, rule 8). Its `device-forgotten` event's `note` says how to remove
   the Mac on the TV too; pass it on.
@@ -741,6 +743,9 @@ does the signing. Graft reads Xcode and never changes it.
   When `ready` is true and `team_saved` false, run
   `--xcode-tv-team <team_id>` before an Add or a build. It only records the
   one free Apple ID Xcode already has, so it needs no question.
+  After a switch to another free team, the next build or re-sign of an app
+  installs a second copy of it on the TV, under the new team's ID. The old
+  copy stops opening when its 7 days end, and the person can delete it.
 - A build of a tvOS app on a free config with `xcode_tv` works as for a paid
   one, with the same yes first (rule 7), but its `sign` stage signs through
   the person's own Xcode: the pre-flight's rows are the TV's and the six

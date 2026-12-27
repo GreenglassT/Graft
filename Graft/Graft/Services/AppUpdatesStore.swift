@@ -490,7 +490,7 @@ final class AppUpdatesStore: ObservableObject {
     private var listedDevices: Set<String>?
     /// The listed devices a plan waited for when the plan was last read
     /// again for them (`listedButWaiting`), so the same ones don't read it
-    /// once more. Emptied when they change.
+    /// once more. Emptied when they change, and when that read fails.
     /// Unpublished: nothing draws it.
     private var readAgainFor: Set<String> = []
     /// Watches a held kill until it has been held `forceStopAfter`.
@@ -650,7 +650,7 @@ final class AppUpdatesStore: ObservableObject {
     /// - Once for each contradiction (`readAgainFor`): a plan read again
     ///   that still waits for the same listed devices isn't read once more.
     ///   Other devices are, and so is the same device unplugged and plugged
-    ///   in again.
+    ///   in again. A read that failed read no plan, so it's tried again.
     /// - At most once every `deviceRecheckInterval`, as the check goes
     ///   online: one inside it is read once it's up.
     /// - While a check runs, the listing is kept, and the plan the check
@@ -796,6 +796,11 @@ final class AppUpdatesStore: ObservableObject {
             }
         }
         if byHand { report(Self.result(of: answer, apps: apps)) }
+        // A check of every app that failed read no plan, so it said nothing
+        // about the devices a re-read was for (`readAgainFor`): the next
+        // listing reads it again, or the watch does once the 10 minutes are
+        // up (`watchDeviceRecheck`).
+        if apps == nil, case .failed = answer { readAgainFor = [] }
         // What it landed, held up against the last device listing, which may
         // have come while it ran or before it started.
         await readAgainIfAListedDeviceWaits()

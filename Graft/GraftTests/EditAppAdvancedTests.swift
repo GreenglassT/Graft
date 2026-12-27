@@ -167,13 +167,13 @@ final class EditAppAdvancedTests: XCTestCase {
         return record
     }
 
-    private func sheet(_ app: AppRecord, edit: AppOptionsDraft? = nil,
+    private func sheet(_ app: AppRecord, edit: AppOptionsDraft? = nil, stagedVersion: String? = "21.16.2",
                        size: NSSize = NSSize(width: 460, height: 900)) -> Hosted {
         let store = ConfigStore(runner: accountTestShell, cliArgs: ["-c", "true"], notify: { _ in })
         let box = hosted(EditAppSheet(
             app: app, store: store, liveContainer: LiveContainerStore(runner: accountTestShell),
             devices: DevicesStore(runner: accountTestShell), settings: SettingsStore(runner: accountTestShell),
-            stagedVersion: "21.16.2", appIcon: nil, onClose: {}, edit: edit
+            stagedVersion: stagedVersion, appIcon: nil, onClose: {}, edit: edit
         ), size: size)
         settle(box)
         return box
@@ -296,6 +296,15 @@ final class EditAppAdvancedTests: XCTestCase {
                        + "there once the app saves a file in it.")
     }
 
+    /// The saved-warnings block shows the CLI's lines as sentences.
+    func test_a_saved_warning_reads_as_a_sentence() {
+        XCTAssertEqual(
+            EditAppSheet.warningLine("Photos will make its own provisioning profile"),
+            "Photos will make its own provisioning profile.")
+        XCTAssertEqual(EditAppSheet.warningLine("minimum iOS is lower than the app's"),
+                       "Minimum iOS is lower than the app's.")
+    }
+
     func test_keep_bundle_id_off_warns_and_locks_the_watch_option_on() throws {
         try AccessibilityTree.requireServed()
         let box = sheet(try app(keepBundleId: false, advanced: ["thin": true]))
@@ -380,6 +389,69 @@ final class EditAppAdvancedTests: XCTestCase {
         let field = try XCTUnwrap(nodes.first { $0.role == kAXTextFieldRole && $0.name == AdvancedOptions.versionLabel },
                                   "\(nodes.filter { $0.role == kAXTextFieldRole }.map(\.name))")
         XCTAssertEqual(AccessibilityTree.placeholder(of: field), "App's own (21.16.2)")
+    }
+
+    /// D3: with no IPA staged, Version number and Minimum iOS are empty
+    /// fields whose placeholders say what empty keeps, the app's own: not a
+    /// blank beside the label. On LiveContainer too, where Minimum iOS is
+    /// locked.
+    func test_with_no_staged_ipa_the_version_fields_say_they_keep_the_apps_own() throws {
+        XCTAssertEqual(AdvancedOptions.versionPlaceholder(staged: nil), "App's own")
+        XCTAssertEqual(AdvancedOptions.versionPlaceholder(staged: "21.16.2"), "App's own (21.16.2)")
+        XCTAssertEqual(AdvancedOptions.minimumOSPlaceholder, "App's own")
+
+        try AccessibilityTree.requireServed()
+        for delivery in [DeliveryMode.sideload, .livecontainer] {
+            let box = sheet(try app(delivery: delivery, advanced: ["thin": true]), stagedVersion: nil)
+            let nodes = try AccessibilityTree.nodes(in: box.window)
+            let fields = nodes.filter { $0.role == kAXTextFieldRole }
+            for label in [AdvancedOptions.versionLabel, AdvancedOptions.minimumIOSLabel] {
+                let field = try XCTUnwrap(fields.first { $0.name == label }, "\(label): \(fields.map(\.name))")
+                XCTAssertEqual(field.value as? String, "", "\(label) on \(delivery): empty")
+                XCTAssertEqual(AccessibilityTree.placeholder(of: field), "App's own", "\(label) on \(delivery)")
+            }
+        }
+    }
+
+    /// D3: a version number that breaks the rule says the rule on a row of
+    /// its own under the field, across the form's width, not wrapped inside
+    /// the label column beside the field (about 170 pt, four lines there).
+    func test_the_version_rule_shows_under_its_field_across_the_form() throws {
+        try AccessibilityTree.requireServed()
+        let record = try app(delivery: .sideload, advanced: ["thin": true])
+        var edit = AppOptionsDraft(app: record)
+        edit.edited.appVersion = "1.2.x"
+        let box = sheet(record, edit: edit)
+        let nodes = try AccessibilityTree.nodes(in: box.window)
+        let rule = try XCTUnwrap(nodes.first {
+            $0.role == kAXStaticTextRole && ($0.value as? String) == AdvancedOptions.versionProblem
+        }, "no rule: \(Self.shown(nodes))")
+        let field = try XCTUnwrap(nodes.first { $0.role == kAXTextFieldRole && $0.name == AdvancedOptions.versionLabel },
+                                  "no Version number field")
+        let said = try XCTUnwrap(AccessibilityTree.frame(of: rule), "the rule has no frame")
+        let under = try XCTUnwrap(AccessibilityTree.frame(of: field), "the field has no frame")
+        XCTAssertGreaterThanOrEqual(said.minY, under.maxY - 0.5, "beside the field, not under it: \(said) by \(under)")
+        XCTAssertGreaterThan(said.maxX, under.minX, "in the label column beside the field: \(said) by \(under)")
+    }
+
+    /// D3: around its groups the form shows the sheet's own background, not
+    /// the grouped style's backdrop, a grey slab on the sheet's navy.
+    func test_the_form_shows_the_sheets_background_around_its_groups() throws {
+        let box = sheet(try app(advanced: ["thin": true]))
+        let content = try XCTUnwrap(box.window.contentView)
+        let form = try XCTUnwrap(Self.views(in: content).compactMap { $0 as? NSScrollView }
+            .max { $0.frame.height < $1.frame.height }, "no form")
+        // Just inside the form's top left corner, above and beside its
+        // first group.
+        let corner = NSRect(x: form.bounds.minX + 2, y: form.isFlipped ? form.bounds.minY + 2 : form.bounds.maxY - 4,
+                            width: 2, height: 2)
+        let rect = form.convert(corner, to: content)
+        let picture = try XCTUnwrap(content.bitmapImageRepForCachingDisplay(in: rect))
+        content.cacheDisplay(in: rect, to: picture)
+        let drawn = try XCTUnwrap(picture.colorAt(x: picture.pixelsWide / 2, y: picture.pixelsHigh / 2)?
+            .usingColorSpace(.sRGB), "no pixel")
+        let navy = try AppPageLayoutBTests.drawn(Palette.bg)
+        XCTAssertTrue(AppPageLayoutBTests.same(drawn, navy), "the form's corner is \(drawn), the sheet's \(navy)")
     }
 
     /// The icon row: Remove for Graft's copy, which is a change to save.

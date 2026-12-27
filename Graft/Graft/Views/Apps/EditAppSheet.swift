@@ -374,21 +374,24 @@ struct EditAppSheet: View {
     /// or nil when it can (C-AUTOPROFILE). The toggle is on the sheet only
     /// for Sideload (`offersAutoProfile`).
     ///
-    /// A free Apple ID has no profile to make. A paid one needs a usable App
-    /// Store Connect key to turn it *on* — `settings`' `app_store_connect`,
-    /// with its .p8 on disk — but can always turn it off, which is the way out
-    /// of an app that doesn't build without one. Nil disables nothing: an
-    /// account not known, settings not read, or a CLI too old to report the
-    /// key (`AccountMode`'s rule).
-    static func autoProfileLock(account: AccountMode?, settings: SettingsRecord?, current: Bool) -> String? {
-        if account.isFree { return PaidOnly.autoProfile }
+    /// A free Apple ID has no profile to make, and says why for the app's
+    /// `platform`: LiveContainer signs an iPhone app, and Xcode makes an
+    /// Apple TV app's profile (`PaidOnly.autoProfile(_:)`). A paid one needs
+    /// a usable App Store Connect key to turn it *on* — `settings`'
+    /// `app_store_connect`, with its .p8 on disk — but can always turn it
+    /// off, which is the way out of an app that doesn't build without one.
+    /// Nil disables nothing: an account not known, settings not read, or a
+    /// CLI too old to report the key (`AccountMode`'s rule).
+    static func autoProfileLock(account: AccountMode?, settings: SettingsRecord?, current: Bool,
+                                platform: AppPlatform = .ios) -> String? {
+        if account.isFree { return PaidOnly.autoProfile(platform) }
         guard !current, let settings, settings.reportsAppStoreConnect else { return nil }
         return settings.appStoreConnect?.isUsable == true ? nil : autoProfileNeedsKey
     }
 
     private var autoProfileLock: String? {
         Self.autoProfileLock(account: store.account, settings: settings.settings,
-                             current: draft.original.autoProfile)
+                             current: draft.original.autoProfile, platform: app.platform)
     }
 
     /// The default device's LiveContainers, or nil until it has answered.
@@ -409,6 +412,11 @@ struct EditAppSheet: View {
 
     /// The sheet's title, by the name the sidebar shows.
     static func title(for app: AppRecord) -> String { "Edit \(app.shownName)" }
+
+    /// One of the CLI's warning lines, closed as a sentence.
+    static func warningLine(_ warning: String) -> String {
+        CLIFailure.sentence(warning)
+    }
 
     /// A save that failed after the sheet closed, on the app's error channel.
     static func saveFailed(_ app: AppRecord, _ why: String) -> String {
@@ -457,6 +465,10 @@ struct EditAppSheet: View {
                 AdvancedOptionsSection(draft: $draft, app: app, blockedAt: blockedAt)
             }
             .formStyle(.grouped)
+            // The sheet's own background around the groups, as the app's
+            // lists have it: the grouped style's backdrop is a grey slab on
+            // the sheet's navy.
+            .scrollContentBackground(.hidden)
             .frame(maxHeight: Self.formMaxHeight)
             // Each press over a problem scrolls its line into view
             // (`FixBeforeLine`).
@@ -473,9 +485,8 @@ struct EditAppSheet: View {
                     Text(Self.savedWithWarnings)
                         .font(AppFont.monoSmall)
                         .foregroundStyle(Palette.textDim)
-                    // The CLI's lines as it wrote them.
                     ForEach(savedWarnings, id: \.self) { warning in
-                        Text(warning)
+                        Text(Self.warningLine(warning))
                             .font(AppFont.monoSmall)
                             .foregroundStyle(Palette.warn)
                             .textSelection(.enabled)

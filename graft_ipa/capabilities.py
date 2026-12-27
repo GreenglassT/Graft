@@ -347,10 +347,14 @@ def _entitlements_of(zf: zipfile.ZipFile, member: zipfile.ZipInfo) -> dict[str, 
         return {}
 
 
-def warnings(app_label: str, app_name: str, gaps: list[Gap]) -> list[str]:
+def warnings(app_label: str, app_name: str, gaps: list[Gap], *, platform: str = "ios") -> list[str]:
     """The warnings for `gaps`: one for those the app will probably crash
     without, one for features that won't work. `app_label` is how the app
-    reads in a sentence; `app_name` is its name in config.yaml."""
+    reads in a sentence; `app_name` is its name in config.yaml; `platform`
+    is its `AppConfig.platform`. A missing app group points to LiveContainer
+    only for an iPhone and iPad app: LiveContainer doesn't run on Apple TV.
+    The memory line names the system that closes the app, tvOS for an Apple
+    TV app."""
     memory = [g for g in gaps if g.name in MEMORY and not g.note]
     rest = [g for g in gaps if g not in memory]
     crash = [g for g in rest if g.likely_crash]
@@ -359,7 +363,7 @@ def warnings(app_label: str, app_name: str, gaps: list[Gap]) -> list[str]:
     if crash:
         text = (f"{app_label} asks for {_listed([g.label() for g in crash])}, which the "
                 "profile doesn't grant; it will probably crash at launch.")
-        if any(g.name == APP_GROUPS for g in crash):
+        if platform != "tvos" and any(g.name == APP_GROUPS for g in crash):
             text += (
                 " Apps like this usually run under LiveContainer instead (delivery: "
                 "livecontainer): "
@@ -368,7 +372,8 @@ def warnings(app_label: str, app_name: str, gaps: list[Gap]) -> list[str]:
             )
         said.append(text)
     if memory:
-        said.append(f"{app_label} asks for more memory than this profile allows, so iOS may close "
+        system = "tvOS" if platform == "tvos" else "iOS"
+        said.append(f"{app_label} asks for more memory than this profile allows, so {system} may close "
                     "it soon after it opens. Use a profile for an App ID with "
                     f"{_listed([g.name for g in memory])} turned on.")
     if feature:

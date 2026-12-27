@@ -39,10 +39,19 @@ final class TweaksStore: ObservableObject, CLIStore {
     /// Deliberately not read by the three call sites that reload
     /// unconditionally — `ContentView` on entering the Tweaks section,
     /// `TweaksView`'s Refresh, and `AttachTweaksSheet` on opening — because each
-    /// exists to pick up a library that changed underneath. This flag is for the
-    /// one caller that only wants a first fill: `AppDetailView`, which needs the
-    /// names once and re-runs its task on every sidebar click.
+    /// exists to pick up a library that changed underneath. `AppDetailView`'s
+    /// first fill reads `hasRead` instead, since a failed attempt by another
+    /// section must not stand in for the fill that reports the failure.
     @Published private(set) var hasLoaded: Bool = false
+
+    /// Whether a `--tweaks` has *succeeded*: the library on this store is what
+    /// the CLI reported, empty or not. A failed or canceled read never sets it.
+    ///
+    /// `hasLoaded` says an attempt finished, which a silent read elsewhere
+    /// (Canister, Repos) can spend on a failure. A caller that has to report
+    /// the failure, as the app page's first fill does, reads this one. Only ever
+    /// set true, never back to false.
+    @Published private(set) var hasRead: Bool = false
 
     let runner: CLIRunner
     private let cliArgs: [String]
@@ -62,6 +71,7 @@ final class TweaksStore: ObservableObject, CLIStore {
             return nil
         }
         self.tweaks = collected.sorted { $0.filename < $1.filename }
+        hasRead = true
         // Answers for files that are no longer there go with them. `updates`
         // is keyed by filename, and a deleted .deb re-fetched under the same
         // name would otherwise inherit the previous file's badge — claiming an

@@ -1672,14 +1672,33 @@ final class AppUpdateViewsTests: XCTestCase {
     /// the iPad, says the iPad isn't connected. That first listing holds
     /// it, and the window passes it to the store: the plan is read again.
     func test_the_first_device_listing_reads_again_a_plan_that_waits_for_a_device() async throws {
+        let pad = #"{"type":"device","udid":"\#(F.pad)","name":"Example iPad","model":"iPad14,1","#
+            + #""ios_version":"26.1","connection_type":"USB","device_class":"ipad","livecontainer_bundle_id":null}"#
+        try await assertTheFirstListingReadsThePlanAgain([pad, #"{"type":"devices-end","count":1,"failed":0}"#])
+    }
+
+    /// The same, with the iPad locked on Wi-Fi: the listing couldn't read
+    /// it, and usbmux lists it by its network name. The window passes it to
+    /// the store by the UDID it was seen as (`seen_as`), which is the one
+    /// the plan waits for, and the plan is read again.
+    func test_a_device_the_listing_couldnt_read_reaches_the_store_by_the_udid_it_was_seen_as() async throws {
+        let locked = #"{"type":"device-error","udid":"02:00:00:00:00:01@fe80::ff:fe00:1","error":"locked","#
+            + #""seen_as":"\#(F.pad)"}"#
+        try await assertTheFirstListingReadsThePlanAgain([locked, #"{"type":"devices-end","count":0,"failed":1}"#])
+    }
+
+    /// The window over a launch's plan that waits for the iPad, and a first
+    /// `--devices` that prints `listing` once the plan is in: the listing
+    /// reads the plan again, for every app.
+    private func assertTheFirstListingReadsThePlanAgain(_ listing: [String],
+                                                        file: StaticString = #filePath,
+                                                        line: UInt = #line) async throws {
         let listed = FileManager.default.temporaryDirectory.appending(path: "devices-go-\(UUID().uuidString)")
         addTeardownBlock { try? FileManager.default.removeItem(at: listed) }
         let waiting = F.planLine([F.app("example", targets: [
             F.target("Example iPhone", install: false),
             F.target("Example iPad", udid: F.pad, waiting: F.notConnected("Example iPad")),
         ])])
-        let pad = #"{"type":"device","udid":"\#(F.pad)","name":"Example iPad","model":"iPad14,1","#
-            + #""ios_version":"26.1","connection_type":"USB","device_class":"ipad","livecontainer_bundle_id":null}"#
         // The first listing answers once `listed` exists; the poll's brief
         // listing fails, so it lists nothing more.
         let cli = try ScriptCLI("""
@@ -1696,8 +1715,7 @@ final class AppUpdateViewsTests: XCTestCase {
         i=0
         while [ ! -e '\(listed.path)' ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done
         cat <<'EOF'
-        \(pad)
-        {"type":"devices-end","count":1,"failed":0}
+        \(listing.joined(separator: "\n"))
         EOF
         ;;
         *--list*)
@@ -1712,14 +1730,17 @@ final class AppUpdateViewsTests: XCTestCase {
         let h = hosted(ContentView(store: config, adminShell: NoAdminShell(), appUpdates: appUpdates),
                        size: NSSize(width: 1100, height: 700))
         await eventually({ appUpdates.plans["example"]?.waitingTargets.isEmpty == false && !appUpdates.isChecking },
-                         timeout: 10, "premise: the launch's plan waits for the iPad")
-        XCTAssertTrue(cli.argv().contains("--json --devices"), "premise: the first listing has started, and waits")
-        XCTAssertEqual(quickPlans(), 1, "premise")
+                         timeout: 10, "premise: the launch's plan waits for the iPad", file: file, line: line)
+        XCTAssertTrue(cli.argv().contains("--json --devices"), "premise: the first listing has started, and waits",
+                      file: file, line: line)
+        XCTAssertEqual(quickPlans(), 1, "premise", file: file, line: line)
 
         FileManager.default.createFile(atPath: listed.path, contents: nil)
 
-        await eventually({ quickPlans() == 2 }, timeout: 10, "the first listing reads the plan again")
-        XCTAssertEqual(cli.argv().filter { $0.hasSuffix("--plan --quick") }.last, "--json --update --all --plan --quick")
+        await eventually({ quickPlans() == 2 }, timeout: 10, "the first listing reads the plan again",
+                         file: file, line: line)
+        XCTAssertEqual(cli.argv().filter { $0.hasSuffix("--plan --quick") }.last, "--json --update --all --plan --quick",
+                       file: file, line: line)
         _ = h
     }
 

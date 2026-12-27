@@ -991,10 +991,10 @@ enum CLIFailure {
         return error.localizedDescription
     }
 
-    /// The same for a finished run: the CLI's own words, or `summary` when
-    /// stderr isn't `_fatal`'s shape.
+    /// The same for a finished run: the CLI's own words, or `detail` (a
+    /// crash's traceback included) when stderr isn't `_fatal`'s shape.
     static func afterLabel(exitCode: Int32, stderr: String) -> String {
-        guard let parsed = parse(stderr: stderr) else { return summary(exitCode: exitCode, stderr: stderr) }
+        guard let parsed = parse(stderr: stderr) else { return detail(exitCode: exitCode, stderr: stderr) }
         guard let hint = parsed.hint, !hint.isEmpty else { return parsed.error }
         return twoSentences(parsed.error, sentence(hint))
     }

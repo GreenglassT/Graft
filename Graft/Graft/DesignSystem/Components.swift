@@ -793,7 +793,8 @@ struct BuildButton: View {
     let state: BuildState
     let action: () -> Void
     /// Off while the page waits (`.disabled` from outside: Xcode's setup,
-    /// another build, no device): the dot and the title then aren't green.
+    /// another build, no device): the title is then dim, and the dot isn't
+    /// green.
     @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
@@ -828,7 +829,7 @@ struct BuildButton: View {
             .overlay(RoundedRectangle(cornerRadius: Metrics.radius).strokeBorder(Color.white.opacity(0.08), lineWidth: 0.5))
             .clipShape(RoundedRectangle(cornerRadius: Metrics.radius))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(BuildButtonStyle())
         .disabled(isDisabled)
     }
 
@@ -853,17 +854,42 @@ struct BuildButton: View {
 
     private var labelColor: Color { Self.labelColor(state, enabled: isEnabled) }
 
-    /// The title: red after a failure, as the dot is; otherwise green, or dim
-    /// while the button waits, as its dot is (a green title says "go").
+    /// The title: dim whenever the button can't be pressed, while the page
+    /// waits (`enabled` false) and while a build runs, which disables the
+    /// button itself. A title drawn in full color reads as a button to
+    /// press. Otherwise red after a failure, as the dot is, and green, which
+    /// says "go". The dot keeps saying how the build went (`dotColor`).
     static func labelColor(_ state: BuildState, enabled: Bool) -> Color {
+        guard enabled else { return Palette.textDim }
         switch state {
+        case .running: return Palette.textDim
         case .failed: return Palette.danger
-        default: return enabled ? Palette.success : Palette.textDim
+        case .idle, .ok, .cancelled: return Palette.success
         }
     }
 
     private var isDisabled: Bool {
         if case .running = state { return true }
         return false
+    }
+}
+
+/// Build & Install's button style: its label as drawn, at full opacity
+/// while the button is off. The plain style dims an off button's label
+/// again, so a waiting title, already `Palette.textDim` (`labelColor` dims
+/// every title that can't be pressed), drew at about half of it, 2.33:1 on
+/// its fill (D1). Here it's `textDim` itself: 5.50:1 on
+/// `Palette.bg` and 4.50:1 on `Palette.surface`, the two ends of the fill.
+/// Pressed, it dims as the plain style does. An off button still
+/// takes no click, and still reads as off to VoiceOver: `.disabled` does
+/// both, not the style.
+struct BuildButtonStyle: ButtonStyle {
+    /// The label's opacity while it's pressed: the plain style's look,
+    /// measured. A pressed white square drew the same pixels under either
+    /// style, on black and on red.
+    static let pressedOpacity = 0.75
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.opacity(configuration.isPressed ? Self.pressedOpacity : 1)
     }
 }

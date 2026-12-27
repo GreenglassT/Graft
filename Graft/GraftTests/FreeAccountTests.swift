@@ -349,20 +349,25 @@ final class FreeAccountViewTests: XCTestCase {
     // MARK: Edit sheet
 
     /// `keyPart` is the `settings` event's `app_store_connect`, as JSON text,
-    /// or nil for no settings read at all.
+    /// or nil for no settings read at all. `platform`: the app's.
     private func editSheet(
-        delivery: DeliveryMode, account: AccountMode, keyPart: String? = nil
+        delivery: DeliveryMode, account: AccountMode, keyPart: String? = nil, platform: AppPlatform = .ios
     ) async throws -> [AccessibilityTree.Node] {
-        let box = try await hostedEditSheet(delivery: delivery, account: account, keyPart: keyPart)
+        let box = try await hostedEditSheet(delivery: delivery, account: account, keyPart: keyPart,
+                                            platform: platform)
         return try AccessibilityTree.nodes(in: box.window)
     }
 
     private func hostedEditSheet(
-        delivery: DeliveryMode, account: AccountMode, keyPart: String? = nil,
+        delivery: DeliveryMode, account: AccountMode, keyPart: String? = nil, platform: AppPlatform = .ios,
         onOpenSettings: (() -> Void)? = nil
     ) async throws -> Hosted {
         try AccessibilityTree.requireServed()
-        let config = try await accountTestStore([accountEventLine(account.rawValue), accountTestAppLine(delivery: delivery)])
+        var appLine = accountTestAppLine(delivery: delivery)
+        if platform == .tvos {
+            appLine = appLine.replacingOccurrences(of: #""delivery":"#, with: #""platform":"tvos","delivery":"#)
+        }
+        let config = try await accountTestStore([accountEventLine(account.rawValue), appLine])
         let app = try XCTUnwrap(config.apps.first)
         let settings = SettingsStore(runner: accountTestShell)
         if let keyPart {
@@ -403,6 +408,21 @@ final class FreeAccountViewTests: XCTestCase {
         let toggle = try XCTUnwrap(autoProfileToggle(in: nodes), "shown, not hidden")
         XCTAssertEqual(toggle.enabled, false)
         XCTAssertEqual(toggle.help, PaidOnly.autoProfile)
+    }
+
+    /// An Apple TV app's profile switch on a free Apple ID: locked, with the
+    /// reason that's true for it. The person's own Xcode makes its profile,
+    /// and LiveContainer has nothing for a TV (final review M7).
+    func test_an_apple_tv_apps_profile_switch_on_a_free_account_says_xcode_makes_its_profile() async throws {
+        XCTAssertEqual(PaidOnly.autoProfileTV, "With a free Apple ID, Xcode makes an Apple TV app's profile.")
+        XCTAssertEqual(EditAppSheet.autoProfileLock(account: .free, settings: nil, current: false, platform: .tvos),
+                       PaidOnly.autoProfileTV)
+        XCTAssertEqual(EditAppSheet.autoProfileLock(account: .free, settings: nil, current: false, platform: .ios),
+                       PaidOnly.autoProfile)
+        let nodes = try await editSheet(delivery: .sideload, account: .free, keyPart: "null", platform: .tvos)
+        let toggle = try XCTUnwrap(autoProfileToggle(in: nodes), "shown, not hidden")
+        XCTAssertEqual(toggle.enabled, false)
+        XCTAssertEqual(toggle.help, PaidOnly.autoProfileTV, "the Apple TV app's reason, not LiveContainer's")
     }
 
     /// D§6.4's B decision: the profile switch is for Sideload only,
@@ -1023,6 +1043,9 @@ final class EditAppSaveBeforeSettingsTests: XCTestCase {
     private static let warning = "example will make its own provisioning profile once an App Store Connect "
         + "key is set"
 
+    /// The same line as the sheet shows it: a sentence.
+    private static let warningShown = EditAppSheet.warningLine(warning)
+
     /// `--set-app-options` warns while this is on.
     private func warn(_ cli: ScriptCLI, _ on: Bool) {
         let file = cli.log.deletingLastPathComponent().appending(path: "warn")
@@ -1371,7 +1394,7 @@ final class EditAppSaveBeforeSettingsTests: XCTestCase {
         warn(cli, true)
         let (box, calls) = try await sheet(cli, named: "Example Two")
         try clickButton(named: "Save", in: box.window)
-        await eventually({ self.shows(Self.warning, in: box) }, "the save's warning isn't on the sheet")
+        await eventually({ self.shows(Self.warningShown, in: box) }, "the save's warning isn't on the sheet")
         settle(box, seconds: 0.2)
         XCTAssertEqual(writes(cli), [Self.namedSave], "premise: the warned save")
         XCTAssertEqual(calls.closed, 0, "premise: the sheet stays over the warning")
@@ -1460,7 +1483,7 @@ final class EditAppSaveBeforeSettingsTests: XCTestCase {
         try clickButton(named: Self.open, in: box.window)
         let first = try await question(over: box)
         try XCTUnwrap(first.buttons.first { $0.title == "Save" }).performClick(nil)
-        await eventually({ self.shows(Self.warning, in: box) }, "the save's warning isn't on the sheet")
+        await eventually({ self.shows(Self.warningShown, in: box) }, "the save's warning isn't on the sheet")
         await eventually({ box.window.attachedSheet == nil }, "the question stayed up")
         settle(box, seconds: 0.2)
         XCTAssertEqual(calls.opened, 0, "premise: Settings waits for Done")
@@ -1665,7 +1688,7 @@ final class EditAppSaveBeforeSettingsTests: XCTestCase {
             draft.edited.infoPlist = PlistList(rows: [PlistEntry(key: Self.largeKey, value: .text("x"))])
         }
         try clickButton(named: "Save", in: box.window)
-        await eventually({ self.shows(Self.warning, in: box) }, "the save's warning isn't on the sheet")
+        await eventually({ self.shows(Self.warningShown, in: box) }, "the save's warning isn't on the sheet")
         settle(box, seconds: 0.2)
         XCTAssertEqual(writes(cli).count, 1, "premise: the warned save")
         try scrollFormToBottom(in: box)

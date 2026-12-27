@@ -237,6 +237,18 @@ extension TweaksStoreTests {
                       + "is a doomed subprocess per click")
     }
 
+    /// `hasRead` is the result: only a `--tweaks` that exited 0 sets it.
+    @MainActor
+    func test_hasRead_is_set_by_a_successful_read_and_not_by_a_failed_one() async throws {
+        let failing = store("printf 'boom\n' >&2; exit 1")
+        _ = try? await failing.loadTweaks()
+        XCTAssertFalse(failing.hasRead, "a failed read learned nothing about the library")
+
+        let empty = store("true")
+        _ = try await empty.loadTweaks()
+        XCTAssertTrue(empty.hasRead, "an empty library that was read is still read")
+    }
+
     /// So is a successful load of an empty directory: a `tweaks_dir` that moved
     /// under a config.yaml still listing tweaks exits 0 with nothing to say.
     @MainActor
