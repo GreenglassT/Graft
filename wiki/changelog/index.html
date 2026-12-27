@@ -77,6 +77,71 @@
 <h1>Changelog</h1>
 <p>What changed in each release of Graft, newest first. Each release's download
 is on <a href="https://github.com/GreenglassT/Graft/releases">GitHub Releases</a>.</p>
+<h2 id="281-2026-12-22">2.8.1 (2026-12-22)</h2>
+<p>Fixes for Apple TV on a free Apple ID, and for buttons that looked ready
+while Graft was busy.</p>
+<h3 id="changed">Changed</h3>
+<ul>
+<li>On a free Apple ID, Settings' account line reads &quot;Free Apple ID&quot;, and its
+detail says iPhone and iPad apps run in LiveContainer and Apple TV apps
+sign through your own Xcode.</li>
+<li>In Edit App, an Apple TV app's automatic profile switch on a free Apple ID
+says &quot;With a free Apple ID, Xcode makes an Apple TV app's profile.&quot;</li>
+<li>Edit App's empty Version number and Minimum iOS fields show &quot;App's own&quot;. A
+version number that breaks the format rule says so on its own line under
+the field, and the form's groups sit on the sheet's background.</li>
+<li>Add Apple TV is as tall as each pairing step needs, up to 480 points, so
+its buttons stay on screen in the smallest window. Longer content scrolls
+above them.</li>
+<li>Messages from the command line read as sentences in Edit App and Tweaks,
+a crash's message keeps its detail, and Builds' &quot;wait for it to finish&quot;
+note names the app.</li>
+</ul>
+<h3 id="fixed">Fixed</h3>
+<ul>
+<li>On a free Apple ID, pairing an Apple TV ignores an App Store Connect key
+left in Graft's settings, and never sends you to Apple's developer
+website.</li>
+<li>With more than one Apple TV, each TV's page and Settings show that TV's
+own Xcode setup, and Build &amp; Install is judged for the TV the build goes
+to. The Default Apple TV picker locks only while the Xcode or Apple ID
+steps need setup.</li>
+<li>When a build waits on Xcode setup for an Apple TV that isn't the default,
+its line names that TV, and Open &lt;TV&gt;'s page goes to it.</li>
+<li>Leaving a page while the Xcode checklist checks leaves no failure behind,
+and coming back checks again. A failed check offers Try again, in the
+header, and on the row &quot;The Apple TV paired in Xcode&quot; when Xcode's device
+list can't be read. A new Default Apple TV is checked right away.</li>
+<li>When Xcode's device tool answers with nothing, Graft says it couldn't read
+the device list.</li>
+<li>Building an Apple TV app on a free Apple ID without installing checks
+Xcode's setup for the TV the app is signed for.</li>
+<li>A build's warning about features an Apple TV app won't have leaves out the
+beta-reports entry, which isn't a feature.</li>
+<li>When an Apple TV app asks for an app group its profile doesn't grant, the
+warning that it will probably crash leaves out the advice to run it in
+LiveContainer, which runs only on iPhone and iPad.</li>
+<li>When an Apple TV app asks for more memory than its profile allows, the
+warning says tvOS may close it.</li>
+<li>On a free Apple ID, Add App takes an Apple TV IPA once Xcode and its Apple
+ID are set up, with several Apple TVs and no default, or with the default
+TV's own steps still to do.</li>
+<li>After you switch to another free Apple ID team, the weekly re-sign signs
+the Apple TV app under the new team. The TV gets it as a second copy, as a
+fresh build would, and you can delete the old one.</li>
+<li>An Apple TV app whose 7 days end while another build runs is signed again
+as soon as that build finishes, with one TV or several.</li>
+<li>Cleaning up old builds keeps the archive each Apple TV app needs for its
+re-sign, at any keep setting.</li>
+<li>Forgetting the last Apple TV ends Graft's background re-sign work for it.</li>
+<li>While a device check runs, Build &amp; Install, Build without installing,
+Build for this Mac and the App menu's Build wait, and their tooltips say
+why.</li>
+<li>An update waiting for a device reads its plan again at the next device
+listing when the last read failed.</li>
+<li>An app page's tweak rows fill in after a tweak library read failed in
+Canister or Repos.</li>
+</ul>
 <h2 id="28-2026-12-19">2.8 (2026-12-19)</h2>
 <p>An Apple TV takes apps on a free Apple ID, through your own Xcode.</p>
 <h3 id="added">Added</h3>
@@ -124,7 +189,7 @@ the TV. Reinstall and Update sign an expired app again too.</li>
 Xcode's free teams; <code>--resign-tv</code> signs an app again, and <code>delivery-state</code>
 carries <code>profile_expires</code>; a build and <code>--update</code> take <code>--no-extensions</code>.</li>
 </ul>
-<h3 id="changed">Changed</h3>
+<h3 id="changed-1">Changed</h3>
 <ul>
 <li>Graft's purple comes in two shades. Button titles, links and menu choices
 use the light one, which reads on the dark background. Filled buttons,
@@ -149,7 +214,7 @@ screens show the same initials.</li>
 says what it's waiting for, and Build for this Mac waits too.</li>
 <li>Errors and hints from the command line read as sentences in the app.</li>
 </ul>
-<h3 id="fixed">Fixed</h3>
+<h3 id="fixed-1">Fixed</h3>
 <ul>
 <li>An update that waits for a device is read again when the window lists that
 device, at most every 10 minutes, so the app's page offers the install
@@ -165,7 +230,7 @@ while that button can run.</li>
 <h2 id="27-2026-12-14">2.7 (2026-12-14)</h2>
 <p>Screens use fewer words and one voice, so each one's main action and state
 are easy to find. Every warning keeps its fact.</p>
-<h3 id="changed-1">Changed</h3>
+<h3 id="changed-2">Changed</h3>
 <ul>
 <li><strong>An app's page.</strong> A build card at the top holds the device the next
 build goes to, with Change, and Build &amp; Install and its options at the
@@ -296,7 +361,7 @@ Account and signing for the App Store Connect key. The dump check's rows
 drop the repeated word (&quot;frida: reachable, 112 processes&quot;). Event names,
 JSON fields, stage names, flags, exit codes and config keys are unchanged.</li>
 </ul>
-<h3 id="fixed-1">Fixed</h3>
+<h3 id="fixed-2">Fixed</h3>
 <ul>
 <li>Settings says archived builds are kept per app version, and that older
 ones go to the Trash, as Graft keeps them.</li>
@@ -348,7 +413,7 @@ TVs, and each device says its <code>device_class</code>, <code>os_version</code>
 whether your developer account has it (<code>registered</code>). <code>--set-app-options</code>
 refuses the options an Apple TV app can't use, Fakesign included.</li>
 </ul>
-<h3 id="fixed-2">Fixed</h3>
+<h3 id="fixed-3">Fixed</h3>
 <ul>
 <li>The app page shows a save's warnings under its Saved line.</li>
 <li>An app's custom icon shows in the sidebar and on its page.</li>
@@ -510,7 +575,7 @@ Screen Time › Content &amp; Privacy Restrictions › App Store, Media, Web &am
 proven it there. It points to installing frida-server 16.6.6 with Set up…
 first, and calls bagbak 5 unproven.</li>
 </ul>
-<h3 id="fixed-3">Fixed</h3>
+<h3 id="fixed-4">Fixed</h3>
 <ul>
 <li>When a Sideload install is refused with
 MismatchedApplicationIdentifierEntitlement and Graft can tell why, it says
@@ -555,7 +620,7 @@ send, it reads Build &amp; Install.</li>
 certificate Graft can't read, and say so.</li>
 </ul>
 <h2 id="242-2026-11-30">2.4.2 (2026-11-30)</h2>
-<h3 id="fixed-4">Fixed</h3>
+<h3 id="fixed-5">Fixed</h3>
 <ul>
 <li>A Sideload build for a device whose iOS is older than the app needs now
 stops before building, and says which iOS the app needs and which the
@@ -619,7 +684,7 @@ the install has finished.</li>
 cuts the build off. Graft stays open, and the update installs at a later
 quit.</li>
 </ul>
-<h3 id="fixed-5">Fixed</h3>
+<h3 id="fixed-6">Fixed</h3>
 <ul>
 <li>A dump logs in with only the root password you entered, or the SSH key
 you named. It never tries a default password, or other keys on the Mac.</li>
@@ -708,7 +773,7 @@ decrypted app frida-ios-dump unpacks into the temporary folder. Each
 dump now gets a folder of its own, so a failed one leaves nothing
 there either, and two dumps on different devices no longer share one.</li>
 </ul>
-<h3 id="changed-2">Changed</h3>
+<h3 id="changed-3">Changed</h3>
 <ul>
 <li>The build bar says &quot;Sends to LiveContainer on iPhone 15 Pro&quot; for a
 LiveContainer app, which you then import in LiveContainer, and &quot;Installs on
@@ -766,7 +831,7 @@ longer keeps the app's Update chip from the last check.
 <code>graft --repo-packages</code> fetches the index again, and the update sheet says
 the index is out of date when the app has other updates.</li>
 </ul>
-<h3 id="fixed-6">Fixed</h3>
+<h3 id="fixed-7">Fixed</h3>
 <ul>
 <li>When Graft reaches only one of the App Store and canister.me, an app keeps
 the Update chip the other one gave it at the last check, while a device it
@@ -798,7 +863,7 @@ Mode card after you stop a build, or for a moment as a build or an update
 ends.</li>
 </ul>
 <h2 id="233-2026-11-28">2.3.3 (2026-11-28)</h2>
-<h3 id="fixed-7">Fixed</h3>
+<h3 id="fixed-8">Fixed</h3>
 <ul>
 <li>Updates install again. From 2.0.2 through 2.3.2, Restart to Update,
 Update and installing on quit each closed Graft without installing the
@@ -822,7 +887,7 @@ them in another order.</li>
 no checksum, even once you trust it: Graft can't check that download, and
 your yes covers only its address.</li>
 </ul>
-<h3 id="changed-3">Changed</h3>
+<h3 id="changed-4">Changed</h3>
 <ul>
 <li>Update Apps names the app on every device line: &quot;Photos → iPad mini via
 LiveContainer&quot;.</li>
@@ -911,7 +976,7 @@ counts as unverified.</li>
 <li>A copy of the LiveContainer certificate left in the temporary folder by a
 push that was killed is removed the next time Graft runs.</li>
 </ul>
-<h3 id="changed-4">Changed</h3>
+<h3 id="changed-5">Changed</h3>
 <ul>
 <li>With a paid account, Add App starts a new app on Sideload, as the setup
 screen and the docs say, then on what you chose last. A line under the
@@ -1522,7 +1587,7 @@ keep their store.</li>
 <li>Warnings from saving an app's options or an App Store Connect key show in the
 app instead of being lost.</li>
 </ul>
-<h3 id="changed-5">Changed</h3>
+<h3 id="changed-6">Changed</h3>
 <ul>
 <li>Graft.app always runs the CLI inside it, never a <code>graft</code> installed with pipx.
 The pipx install still works on its own, with the tools you install.</li>
