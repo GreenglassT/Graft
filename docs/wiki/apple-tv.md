@@ -217,8 +217,8 @@ Apple TV controls wait for the steps that matter to each:
 - **Default Apple TV** waits on steps 1 to 3, the ones about Xcode and your
   Apple ID, so you can choose a TV that's set up while another isn't. It
   stays on when step 4 asks you to choose one.
-- An Apple TV IPA in **Add App** waits on every step, for the default Apple
-  TV.
+- An Apple TV IPA in **Add App** waits on steps 1 to 3, the ones about
+  Xcode and your Apple ID.
 - **Build & Install** of an Apple TV app waits on the steps for the TV it
   goes to: the one chosen on the app's page, else the default.
 - **Reinstall…** in Builds waits on the steps for the TV the build went to.
